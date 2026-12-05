@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- A TCP companion for tests and demos. The project exists from P4-02 so the solution has
+       its four parts; P4-04 fills it. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>BCentral.Hub.FakeCompanion</RootNamespace>
+  </PropertyGroup>
+
+</Project>
