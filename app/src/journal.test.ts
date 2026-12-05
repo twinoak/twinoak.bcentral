@@ -862,8 +862,9 @@ describe("the journal screen", () => {
     expect(queue).not.toContain("queue.item.seqNo");
     // The folder is gone: no Settings card, no chip action, no store meta key.
     expect(read("pages/SettingsPage.svelte")).not.toMatch(/folder|Folder/);
-    expect(read("lib/statusChips.ts")).toContain(
-      'export type ChipActionKind = "openRadio" | "openSettings" | "reload" | "syncNow" | "login";',
+    // The actions: the two pages, the box status page (P4-10), reload, sync now, log in; no folder.
+    expect(read("lib/statusChips.ts")).toMatch(
+      /export type ChipActionKind =\s*\|?\s*"openRadio"\s*\|\s*"openSettings"\s*\|\s*"openBoxStatus"\s*\|\s*"reload"\s*\|\s*"syncNow"\s*\|\s*"login";/,
     );
     expect(read("components/StatusChips.svelte")).not.toMatch(/folder|Folder/);
     expect(read("main.ts")).not.toMatch(/folder|Folder/);

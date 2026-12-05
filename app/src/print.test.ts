@@ -150,9 +150,21 @@ describe("the print pages (P2-05)", () => {
       '"journal-queued"',
       '"journal-give-up"',
       '"print-handover"',
+      // The box portal (P4-10): the wizard's five steps, the apply and the done screen, the
+      // label, Settings → Box and the box status page, against a mocked box hub.
+      '"wizard-welcome"',
+      '"wizard-association"',
+      '"wizard-wifi"',
+      '"wizard-uplink"',
+      '"wizard-passwords"',
+      '"wizard-done"',
+      '"box-settings"',
+      '"box-status"',
     ]) {
       expect(script).toContain(`shot(${name}`);
     }
+    expect(script).toContain('pdf("label")');
+    expect(script).toContain("page.route(");
     expect(script).toContain("[1280, 720]");
     expect(script).toContain("[1440, 900]");
     expect(script).toContain('"tasks", "phase-2", "reports", "screens"');

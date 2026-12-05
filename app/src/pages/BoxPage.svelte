@@ -1,0 +1,896 @@
+<script lang="ts">
+  // Settings → Box (P4-10, `#/box`, operational mode, admin): the wizard's sections as cards
+  // with the current values from `/box/config` and `/box/status`, Apply per card — each Apply
+  // saves the whole configuration with that card's fields changed (PUT /box/config) and asks the
+  // agent to apply it (POST /box/apply), the per-item result under the card — and the rest of
+  // the portal: the status page first, the versions and Download status, the certificate's
+  // facts, the devices with the password changes (components/DevicesCard.svelte), the peers with
+  // pairing and Sync now, SSH with a pasted public key, reboot, and the factory reset with the
+  // typed confirmation and the presence window (contract: 403 presence_required without the
+  // button). The rules are lib/boxConfig.ts's; the refusals read through boxErrorText.
+  import { untrack } from "svelte";
+  import { t, language } from "../i18n/index.svelte.ts";
+  import {
+    CERT_PROVIDERS,
+    UPLINK_KINDS,
+    boxUrl,
+    checkAssociation,
+    checkCertificate,
+    checkPairingCode,
+    checkPairingUrl,
+    checkSystem,
+    checkUplink,
+    checkWifi,
+    DEFAULT_DOMAIN,
+    draftsFrom,
+    emptyDrafts,
+    hasFaults,
+    internetHubUrl,
+    toBoxConfig,
+    type ConfigDrafts,
+    type Faults,
+  } from "../lib/boxConfig.ts";
+  import { certChip, formatAt, peerOutcomeText } from "../lib/boxStatus.ts";
+  import { generateSecret } from "../lib/generate.ts";
+  import { setKitLabel } from "../lib/kitLabel.svelte.ts";
+  import { hashFor } from "../lib/router.svelte.ts";
+  import { showToast } from "../lib/toast.svelte.ts";
+  import type { ApplyPhase } from "../lib/wizard.svelte.ts";
+  import type { ApplyResult, HubVersion, Peer } from "../sync/boxTypes.ts";
+  import { boxErrorText, boxPortal, isAdmin, onBox, sync } from "../sync/index.ts";
+  import ApplyProgress from "../components/ApplyProgress.svelte";
+  import DevicesCard from "../components/DevicesCard.svelte";
+  import Icon from "../components/Icon.svelte";
+
+  type CardName = "association" | "wifi" | "uplink" | "certificate" | "system";
+
+  const drafts: ConfigDrafts = $state(emptyDrafts());
+  let loaded = $state(false);
+  let configMissing = $state(false);
+  let loadError: string | null = $state(null);
+  let domain = $state(DEFAULT_DOMAIN);
+  let version: HubVersion | null = $state.raw(null);
+  let peers: Peer[] | null = $state.raw(null);
+  let peersError: string | null = $state(null);
+  // The card whose Apply runs or ran last, its phase and result.
+  let applying: CardName | null = $state(null);
+  let applyPhase: ApplyPhase = $state("idle");
+  let applyResult: ApplyResult | null = $state.raw(null);
+  let applyError: string | null = $state(null);
+  let busy = $state(false);
+  // Pairing, reboot and factory reset.
+  let pairUrl = $state("");
+  let pairCode = $state("");
+  let pairError: string | null = $state(null);
+  let actionError: string | null = $state(null);
+  let rebootAsked = $state(false);
+  let resetConfirm = $state("");
+  let resetDone = $state(false);
+
+  const status = $derived(boxPortal.status());
+  const admin = $derived(isAdmin());
+  const here = $derived(onBox());
+  const cert = $derived(status === null ? null : certChip(status.cert));
+  const presenceOpen = $derived(status?.presence.open ?? false);
+  const faults = $derived({
+    association: checkAssociation(drafts),
+    wifi: checkWifi(drafts),
+    uplink: checkUplink(drafts),
+    certificate: checkCertificate(drafts, true),
+    system: checkSystem(drafts),
+  });
+  const pairFaults = $derived({
+    url: pairUrl === "" ? null : checkPairingUrl(pairUrl),
+    code: pairCode === "" ? null : checkPairingCode(pairCode),
+  });
+  const canPair = $derived(
+    pairUrl !== "" &&
+      pairCode !== "" &&
+      pairFaults.url === null &&
+      pairFaults.code === null &&
+      !busy,
+  );
+
+  function faultText(faultsOf: Faults, field: keyof ConfigDrafts): string | null {
+    const fault = faultsOf[field];
+    return fault === undefined ? null : t(`box.invalid.${fault}`);
+  }
+
+  function formatInstant(iso: string | null | undefined): string {
+    if (iso === null || iso === undefined) {
+      return t("box.status.none");
+    }
+    return new Date(iso).toLocaleString(language(), { dateStyle: "short", timeStyle: "short" });
+  }
+
+  async function load() {
+    loadError = null;
+    try {
+      const config = await boxPortal.getConfig();
+      if (config === null) {
+        configMissing = true;
+      } else {
+        Object.assign(drafts, draftsFrom(config));
+      }
+      const identity = await boxPortal.identity();
+      if (typeof identity.domain === "string" && identity.domain !== "") {
+        domain = identity.domain;
+      }
+      if (pairUrl === "") {
+        pairUrl = internetHubUrl(domain);
+      }
+      version = await boxPortal.version();
+      loaded = true;
+    } catch (failure) {
+      loadError = boxErrorText(failure);
+    }
+    await loadPeers();
+    void boxPortal.refreshStatus();
+  }
+
+  async function loadPeers() {
+    peersError = null;
+    try {
+      peers = await boxPortal.listPeers();
+    } catch (failure) {
+      peersError = boxErrorText(failure);
+    }
+  }
+
+  // The page may be opened before the first round has made the box the active hub (a direct
+  // load of #/box): the configuration is read as soon as a box answers, and again after a
+  // failure when the connection comes back.
+  let loading = false;
+  $effect(() => {
+    const active = sync.activeHub();
+    const client = sync.activeClient();
+    if (
+      active === null ||
+      active.role !== "box" ||
+      client === null ||
+      untrack(() => loaded || loading)
+    ) {
+      return;
+    }
+    loading = true;
+    void load().finally(() => {
+      loading = false;
+    });
+  });
+
+  $effect(() => {
+    boxPortal.listRevision();
+    if (sync.activeClient() !== null) {
+      void loadPeers();
+    }
+  });
+
+  // One card's Apply: the whole configuration with this card's fields as typed, then the agent.
+  async function applyCard(card: CardName) {
+    if (hasFaults(faults[card]) || busy) {
+      return;
+    }
+    busy = true;
+    applying = card;
+    applyError = null;
+    applyResult = null;
+    try {
+      applyPhase = "saving";
+      await boxPortal.putConfig(toBoxConfig(drafts));
+      applyPhase = "applying";
+      applyResult = await boxPortal.apply();
+      applyPhase = "watching";
+      configMissing = false;
+      drafts.certToken = "";
+      showToast(t("box.card.applied"));
+    } catch (failure) {
+      applyPhase = "failed";
+      applyError = boxErrorText(failure);
+    } finally {
+      busy = false;
+    }
+  }
+
+  function printLabel() {
+    setKitLabel({
+      associationName: drafts.associationName,
+      boxName: drafts.boxName,
+      boxUrl: boxUrl(drafts.boxName, domain),
+      ssid: drafts.ssid,
+      passphrase: drafts.passphrase === "" ? null : drafts.passphrase,
+      setupPassword: null,
+      staffPassword: null,
+      adminPassword: null,
+    });
+    location.hash = hashFor("label");
+  }
+
+  async function pair() {
+    if (!canPair) {
+      return;
+    }
+    busy = true;
+    pairError = null;
+    try {
+      const peer = await boxPortal.pair(pairUrl, pairCode);
+      pairCode = "";
+      showToast(t("box.peers.paired", { name: peer.name }));
+      await loadPeers();
+    } catch (failure) {
+      pairError = boxErrorText(failure);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function syncNow(peer: Peer) {
+    busy = true;
+    peersError = null;
+    try {
+      await boxPortal.syncPeerNow(peer.id);
+      showToast(t("box.peers.syncStarted", { name: peer.name }));
+      await loadPeers();
+    } catch (failure) {
+      peersError = boxErrorText(failure);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function reboot() {
+    busy = true;
+    actionError = null;
+    try {
+      await boxPortal.reboot();
+      rebootAsked = false;
+      showToast(t("box.reboot.asked"));
+    } catch (failure) {
+      actionError = boxErrorText(failure);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function factoryReset(event: SubmitEvent) {
+    event.preventDefault();
+    if (resetConfirm !== "factory reset" || !presenceOpen) {
+      return;
+    }
+    busy = true;
+    actionError = null;
+    try {
+      await boxPortal.factoryReset(resetConfirm);
+      resetDone = true;
+    } catch (failure) {
+      actionError = boxErrorText(failure);
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+<h1 class="visually-hidden">{t("box.title")}</h1>
+
+<div class="column">
+  {#if !here}
+    <section class="card" aria-labelledby="box-away-heading" data-box-unavailable="notBox">
+      <h2 id="box-away-heading" class="card-title">{t("box.title")}</h2>
+      <p class="msg msg-warn"><Icon name="warning" />{t("box.notOnBox")}</p>
+    </section>
+  {:else if !admin}
+    <section class="card" aria-labelledby="box-admin-heading" data-box-unavailable="notAdmin">
+      <h2 id="box-admin-heading" class="card-title">{t("box.title")}</h2>
+      <p class="msg msg-warn"><Icon name="warning" />{t("box.adminRequired")}</p>
+      <p class="msg"><a href={hashFor("boxStatus")}>{t("box.status.title")}</a></p>
+    </section>
+  {:else}
+    <!-- The status page first, then the versions and the download. -->
+    <section class="card" aria-labelledby="box-overview-heading" data-box-overview>
+      <h2 id="box-overview-heading" class="card-title">
+        <span>{t("box.title")}</span>
+        <span class="count">{sync.activeHub()?.name ?? ""}</span>
+      </h2>
+      <div class="form-actions">
+        <a class="btn btn-primary" href={hashFor("boxStatus")}
+          ><Icon name="storage" />{t("box.status.title")}</a
+        >
+        <a
+          class="btn"
+          href={hashFor("label")}
+          onclick={(event) => {
+            event.preventDefault();
+            printLabel();
+          }}
+        >
+          <Icon name="print" />{t("box.wizard.printLabel")}
+        </a>
+      </div>
+      <dl class="dl">
+        <dt>{t("box.versions.image")}</dt>
+        <dd>{status?.system?.imageVersion ?? version?.imageVersion ?? t("box.status.none")}</dd>
+        <dt>{t("box.versions.hub")}</dt>
+        <dd>{status?.system?.hubVersion ?? version?.hubVersion ?? t("box.status.none")}</dd>
+        <dt>{t("box.versions.app")}</dt>
+        <dd>{version?.appVersion ?? t("box.status.none")}</dd>
+        <dt>{t("box.status.updated")}</dt>
+        <dd>{status === null ? t("box.status.noStatus") : formatAt(status.at)}</dd>
+      </dl>
+      {#if loadError !== null}
+        <p class="msg msg-danger" role="alert"><Icon name="warning" />{loadError}</p>
+      {:else if configMissing}
+        <p class="msg msg-warn" role="status"><Icon name="warning" />{t("box.configMissing")}</p>
+      {/if}
+    </section>
+
+    {#if loaded}
+      <!-- Association -->
+      <form
+        class="card section"
+        onsubmit={(event) => {
+          event.preventDefault();
+          void applyCard("association");
+        }}
+        aria-labelledby="box-association-heading"
+        data-box-card="association"
+      >
+        <h2 id="box-association-heading" class="card-title">{t("box.card.association")}</h2>
+        <div class="field">
+          <label for="box-association-name">{t("box.wizard.association.name")}</label>
+          <input
+            id="box-association-name"
+            type="text"
+            maxlength="64"
+            required
+            bind:value={drafts.associationName}
+            aria-invalid={faultText(faults.association, "associationName") !== null}
+          />
+          {#if faultText(faults.association, "associationName") !== null}
+            <span class="field-error"
+              ><Icon name="warning" />{faultText(faults.association, "associationName")}</span
+            >
+          {/if}
+        </div>
+        <div class="field">
+          <label for="box-box-name">{t("box.wizard.association.boxName")}</label>
+          <input id="box-box-name" type="text" readonly value={drafts.boxName} />
+          <span class="field-help"
+            >{t("box.card.boxNameFixed", { url: boxUrl(drafts.boxName, domain) })}</span
+          >
+        </div>
+        {@render applyActions("association")}
+      </form>
+
+      <!-- Staff wifi -->
+      <form
+        class="card section"
+        onsubmit={(event) => {
+          event.preventDefault();
+          void applyCard("wifi");
+        }}
+        aria-labelledby="box-wifi-heading"
+        data-box-card="wifi"
+      >
+        <h2 id="box-wifi-heading" class="card-title">{t("box.card.wifi")}</h2>
+        <div class="field">
+          <label for="box-wifi-ssid">{t("box.wizard.wifi.ssid")}</label>
+          <input
+            id="box-wifi-ssid"
+            type="text"
+            maxlength="32"
+            required
+            bind:value={drafts.ssid}
+            aria-invalid={faultText(faults.wifi, "ssid") !== null}
+          />
+          {#if faultText(faults.wifi, "ssid") !== null}
+            <span class="field-error"><Icon name="warning" />{faultText(faults.wifi, "ssid")}</span>
+          {/if}
+        </div>
+        <div class="field field-mono">
+          <label for="box-wifi-passphrase">{t("box.wizard.wifi.passphrase")}</label>
+          <div class="field-line">
+            <input id="box-wifi-passphrase" type="text" readonly value={drafts.passphrase} />
+            <button
+              type="button"
+              class="btn"
+              onclick={() => (drafts.passphrase = generateSecret())}
+            >
+              <Icon name="retry" />{t("box.card.newPassphrase")}
+            </button>
+          </div>
+          <span class="field-help">{t("box.card.passphraseHelp")}</span>
+          {#if faultText(faults.wifi, "passphrase") !== null}
+            <span class="field-error"
+              ><Icon name="warning" />{faultText(faults.wifi, "passphrase")}</span
+            >
+          {/if}
+        </div>
+        {@render applyActions("wifi")}
+      </form>
+
+      <!-- Uplink -->
+      <form
+        class="card section"
+        onsubmit={(event) => {
+          event.preventDefault();
+          void applyCard("uplink");
+        }}
+        aria-labelledby="box-uplink-heading"
+        data-box-card="uplink"
+      >
+        <h2 id="box-uplink-heading" class="card-title">
+          <span>{t("box.card.uplink")}</span>
+          {#if status?.uplink !== undefined}
+            <span
+              class="chip"
+              class:chip-warn={!status.uplink.up && status.uplink.kind !== "none"}
+              role="status"
+            >
+              {status.uplink.kind === "none"
+                ? t("box.uplink.none")
+                : status.uplink.up
+                  ? t("box.uplink.title")
+                  : t("box.uplink.down")}
+            </span>
+          {/if}
+        </h2>
+        <div class="field" role="radiogroup" aria-labelledby="box-uplink-kind-label">
+          <span class="field-label" id="box-uplink-kind-label">{t("box.wizard.uplink.kind")}</span>
+          <div class="options">
+            {#each UPLINK_KINDS as kind (kind)}
+              <label class="check">
+                <input
+                  type="radio"
+                  name="box-uplink-kind"
+                  value={kind}
+                  bind:group={drafts.uplinkKind}
+                />
+                {t(`box.uplink.kind.${kind}`)}
+              </label>
+            {/each}
+          </div>
+        </div>
+        {#if drafts.uplinkKind === "wifi"}
+          <div class="field">
+            <label for="box-uplink-ssid">{t("box.wizard.uplink.ssid")}</label>
+            <input
+              id="box-uplink-ssid"
+              type="text"
+              maxlength="32"
+              bind:value={drafts.uplinkSsid}
+              aria-invalid={faultText(faults.uplink, "uplinkSsid") !== null}
+            />
+            {#if faultText(faults.uplink, "uplinkSsid") !== null}
+              <span class="field-error"
+                ><Icon name="warning" />{faultText(faults.uplink, "uplinkSsid")}</span
+              >
+            {/if}
+          </div>
+          <div class="field">
+            <label for="box-uplink-passphrase">{t("box.wizard.uplink.passphrase")}</label>
+            <input
+              id="box-uplink-passphrase"
+              type="password"
+              autocomplete="off"
+              maxlength="63"
+              bind:value={drafts.uplinkPassphrase}
+              aria-invalid={faultText(faults.uplink, "uplinkPassphrase") !== null}
+            />
+            {#if faultText(faults.uplink, "uplinkPassphrase") !== null}
+              <span class="field-error"
+                ><Icon name="warning" />{faultText(faults.uplink, "uplinkPassphrase")}</span
+              >
+            {/if}
+          </div>
+        {:else if drafts.uplinkKind === "lte"}
+          <div class="field">
+            <label for="box-uplink-apn">{t("box.wizard.uplink.apn")}</label>
+            <input
+              id="box-uplink-apn"
+              type="text"
+              maxlength="63"
+              bind:value={drafts.apn}
+              aria-invalid={faultText(faults.uplink, "apn") !== null}
+            />
+            {#if faultText(faults.uplink, "apn") !== null}
+              <span class="field-error"
+                ><Icon name="warning" />{faultText(faults.uplink, "apn")}</span
+              >
+            {/if}
+          </div>
+        {/if}
+        {#if status?.uplink !== undefined && status.uplink.reason}
+          <p class="msg msg-warn"><Icon name="warning" />{status.uplink.reason}</p>
+        {/if}
+        {@render applyActions("uplink")}
+      </form>
+
+      <!-- Certificate -->
+      <form
+        class="card section"
+        onsubmit={(event) => {
+          event.preventDefault();
+          void applyCard("certificate");
+        }}
+        aria-labelledby="box-cert-heading"
+        data-box-card="certificate"
+      >
+        <h2 id="box-cert-heading" class="card-title">
+          <span>{t("box.card.certificate")}</span>
+          {#if cert !== null}
+            <span
+              class="chip"
+              class:chip-warn={cert.state === "warn"}
+              class:chip-danger={cert.state === "danger"}
+              role="status"
+              data-cert-state={cert.state}
+            >
+              {#if cert.state === "fine" || cert.state === "warn"}
+                {t("box.cert.daysLeft", { n: cert.daysLeft ?? 0 })}
+              {:else}
+                {t(cert.daysLeft === null ? "box.cert.absent" : "box.cert.expired")}
+              {/if}
+            </span>
+          {/if}
+        </h2>
+        {#if status?.cert !== undefined}
+          <dl class="dl">
+            <dt>{t("box.status.row.certName")}</dt>
+            <dd>{status.cert.name}</dd>
+            <dt>{t("box.status.row.certNotAfter")}</dt>
+            <dd>{formatInstant(status.cert.notAfter)}</dd>
+            <dt>{t("box.status.row.certRenewalAt")}</dt>
+            <dd>
+              {formatInstant(status.cert.lastRenewalAt)}{status.cert.lastRenewalResult
+                ? ` · ${status.cert.lastRenewalResult}`
+                : ""}
+            </dd>
+          </dl>
+        {/if}
+        <p class="msg">{t("box.card.certificateHelp")}</p>
+        <div class="field" role="radiogroup" aria-labelledby="box-cert-provider-label">
+          <span class="field-label" id="box-cert-provider-label"
+            >{t("box.wizard.certificate.provider")}</span
+          >
+          <div class="options">
+            {#each CERT_PROVIDERS as provider (provider)}
+              <label class="check">
+                <input
+                  type="radio"
+                  name="box-cert-provider"
+                  value={provider}
+                  bind:group={drafts.certProvider}
+                />
+                {t(`box.cert.provider.${provider}`)}
+              </label>
+            {/each}
+          </div>
+        </div>
+        {#if drafts.certProvider !== "manual"}
+          <div class="field field-mono">
+            <label for="box-cert-token">{t("box.wizard.certificate.token")}</label>
+            <input
+              id="box-cert-token"
+              type="password"
+              autocomplete="off"
+              maxlength="256"
+              bind:value={drafts.certToken}
+              aria-invalid={faultText(faults.certificate, "certToken") !== null}
+            />
+            <span class="field-help">{t("box.card.tokenHelp")}</span>
+            {#if faultText(faults.certificate, "certToken") !== null}
+              <span class="field-error"
+                ><Icon name="warning" />{faultText(faults.certificate, "certToken")}</span
+              >
+            {/if}
+          </div>
+        {/if}
+        {@render applyActions("certificate")}
+      </form>
+
+      <!-- Time zone and SSH -->
+      <form
+        class="card section"
+        onsubmit={(event) => {
+          event.preventDefault();
+          void applyCard("system");
+        }}
+        aria-labelledby="box-system-heading"
+        data-box-card="system"
+      >
+        <h2 id="box-system-heading" class="card-title">{t("box.card.system")}</h2>
+        <div class="field">
+          <label for="box-timezone">{t("box.card.timezone")}</label>
+          <input
+            id="box-timezone"
+            type="text"
+            required
+            bind:value={drafts.timezone}
+            aria-invalid={faultText(faults.system, "timezone") !== null}
+          />
+          <span class="field-help">{t("box.card.timezoneHelp")}</span>
+          {#if faultText(faults.system, "timezone") !== null}
+            <span class="field-error"
+              ><Icon name="warning" />{faultText(faults.system, "timezone")}</span
+            >
+          {/if}
+        </div>
+        <div class="field">
+          <label class="check">
+            <input type="checkbox" bind:checked={drafts.sshEnabled} />
+            {t("box.card.ssh")}
+          </label>
+          <span class="field-help">{t("box.card.sshHelp")}</span>
+        </div>
+        {#if drafts.sshEnabled}
+          <div class="field field-mono">
+            <label for="box-ssh-key">{t("box.card.sshKey")}</label>
+            <textarea
+              id="box-ssh-key"
+              rows="3"
+              spellcheck="false"
+              bind:value={drafts.sshKey}
+              aria-invalid={faultText(faults.system, "sshKey") !== null}
+            ></textarea>
+            <span class="field-help">{t("box.card.sshKeyHelp")}</span>
+            {#if faultText(faults.system, "sshKey") !== null}
+              <span class="field-error"
+                ><Icon name="warning" />{faultText(faults.system, "sshKey")}</span
+              >
+            {/if}
+          </div>
+        {/if}
+        {@render applyActions("system")}
+      </form>
+    {/if}
+
+    <DevicesCard />
+
+    <!-- Peers -->
+    <section class="card section" aria-labelledby="box-peers-heading" data-box-peers>
+      <h2 id="box-peers-heading" class="card-title">
+        <span
+          >{t("box.peers.title")}
+          {#if peers !== null}<span class="count">{peers.length}</span>{/if}</span
+        >
+      </h2>
+      <p class="msg">{t("box.peers.intro")}</p>
+      {#if peersError !== null}
+        <p class="msg msg-danger" role="alert"><Icon name="warning" />{peersError}</p>
+      {/if}
+      {#if peers !== null && peers.length > 0}
+        <div class="table-box">
+          <table class="table">
+            <thead>
+              <tr>
+                <th scope="col">{t("box.status.column.peerName")}</th>
+                <th scope="col">{t("box.status.column.peerUrl")}</th>
+                <th scope="col">{t("box.status.column.peerLastSync")}</th>
+                <th scope="col">{t("box.status.column.peerOutcome")}</th>
+                <th scope="col">{t("box.devices.column.actions")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each peers as peer (peer.id)}
+                <tr data-peer={peer.id}>
+                  <td class="label">{peer.name}</td>
+                  <td><code>{peer.url}</code></td>
+                  <td>{formatInstant(peer.lastAttempt?.at)}</td>
+                  <td>{peerOutcomeText(peer)}</td>
+                  <td>
+                    <button
+                      type="button"
+                      class="btn btn-compact"
+                      disabled={busy || peer.syncing}
+                      onclick={() => syncNow(peer)}
+                    >
+                      <Icon name="update" />{t("box.peers.syncNow")}
+                    </button>
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {:else if peers !== null}
+        <p class="msg">{t("box.peers.empty")}</p>
+      {/if}
+      <form
+        class="pair"
+        onsubmit={(event) => {
+          event.preventDefault();
+          void pair();
+        }}
+      >
+        <div class="fields">
+          <div class="field">
+            <label for="box-pair-url">{t("box.wizard.pairing.url")}</label>
+            <input
+              id="box-pair-url"
+              type="url"
+              bind:value={pairUrl}
+              aria-invalid={pairFaults.url !== null}
+            />
+            {#if pairFaults.url !== null}
+              <span class="field-error"
+                ><Icon name="warning" />{t(`box.invalid.${pairFaults.url}`)}</span
+              >
+            {/if}
+          </div>
+          <div class="field field-mono">
+            <label for="box-pair-code">{t("box.wizard.pairing.code")}</label>
+            <input
+              id="box-pair-code"
+              type="text"
+              maxlength="16"
+              autocapitalize="characters"
+              spellcheck="false"
+              bind:value={pairCode}
+              aria-invalid={pairFaults.code !== null}
+            />
+            <span class="field-help">{t("box.wizard.pairing.codeHelp")}</span>
+            {#if pairFaults.code !== null}
+              <span class="field-error"
+                ><Icon name="warning" />{t(`box.invalid.${pairFaults.code}`)}</span
+              >
+            {/if}
+          </div>
+        </div>
+        {#if pairError !== null}
+          <p class="msg msg-danger" role="alert"><Icon name="warning" />{pairError}</p>
+        {/if}
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary" disabled={!canPair}
+            >{t("box.peers.pair")}</button
+          >
+        </div>
+      </form>
+    </section>
+
+    <!-- Reboot and factory reset -->
+    <section class="card section" aria-labelledby="box-power-heading" data-box-actions>
+      <h2 id="box-power-heading" class="card-title">{t("box.actions.title")}</h2>
+      {#if actionError !== null}
+        <p class="msg msg-danger" role="alert"><Icon name="warning" />{actionError}</p>
+      {/if}
+      <p class="msg">{t("box.reboot.help")}</p>
+      <div class="form-actions">
+        {#if rebootAsked}
+          <button
+            type="button"
+            class="btn btn-danger"
+            disabled={busy}
+            onclick={reboot}
+            data-reboot-confirm>{t("box.reboot.confirm")}</button
+          >
+          <button type="button" class="btn" onclick={() => (rebootAsked = false)}
+            >{t("journal.action.cancel")}</button
+          >
+        {:else}
+          <button
+            type="button"
+            class="btn"
+            disabled={busy}
+            onclick={() => (rebootAsked = true)}
+            data-reboot>{t("box.reboot.action")}</button
+          >
+        {/if}
+      </div>
+
+      <h3>{t("box.reset.title")}</h3>
+      <p class="msg">{t("box.reset.help")}</p>
+      {#if resetDone}
+        <p class="msg msg-warn" role="status" data-reset-done>
+          <Icon name="warning" />{t("box.reset.done")}
+        </p>
+      {:else}
+        <form onsubmit={factoryReset} class="reset">
+          <p
+            class="msg"
+            class:msg-ok={presenceOpen}
+            class:msg-warn={!presenceOpen}
+            role="status"
+            data-presence={presenceOpen ? "open" : "closed"}
+          >
+            <Icon name={presenceOpen ? "check" : "warning"} />{t(
+              presenceOpen ? "box.reset.presenceOpen" : "box.reset.presenceClosed",
+            )}
+          </p>
+          <div class="field">
+            <label for="box-reset-confirm">{t("box.reset.confirmLabel")}</label>
+            <input
+              id="box-reset-confirm"
+              type="text"
+              autocomplete="off"
+              bind:value={resetConfirm}
+              placeholder="factory reset"
+            />
+            <span class="field-help">{t("box.reset.confirmHelp")}</span>
+          </div>
+          <div class="form-actions">
+            <button
+              type="submit"
+              class="btn btn-danger"
+              disabled={busy || resetConfirm !== "factory reset" || !presenceOpen}
+              data-factory-reset
+            >
+              {t("box.reset.action")}
+            </button>
+          </div>
+        </form>
+      {/if}
+    </section>
+  {/if}
+</div>
+
+{#snippet applyActions(card: CardName)}
+  {#if applying === card}
+    <ApplyProgress phase={applyPhase} result={applyResult} error={applyError} />
+  {/if}
+  <div class="form-actions">
+    <button
+      type="submit"
+      class="btn btn-primary"
+      disabled={busy || hasFaults(faults[card])}
+      data-apply={card}
+    >
+      {t("box.card.apply")}
+    </button>
+  </div>
+{/snippet}
+
+<style>
+  /* Layout only (docs/design.md §Screens → Settings): one column of cards at the left. */
+  .column {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-4);
+    max-width: 44rem;
+  }
+
+  .card,
+  .section {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-3);
+  }
+
+  .card .card-title {
+    margin-bottom: 0;
+  }
+
+  .section h3 {
+    margin: var(--s-3) 0 0;
+  }
+
+  .field {
+    max-width: 32rem;
+  }
+
+  .fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+    gap: var(--s-4);
+    align-items: start;
+  }
+
+  .options {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--s-5);
+  }
+
+  .msg {
+    margin: 0;
+  }
+
+  .pair,
+  .reset {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-3);
+  }
+
+  .table-box {
+    max-height: 16rem;
+  }
+</style>

@@ -30,6 +30,11 @@
   );
   let busy = $state(false);
   let inputs: (HTMLInputElement | undefined)[] = $state([]);
+  // The bootstrap (P4-10, docs/security.md "Enrol this device"): with the admin password, when
+  // every enrolled device is gone — or on the box's new address after the wizard, whose device
+  // the origin switch left behind. Folded under the code until asked for.
+  let adminOpen = $state(false);
+  let adminPassword = $state("");
 
   const code = $derived(codeFrom(boxes));
   const reason = $derived(auth.reason());
@@ -37,6 +42,9 @@
   const elsewhere = $derived(hub !== ownOrigin);
   const canJoin = $derived(
     code !== null && deviceName.trim() !== "" && !busy && reason !== "paused",
+  );
+  const canEnrolAdmin = $derived(
+    adminPassword.length >= 8 && deviceName.trim() !== "" && !busy && reason !== "paused",
   );
   const homeScreenHint =
     typeof navigator !== "undefined" &&
@@ -101,10 +109,31 @@
     }
   }
 
+  async function enrolAdmin(event: SubmitEvent) {
+    event.preventDefault();
+    if (!canEnrolAdmin) {
+      return;
+    }
+    busy = true;
+    try {
+      const ok = await auth.enrolWithAdminPassword(adminPassword, deviceName.trim());
+      if (ok) {
+        adminPassword = "";
+        if (typeof navigator !== "undefined" && navigator.storage?.persist !== undefined) {
+          void navigator.storage.persist();
+        }
+      }
+    } finally {
+      busy = false;
+    }
+  }
+
   function reasonText(): string | null {
     switch (reason) {
       case "bad_code":
         return t("enrol.error.badCode");
+      case "bad_password":
+        return t("enrol.error.badPassword");
       case "code_gone":
         return t("enrol.error.codeGone");
       case "paused":
@@ -182,6 +211,46 @@
       <button type="submit" class="btn btn-primary" disabled={!canJoin}>{t("enrol.join")}</button>
     </div>
   </form>
+  <!-- "Enrol this device" (P4-10): the admin bootstrap, under a toggle so the code stays the
+       ordinary way in. -->
+  <div class="admin" data-enrol-admin>
+    <button
+      type="button"
+      class="btn btn-quiet"
+      aria-expanded={adminOpen}
+      aria-controls="enrol-admin-form"
+      onclick={() => (adminOpen = !adminOpen)}
+    >
+      <Icon name="chevron" />{t("enrol.admin.toggle")}
+    </button>
+    {#if adminOpen}
+      <form id="enrol-admin-form" onsubmit={enrolAdmin}>
+        <p class="msg">{t("enrol.admin.intro")}</p>
+        <div class="field">
+          <label for="enrol-admin-password">{t("enrol.admin.password")}</label>
+          <input
+            id="enrol-admin-password"
+            type="password"
+            autocomplete="off"
+            minlength="8"
+            bind:value={adminPassword}
+            disabled={busy}
+          />
+          <span class="field-help">{t("enrol.admin.passwordHelp")}</span>
+        </div>
+        <div class="actions">
+          <button
+            type="submit"
+            class="btn btn-primary"
+            disabled={!canEnrolAdmin}
+            data-enrol-admin-submit
+          >
+            {t("enrol.admin.action")}
+          </button>
+        </div>
+      </form>
+    {/if}
+  </div>
 </section>
 
 <style>
@@ -205,5 +274,13 @@
     display: flex;
     justify-content: flex-end;
     margin-top: var(--s-4);
+  }
+
+  .admin {
+    margin-top: var(--s-4);
+  }
+
+  .admin .field {
+    max-width: 28rem;
   }
 </style>

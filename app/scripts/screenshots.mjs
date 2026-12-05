@@ -434,6 +434,7 @@ async function run() {
   try {
     for (const [width, height] of SIZES) {
       await captureSize(browser, base, { envelope, realId, drillId }, width, height);
+      await captureBox(browser, base, width, height);
     }
   } finally {
     await browser.close();
@@ -810,6 +811,458 @@ async function captureSize(browser, base, data, width, height) {
   await shot("journal-contrast");
 
   await context.close();
+}
+
+// --- the box portal (P4-10) ------------------------------------------------------------------
+//
+// No hub serves the preview, so the box's hub is mocked on the preview's own origin with
+// Playwright's request routing: first a box in setup mode — the wizard's five steps as the
+// operator walks them (the setup password, the association, the generated passphrase, the
+// uplink picked from the agent's scan, the passwords), the apply and the done screen with the
+// certificate issued, and the kit label — then an operational box as an admin device:
+// Settings → Box and the box status page with the agent's full golden status.json
+// (box/agent/golden, every block populated), the uplink chip in the bar.
+
+const API_PREFIXES = [
+  "/auth",
+  "/sync",
+  "/events",
+  "/radio",
+  "/peers",
+  "/box",
+  "/admin",
+  "/healthz",
+  "/version",
+  "/.well-known",
+];
+const SETUP_PASSWORD = "bcentral-setup";
+const BOX_HUB_ID = "01JEJ00000000000000000B0X1";
+const NET_HUB_ID = "01JEJ00000000000000000N3T1";
+const ADMIN_DEVICE_ID = "01JB8ZK3QX9V2M4N6P8R0T2W4Y";
+
+function goldenStatus() {
+  return JSON.parse(
+    readFileSync(join(repoDir, "box", "agent", "golden", "status-full.json"), "utf8"),
+  );
+}
+
+// One mocked box hub per page: `state.mode` decides what /auth/me says; the routes are the
+// contract's, with the little the screens read.
+function mockBoxHub(page, origin, state) {
+  const json = (route, body, status = 200) =>
+    route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+  const error = (route, status, code) => json(route, { code, message: code }, status);
+  const self = { url: origin, role: "box", name: "gvf", hubId: BOX_HUB_ID };
+  const net = { url: "https://hub.bcentral.dk", role: "internet", name: "hub", hubId: NET_HUB_ID };
+  const me = () => ({
+    authenticated: state.mode === "setup" ? state.setupLoggedIn : true,
+    ...(state.mode === "operational"
+      ? { role: "admin", deviceId: ADMIN_DEVICE_ID, deviceName: "Thomas' iPad" }
+      : {}),
+    associationId: "01JEJ00000000000000000GVF1",
+    hubId: BOX_HUB_ID,
+    hubRole: "box",
+    mode: state.mode,
+    appVersion: "0.5.0",
+    hasRadio: true,
+    hubs: state.mode === "operational" ? [self, net] : [self],
+  });
+  return page.route(
+    (url) => url.origin === origin && API_PREFIXES.some((p) => url.pathname.startsWith(p)),
+    async (route, request) => {
+      const path = new URL(request.url()).pathname;
+      const method = request.method();
+      if (path === "/auth/me") {
+        return json(route, me());
+      }
+      if (path === "/healthz") {
+        return json(route, { ok: true });
+      }
+      if (path === "/version") {
+        return json(route, {
+          hubVersion: "0.5.0",
+          appVersion: "0.5.0",
+          imageVersion: "0.5.0",
+          contractVersion: "1.0.0",
+        });
+      }
+      if (path === "/.well-known/bcentral-hub.json") {
+        return json(route, {
+          hubId: BOX_HUB_ID,
+          name: "gvf",
+          hubRole: "box",
+          publicKey: { kty: "EC", crv: "P-256", x: "x".repeat(43), y: "y".repeat(43) },
+          domain: "bcentral.dk",
+          appVersion: "0.5.0",
+          hubVersion: "0.5.0",
+        });
+      }
+      if (path === "/auth/login" && method === "POST") {
+        const body = request.postDataJSON();
+        if (body.setupPassword !== undefined) {
+          if (!state.buttonPressed) {
+            return error(route, 403, "presence_required");
+          }
+          if (body.setupPassword !== SETUP_PASSWORD) {
+            return error(route, 401, "bad_password");
+          }
+          state.setupLoggedIn = true;
+          return json(route, me());
+        }
+        return json(route, me());
+      }
+      if (path === "/auth/challenge") {
+        return json(route, { nonce: "n".repeat(43), expiresAt: "2026-10-28T19:46:00Z" });
+      }
+      if (path === "/auth/enroll" && method === "POST") {
+        state.enrolled = true;
+        return json(
+          route,
+          { deviceId: ADMIN_DEVICE_ID, role: "admin", associationId: "01JEJ00000000000000000GVF1" },
+          201,
+        );
+      }
+      if (path === "/box/status") {
+        return json(route, state.status());
+      }
+      if (path === "/box/config" && method === "GET") {
+        return state.config === null ? error(route, 404, "not_found") : json(route, state.config);
+      }
+      if (path === "/box/config" && method === "PUT") {
+        const config = request.postDataJSON();
+        delete config.staffPassword;
+        delete config.adminPassword;
+        delete config.certificate.token;
+        state.config = config;
+        return json(route, config);
+      }
+      if (path === "/box/apply" && method === "POST") {
+        state.applied = true;
+        return json(route, {
+          at: NOW,
+          items: [
+            "association",
+            "wifi",
+            "uplink",
+            "passwords",
+            "certificate",
+            "timezone",
+            "ssh",
+            "mode",
+          ].map((item) => ({ item, result: "applied", reason: null })),
+          needsReboot: false,
+        });
+      }
+      if (path === "/admin/devices") {
+        return json(route, [
+          {
+            deviceId: ADMIN_DEVICE_ID,
+            associationId: "01JEJ00000000000000000GVF1",
+            name: "Thomas' iPad",
+            role: "admin",
+            publicKey: { kty: "EC", crv: "P-256", x: "x".repeat(43), y: "y".repeat(43) },
+            enrolledAt: "2026-10-28T18:00:00Z",
+            enrolledBy: { kind: "setup" },
+            enrolledOnHub: BOX_HUB_ID,
+            revoked: false,
+            updatedAt: "2026-10-28T18:00:00Z",
+            lastSeenAt: NOW,
+          },
+          {
+            deviceId: "01JB8ZK3QX9V2M4N6P8R0T2W4Z",
+            associationId: "01JEJ00000000000000000GVF1",
+            name: "Annes laptop",
+            role: "staff",
+            publicKey: { kty: "EC", crv: "P-256", x: "a".repeat(43), y: "b".repeat(43) },
+            enrolledAt: "2026-10-28T18:30:00Z",
+            enrolledBy: { kind: "invitation", deviceId: ADMIN_DEVICE_ID },
+            enrolledOnHub: BOX_HUB_ID,
+            revoked: false,
+            updatedAt: "2026-10-28T18:30:00Z",
+            lastSeenAt: "2026-10-28T19:40:00Z",
+          },
+        ]);
+      }
+      if (path === "/peers") {
+        return json(route, state.status().peers);
+      }
+      if (path === "/sync/summary") {
+        return json(route, {
+          hubId: BOX_HUB_ID,
+          devices: [],
+          incidentsUpdatedAt: null,
+          registerUpdatedAt: null,
+          devicesUpdatedAt: null,
+          eventSeq: 0,
+        });
+      }
+      if (path === "/sync/register") {
+        return json(route, { register: [], next: null });
+      }
+      if (path === "/sync/incidents") {
+        return json(route, { incidents: [], next: null });
+      }
+      if (path === "/sync/entries" && method === "POST") {
+        return json(route, { accepted: 0, known: 0, rejected: [] });
+      }
+      if (path === "/radio/state") {
+        return json(route, {
+          connected: true,
+          state: "connected",
+          reason: null,
+          lastHeardAt: "2026-10-28T19:43:00Z",
+          blindAfterSeconds: 900,
+          selfInfo: null,
+          clockDriftSeconds: null,
+          contacts: { known: 27, registered: 27, max: 100 },
+          queue: {
+            phase: "idle",
+            waiting: [],
+            sending: null,
+            active: null,
+            nextTransmissionAt: null,
+            gapSeconds: 8,
+            batches: [],
+            errors: {},
+          },
+          at: "2026-10-28T19:44:00Z",
+        });
+      }
+      if (path === "/events") {
+        // The stream stays open and silent: the client is live, nothing arrives.
+        state.pendingStreams.push(route);
+        return;
+      }
+      return error(route, 404, "not_found");
+    },
+  );
+}
+
+async function captureBox(browser, base, width, height) {
+  const size = `${width}x${height}`;
+  const origin = new URL(base).origin;
+  const golden = goldenStatus();
+  const peer = {
+    id: "01JB8ZK3QX9V2M4N6P8R0T2PEER",
+    url: "https://hub.bcentral.dk",
+    hubId: NET_HUB_ID,
+    name: "hub",
+    role: "internet",
+    publicKey: { kty: "EC", crv: "P-256", x: "x".repeat(43), y: "y".repeat(43) },
+    pairedAt: "2026-10-28T18:10:00Z",
+    lastAttempt: { at: "2026-10-28T19:44:00Z", ok: true, pulled: 3, pushed: 11, error: null },
+    lastSuccessAt: "2026-10-28T19:44:00Z",
+    syncing: false,
+    updatedAt: "2026-10-28T19:44:00Z",
+  };
+
+  // --- setup mode: the wizard --------------------------------------------------------------
+  const setup = {
+    mode: "setup",
+    buttonPressed: true,
+    setupLoggedIn: false,
+    enrolled: false,
+    applied: false,
+    config: null,
+    pendingStreams: [],
+    status() {
+      return {
+        mode: this.applied && this.certIssued ? "operational" : "setup",
+        at: NOW,
+        presence: { open: true, until: "2026-10-28T19:55:00Z" },
+        uplink: {
+          kind: this.applied ? "wifi" : "none",
+          up: this.applied,
+          ssid: this.applied ? "Hjemmenet" : null,
+          scan: [
+            { ssid: "Hjemmenet", signal: -58 },
+            { ssid: "Naboens net", signal: -74 },
+            { ssid: "TDC-9F3A", signal: -81 },
+          ],
+        },
+        ...(this.applied && this.certIssued
+          ? {
+              cert: { name: "gvf.box.bcentral.dk", daysLeft: 89, notAfter: "2027-01-26T10:00:00Z" },
+            }
+          : {}),
+        peers: [],
+      };
+    },
+    certIssued: false,
+  };
+  const context = await browser.newContext({
+    viewport: { width, height },
+    deviceScaleFactor: 1,
+    locale: "da-DK",
+    timezoneId: "Europe/Copenhagen",
+    reducedMotion: "reduce",
+  });
+  await context.addInitScript(() => {
+    localStorage.setItem("bcentral.language", "da");
+    Object.defineProperty(navigator.storage, "persist", { value: async () => true });
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(20_000);
+  page.on("pageerror", (error) => pageErrors.push(`${size}: ${error.message}`));
+  await page.clock.setFixedTime(new Date(NOW));
+  await mockBoxHub(page, origin, setup);
+  const shot = async (name, options = {}) => {
+    await page.evaluate(() => document.fonts.ready);
+    const file = join(outDir, `${name}-${size}.png`);
+    await page.screenshot({ path: file, animations: "disabled", caret: "hide", ...options });
+    written.push(file);
+    console.log(file);
+  };
+  const pdf = async (name) => {
+    const file = join(outDir, `${name}-A6.pdf`);
+    const bytes = await page.pdf({
+      path: file,
+      width: "105mm",
+      height: "148mm",
+      margin: { top: "0", right: "0", bottom: "0", left: "0" },
+    });
+    written.push(file);
+    console.log(`${file} (${pdfPageCount(bytes) ?? "?"} pages)`);
+  };
+
+  // 1. Welcome: the setup password, then logged in.
+  await page.goto(`${base}#/portal`);
+  await page.locator('[data-wizard-step="welcome"]').waitFor();
+  await page.locator("#setup-password").fill(SETUP_PASSWORD);
+  await shot("wizard-welcome");
+  await page.getByRole("button", { name: da["box.wizard.welcome.login"] }).click();
+  await page.locator('[data-presence="open"]').waitFor();
+  await page.getByRole("button", { name: da["box.wizard.next"] }).click();
+
+  // 2. Association.
+  await page.locator('[data-wizard-step="association"]').waitFor();
+  await page.locator("#association-name").fill("Grundejerforeningen Vestre Fælled");
+  await page.locator("#box-name").fill("gvf");
+  await page.locator("[data-box-name-provisional]").waitFor();
+  await shot("wizard-association");
+  await page.locator("[data-wizard-next]").click();
+
+  // 3. Staff wifi: the default SSID and the generated passphrase.
+  await page.locator('[data-wizard-step="wifi"]').waitFor();
+  await shot("wizard-wifi");
+  await page.locator("[data-wizard-next]").click();
+
+  // 4. Uplink: wifi, picked from the agent's scan.
+  await page.locator('[data-wizard-step="uplink"]').waitFor();
+  await page.locator('input[name="uplink-kind"][value="wifi"]').check();
+  await page.locator("[data-wifi-scan]").waitFor();
+  await page.locator("[data-wifi-scan] button", { hasText: "Hjemmenet" }).click();
+  await page.locator("#uplink-passphrase").fill("sommerhus2026");
+  await shot("wizard-uplink");
+  await page.locator("[data-wizard-next]").click();
+
+  // 5. Passwords, the pairing code left empty, the deSEC token.
+  await page.locator('[data-wizard-step="passwords"]').waitFor();
+  await page.locator("#cert-token").fill("pQ7xJ3mK9vL2nR8tW4yB6cD1fG5h");
+  await shot("wizard-passwords");
+  if (width === 1280) {
+    await shot("wizard-passwords-full", { fullPage: true });
+  }
+
+  // The kit label from the passwords step, then back.
+  await page.getByRole("button", { name: da["box.wizard.printLabel"] }).first().click();
+  await page.locator("[data-kit-label]").waitFor();
+  await shot("label");
+  if (width === 1280) {
+    await page.emulateMedia({ media: "print" });
+    await pdf("label");
+    await page.emulateMedia({ media: "screen" });
+  }
+  await page.goBack();
+  await page.locator('[data-wizard-step="passwords"]').waitFor();
+
+  // Apply: enrolled, saved, applied; the done screen with the certificate issued.
+  await page.locator("[data-wizard-next]").click();
+  await page.locator("[data-wizard-done]").waitFor();
+  setup.certIssued = true;
+  await page.locator('[data-done-cert="issued"]').waitFor();
+  await page.locator('[data-done-mode="operational"]').waitFor();
+  await shot("wizard-done");
+  await context.close();
+
+  // --- operational mode: Settings → Box and the box status page ---------------------------
+  const operational = {
+    mode: "operational",
+    setupLoggedIn: true,
+    buttonPressed: false,
+    pendingStreams: [],
+    config: {
+      association: { name: "Grundejerforeningen Vestre Fælled", boxName: "gvf" },
+      wifi: { ssid: "BCentral-GVF", passphrase: "korrekt-hest-batteri-7" },
+      uplink: { kind: "wifi", wifi: { ssid: "Hjemmenet", passphrase: "sommerhus2026" } },
+      certificate: { provider: "desec" },
+      timezone: "Europe/Copenhagen",
+      ssh: { enabled: false },
+    },
+    status() {
+      return {
+        ...golden,
+        mode: "operational",
+        radio: { ...golden.radio, state: "connected" },
+        peers: [peer],
+      };
+    },
+  };
+  const context2 = await browser.newContext({
+    viewport: { width, height },
+    deviceScaleFactor: 1,
+    locale: "da-DK",
+    timezoneId: "Europe/Copenhagen",
+    reducedMotion: "reduce",
+  });
+  await context2.addInitScript((deviceId) => {
+    localStorage.setItem(
+      "bcentral.settings",
+      JSON.stringify({
+        operatorName: "Thomas",
+        deviceId,
+        enrolledOn: location.origin,
+        deviceName: "Thomas' iPad",
+      }),
+    );
+    localStorage.setItem("bcentral.language", "da");
+    Object.defineProperty(navigator.storage, "persist", { value: async () => true });
+  }, ADMIN_DEVICE_ID);
+  {
+    const page = await context2.newPage();
+    page.setDefaultTimeout(20_000);
+    page.on("pageerror", (error) => pageErrors.push(`${size}: ${error.message}`));
+    await page.clock.setFixedTime(new Date(NOW));
+    await mockBoxHub(page, origin, operational);
+    const shot = async (name, options = {}) => {
+      await page.evaluate(() => document.fonts.ready);
+      const file = join(outDir, `${name}-${size}.png`);
+      await page.screenshot({ path: file, animations: "disabled", caret: "hide", ...options });
+      written.push(file);
+      console.log(file);
+    };
+
+    await page.goto(`${base}#/box`);
+    await page.locator('[data-box-card="association"]').waitFor();
+    await page.locator("[data-box-devices] tbody tr").first().waitFor();
+    await page.locator('[data-chip="uplink"]').waitFor();
+    await shot("box-settings");
+    if (width === 1280) {
+      await shot("box-settings-full", { fullPage: true });
+    }
+    await page.goto(`${base}#/box/status`);
+    await page.locator('[data-status-block="network"][data-fitted="true"]').waitFor();
+    await page.locator('[data-status-block="power"] .sparkline').waitFor();
+    await shot("box-status");
+    if (width === 1280) {
+      await shot("box-status-full", { fullPage: true });
+    }
+    // Settings with the Box card (an operational box, an admin).
+    await page.goto(`${base}#/settings`);
+    await page.locator("[data-settings-box]").waitFor();
+    await shot("settings-box");
+    await context2.close();
+  }
 }
 
 await run();

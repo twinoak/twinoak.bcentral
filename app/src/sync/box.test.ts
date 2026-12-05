@@ -1,0 +1,167 @@
+// The box portal's actions (P4-10) against a box hub in memory in operational mode, as an admin
+// device: the status read and kept, the configuration saved and applied, the devices listed and
+// revoked, the passwords changed, the reboot and the factory reset with the presence rule, the
+// pairing, the probe of another hub, and every refusal as a BoxActionError with the hub's code.
+
+import { describe, expect, it } from "vitest";
+import { boxRig } from "../test-support/boxRig.ts";
+import { ADMIN_PASSWORD } from "../test-support/fakeHub.ts";
+import { NET } from "../test-support/syncRig.ts";
+import { BoxActionError, translateBoxError } from "./box.svelte.ts";
+import { HubRequestError, HubUnreachableError } from "./hubClient.ts";
+
+const config = {
+  association: { name: "Grundejerforeningen Vestre Fælled", boxName: "gvf" },
+  wifi: { ssid: "BCentral-GVF", passphrase: "korrekt-hest-batteri-7" },
+  uplink: { kind: "wifi" as const, wifi: { ssid: "Hjemmenet", passphrase: "sommerhus2026" } },
+  certificate: { provider: "desec" as const, token: "pQ7xJ3mK9vL2nR8tW4yB6cD1fG5h" },
+  timezone: "Europe/Copenhagen",
+  ssh: { enabled: false },
+};
+
+describe("the box portal", () => {
+  it("an admin enrolled with the admin password reads the status, saves and applies the configuration", async () => {
+    const rig = await boxRig({ mode: "operational" });
+    const { auth, portal, box } = rig;
+    await auth.start();
+    expect(auth.phase()).toBe("enrol");
+    expect(await auth.enrolWithAdminPassword("wrong-password", "Admin laptop")).toBe(false);
+    expect(auth.reason()).toBe("bad_password");
+    expect(await auth.enrolWithAdminPassword(ADMIN_PASSWORD, "Admin laptop")).toBe(true);
+    expect(auth.phase()).toBe("loggedIn");
+    expect(box.auditKinds).toContain("enrolled:admin");
+    expect([...box.devices.values()][0]?.role).toBe("admin");
+
+    expect(portal.status()).toBeNull();
+    box.boxStatus = {
+      mode: "operational",
+      at: "2026-12-05T10:00:00Z",
+      presence: { open: false, until: null },
+      cert: { name: "gvf.box.bcentral.dk", daysLeft: 89 },
+    };
+    const status = await portal.refreshStatus();
+    expect(status?.cert?.daysLeft).toBe(89);
+    expect(portal.status()).toBe(status);
+    expect(portal.revision()).toBe(1);
+    // A `box` event applies without a request.
+    portal.applyStatus({ ...status!, at: "2026-12-05T10:00:10Z" });
+    expect(portal.status()?.at).toBe("2026-12-05T10:00:10Z");
+    expect(portal.revision()).toBe(2);
+
+    expect(await portal.getConfig()).toBeNull();
+    const saved = await portal.putConfig(config);
+    expect(saved.certificate).toEqual({ provider: "desec" });
+    expect(box.boxConfig?.["certificate"]).toEqual({
+      provider: "desec",
+      token: "pQ7xJ3mK9vL2nR8tW4yB6cD1fG5h",
+    });
+    const read = await portal.getConfig();
+    expect(read?.wifi.passphrase).toBe("korrekt-hest-batteri-7");
+    // A second save without the token keeps the stored one.
+    await portal.putConfig({ ...config, certificate: { provider: "desec" } });
+    expect(box.boxConfig?.["certificate"]).toEqual({
+      provider: "desec",
+      token: "pQ7xJ3mK9vL2nR8tW4yB6cD1fG5h",
+    });
+    const result = await portal.apply();
+    expect(result.items).toHaveLength(8);
+    expect(result.items.find((item) => item.item === "passwords")?.result).toBe("unchanged");
+    // The hub's refusal of a value keeps its code and the pointer.
+    const refused = await portal
+      .putConfig({
+        ...config,
+        wifi: { ssid: "BCentral#GVF", passphrase: "korrekt-hest-batteri-7" },
+      })
+      .catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(BoxActionError);
+    expect((refused as BoxActionError).code).toBe("invalid_field");
+    expect((refused as BoxActionError).details["pointer"]).toBe("/wifi/ssid");
+    expect(await portal.version()).toMatchObject({ imageVersion: "0.5.0" });
+    expect((await portal.identity()).domain).toBe("bcentral.dk");
+  });
+
+  it("lists and revokes devices, changes a password, reboots, and factory-resets only with the button", async () => {
+    const rig = await boxRig({ mode: "operational" });
+    const { auth, portal, box } = rig;
+    await auth.start();
+    await auth.enrolWithAdminPassword(ADMIN_PASSWORD, "Admin laptop");
+    box.mintInvitation("483920", new Date(rig.now() + 300_000).toISOString());
+    // A second device, let in by a code (the fake enrols it as staff); the one cookie jar is
+    // the admin's again afterwards.
+    const adminCookie = rig.browser.jars.get(box.origin);
+    const other = await rig.client(box.origin).post("/auth/enroll", {
+      code: "483920",
+      deviceName: "Bo's iPad",
+      publicKey: { kty: "EC", crv: "P-256", x: "a".repeat(43), y: "b".repeat(43) },
+    });
+    const otherId = (other as { deviceId: string }).deviceId;
+    rig.browser.jars.set(box.origin, adminCookie ?? "");
+    const devices = await portal.listDevices();
+    expect(devices.map((device) => device.name)).toEqual(["Admin laptop", "Bo's iPad"]);
+    expect(devices[0]?.enrolledBy.kind).toBe("admin");
+    expect(devices[1]?.role).toBe("staff");
+    const revoked = await portal.revokeDevice(otherId);
+    expect(revoked.revoked).toBe(true);
+    expect(box.devices.get(otherId)?.revoked).toBe(true);
+    expect(portal.listRevision()).toBe(0);
+    portal.noteListChange();
+    expect(portal.listRevision()).toBe(1);
+
+    await portal.changePassword("staff", "ny-kaffe-lygte-9-nord");
+    expect(box.passwordChanges).toEqual([{ role: "staff", newPassword: "ny-kaffe-lygte-9-nord" }]);
+    const short = await portal.changePassword("admin", "short").catch((error: unknown) => error);
+    expect((short as BoxActionError).code).toBe("invalid_body");
+
+    await portal.reboot();
+    expect(box.rebootFlag).toBe(true);
+    const closed = await portal.factoryReset("factory reset").catch((error: unknown) => error);
+    expect((closed as BoxActionError).code).toBe("presence_required");
+    expect(box.factoryResetFlag).toBe(false);
+    box.pressButton();
+    const wrong = await portal.factoryReset("reset").catch((error: unknown) => error);
+    expect((wrong as BoxActionError).code).toBe("invalid_body");
+    await portal.factoryReset("factory reset");
+    expect(box.factoryResetFlag).toBe(true);
+    expect(box.auditKinds).toContain("factory_reset");
+  });
+
+  it("pairs with the internet hub, lists the peers, says sync-now is not there yet, and probes another hub", async () => {
+    const rig = await boxRig({ mode: "operational" });
+    const { auth, portal, box, net } = rig;
+    await auth.start();
+    await auth.enrolWithAdminPassword(ADMIN_PASSWORD, "Admin laptop");
+    expect(await portal.listPeers()).toEqual([]);
+    const unreachable = await portal
+      .pair("https://nowhere.example", "ABCDEFGHIJKLMNOP")
+      .catch((error: unknown) => error);
+    expect((unreachable as BoxActionError).code).toBe("peer_unreachable");
+    net.pairingCodes.add("ABCDEFGHIJKLMNOP");
+    const peer = await portal.pair(NET, "ABCDEFGHIJKLMNOP");
+    expect(peer.name).toBe("hub");
+    expect((await portal.listPeers()).map((row) => row.url)).toEqual([NET]);
+    const syncNow = await portal.syncPeerNow(peer.id).catch((error: unknown) => error);
+    expect((syncNow as BoxActionError).code).toBe("not_implemented");
+    expect((syncNow as BoxActionError).status).toBe(501);
+    expect(await portal.probe(NET)).toBe(true);
+    net.reachable = false;
+    expect(await portal.probe(NET)).toBe(false);
+    // A hub that is away is `offline`; a staff device is refused the admin's routes.
+    box.reachable = false;
+    const offline = await portal.listDevices().catch((error: unknown) => error);
+    expect((offline as BoxActionError).code).toBe("offline");
+  });
+
+  it("translates the two client errors and anything else into one error with a code", () => {
+    expect(
+      translateBoxError(new HubRequestError(409, { code: "apply_running", message: "x" })).code,
+    ).toBe("apply_running");
+    expect(
+      translateBoxError(new HubRequestError(409, { code: "apply_running", message: "x" })).status,
+    ).toBe(409);
+    expect(translateBoxError(new HubUnreachableError("gone")).code).toBe("offline");
+    expect(translateBoxError(new Error("odd")).code).toBe("other");
+    expect(translateBoxError(new Error("odd")).message).toBe("odd");
+    const own = new BoxActionError("uplink_down", "x");
+    expect(translateBoxError(own)).toBe(own);
+  });
+});

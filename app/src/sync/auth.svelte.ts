@@ -98,6 +98,16 @@ export interface Auth {
   // The enrol card's one action: a new key pair when this browser has none, then
   // POST /auth/enroll; true when enrolled and logged in.
   enrol(code: string, deviceName: string): Promise<boolean>;
+  // The bootstrap when every enrolled device is gone (P4-10, docs/security.md "Enrol this
+  // device"): the same enrolment with the admin password instead of a code; audited as
+  // enrolled by admin. True when enrolled and logged in.
+  enrolWithAdminPassword(adminPassword: string, deviceName: string): Promise<boolean>;
+  // The wizard's login on a box in setup mode (the kit label's setup password, accepted while
+  // the presence window is open): sets the setup cookie. Throws the hub's refusal.
+  setupLogin(setupPassword: string): Promise<Me>;
+  // The wizard enrols the device it runs on as the association's first (a setup session,
+  // neither code nor password); the id it answers with. Throws the hub's refusal.
+  enrolAsSetup(deviceName: string): Promise<string>;
   // The password card's one action, for hub(); true when logged in.
   loginWithPassword(password: string): Promise<boolean>;
   createInvitation(origin: string): Promise<Invitation>;
@@ -297,21 +307,45 @@ export function createAuth(deps: AuthDeps): Auth {
     return await ensureSession(deps.origin);
   }
 
-  async function enrol(code: string, deviceName: string): Promise<boolean> {
-    const origin = hub;
+  // The key this browser enrols with: the one it has (the id the hub mints is for this key),
+  // or a new one.
+  async function enrolmentKey(): Promise<DeviceKey> {
     const store = await deps.store();
-    // A browser that has a key but is not enrolled here keeps its key: the id the hub mints
-    // is for this key. A browser without one makes one now.
-    const deviceKey =
-      (await loadDeviceKey(store, deps.subtle)) ?? (await createDeviceKey(store, deps.subtle));
+    return (await loadDeviceKey(store, deps.subtle)) ?? (await createDeviceKey(store, deps.subtle));
+  }
+
+  // POST /auth/enroll with one of the three proofs; the id the hub minted.
+  async function postEnrol(
+    origin: string,
+    proof: Record<string, unknown>,
+    deviceName: string,
+  ): Promise<string> {
+    const deviceKey = await enrolmentKey();
+    const answer = (await deps.client(origin).post("/auth/enroll", {
+      ...proof,
+      deviceName,
+      publicKey: deviceKey.publicKey,
+    })) as { deviceId: string; role: string; associationId: string };
+    deps.setEnrolled(answer.deviceId, origin, deviceName);
+    return answer.deviceId;
+  }
+
+  async function enrol(code: string, deviceName: string): Promise<boolean> {
+    return await enrolWith(hub, { code }, deviceName);
+  }
+
+  async function enrolWithAdminPassword(adminPassword: string, deviceName: string) {
+    return await enrolWith(hub, { adminPassword }, deviceName);
+  }
+
+  async function enrolWith(
+    origin: string,
+    proof: Record<string, unknown>,
+    deviceName: string,
+  ): Promise<boolean> {
     const client = deps.client(origin);
     try {
-      const answer = (await client.post("/auth/enroll", {
-        code,
-        deviceName,
-        publicKey: deviceKey.publicKey,
-      })) as { deviceId: string; role: string; associationId: string };
-      deps.setEnrolled(answer.deviceId, origin, deviceName);
+      await postEnrol(origin, proof, deviceName);
       // The enrolment set the session cookie; /auth/me says so.
       const me = await client.get("/auth/me");
       if (isMe(me) && me.authenticated) {
@@ -331,6 +365,9 @@ export function createAuth(deps: AuthDeps): Auth {
         case "bad_code":
           show("enrol", origin, "bad_code");
           return false;
+        case "bad_password":
+          show("enrol", origin, "bad_password");
+          return false;
         case "code_used":
         case "code_expired":
           show("enrol", origin, "code_gone");
@@ -347,6 +384,18 @@ export function createAuth(deps: AuthDeps): Auth {
           return false;
       }
     }
+  }
+
+  async function setupLogin(setupPassword: string): Promise<Me> {
+    const me = await deps.client(deps.origin).post("/auth/login", { setupPassword });
+    if (!isMe(me)) {
+      throw new HubUnreachableError("the setup login did not answer with Me");
+    }
+    return me;
+  }
+
+  async function enrolAsSetup(deviceName: string): Promise<string> {
+    return await postEnrol(deps.origin, {}, deviceName);
   }
 
   async function loginWithPassword(password: string): Promise<boolean> {
@@ -403,6 +452,9 @@ export function createAuth(deps: AuthDeps): Auth {
     start,
     ensureSession,
     enrol,
+    enrolWithAdminPassword,
+    setupLogin,
+    enrolAsSetup,
     loginWithPassword,
     createInvitation,
     logout,

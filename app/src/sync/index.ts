@@ -12,6 +12,7 @@ import { journalStore } from "../store/index.ts";
 import { resendByHand as resendWithStore, type CourierHandoff } from "../store/handover.ts";
 import type { JournalEntry, Transport } from "../store/types.ts";
 import { createAuth } from "./auth.svelte.ts";
+import { BoxActionError, createBoxPortal, isBoxStatus, translateBoxError } from "./box.svelte.ts";
 import { createHubClient, type HubClient } from "./hubClient.ts";
 import { hubList } from "./hubs.ts";
 import { createHubRadio, RadioActionError } from "./radio.svelte.ts";
@@ -53,6 +54,33 @@ export const hubRadio = createHubRadio({
   log: (line) => console.log(line),
 });
 
+// The box portal (P4-10): in setup mode the own origin is the only hub; in operational mode
+// the active hub, when it is a box (the `/box/*` routes are 501 on the internet hub).
+export const boxPortal = createBoxPortal({
+  client: () => {
+    if (auth.phase() === "setup") {
+      return hubClient(ownOrigin);
+    }
+    const active = sync.activeHub();
+    return active !== null && active.role === "box" ? sync.activeClient() : null;
+  },
+  now: () => Date.now(),
+  log: (line) => console.log(line),
+});
+
+// Whether the hub this app talks to is a box in operational mode: the two box chips and
+// Settings → Box exist there and nowhere else.
+export function onBox(): boolean {
+  const active = sync.activeHub();
+  return active !== null && active.role === "box" && auth.me(active.origin)?.mode === "operational";
+}
+
+// Whether this device holds the admin role on the hub it talks to (the portal's routes).
+export function isAdmin(): boolean {
+  const active = sync.activeHub();
+  return active !== null && auth.me(active.origin)?.role === "admin";
+}
+
 function openStream(url: string): StreamLike {
   // The cookie goes with the stream, also to a paired hub's origin (CORS, the contract).
   return new EventSource(url, { withCredentials: true });
@@ -71,6 +99,13 @@ export const sync = createSyncClient({
       hubRadio.applyState(state);
     }
   },
+  onBox: (hub, status) => {
+    if (hub.origin === sync.activeHub()?.origin && isBoxStatus(status)) {
+      boxPortal.applyStatus(status);
+    }
+  },
+  onDevice: () => boxPortal.noteListChange(),
+  onPeer: () => boxPortal.noteListChange(),
   onNotice: (notice) => {
     if (notice.kind === "switchedHub") {
       showToast(t(notice.hub.role === "internet" ? "sync.switched.internet" : "sync.switched.box"));
@@ -102,7 +137,28 @@ function followHub(): void {
   if (radioRefreshedOn !== active.origin) {
     radioRefreshedOn = active.origin;
     void hubRadio.refresh();
+    boxPortal.reset();
+    if (active.role === "box") {
+      void boxPortal.refreshStatus();
+    }
   }
+}
+
+// The sentence for a refused or failed portal action: the contract's code as a key
+// (box.error.<code>), with the pointer of an invalid field where there is one.
+export function boxErrorText(error: unknown): string {
+  const translated = error instanceof BoxActionError ? error : translateBoxError(error);
+  const key = `box.error.${translated.code}`;
+  const pointer = translated.details["pointer"];
+  const params = {
+    pointer: typeof pointer === "string" ? pointer : "",
+    error: translated.message,
+  };
+  const known = t(key, params);
+  if (known !== key) {
+    return known;
+  }
+  return t("box.error.other", params);
 }
 
 // The courier copy of a given-up radio message (P3-01, P3-07; the reason on the original is the

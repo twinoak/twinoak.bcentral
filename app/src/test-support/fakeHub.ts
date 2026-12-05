@@ -18,6 +18,7 @@ export interface FakeDevice {
   publicKey: JsonWebKey;
   role: "staff" | "admin";
   revoked: boolean;
+  enrolledBy?: "invitation" | "setup" | "admin" | "pairing";
 }
 
 interface Request {
@@ -33,9 +34,28 @@ export interface FakeHubOptions {
   hubId: string;
   hasRadio?: boolean;
   staffPassword?: string;
+  adminPassword?: string;
+  setupPassword?: string;
+  mode?: "setup" | "operational";
+  domain?: string;
 }
 
 export const STAFF_PASSWORD = "stab-kaffe-lygte-9-nord";
+export const ADMIN_PASSWORD = "admin-regn-kort-4-vest";
+export const SETUP_PASSWORD = "bcentral-setup";
+
+// What the fake agent answers to an apply (P4-10): applied for every item, or what a test sets.
+export type FakeApplyOutcome = "applied" | "unchanged" | "failed";
+const APPLY_ITEMS = [
+  "association",
+  "wifi",
+  "uplink",
+  "passwords",
+  "certificate",
+  "timezone",
+  "ssh",
+  "mode",
+];
 
 export class FakeHub {
   readonly origin: string;
@@ -46,6 +66,26 @@ export class FakeHub {
   reachable = true;
   mode: "setup" | "operational" = "operational";
   readonly staffPassword: string;
+  readonly adminPassword: string;
+  readonly setupPassword: string;
+  readonly domain: string;
+  // The box portal (P4-10): the agent's status.json as the test writes it, the saved
+  // configuration, the pending password hashes, the apply outcome, the setup sessions, the
+  // peers, the flags the admin wrote.
+  boxStatus: Record<string, unknown> | null = null;
+  boxConfig: Record<string, unknown> | null = null;
+  pendingPasswords: { staff?: string; admin?: string } = {};
+  applyOutcome: FakeApplyOutcome = "applied";
+  applyCalls = 0;
+  readonly setupSessions = new Set<string>();
+  readonly peerRows: Record<string, unknown>[] = [];
+  // The internet hub a pairing reaches, by url; null answers 502.
+  pairTarget: FakeHub | null = null;
+  readonly pairingCodes = new Set<string>();
+  rebootFlag = false;
+  factoryResetFlag = false;
+  readonly auditKinds: string[] = [];
+  deviceNames = new Map<string, string>();
   // The hubs this one announces after itself (the peers).
   peers: HubLink[] = [];
   readonly devices = new Map<string, FakeDevice>();
@@ -74,6 +114,53 @@ export class FakeHub {
     this.hubId = options.hubId;
     this.hasRadio = options.hasRadio ?? options.role === "box";
     this.staffPassword = options.staffPassword ?? STAFF_PASSWORD;
+    this.adminPassword = options.adminPassword ?? ADMIN_PASSWORD;
+    this.setupPassword = options.setupPassword ?? SETUP_PASSWORD;
+    this.mode = options.mode ?? "operational";
+    this.domain = options.domain ?? "bcentral.dk";
+  }
+
+  // The agent's presence window: a press on the box's button, ten minutes.
+  pressButton(open = true): void {
+    const until = open ? new Date(this.now() + 10 * 60_000).toISOString() : null;
+    this.boxStatus = {
+      ...(this.boxStatus ?? { mode: this.mode, at: new Date(this.now()).toISOString() }),
+      presence: { open, until },
+    };
+  }
+
+  // The contract's BoxStatus as the hub merges it: the file (or the hub's little), the peers.
+  private status(): Record<string, unknown> {
+    const base = this.boxStatus ?? {
+      mode: this.mode,
+      at: new Date(this.now()).toISOString(),
+      presence: { open: false, until: null },
+    };
+    return { ...base, peers: this.peerRows };
+  }
+
+  private deviceRow(device: FakeDevice): Record<string, unknown> {
+    return {
+      deviceId: device.deviceId,
+      associationId: "01JEJ00000000000000000GVF1",
+      name: this.deviceNames.get(device.deviceId) ?? "test device",
+      role: device.role,
+      publicKey: device.publicKey,
+      enrolledAt: "2026-12-05T10:00:00Z",
+      enrolledBy: { kind: device.enrolledBy ?? "invitation" },
+      enrolledOnHub: this.hubId,
+      revoked: device.revoked,
+      ...(device.revoked ? { revokedAt: new Date(this.now()).toISOString() } : {}),
+      updatedAt: "2026-12-05T10:00:00Z",
+      lastSeenAt: new Date(this.now()).toISOString(),
+    };
+  }
+
+  private mintId(): string {
+    const id = `01JEJ0000000000000000${String(++this.counter).padStart(5, "0")}`
+      .slice(0, 26)
+      .toUpperCase();
+    return id.replace(/[ILOU]/g, "X");
   }
 
   // --- what a test does to a hub ---------------------------------------------------------
@@ -234,12 +321,97 @@ export class FakeHub {
     this.requests.push({ method, path: path + url.search, body });
     const deviceId = cookie === null ? null : (this.sessions.get(cookie) ?? null);
     const device = deviceId === null ? undefined : this.devices.get(deviceId);
+    // The wizard's session on a box in setup mode (the setup cookie shares the jar).
+    const setupSession = cookie !== null && this.mode === "setup" && this.setupSessions.has(cookie);
+    const adminOrSetup = setupSession || device?.role === "admin";
 
     if (path === "/healthz") {
       return { status: 200, body: { ok: true } };
     }
+    if (path === "/version") {
+      return {
+        status: 200,
+        body: {
+          hubVersion: "test",
+          appVersion: "test",
+          imageVersion: "0.5.0",
+          contractVersion: "1.0.0",
+        },
+      };
+    }
+    if (path === "/.well-known/bcentral-hub.json") {
+      return {
+        status: 200,
+        body: {
+          hubId: this.hubId,
+          name: this.name,
+          hubRole: this.role,
+          publicKey: { kty: "EC", crv: "P-256", x: "x".repeat(43), y: "y".repeat(43) },
+          domain: this.domain,
+          appVersion: "test",
+          hubVersion: "test",
+        },
+      };
+    }
     if (path === "/auth/me") {
+      if (setupSession) {
+        return {
+          status: 200,
+          body: {
+            ...this.me(null),
+            authenticated: true,
+            associationId: "01JEJ00000000000000000GVF1",
+          },
+        };
+      }
       return { status: 200, body: this.me(deviceId) };
+    }
+    // In setup mode nothing but auth, box, pairing and discovery is served.
+    if (
+      this.mode === "setup" &&
+      !path.startsWith("/auth/") &&
+      !path.startsWith("/box/") &&
+      path !== "/peers/pair"
+    ) {
+      return this.error(503, "setup_mode", "The box is in setup mode.");
+    }
+    if (
+      path === "/auth/login" &&
+      method === "POST" &&
+      (body as { setupPassword?: string }).setupPassword !== undefined
+    ) {
+      if (this.mode !== "setup") {
+        return this.error(400, "invalid_body", "A setup login is accepted in setup mode only.", {
+          pointer: "/setupPassword",
+        });
+      }
+      const presence = (this.status()["presence"] as { open: boolean }).open;
+      if (!presence) {
+        return this.error(
+          403,
+          "presence_required",
+          "Press the box's button and try again within ten minutes.",
+        );
+      }
+      if ((body as { setupPassword: string }).setupPassword !== this.setupPassword) {
+        return this.error(401, "bad_password", "Wrong setup password.");
+      }
+      const token = `s${++this.counter}`;
+      this.setupSessions.add(token);
+      this.auditKinds.push("login:setup");
+      return {
+        status: 200,
+        body: {
+          ...this.me(null),
+          authenticated: true,
+          associationId: "01JEJ00000000000000000GVF1",
+        },
+        setCookie: token,
+      };
+    }
+    const boxAnswer = this.boxRoutes(method, path, body, device, setupSession, adminOrSetup);
+    if (boxAnswer !== null) {
+      return boxAnswer;
     }
     if (path === "/auth/challenge") {
       const nonce = `n${String(++this.counter).padStart(42, "0")}`;
@@ -250,35 +422,65 @@ export class FakeHub {
       };
     }
     if (path === "/auth/enroll" && method === "POST") {
-      const request = body as { code?: string; deviceName: string; publicKey: JsonWebKey };
-      const invitation =
-        request.code === undefined ? undefined : this.invitations.get(request.code);
-      if (invitation === undefined) {
-        return this.error(403, "bad_code", "Wrong code.");
+      const request = body as {
+        code?: string;
+        adminPassword?: string;
+        deviceName: string;
+        publicKey: JsonWebKey;
+      };
+      // The three proofs (P4-10): a code, the admin password, a setup session.
+      let role: "staff" | "admin" = "staff";
+      let enrolledBy: FakeDevice["enrolledBy"] = "invitation";
+      if (request.code !== undefined) {
+        const invitation = this.invitations.get(request.code);
+        if (invitation === undefined) {
+          return this.error(403, "bad_code", "Wrong code.");
+        }
+        if (invitation.used) {
+          return this.error(410, "code_used", "This code has been used.");
+        }
+        if (Date.parse(invitation.expiresAt) <= this.now()) {
+          return this.error(410, "code_expired", "This code has expired.");
+        }
+        invitation.used = true;
+      } else if (request.adminPassword !== undefined) {
+        if (request.adminPassword !== this.adminPassword) {
+          return this.error(403, "bad_password", "Wrong admin password.");
+        }
+        role = "admin";
+        enrolledBy = "admin";
+      } else if (setupSession) {
+        role = "admin";
+        enrolledBy = "setup";
+      } else {
+        return this.error(400, "invalid_body", "One of code or adminPassword is required.", {
+          pointer: "",
+        });
       }
-      if (invitation.used) {
-        return this.error(410, "code_used", "This code has been used.");
+      const thumbprint = JSON.stringify([request.publicKey.x, request.publicKey.y]);
+      for (const known of this.devices.values()) {
+        if (JSON.stringify([known.publicKey.x, known.publicKey.y]) === thumbprint) {
+          return this.error(409, "public_key_in_use", "This key is already an enrolled device.");
+        }
       }
-      if (Date.parse(invitation.expiresAt) <= this.now()) {
-        return this.error(410, "code_expired", "This code has expired.");
-      }
-      invitation.used = true;
-      const id = `01JEJ0000000000000000${String(++this.counter).padStart(5, "0")}`
-        .slice(0, 26)
-        .toUpperCase();
-      const minted = id.replace(/[ILOU]/g, "X");
+      const minted = this.mintId();
       this.devices.set(minted, {
         deviceId: minted,
         publicKey: request.publicKey,
-        role: "staff",
+        role,
         revoked: false,
+        enrolledBy,
       });
+      this.deviceNames.set(minted, request.deviceName);
       this.knownDevices.add(minted);
+      this.auditKinds.push(`enrolled:${enrolledBy}`);
+      // The real hub publishes a `device` event here too; the fake does not, so the sync tests'
+      // "the box published nothing before this round" (eventSeq 0) stands.
       const token = `t${this.counter}`;
       this.sessions.set(token, minted);
       return {
         status: 201,
-        body: { deviceId: minted, role: "staff", associationId: "01JEJ00000000000000000GVF1" },
+        body: { deviceId: minted, role, associationId: "01JEJ00000000000000000GVF1" },
         setCookie: token,
       };
     }
@@ -431,8 +633,215 @@ export class FakeHub {
       }
       return { status: 200, body: this.radioState };
     }
+    // The admin's routes (P4-10).
+    if (path === "/admin/devices" && method === "GET") {
+      if (device.role !== "admin") {
+        return this.error(403, "admin_role_required", "An admin session is required here.");
+      }
+      return { status: 200, body: [...this.devices.values()].map((row) => this.deviceRow(row)) };
+    }
+    if (path.startsWith("/admin/devices/") && method === "DELETE") {
+      if (device.role !== "admin") {
+        return this.error(403, "admin_role_required", "An admin session is required here.");
+      }
+      const target = this.devices.get(path.slice("/admin/devices/".length));
+      if (target === undefined) {
+        return this.error(404, "not_found", "No such device.");
+      }
+      target.revoked = true;
+      for (const [token, id] of [...this.sessions.entries()]) {
+        if (id === target.deviceId) {
+          this.sessions.delete(token);
+        }
+      }
+      this.auditKinds.push("device_revoked");
+      const row = this.deviceRow(target);
+      this.publish("device", row);
+      return { status: 200, body: row };
+    }
+    if (path === "/admin/password" && method === "POST") {
+      if (device.role !== "admin") {
+        return this.error(403, "admin_role_required", "An admin session is required here.");
+      }
+      const request = body as { role: "staff" | "admin"; newPassword: string };
+      if (request.newPassword.length < 12) {
+        return this.error(400, "invalid_body", "newPassword is too short.", {
+          pointer: "/newPassword",
+        });
+      }
+      this.passwordChanges.push(request);
+      for (const [token, id] of [...this.sessions.entries()]) {
+        if (this.devices.get(id)?.role === request.role) {
+          this.sessions.delete(token);
+        }
+      }
+      return { status: 204, body: null };
+    }
+    if (path === "/peers" && method === "GET") {
+      return { status: 200, body: this.peerRows };
+    }
+    if (/^\/peers\/[^/]+\/sync-now$/.test(path) && method === "POST") {
+      if (device.role !== "admin") {
+        return this.error(403, "admin_role_required", "An admin session is required here.");
+      }
+      return this.error(501, "not_implemented", "the peer sync round (P4-12)");
+    }
     return this.error(404, "not_found", `no route ${method} ${path}`);
   }
+
+  readonly passwordChanges: { role: "staff" | "admin"; newPassword: string }[] = [];
+
+  // /box/* and /peers/pair, for an admin device or the wizard's setup session (P4-10). Null
+  // when the path is not one of these.
+  private boxRoutes(
+    method: string,
+    path: string,
+    body: unknown,
+    device: FakeDevice | undefined,
+    setupSession: boolean,
+    adminOrSetup: boolean,
+  ): { status: number; body: unknown } | null {
+    if (!path.startsWith("/box/") && path !== "/peers/pair") {
+      return null;
+    }
+    if (device === undefined && !setupSession) {
+      return this.error(401, "session_required", "Log in.");
+    }
+    if (this.role !== "box") {
+      return this.error(501, "not_a_box", "This hub is not a box.");
+    }
+    if (path === "/box/status") {
+      return { status: 200, body: this.status() };
+    }
+    if (!adminOrSetup) {
+      return this.error(403, "admin_role_required", "An admin session is required here.");
+    }
+    if (path === "/box/config" && method === "GET") {
+      return this.boxConfig === null
+        ? this.error(404, "not_found", "Nothing saved yet.")
+        : { status: 200, body: readable(this.boxConfig) };
+    }
+    if (path === "/box/config" && method === "PUT") {
+      const config = body as Record<string, unknown>;
+      // The hub's own checks, the ones the portal must never trip: the agent's SSID rule.
+      const wifi = config["wifi"] as { ssid?: string } | undefined;
+      if (wifi?.ssid !== undefined && /["#\\;]/.test(wifi.ssid)) {
+        return this.error(400, "invalid_field", "The SSID would need escaping.", {
+          pointer: "/wifi/ssid",
+        });
+      }
+      for (const field of ["staffPassword", "adminPassword"] as const) {
+        if (typeof config[field] === "string") {
+          this.pendingPasswords[field === "staffPassword" ? "staff" : "admin"] = config[field];
+          delete config[field];
+        }
+      }
+      const certificate = config["certificate"] as { provider: string; token?: string };
+      const stored = this.boxConfig?.["certificate"] as
+        { provider: string; token?: string } | undefined;
+      if (
+        certificate.token === undefined &&
+        stored?.token !== undefined &&
+        stored.provider === certificate.provider
+      ) {
+        certificate.token = stored.token;
+      }
+      this.boxConfig = config;
+      return { status: 200, body: readable(config) };
+    }
+    if (path === "/box/apply" && method === "POST") {
+      if (this.boxConfig === null) {
+        return this.error(404, "not_found", "Nothing saved yet.");
+      }
+      this.applyCalls += 1;
+      const passwords =
+        this.pendingPasswords.staff !== undefined || this.pendingPasswords.admin !== undefined
+          ? "applied"
+          : "unchanged";
+      this.pendingPasswords = {};
+      const items = APPLY_ITEMS.map((item) => ({
+        item,
+        result: item === "passwords" ? passwords : this.applyOutcome,
+        reason: this.applyOutcome === "failed" && item !== "passwords" ? "the test said so" : null,
+      }));
+      return {
+        status: 200,
+        body: { at: new Date(this.now()).toISOString(), items, needsReboot: false },
+      };
+    }
+    if (path === "/box/reboot" && method === "POST") {
+      if (device?.role !== "admin") {
+        return this.error(401, "session_required", "A device session is required here.");
+      }
+      this.rebootFlag = true;
+      return { status: 202, body: null };
+    }
+    if (path === "/box/factory-reset" && method === "POST") {
+      if (device?.role !== "admin") {
+        return this.error(401, "session_required", "A device session is required here.");
+      }
+      if ((body as { confirm?: string }).confirm !== "factory reset") {
+        return this.error(400, "invalid_body", "confirm must be the two words.", {
+          pointer: "/confirm",
+        });
+      }
+      if (!(this.status()["presence"] as { open: boolean }).open) {
+        return this.error(
+          403,
+          "presence_required",
+          "Press the box's button and try again within ten minutes.",
+        );
+      }
+      this.factoryResetFlag = true;
+      this.auditKinds.push("factory_reset");
+      return { status: 202, body: null };
+    }
+    if (path === "/peers/pair" && method === "POST") {
+      const request = body as { url: string; code: string };
+      const target = this.pairTarget;
+      if (target === null || target.origin !== request.url) {
+        return this.error(502, "peer_unreachable", "The peer did not answer.");
+      }
+      if (!target.pairingCodes.delete(request.code)) {
+        return this.error(403, "bad_code", "The peer refused the code.");
+      }
+      const peer = {
+        id: this.mintId(),
+        url: target.origin,
+        hubId: target.hubId,
+        name: target.name,
+        role: target.role,
+        publicKey: { kty: "EC", crv: "P-256", x: "x".repeat(43), y: "y".repeat(43) },
+        pairedAt: new Date(this.now()).toISOString(),
+        lastAttempt: null,
+        lastSuccessAt: null,
+        syncing: false,
+        updatedAt: new Date(this.now()).toISOString(),
+      };
+      this.peerRows.push(peer);
+      this.peers.push({
+        url: target.origin,
+        role: target.role,
+        name: target.name,
+        hubId: target.hubId,
+      });
+      this.publish("peer", peer);
+      return { status: 201, body: peer };
+    }
+    return this.error(404, "not_found", `no route ${method} ${path}`);
+  }
+}
+
+// The configuration without its write-only fields (the token).
+function readable(config: Record<string, unknown>): Record<string, unknown> {
+  const copy = JSON.parse(JSON.stringify(config)) as Record<string, unknown>;
+  delete copy["staffPassword"];
+  delete copy["adminPassword"];
+  const certificate = copy["certificate"] as Record<string, unknown> | undefined;
+  if (certificate !== undefined) {
+    delete certificate["token"];
+  }
+  return copy;
 }
 
 async function verify(jwk: JsonWebKey, message: string, signature: string): Promise<boolean> {

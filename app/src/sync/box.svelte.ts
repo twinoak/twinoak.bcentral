@@ -1,0 +1,241 @@
+// The box as this app sees it (P4-10; contract/sync-api.openapi.yaml "box", "admin", "peers";
+// sync-protocol.md "Box lifecycle"): the hub's BoxStatus — read from `/box/status`, kept live
+// by the `box` event in operational mode and by polling in setup mode, where there is no
+// stream — and the portal's actions: the desired configuration (GET / PUT `/box/config`), the
+// apply (`POST /box/apply`, the agent's per-item result), reboot, factory reset, the device
+// list with revocation and the password changes (`/admin/*`), the peers (`/peers`, pairing,
+// sync now), the hub's identity and versions. Every refusal keeps the contract's code
+// (`BoxActionError`), so a screen turns it into one sentence (box.error.<code>).
+//
+// A factory over an injected client and clock, like sync/radio.svelte.ts; sync/index.ts builds
+// the app's. The client is the one for the hub the portal talks to: in setup mode the own
+// origin (the only hub there is), in operational mode the active hub when it is a box.
+
+import {
+  HubRequestError,
+  HubUnreachableError,
+  type FetchLike,
+  type HubClient,
+} from "./hubClient.ts";
+import type {
+  ApplyResult,
+  BoxConfig,
+  BoxStatus,
+  Device,
+  HubIdentity,
+  HubVersion,
+  Peer,
+} from "./boxTypes.ts";
+
+// How often the status is read when no stream carries it (setup mode); the agent writes it
+// every 10 s and the hub reads the file every 2 s (P4-09).
+export const STATUS_POLL_MS = 3_000;
+
+export class BoxActionError extends Error {
+  readonly code: string;
+  readonly status: number | null;
+  readonly details: Record<string, unknown>;
+  constructor(
+    code: string,
+    message: string,
+    status: number | null = null,
+    details: Record<string, unknown> = {},
+  ) {
+    super(message);
+    this.name = "BoxActionError";
+    this.code = code;
+    this.status = status;
+    this.details = details;
+  }
+}
+
+export interface BoxPortalDeps {
+  // The client of the hub the portal talks to, or null while there is none.
+  client: () => HubClient | null;
+  now: () => number;
+  // For the "test internet" probe of another hub's /healthz (CORS allows a paired hub);
+  // the browser's fetch unless a test injects one.
+  fetch?: FetchLike;
+  log?: (line: string) => void;
+}
+
+export interface BoxPortal {
+  // The last BoxStatus the hub gave, or null before one.
+  status(): BoxStatus | null;
+  // When `status()` was read or received (ms), or null.
+  statusAt(): number | null;
+  // Bumped on every status; the screens re-derive on it.
+  revision(): number;
+  // Bumped on every `device` and `peer` event, so the portal's lists reload.
+  listRevision(): number;
+  noteListChange(): void;
+  // GET /box/status; null when the hub is not a box (501) or cannot be asked.
+  refreshStatus(): Promise<BoxStatus | null>;
+  // A `box` event from the stream.
+  applyStatus(status: BoxStatus): void;
+  // Polls /box/status while there is no stream (setup mode); returns the stop function.
+  startPolling(intervalMs?: number): () => void;
+  reset(): void;
+  identity(): Promise<HubIdentity>;
+  version(): Promise<HubVersion>;
+  getConfig(): Promise<BoxConfig | null>;
+  putConfig(config: BoxConfig): Promise<BoxConfig>;
+  apply(): Promise<ApplyResult>;
+  reboot(): Promise<void>;
+  factoryReset(confirm: string): Promise<void>;
+  listDevices(): Promise<Device[]>;
+  revokeDevice(deviceId: string): Promise<Device>;
+  changePassword(role: "staff" | "admin", newPassword: string): Promise<void>;
+  listPeers(): Promise<Peer[]>;
+  pair(url: string, code: string): Promise<Peer>;
+  syncPeerNow(peerId: string): Promise<Peer>;
+  // GET <origin>/healthz on another hub (the "test internet" button): true when it answers.
+  probe(origin: string): Promise<boolean>;
+}
+
+export function isBoxStatus(value: unknown): value is BoxStatus {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as BoxStatus).mode === "string" &&
+    typeof (value as BoxStatus).presence === "object"
+  );
+}
+
+// The one error path of every call: a refusal keeps its code, a hub that is away is `offline`.
+export function translateBoxError(error: unknown): BoxActionError {
+  if (error instanceof BoxActionError) {
+    return error;
+  }
+  if (error instanceof HubRequestError) {
+    return new BoxActionError(error.code, error.message, error.status, error.details);
+  }
+  if (error instanceof HubUnreachableError) {
+    return new BoxActionError("offline", error.message);
+  }
+  return new BoxActionError("other", error instanceof Error ? error.message : String(error));
+}
+
+export function createBoxPortal(deps: BoxPortalDeps): BoxPortal {
+  let status: BoxStatus | null = $state.raw(null);
+  let statusAt: number | null = $state(null);
+  let revision = $state(0);
+  let listRevision = $state(0);
+
+  function set(next: BoxStatus) {
+    status = next;
+    statusAt = deps.now();
+    revision += 1;
+  }
+
+  function require(): HubClient {
+    const client = deps.client();
+    if (client === null) {
+      throw new BoxActionError("offline", "no hub is reachable");
+    }
+    return client;
+  }
+
+  async function call<T>(action: (client: HubClient) => Promise<unknown>): Promise<T> {
+    try {
+      return (await action(require())) as T;
+    } catch (error) {
+      throw translateBoxError(error);
+    }
+  }
+
+  async function refreshStatus(): Promise<BoxStatus | null> {
+    const client = deps.client();
+    if (client === null) {
+      return null;
+    }
+    try {
+      const answer = await client.get("/box/status");
+      if (isBoxStatus(answer)) {
+        set(answer);
+        return answer;
+      }
+      return null;
+    } catch (error) {
+      deps.log?.(`box: status not read: ${translateBoxError(error).code}`);
+      return null;
+    }
+  }
+
+  function startPolling(intervalMs = STATUS_POLL_MS): () => void {
+    let stopped = false;
+    const timer = setInterval(() => {
+      if (!stopped) {
+        void refreshStatus();
+      }
+    }, intervalMs);
+    void refreshStatus();
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }
+
+  async function getConfig(): Promise<BoxConfig | null> {
+    try {
+      return (await require().get("/box/config")) as BoxConfig;
+    } catch (error) {
+      const translated = translateBoxError(error);
+      if (translated.status === 404) {
+        // Nothing saved yet (a fresh box; P4-09's follow-up names the 404).
+        return null;
+      }
+      throw translated;
+    }
+  }
+
+  return {
+    status: () => status,
+    statusAt: () => statusAt,
+    revision: () => revision,
+    listRevision: () => listRevision,
+    noteListChange: () => {
+      listRevision += 1;
+    },
+    refreshStatus,
+    applyStatus: set,
+    startPolling,
+    reset: () => {
+      status = null;
+      statusAt = null;
+      revision += 1;
+    },
+    identity: () => call<HubIdentity>((client) => client.get("/.well-known/bcentral-hub.json")),
+    version: () => call<HubVersion>((client) => client.get("/version")),
+    getConfig,
+    putConfig: (config) => call<BoxConfig>((client) => client.put("/box/config", config)),
+    apply: () => call<ApplyResult>((client) => client.post("/box/apply")),
+    reboot: async () => {
+      await call<null>((client) => client.post("/box/reboot"));
+    },
+    factoryReset: async (confirm) => {
+      await call<null>((client) => client.post("/box/factory-reset", { confirm }));
+    },
+    listDevices: () => call<Device[]>((client) => client.get("/admin/devices")),
+    revokeDevice: (deviceId) =>
+      call<Device>((client) => client.delete(`/admin/devices/${deviceId}`)),
+    changePassword: async (role, newPassword) => {
+      await call<null>((client) => client.post("/admin/password", { role, newPassword }));
+    },
+    listPeers: () => call<Peer[]>((client) => client.get("/peers")),
+    pair: (url, code) => call<Peer>((client) => client.post("/peers/pair", { url, code })),
+    syncPeerNow: (peerId) => call<Peer>((client) => client.post(`/peers/${peerId}/sync-now`)),
+    probe: async (origin) => {
+      try {
+        const response = await (deps.fetch ?? fetch)(`${origin.replace(/\/+$/, "")}/healthz`, {
+          method: "GET",
+          credentials: "omit",
+          signal: AbortSignal.timeout(10_000),
+        });
+        return response.ok;
+      } catch {
+        return false;
+      }
+    },
+  };
+}

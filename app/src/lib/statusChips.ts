@@ -20,9 +20,13 @@ import type { DisconnectReason, RadioConnection } from "../sync/radioTypes.ts";
 import type { HubRole } from "../sync/hubs.ts";
 import type { SyncPhase, SyncStats } from "../sync/syncClient.svelte.ts";
 import type { ClockTrust } from "../store/types.ts";
+import type { CertChipState, UplinkChip } from "./boxStatus.ts";
 import type { IconName } from "./icons.ts";
 
-export type ChipId = "sync" | "radio" | "clock" | "storage" | "update";
+// The box's two chips (P4-10) sit after the radio: uplink (ok / warn / off) and the
+// certificate warning, which folds into the clock-like pattern — hidden while fine, warn
+// under 14 days, danger expired or absent.
+export type ChipId = "sync" | "radio" | "uplink" | "cert" | "clock" | "storage" | "update";
 export type ChipTint = "neutral" | "ok" | "warn" | "danger";
 
 export interface Text {
@@ -30,7 +34,8 @@ export interface Text {
   params?: Record<string, string | number>;
 }
 
-export type ChipActionKind = "openRadio" | "openSettings" | "reload" | "syncNow" | "login";
+export type ChipActionKind =
+  "openRadio" | "openSettings" | "openBoxStatus" | "reload" | "syncNow" | "login";
 
 export interface ChipAction {
   kind: ChipActionKind;
@@ -92,9 +97,20 @@ export interface UpdateInput {
   available: boolean;
 }
 
+export interface BoxInput {
+  // Whether the hub this app talks to is a box in operational mode; the two chips exist
+  // nowhere else.
+  onBox: boolean;
+  // The uplink as lib/boxStatus.ts reads the status; null while the status says nothing.
+  uplink: UplinkChip | null;
+  // The certificate's state; null before the status has been read once.
+  cert: { state: CertChipState; daysLeft: number | null } | null;
+}
+
 export interface ChipInputs {
   sync: SyncInput;
   radio: RadioInput;
+  box: BoxInput;
   clock: ClockInput;
   storage: StorageInput;
   update: UpdateInput;
@@ -106,6 +122,7 @@ function text(key: string, params?: Record<string, string | number>): Text {
 
 const OPEN_RADIO: ChipAction = { kind: "openRadio", label: text("popover.radio.open") };
 const OPEN_SETTINGS: ChipAction = { kind: "openSettings", label: text("nav.settings") };
+const OPEN_BOX_STATUS: ChipAction = { kind: "openBoxStatus", label: text("box.status.open") };
 const SYNC_NOW: ChipAction = { kind: "syncNow", label: text("sync.now") };
 
 // "via box" / "via internet hub" — the hub the client talks to.
@@ -318,6 +335,99 @@ export function radioChip(radio: RadioInput): ChipModel {
   };
 }
 
+// The uplink chip (P4-10), on a box: grey "Uplink · wifi Hjemmenet" while up, warn "Uplink
+// down" while a configured uplink is down, grey "No uplink" when none is configured; the
+// popover's one action opens the box status page. Hidden off a box and before the status
+// says anything.
+export function uplinkChipModel(box: BoxInput): ChipModel {
+  const base = {
+    id: "uplink" as const,
+    icon: "export" as const,
+    title: text("box.uplink.title"),
+    action: OPEN_BOX_STATUS,
+  };
+  const uplink = box.uplink;
+  if (!box.onBox || uplink === null) {
+    return {
+      ...base,
+      visible: false,
+      tint: "neutral",
+      label: text("box.uplink.title"),
+      detail: null,
+      sentences: [],
+    };
+  }
+  if (uplink.state === "off") {
+    return {
+      ...base,
+      visible: true,
+      tint: "neutral",
+      label: text("box.uplink.none"),
+      detail: null,
+      sentences: [text("popover.uplink.none")],
+    };
+  }
+  const detail =
+    uplink.detail === null ? null : text("box.uplink.detail", { detail: uplink.detail });
+  if (uplink.state === "warn") {
+    return {
+      ...base,
+      visible: true,
+      tint: "warn",
+      label: text("box.uplink.down"),
+      detail,
+      sentences: [text("popover.uplink.down")],
+    };
+  }
+  return {
+    ...base,
+    visible: true,
+    tint: "neutral",
+    label: text("box.uplink.title"),
+    detail,
+    sentences: [text("popover.uplink.up")],
+  };
+}
+
+// The certificate chip (P4-10), on a box: hidden while fine, warn "Certificate: 9 days" under
+// 14, danger "Certificate expired" / "No certificate"; the action opens the box status page.
+export function certChipModel(box: BoxInput): ChipModel {
+  const base = {
+    id: "cert" as const,
+    icon: "warning" as const,
+    title: text("box.cert.title"),
+    detail: null,
+    action: OPEN_BOX_STATUS,
+  };
+  const cert = box.cert;
+  if (!box.onBox || cert === null || cert.state === "fine") {
+    return {
+      ...base,
+      visible: false,
+      tint: "neutral",
+      label: text("box.cert.title"),
+      sentences: [],
+    };
+  }
+  if (cert.state === "warn") {
+    return {
+      ...base,
+      visible: true,
+      tint: "warn",
+      icon: "clock",
+      label: text("box.cert.days", { n: cert.daysLeft ?? 0 }),
+      sentences: [text("popover.cert.warn", { n: cert.daysLeft ?? 0 })],
+    };
+  }
+  return {
+    ...base,
+    visible: true,
+    tint: "danger",
+    label: text(cert.daysLeft === null ? "box.cert.absent" : "box.cert.expired"),
+    sentences: [text("popover.cert.danger")],
+  };
+}
+
 export function clockChip(clock: ClockInput): ChipModel {
   const confirmed = clock.trust !== "unknown";
   return {
@@ -380,11 +490,13 @@ export function updateChip(update: UpdateInput): ChipModel {
   };
 }
 
-// The five chips in the bar's order; a hidden chip is in the list with visible false.
+// The seven chips in the bar's order; a hidden chip is in the list with visible false.
 export function statusChips(inputs: ChipInputs): ChipModel[] {
   return [
     syncChip(inputs.sync),
     radioChip(inputs.radio),
+    uplinkChipModel(inputs.box),
+    certChipModel(inputs.box),
     clockChip(inputs.clock),
     storageChip(inputs.storage),
     updateChip(inputs.update),

@@ -1350,6 +1350,68 @@ button.chip:hover {
   .rows-top {
     display: none;
   }
+
+  /* The kit label keeps its A6 frame on paper: a thin black edge to cut along. */
+  .doc-label {
+    width: 105mm;
+    min-height: 148mm;
+    padding: 8mm;
+    border: 1px solid var(--ink);
+  }
+
+  .label-blank {
+    border-bottom-color: var(--ink);
+  }
+}
+
+/* --- The box portal (P4-10) ------------------------------------------------------------------- */
+
+/* The kit label: an A6 card (105 × 148 mm) on screen and on paper, the secrets in monospace
+   large enough to type from, a blank line where a value is to be written by hand. */
+.doc-label {
+  width: 105mm;
+  min-height: 148mm;
+  max-width: 100%;
+  padding: 8mm;
+}
+
+.doc-label h1 {
+  font-size: var(--fs-20);
+}
+
+.doc-label code {
+  font-size: var(--fs-16);
+  overflow-wrap: anywhere;
+}
+
+.label-blank {
+  display: inline-block;
+  width: 100%;
+  min-height: 1.25rem;
+  border-bottom: 1px solid var(--rule-2);
+}
+
+/* The 24-hour power sparkline on the box status page: one series, a 2 px line in the ink and
+   a hairline base in the rule colour (docs: the numbers beside it carry the values; the line
+   is the shape). */
+.sparkline {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  color: var(--ink);
+}
+
+.sparkline path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.sparkline-base {
+  stroke: var(--rule-2);
+  stroke-width: 1;
 }
 
 /* --- Getting in (P4-06) ------------------------------------------------------------------- */

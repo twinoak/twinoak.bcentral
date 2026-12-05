@@ -22,9 +22,17 @@ describe("hash routing", () => {
       "print",
       "handover",
       "styleguide",
+      "portal",
+      "box",
+      "boxStatus",
+      "label",
     ] as const) {
       expect(parseHash(hashFor(route))).toBe(route);
     }
     expect(hashFor("printRegister")).toBe("#/register/print");
+    // The box portal (P4-10).
+    expect(hashFor("boxStatus")).toBe("#/box/status");
+    expect(hashFor("label")).toBe("#/box/label");
+    expect(parseHash("#/box")).toBe("box");
   });
 });
