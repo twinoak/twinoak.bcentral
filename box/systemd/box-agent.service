@@ -1,0 +1,15 @@
+# The box agent (P4-09). In P4-08 a stub: writes /data/hub/status.json every 10 s with the mode,
+# the presence window, the uplink and the versions, each block only when it is known.
+[Unit]
+Description=BCentral box agent (stub: status.json)
+After=box-data.service box-uplink.service
+Wants=box-uplink.service
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 /usr/lib/bcentral/agent/box_agent_stub.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

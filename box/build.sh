@@ -1,0 +1,213 @@
+#!/bin/bash
+# box/build.sh — build bcentral-box-<version>.img.xz with pi-gen in Docker. Runs on any Docker host
+# (Linux, Docker Desktop on Windows or macOS; the CI runner): nothing is mounted from the host and
+# no qemu is needed on it — pi-gen's build container carries qemu-user-static and registers the
+# arm64 binfmt handler itself, the same steps as pi-gen's build-docker.sh without its host checks.
+#
+#   box/build.sh --version 0.5.0 --hub-image ghcr.io/twinoak/bcentral-hub:0.5.0
+#   box/build.sh --version 0.0.0-dev --hub-archive hub-arm64.tar      # a local arm64 build
+#   … --keep                 keep the build container (and its work tree) after the run
+#   … --keep --continue      run again in that work tree: finished stages are not rebuilt
+#   … --apt-proxy URL        an apt cache for repeated builds
+#
+# Steps: clone pi-gen (bookworm-arm64, pinned) into box/build/, copy the hub image for arm64 by
+# digest into a docker-archive (skopeo, via its container when not installed), lay the stage out
+# (box/ + the archive + image.env), write the config, build the pi-gen image, run the build
+# privileged, copy deploy/ out, print size and time. box/build.md has the rest.
+set -euo pipefail
+
+BOX="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$BOX/.." && pwd)"
+WORK="$BOX/build"
+PI_GEN_REPO=https://github.com/RPi-Distro/pi-gen
+PI_GEN_BRANCH=bookworm-arm64
+# Merge branch 'bookworm' into bookworm-arm64, 2026-11-30.
+PI_GEN_REF=ed270be6b116314973d34ba01715c8e7a700a24e
+# quay.io/skopeo/stable, used when skopeo is not installed.
+SKOPEO_IMAGE=quay.io/skopeo/stable:v1.17.0
+CONTAINER=bcentral-pigen
+PIGEN_IMAGE=bcentral-pigen
+
+VERSION=""
+HUB_IMAGE=""
+HUB_ARCHIVE=""
+KEEP=0
+CONTINUE=0
+APT_PROXY_ARG=""
+
+usage() {
+	sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+}
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--version) VERSION=$2; shift 2 ;;
+	--hub-image) HUB_IMAGE=$2; shift 2 ;;
+	--hub-archive) HUB_ARCHIVE=$2; shift 2 ;;
+	--apt-proxy) APT_PROXY_ARG=$2; shift 2 ;;
+	--keep) KEEP=1; shift ;;
+	--continue) CONTINUE=1; shift ;;
+	-h | --help) usage; exit 0 ;;
+	*) echo "build.sh: unknown argument $1" >&2; usage; exit 2 ;;
+	esac
+done
+if [ -z "$VERSION" ]; then
+	echo "build.sh: --version is required (e.g. 0.5.0, or 0.0.0-dev)" >&2
+	exit 2
+fi
+if [ -z "$HUB_IMAGE" ] && [ -z "$HUB_ARCHIVE" ]; then
+	echo "build.sh: one of --hub-image <ref> or --hub-archive <docker-archive.tar> is required" >&2
+	exit 2
+fi
+if [[ ! "$VERSION" =~ ^[0-9A-Za-z.+-]+$ ]]; then
+	echo "build.sh: the version may hold letters, digits, dots, plus and minus only" >&2
+	exit 2
+fi
+
+log() { echo "build: $*"; }
+started=$(date +%s)
+
+# ---- pi-gen checkout -----------------------------------------------------------------------------
+PIGEN="$WORK/pi-gen"
+mkdir -p "$WORK" "$WORK/out"
+# The clone must stay LF whatever the host's core.autocrlf says: pi-gen's scripts run inside the
+# container, and a CRLF shebang (`#!/bin/bash -e\r`) is an invalid option there.
+if [ -d "$PIGEN/.git" ] && grep -q $'\r' "$PIGEN/build.sh"; then
+	log "the pi-gen clone has CRLF line endings; recloning"
+	rm -rf "$PIGEN"
+fi
+if [ ! -d "$PIGEN/.git" ]; then
+	log "cloning pi-gen ($PI_GEN_BRANCH)"
+	git -c core.autocrlf=false -c core.eol=lf clone --quiet --branch "$PI_GEN_BRANCH" "$PI_GEN_REPO" "$PIGEN"
+	git -C "$PIGEN" config core.autocrlf false
+	git -C "$PIGEN" config core.eol lf
+fi
+git -C "$PIGEN" fetch --quiet origin "$PI_GEN_BRANCH"
+git -C "$PIGEN" checkout --quiet --force "$PI_GEN_REF"
+git -C "$PIGEN" clean -fdxq -e work -e deploy
+log "pi-gen at $(git -C "$PIGEN" rev-parse --short HEAD)"
+
+# ---- the hub image for arm64 -------------------------------------------------------------------
+STAGE="$PIGEN/stage-bcentral"
+rm -rf "$STAGE"
+cp -R "$BOX/pi-gen/stage-bcentral" "$STAGE"
+mkdir -p "$STAGE/files"
+archive="$STAGE/files/hub-image.tar"
+digest=unknown
+
+skopeo_run() {
+	if command -v skopeo > /dev/null 2>&1; then
+		skopeo "$@"
+	else
+		local src
+		src=$STAGE/files
+		if command -v cygpath > /dev/null 2>&1; then
+			src=$(cygpath -w "$src")
+		fi
+		MSYS_NO_PATHCONV=1 docker run --rm -v "$src:/files" "$SKOPEO_IMAGE" "$@"
+	fi
+}
+
+# A docker-archive's manifest.json is one JSON array with Config and RepoTags; it is read with tar
+# and sed so the build needs no Python on the host.
+if [ -n "$HUB_ARCHIVE" ]; then
+	log "hub image from $HUB_ARCHIVE"
+	cp "$HUB_ARCHIVE" "$archive"
+	HUB_IMAGE=$(tar -xOf "$archive" manifest.json | sed -n 's/.*"RepoTags":\["\([^"]*\)".*/\1/p' | head -1)
+	if [ -z "$HUB_IMAGE" ]; then
+		echo "build.sh: the archive carries no RepoTags; save it with a tag (docker save <ref>)" >&2
+		exit 1
+	fi
+else
+	log "copying $HUB_IMAGE (linux/arm64) into a docker-archive"
+	# Resolve the manifest digest first, then copy by digest so the archive is exactly that image.
+	digest=$(skopeo_run inspect --override-os linux --override-arch arm64 --format '{{.Digest}}' "docker://$HUB_IMAGE")
+	repo=${HUB_IMAGE%%@*}
+	repo=${repo%%:*}
+	if command -v skopeo > /dev/null 2>&1; then
+		skopeo copy --override-os linux --override-arch arm64 "docker://$repo@$digest" "docker-archive:$archive:$HUB_IMAGE"
+	else
+		skopeo_run copy --override-os linux --override-arch arm64 "docker://$repo@$digest" "docker-archive:/files/hub-image.tar:$HUB_IMAGE"
+	fi
+fi
+
+config=$(tar -xOf "$archive" manifest.json | sed -n 's/.*"Config":"\([^"]*\)".*/\1/p' | head -1)
+config=${config##*/}
+config=${config%.json}
+image_id="sha256:${config#sha256:}"
+if [[ ! "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+	echo "build.sh: could not read the image id from the archive's manifest ($config)" >&2
+	exit 1
+fi
+log "hub image id $image_id, digest $digest"
+
+# ---- the stage's files -------------------------------------------------------------------------
+mkdir -p "$STAGE/files/box"
+# box/ without the build tree and the pi-gen copies (provision.sh reads its siblings).
+(cd "$BOX" && find . -mindepth 1 -maxdepth 1 ! -name build ! -name pi-gen -print0 | xargs -0 -I{} cp -R {} "$STAGE/files/box/")
+cat > "$STAGE/files/box/image.env" <<- EOF
+	# The box image's facts, written by box/build.sh (read by compose, box-hub-image, the agent).
+	BOX_IMAGE_VERSION=$VERSION
+	BOX_DOMAIN=bcentral.dk
+	BCENTRAL_HUB_IMAGE=$HUB_IMAGE
+	BCENTRAL_HUB_IMAGE_DIGEST=$digest
+	BCENTRAL_HUB_IMAGE_ID=$image_id
+	BOX_BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+	BOX_GIT_SHA=$(git -C "$REPO" rev-parse HEAD 2> /dev/null || echo unknown)
+EOF
+chmod +x "$STAGE/prerun.sh" "$STAGE/00-install/00-run.sh" "$STAGE/files/box/provision.sh" "$STAGE/files/box/check.sh"
+chmod +x "$STAGE"/files/box/bin/* "$STAGE/files/box/networkmanager/dispatcher.d/50-bcentral-uplink"
+
+# ---- pi-gen config and hooks -------------------------------------------------------------------
+{
+	cat "$BOX/pi-gen/config"
+	echo "# appended by box/build.sh"
+	echo "FIRST_USER_PASS='$(head -c 24 /dev/urandom | base64 | tr -d '/+=')'"
+	echo "export BOX_VERSION='$VERSION'"
+	echo "IMG_DATE='$(date -u +%Y-%m-%d)'"
+	if [ -n "$APT_PROXY_ARG" ]; then
+		echo "APT_PROXY='$APT_PROXY_ARG'"
+	fi
+} > "$PIGEN/config"
+install -m 755 "$BOX/pi-gen/postrun.sh" "$PIGEN/postrun.sh"
+install -m 755 "$BOX/pi-gen/run-in-container.sh" "$PIGEN/run-in-container.sh"
+touch "$PIGEN/stage2/SKIP_IMAGES"
+for s in stage3 stage4 stage5; do
+	[ -d "$PIGEN/$s" ] && touch "$PIGEN/$s/SKIP" "$PIGEN/$s/SKIP_IMAGES"
+done
+
+# ---- build ---------------------------------------------------------------------------------------
+log "building the pi-gen container image"
+docker build --quiet --build-arg BASE_IMAGE=debian:bookworm -t "$PIGEN_IMAGE" "$PIGEN" > /dev/null
+# --continue reuses the work tree of a container kept by --keep (pi-gen's CONTINUE=1): the finished
+# stages are not rebuilt, the changed stage runs again on the same root.
+run_args=(--name "$CONTAINER")
+log_container=$CONTAINER
+if [ "$CONTINUE" = 1 ] && docker container inspect "$CONTAINER" > /dev/null 2>&1; then
+	log "continuing in the work tree of $CONTAINER"
+	run_args=(--rm --name "${CONTAINER}_cont" --volumes-from "$CONTAINER")
+	log_container="${CONTAINER}_cont"
+else
+	docker rm -f "$CONTAINER" > /dev/null 2>&1 || true
+fi
+log "running pi-gen (this takes a while; the log is docker logs -f $log_container)"
+set +e
+# MSYS_NO_PATHCONV keeps Git Bash from rewriting the script's path inside the container.
+MSYS_NO_PATHCONV=1 docker run "${run_args[@]}" --privileged \
+	-e "GIT_HASH=$(git -C "$PIGEN" rev-parse HEAD)" \
+	"$PIGEN_IMAGE" \
+	bash /pi-gen/run-in-container.sh 2>&1 | tee "$WORK/out/build-docker.log"
+rc=${PIPESTATUS[0]}
+set -e
+docker cp "$CONTAINER:/pi-gen/deploy/." "$WORK/out/" 2> /dev/null || true
+if [ "$KEEP" != 1 ]; then
+	docker rm -v "$CONTAINER" > /dev/null 2>&1 || true
+fi
+if [ "$rc" -ne 0 ]; then
+	echo "build.sh: pi-gen failed ($rc); see $WORK/out/build-docker.log" >&2
+	exit "$rc"
+fi
+
+elapsed=$(($(date +%s) - started))
+log "done in $((elapsed / 60)) min $((elapsed % 60)) s"
+ls -la "$WORK/out"

@@ -1,0 +1,79 @@
+#!/bin/bash
+# box-eeprom check | apply: the Pi 5 bootloader settings the box needs (box/build.md).
+#   BOOT_ORDER      must try NVMe (6) before USB (4); the factory default 0xf461 (SD, NVMe, USB,
+#                   then restart) already does, so a box boots from its NVMe with no SD card.
+#   POWER_OFF_ON_HALT=1  so a clean halt cuts the PMIC's power and the UPS HAT can see the box is
+#                   down (its own power-off behaviour is a manual acceptance line of P4-08).
+#   WAKE_ON_GPIO=0  as POWER_OFF_ON_HALT requires on the Pi 4/5 line.
+# `check` prints the current values and exits 1 when they differ; `apply` stages the change for
+# the next boot with rpi-eeprom-config --apply (a deliberate manual step, not run at first boot).
+set -euo pipefail
+
+WANT_POWER_OFF_ON_HALT=1
+WANT_WAKE_ON_GPIO=0
+
+current() {
+	rpi-eeprom-config 2> /dev/null
+}
+
+value_of() {
+	echo "$1" | sed -n "s/^$2=//p" | tail -1
+}
+
+boot_order_ok() {
+	# The digits are read right to left; NVMe (6) must come before USB (4) when both are present.
+	local order=$1 rev
+	rev=$(echo "${order#0x}" | rev)
+	if [[ "$rev" != *6* ]]; then
+		return 1
+	fi
+	if [[ "$rev" == *4* ]] && [[ "${rev%%6*}" == *4* ]]; then
+		return 1
+	fi
+	return 0
+}
+
+case "${1:-check}" in
+check)
+	conf=$(current) || {
+		echo "box-eeprom: rpi-eeprom-config gave nothing (not a Pi, or no EEPROM access)" >&2
+		exit 1
+	}
+	order=$(value_of "$conf" BOOT_ORDER)
+	poh=$(value_of "$conf" POWER_OFF_ON_HALT)
+	wog=$(value_of "$conf" WAKE_ON_GPIO)
+	echo "BOOT_ORDER=${order:-unset} POWER_OFF_ON_HALT=${poh:-unset} WAKE_ON_GPIO=${wog:-unset}"
+	ok=0
+	if ! boot_order_ok "${order:-0xf461}"; then
+		echo "BOOT_ORDER does not try NVMe before USB"
+		ok=1
+	fi
+	if [ "${poh:-0}" != "$WANT_POWER_OFF_ON_HALT" ]; then
+		echo "POWER_OFF_ON_HALT should be $WANT_POWER_OFF_ON_HALT"
+		ok=1
+	fi
+	if [ "${wog:-1}" != "$WANT_WAKE_ON_GPIO" ]; then
+		echo "WAKE_ON_GPIO should be $WANT_WAKE_ON_GPIO"
+		ok=1
+	fi
+	exit $ok
+	;;
+apply)
+	conf=$(current)
+	new=$(echo "$conf" | grep -v -E '^(POWER_OFF_ON_HALT|WAKE_ON_GPIO)=')
+	new=$(printf '%s\nPOWER_OFF_ON_HALT=%s\nWAKE_ON_GPIO=%s\n' "$new" "$WANT_POWER_OFF_ON_HALT" "$WANT_WAKE_ON_GPIO")
+	if ! touch /boot/firmware/.box-eeprom 2> /dev/null; then
+		mount -o remount,rw /boot/firmware
+	fi
+	rm -f /boot/firmware/.box-eeprom
+	tmp=$(mktemp)
+	printf '%s\n' "$new" > "$tmp"
+	rpi-eeprom-config --apply "$tmp"
+	rm -f "$tmp"
+	echo "staged; the EEPROM is written at the next reboot"
+	;;
+*)
+	echo "usage: box-eeprom check | apply" >&2
+	exit 2
+	;;
+esac

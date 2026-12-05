@@ -1,0 +1,21 @@
+# The staff wifi: hostapd on wlan-ap with the setup SSID until the wizard has set the real one
+# (box-hostapd picks /data/box/hostapd.conf when the agent has written it). Debian's hostapd.service
+# is masked. When the adapter never appears the unit fails and box-fallback opens the portal on the
+# Ethernet port; the restarts keep trying for a replugged adapter.
+[Unit]
+Description=BCentral box: staff wifi (hostapd on wlan-ap)
+After=network-pre.target nftables.service systemd-udev-settle.service
+Wants=network-pre.target nftables.service
+Before=network.target dnsmasq.service
+OnFailure=box-fallback.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStart=/usr/lib/bcentral/box-hostapd
+Restart=always
+RestartSec=10
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target

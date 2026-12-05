@@ -1,0 +1,31 @@
+#!/bin/bash
+# box-fallback open|close: the portal on the Ethernet port when there is no AP adapter. `open` lets
+# link-local peers (a laptop plugged straight in; NetworkManager's box-eth0 profile falls back to
+# 169.254/16 when no DHCP answers) reach ports 80 and 443 through the nftables chain portal_eth and
+# marks the error for the LED; `close` reverts both. Idempotent.
+set -euo pipefail
+
+FLAG=/run/bcentral/fallback
+
+log() { echo "box-fallback: $*"; }
+
+case "${1:-}" in
+open)
+	nft flush chain inet bcentral portal_eth
+	nft add rule inet bcentral portal_eth iifname '"eth0"' ip saddr 169.254.0.0/16 tcp dport '{ 80, 443 }' accept
+	mkdir -p "$(dirname "$FLAG")"
+	date -u +%Y-%m-%dT%H:%M:%SZ > "$FLAG"
+	log "no AP adapter: portal open on eth0 for link-local peers; LED shows the error pattern"
+	;;
+close)
+	if [ -e "$FLAG" ]; then
+		nft flush chain inet bcentral portal_eth
+		rm -f "$FLAG"
+		log "fallback closed"
+	fi
+	;;
+*)
+	echo "usage: box-fallback open|close" >&2
+	exit 2
+	;;
+esac

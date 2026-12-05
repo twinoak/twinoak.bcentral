@@ -1,0 +1,125 @@
+#!/usr/sbin/nft -f
+# The box's firewall and NAT (docs/security.md, "On the box"), installed as /etc/nftables.conf and
+# loaded by nftables.service before any interface comes up. One inet table of our own: Docker keeps
+# its iptables-nft tables beside it (box-docker-forward adds the two DOCKER-USER accepts Docker's
+# FORWARD policy needs), so this file never flushes the ruleset — it replaces its own table only.
+#
+# Interfaces (docs/box-hardware.md): wlan-ap is the staff wifi (hostapd); the uplink is whichever
+# of wlan-up / eth0 / usb0 / wwan0 has the default route — every one of them is a hostile network
+# (a neighbour's WLAN, a phone, a LAN we do not own); bcentral0 is the hub container's bridge
+# (box/compose/docker-compose.yml), docker0 Docker's default bridge.
+#
+# Rules, in words:
+#   - from the AP network: DHCP, DNS, HTTP(S) to the hub, NTP, ping; SSH only when the portal
+#     opened it (chain ssh, filled by box-ssh); everything else dropped and counted;
+#   - on an uplink: nothing but established traffic and the DHCP answers the box asked for;
+#   - the Ethernet port carries the portal only when box-fallback opened it (chain portal_eth);
+#   - forwarding: AP → uplink to the default route only, never into RFC 1918 / link-local /
+#     multicast ranges behind the uplink; the hub container → uplink on 443 only, same exclusion;
+#     no forwarding into the AP network or between containers and the AP;
+#   - the box's own outbound: DNS, NTP and HTTPS, plus HTTP for the OS package mirrors
+#     (deb.debian.org, archive.raspberrypi.com, download.docker.com — apt runs only when an admin
+#     runs it; nft cannot match names, so port 80 is open on uplinks and nothing else is);
+#   - IPv6 is off on the box (box/sysctl/90-bcentral.conf); what little reaches these chains is
+#     dropped by the policies.
+# box/check.sh runs `nft -c -f` on this file and greps the invariants below.
+
+define ap = "wlan-ap"
+define uplinks = { "wlan-up", "eth0", "usb0", "wwan0" }
+define containers = { "bcentral0", "docker0" }
+define ap_net = 192.168.4.0/24
+define box_addr = 192.168.4.1
+# Never forwarded to from the AP network or the containers: private, link-local, loopback,
+# multicast, reserved, carrier-grade NAT.
+define never_forward = { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16,
+                         172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 }
+
+add table inet bcentral
+delete table inet bcentral
+
+table inet bcentral {
+	# Filled at runtime by box-ssh (enable: iifname "wlan-ap" tcp dport 22 accept [, eth0]);
+	# empty = SSH closed, whatever sshd does.
+	chain ssh {
+	}
+
+	# Filled at runtime by box-fallback when no AP adapter is present: the portal on the Ethernet
+	# port, link-local peers only.
+	chain portal_eth {
+	}
+
+	chain input {
+		type filter hook input priority filter; policy drop;
+
+		iif "lo" accept
+		ct state established,related accept
+		ct state invalid counter drop
+
+		# The AP network: DHCP, DNS, the hub (through Caddy), NTP, ping, SSH when opened.
+		iifname $ap udp dport { 67, 53, 123 } accept
+		iifname $ap tcp dport { 53, 80, 443 } accept
+		iifname $ap icmp type echo-request limit rate 20/second accept
+		iifname $ap jump ssh
+
+		# The Ethernet port as the portal's fallback (box-fallback fills the chain).
+		iifname "eth0" jump portal_eth
+
+		# The hub container resolves through the box's dnsmasq on the AP address.
+		iifname $containers ip daddr $box_addr udp dport 53 accept
+		iifname $containers ip daddr $box_addr tcp dport 53 accept
+
+		# On an uplink only the DHCP answers to the box's own requests; everything else must be
+		# established (above). A DHCP offer does not match conntrack, so it is named here.
+		iifname $uplinks udp sport 67 udp dport 68 accept
+
+		counter drop
+	}
+
+	chain forward {
+		type filter hook forward priority filter; policy drop;
+
+		ct state established,related accept
+		ct state invalid counter drop
+
+		# AP → uplink: to the internet, never to what is behind the uplink.
+		iifname $ap oifname $uplinks ip daddr $never_forward counter drop
+		iifname $ap oifname $uplinks accept
+
+		# Hub container → uplink: the peer hub over HTTPS, nothing else; same exclusion.
+		iifname $containers oifname $uplinks ip daddr $never_forward counter drop
+		iifname $containers oifname $uplinks tcp dport 443 accept
+
+		counter drop
+	}
+
+	chain output {
+		type filter hook output priority filter; policy drop;
+
+		oif "lo" accept
+		ct state established,related accept
+
+		# Towards the table and the containers the box speaks freely (DHCP offers, DNS answers,
+		# the proxy to the hub).
+		oifname $ap accept
+		oifname $containers accept
+
+		# The box's own traffic on an uplink: DNS, NTP, HTTPS; HTTP for the package mirrors
+		# named at the top; its DHCP client; ping for diagnostics.
+		oifname $uplinks udp dport { 53, 123 } accept
+		oifname $uplinks tcp dport { 53, 80, 443 } accept
+		oifname $uplinks udp sport 68 udp dport 67 accept
+		oifname $uplinks icmp type echo-request accept
+
+		# The Ethernet port as the portal's fallback answers link-local peers (established covers
+		# the replies; this is the box's own ARP-level neighbours such as a laptop's probe).
+		oifname "eth0" ip daddr 169.254.0.0/16 accept
+
+		counter drop
+	}
+
+	chain postrouting {
+		type nat hook postrouting priority srcnat; policy accept;
+		# The AP network behind the uplink's address. Docker masquerades its own containers.
+		ip saddr $ap_net oifname $uplinks masquerade
+	}
+}

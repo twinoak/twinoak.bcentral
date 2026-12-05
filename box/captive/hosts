@@ -1,0 +1,8 @@
+# The captive-portal probe hosts (box/captive/README.md), answered with the box's address only while
+# the uplink is down: box-uplink copies this file to /run/bcentral/hosts.d/captive and removes it
+# again when a default route appears. hosts(5) format for dnsmasq's hostsdir.
+192.168.4.1 captive.apple.com
+192.168.4.1 connectivitycheck.gstatic.com
+192.168.4.1 www.msftconnecttest.com
+192.168.4.1 nmcheck.gnome.org
+192.168.4.1 detectportal.firefox.com

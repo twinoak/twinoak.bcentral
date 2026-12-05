@@ -1,0 +1,31 @@
+#!/bin/bash
+# box-factory-reset --yes: wipe /data and reboot into setup mode. Everything the association put on
+# the box goes — journal, keys, certificate, configuration, the hub's store, Docker's data root (the
+# hub image is reloaded from the baked archive at the next boot) — and the next boot is a first
+# boot: setup wifi, kit-label passphrase, the wizard. The machine id stays (it is the hardware's).
+# Wired to the portal by P4-09 (the hub writes a flag only while the presence window is open, the
+# agent runs this); holding a GPIO pin at boot is documented in box/build.md as an optional wiring.
+set -euo pipefail
+
+if [ "${1:-}" != "--yes" ]; then
+	echo "usage: box-factory-reset --yes    (wipes /data and reboots into setup mode)" >&2
+	exit 2
+fi
+
+log() { echo "box-factory-reset: $*"; }
+
+log "stopping the hub and docker"
+systemctl stop box-hub.service box-agent.service box-led.service 2> /dev/null || true
+systemctl stop docker.service docker.socket containerd.service 2> /dev/null || true
+
+if ! mountpoint -q /data; then
+	log "/data is not mounted; nothing to wipe" >&2
+	exit 1
+fi
+
+log "wiping /data"
+find /data -mindepth 1 -maxdepth 1 ! -name 'lost+found' -exec rm -rf -- {} +
+sync
+
+log "rebooting into setup mode"
+systemctl reboot

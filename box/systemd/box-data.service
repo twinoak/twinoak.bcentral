@@ -1,0 +1,17 @@
+# The data partition's layout, every boot, before anything writes there: the directories, their
+# owners, /data/box.env with the kit label's setup passphrase (first boot only), the mode file.
+# Before the journal flush so the persistent journal lands on /data from the first boot.
+[Unit]
+Description=BCentral box: data partition layout
+DefaultDependencies=no
+RequiresMountsFor=/data
+After=local-fs.target
+Before=systemd-journal-flush.service sysinit.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/bcentral/box-data
+
+[Install]
+WantedBy=sysinit.target

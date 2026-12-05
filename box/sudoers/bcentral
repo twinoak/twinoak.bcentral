@@ -1,0 +1,4 @@
+# The box user has no password (box/provision.sh sets it to '*'); it is reached by SSH key only
+# when the portal opened SSH, so sudo cannot ask for a password and the key is the credential.
+# Installed as /etc/sudoers.d/bcentral, mode 0440, checked with visudo -c.
+box ALL=(ALL) NOPASSWD: ALL

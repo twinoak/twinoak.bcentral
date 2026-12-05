@@ -1,0 +1,75 @@
+#!/bin/bash
+# box-uplink refresh <iface> <action>: decide the uplink from the routing table and tell dnsmasq.
+# Called by the NetworkManager dispatcher on every interface event and once at boot. When a default
+# route exists: its interface is the uplink, its DNS servers become dnsmasq's upstream
+# (/run/bcentral/resolv.conf) and the captive-probe answers are removed. When none exists: no
+# upstream, the probe hosts are answered locally (box/captive/). Either way dnsmasq is reloaded,
+# which also empties its cache. The result is left in /run/bcentral/uplink for the agent and the
+# LED. Never acts on wlan-ap or the container bridges.
+set -euo pipefail
+
+RUN=/run/bcentral
+RESOLV=$RUN/resolv.conf
+UPLINK=$RUN/uplink
+CAPTIVE_SRC=/etc/bcentral/captive/hosts
+CAPTIVE_DST=$RUN/hosts.d/captive
+
+iface=${2:-}
+action=${3:-}
+
+log() { echo "box-uplink: $*"; }
+
+case "${1:-}" in
+refresh) ;;
+*)
+	echo "usage: box-uplink refresh <iface> <action>" >&2
+	exit 2
+	;;
+esac
+
+case "$iface" in
+wlan-ap | lo | docker0 | bcentral0 | veth*) exit 0 ;;
+esac
+case "$action" in
+up | down | pre-down | dhcp4-change | connectivity-change | boot) ;;
+*) exit 0 ;;
+esac
+
+mkdir -p "$RUN/hosts.d"
+
+kind_of() {
+	case "$1" in
+	wlan-up) echo wifi ;;
+	eth0) echo ethernet ;;
+	usb* | enx* | eth1) echo tether ;;
+	wwan* | ppp*) echo lte ;;
+	*) echo other ;;
+	esac
+}
+
+default_iface() {
+	ip -4 -o route show default 2> /dev/null | awk '{for (i = 1; i <= NF; i++) if ($i == "dev") {print $(i + 1); exit}}'
+}
+
+dev=$(default_iface)
+if [ -n "$dev" ] && [ "$dev" != "wlan-ap" ]; then
+	servers=$(nmcli -g IP4.DNS device show "$dev" 2> /dev/null | tr '|' '\n' | sed '/^$/d' || true)
+	{
+		echo "# written by box-uplink from $dev; dnsmasq's upstream while the uplink is up"
+		for s in $servers; do
+			echo "nameserver $s"
+		done
+	} > "$RESOLV.tmp"
+	mv "$RESOLV.tmp" "$RESOLV"
+	echo "$dev $(kind_of "$dev") up" > "$UPLINK.tmp"
+	mv "$UPLINK.tmp" "$UPLINK"
+	rm -f "$CAPTIVE_DST"
+	log "uplink $dev ($(kind_of "$dev")) up; dns: ${servers//$'\n'/ }"
+else
+	rm -f "$RESOLV" "$UPLINK"
+	cp "$CAPTIVE_SRC" "$CAPTIVE_DST.tmp"
+	mv "$CAPTIVE_DST.tmp" "$CAPTIVE_DST"
+	log "no uplink; answering the captive-portal probes locally"
+fi
+
+systemctl reload dnsmasq.service 2> /dev/null || systemctl try-restart dnsmasq.service 2> /dev/null || true

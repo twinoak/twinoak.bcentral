@@ -1,0 +1,6 @@
+# Words box/provision.sh appends to /boot/firmware/cmdline.txt when they are missing (one per line).
+# overlayroot: the read-only root (Debian's overlayroot package, what raspi-config nonint
+# do_overlayfs uses on bookworm); recurse=0 leaves /data and /boot/firmware writable.
+overlayroot=tmpfs:recurse=0
+# The regulatory domain at boot, before hostapd or NetworkManager set anything.
+cfg80211.ieee80211_regdom=DK

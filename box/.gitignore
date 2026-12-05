@@ -1,0 +1,3 @@
+# box/build.sh works here: the pi-gen checkout, its work tree and the finished images.
+build/
+__pycache__/

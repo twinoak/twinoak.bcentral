@@ -1,0 +1,50 @@
+#!/bin/bash
+# box-overlay status | disable | enable: the read-only root for maintenance. The root is an
+# overlay because the kernel command line carries overlayroot=tmpfs:recurse=0 (Debian's overlayroot
+# package, the mechanism raspi-config nonint do_overlayfs uses on bookworm). `disable` removes the
+# word and the next boot has a writable root; `enable` puts it back. For a one-off edit without a
+# reboot use `overlayroot-chroot` instead. The same edit can be made on the boot partition from
+# any PC: it is the first line of cmdline.txt.
+set -euo pipefail
+
+CMDLINE=/boot/firmware/cmdline.txt
+WORD='overlayroot=tmpfs:recurse=0'
+
+writable_boot() {
+	if ! touch "$CMDLINE" 2> /dev/null; then
+		mount -o remount,rw /boot/firmware
+	fi
+}
+
+case "${1:-status}" in
+status)
+	if grep -q 'overlayroot=tmpfs' /proc/cmdline; then
+		echo "now: overlay root (read-only root, tmpfs upper)"
+	else
+		echo "now: writable root"
+	fi
+	if grep -q 'overlayroot=tmpfs' "$CMDLINE"; then
+		echo "next boot: overlay root"
+	else
+		echo "next boot: writable root"
+	fi
+	;;
+disable)
+	writable_boot
+	sed -i -E 's/ ?overlayroot=tmpfs(:[^ ]*)?//' "$CMDLINE"
+	sync
+	echo "overlay root disabled for the next boot; run 'box-overlay enable' when the maintenance is done"
+	;;
+enable)
+	writable_boot
+	if ! grep -q 'overlayroot=tmpfs' "$CMDLINE"; then
+		sed -i "1 s/\$/ $WORD/" "$CMDLINE"
+	fi
+	sync
+	echo "overlay root enabled for the next boot"
+	;;
+*)
+	echo "usage: box-overlay status | disable | enable" >&2
+	exit 2
+	;;
+esac

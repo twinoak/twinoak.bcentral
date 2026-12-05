@@ -1,0 +1,15 @@
+# The presence button (docs/security.md): KEY_POWER from the Pi 5's gpio-keys device (the onboard
+# power button or the J2 header) writes the unix time to /data/presence; the agent turns it into
+# the 10-minute window the hub checks for setup login and factory reset.
+[Unit]
+Description=BCentral box: presence button
+After=box-data.service systemd-udev-settle.service
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 /usr/lib/bcentral/agent/box_presence.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

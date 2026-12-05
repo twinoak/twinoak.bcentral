@@ -1,0 +1,41 @@
+#!/bin/bash
+# box-hostapd: wait for wlan-ap (named by USB port path, box/udev/70-bcentral-wifi.rules), set the
+# regulatory domain and the AP address, clear the fallback if one was opened, and run hostapd in
+# the foreground with the operational configuration when the agent has written it, else the setup
+# one. Exits non-zero when the adapter never appears (box-hostapd.service's OnFailure opens the
+# Ethernet fallback) and when hostapd ends (the unit restarts it).
+set -euo pipefail
+
+IFACE=wlan-ap
+ADDR=192.168.4.1/24
+SETUP_CONF=/etc/bcentral/hostapd/hostapd-setup.conf
+LIVE_CONF=/data/box/hostapd.conf
+WAIT_SECONDS=30
+
+log() { echo "box-hostapd: $*"; }
+
+waited=0
+while [ ! -d "/sys/class/net/$IFACE" ]; do
+	if [ "$waited" -ge "$WAIT_SECONDS" ]; then
+		log "no $IFACE after ${WAIT_SECONDS}s: no AP adapter (unplugged or failed)" >&2
+		exit 1
+	fi
+	sleep 1
+	waited=$((waited + 1))
+done
+
+rfkill unblock wifi || true
+iw reg set DK || log "iw reg set DK failed (continuing; hostapd sets country_code)"
+ip link set "$IFACE" up
+ip addr replace "$ADDR" dev "$IFACE"
+
+conf=$SETUP_CONF
+if [ -s "$LIVE_CONF" ]; then
+	conf=$LIVE_CONF
+fi
+log "starting hostapd on $IFACE with $conf"
+
+# An earlier failure may have opened the portal on the Ethernet port; the AP is back.
+/usr/lib/bcentral/box-fallback close || true
+
+exec hostapd -t "$conf"

@@ -1,0 +1,23 @@
+# Setup mode: plain HTTP for any host name or address (192.168.4.1 on the setup wifi, or the
+# Ethernet port's link-local address when no AP adapter is present), everything proxied to the hub
+# on the loopback port the compose file publishes. No TLS, no automatic certificates. The captive
+# probe sites (captive.caddy, a sibling of this file) take precedence by host name.
+# box-caddy-config copies this file to /run/bcentral/caddy/Caddyfile when /data/box/mode.env says
+# setup; the hub's own security headers pass through untouched.
+{
+	auto_https off
+	admin localhost:2019
+}
+
+import captive.caddy
+
+:80 {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:8080 {
+		# Server-sent events: no buffering, a long idle timeout.
+		flush_interval -1
+		transport http {
+			read_timeout 0
+		}
+	}
+}

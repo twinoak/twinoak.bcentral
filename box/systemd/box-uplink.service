@@ -1,0 +1,15 @@
+# One evaluation of the uplink at boot (the dispatcher does the rest on every interface event):
+# writes /run/bcentral/resolv.conf and /run/bcentral/uplink when a default route exists, else puts
+# the captive-probe answers in place, then reloads dnsmasq.
+[Unit]
+Description=BCentral box: evaluate the uplink once at boot
+After=NetworkManager.service systemd-tmpfiles-setup.service
+Wants=NetworkManager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/bcentral/box-uplink refresh boot boot
+
+[Install]
+WantedBy=multi-user.target

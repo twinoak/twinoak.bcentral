@@ -1,0 +1,6 @@
+# Added by box-hub when /dev/meshcore exists: the companion by its stable udev name
+# (box/udev/71-bcentral-meshcore.rules), the hub's only device.
+services:
+  hub:
+    devices:
+      - /dev/meshcore:/dev/meshcore

@@ -1,0 +1,16 @@
+# First-boot work, written to be run every boot and do nothing the second time: grow the data
+# partition to the disk, pin this box's machine id on the kernel command line (the root is an
+# overlay, so /etc/machine-id alone would change at every boot), report the EEPROM settings.
+[Unit]
+Description=BCentral box: first boot (grow /data, pin the machine id)
+After=box-data.service
+Requires=box-data.service
+Before=docker.service box-hub.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/bcentral/box-firstboot
+
+[Install]
+WantedBy=multi-user.target
