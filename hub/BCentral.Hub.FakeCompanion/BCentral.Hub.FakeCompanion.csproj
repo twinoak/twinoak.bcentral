@@ -1,10 +1,15 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- A TCP companion for tests and demos. The project exists from P4-02 so the solution has
-       its four parts; P4-04 fills it. -->
+  <!-- A TCP companion for tests and demos (P4-04): the console app listens on a port and speaks
+       the MeshCore companion protocol; FakeCompanionServer and CompanionScript are the same thing
+       in process, for the tests of this task, P4-05 and the e2e harness (P4-07). -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <RootNamespace>BCentral.Hub.FakeCompanion</RootNamespace>
   </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\BCentral.Hub.Core\BCentral.Hub.Core.csproj" />
+  </ItemGroup>
 
 </Project>
