@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!-- The hub executable. P4-02: the CLI (backup, identity). P4-03 adds the HTTP server. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>BCentral.Hub</RootNamespace>
+    <AssemblyName>bcentral</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\BCentral.Hub.Core\BCentral.Hub.Core.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The hub's core: store, validation, merge, derivations (P4-02); radio from P4-04.
+       No ASP.NET reference here, on purpose (tasks/CONVENTIONS.md). -->
+  <PropertyGroup>
+    <RootNamespace>BCentral.Hub.Core</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="JsonSchema.Net" Version="9.7.1" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.0" />
+    <PackageReference Include="Ulid" Version="1.4.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Numbered migration scripts ride inside the assembly; the Migrator applies them in order. -->
+    <EmbeddedResource Include="Store\Migrations\*.sql" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The tests read the SQL constants to prove every tenant statement filters on the tenant. -->
+    <InternalsVisibleTo Include="BCentral.Hub.Tests" />
+  </ItemGroup>
+
+</Project>
