@@ -354,8 +354,7 @@ public static class MeRoutes
             ["hubRole"] = options.Role,
             ["mode"] = options.Mode,
             ["appVersion"] = app.Version,
-            // The radio arrives with P4-05.
-            ["hasRadio"] = false,
+            ["hasRadio"] = services.GetRequiredService<Core.Radio.RadioSupervisor>().HasRadio,
         };
         if (session is not null)
         {

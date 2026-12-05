@@ -53,12 +53,31 @@ public sealed record RadioEndpoint(TransportKind Kind, string Address, int Port)
     }
 }
 
-// The radio supervisor's settings. The hub reads them from the environment (P4-05 wires
-// FromEnvironment into HubOptions); the tests set them directly.
+// Which register entries the hub loads into the companion's contact table when the table is
+// smaller than the register (P4-05, CompanionContacts):
+//   assigned-first  entries assigned to open points first, then the most recently heard, then
+//                   the rest in register order (the default)
+//   sync-all        register order, the first ones that fit
+public enum ContactPolicy
+{
+    AssignedFirst,
+    SyncAll,
+}
+
+// The radio's settings. The hub reads them from the environment (HubHost wires FromEnvironment
+// in); the tests set them directly.
 public sealed class RadioOptions
 {
     public const string RadioVariable = "BCENTRAL_RADIO";
     public const string BlindMinutesVariable = "BCENTRAL_RADIO_BLIND_MINUTES";
+    public const string AttemptsVariable = "BCENTRAL_RADIO_ATTEMPTS";
+    public const string GapSecondsVariable = "BCENTRAL_RADIO_GAP_SECONDS";
+    public const string AckMinSecondsVariable = "BCENTRAL_RADIO_ACK_MIN_SECONDS";
+    public const string AckMaxSecondsVariable = "BCENTRAL_RADIO_ACK_MAX_SECONDS";
+    public const string ContactPolicyVariable = "BCENTRAL_RADIO_CONTACT_POLICY";
+
+    public const string PolicyAssignedFirst = "assigned-first";
+    public const string PolicySyncAll = "sync-all";
 
     public static readonly TimeSpan DefaultBlindAfter = TimeSpan.FromMinutes(15);
 
@@ -68,6 +87,21 @@ public sealed class RadioOptions
 
     // A companion clock further than this from the hub's is logged as a warning.
     public static readonly TimeSpan ClockDriftLimit = TimeSpan.FromSeconds(60);
+
+    // The outbox's retry rule (P0-05): this many transmissions with the same timestamp, then
+    // given_up. The app's setting defaulted to 3, 1–10.
+    public const int DefaultMaxAttempts = 3;
+    public const int MaxAttemptsLimit = 10;
+
+    // The send queue's gap between two transmissions (text-protocol.md, "Send to all"); the
+    // app's setting defaulted to 10 s.
+    public static readonly TimeSpan DefaultGap = TimeSpan.FromSeconds(10);
+
+    // The receipt window: the companion's own estimate plus the margin, clamped to the bounds
+    // (P0-05: 5–20 s, a 2 s margin).
+    public static readonly TimeSpan DefaultAckWindowMin = TimeSpan.FromSeconds(5);
+    public static readonly TimeSpan DefaultAckWindowMax = TimeSpan.FromSeconds(20);
+    public static readonly TimeSpan AckMargin = TimeSpan.FromSeconds(2);
 
     // null: no radio on this hub.
     public RadioEndpoint? Endpoint { get; init; }
@@ -86,7 +120,34 @@ public sealed class RadioOptions
     // What CMD_APP_START announces.
     public string AppName { get; init; } = "BCentral";
 
+    public int MaxAttempts { get; init; } = DefaultMaxAttempts;
+
+    public TimeSpan Gap { get; init; } = DefaultGap;
+
+    public TimeSpan AckWindowMin { get; init; } = DefaultAckWindowMin;
+
+    public TimeSpan AckWindowMax { get; init; } = DefaultAckWindowMax;
+
+    public ContactPolicy ContactPolicy { get; init; } = ContactPolicy.AssignedFirst;
+
     public bool HasRadio => Endpoint is not null;
+
+    // The receipt window for one transmission: the companion's estimate plus the margin, within
+    // the bounds.
+    public TimeSpan AckWindow(uint estimatedTimeoutMs)
+    {
+        var window = TimeSpan.FromMilliseconds(estimatedTimeoutMs) + AckMargin;
+        if (window < AckWindowMin)
+        {
+            return AckWindowMin;
+        }
+        return window > AckWindowMax ? AckWindowMax : window;
+    }
+
+    public static string PolicyWord(ContactPolicy policy)
+    {
+        return policy == ContactPolicy.SyncAll ? PolicySyncAll : PolicyAssignedFirst;
+    }
 
     public static RadioOptions FromEnvironment(Func<string, string?> get)
     {
@@ -101,6 +162,57 @@ public sealed class RadioOptions
             }
             blindAfter = TimeSpan.FromMinutes(count);
         }
-        return new RadioOptions { Endpoint = endpoint, BlindAfter = blindAfter };
+        var attempts = DefaultMaxAttempts;
+        var attemptsText = get(AttemptsVariable);
+        if (!string.IsNullOrWhiteSpace(attemptsText))
+        {
+            if (!int.TryParse(attemptsText.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out attempts) || attempts < 1 || attempts > MaxAttemptsLimit)
+            {
+                throw new ArgumentException($"{AttemptsVariable} must be a whole number from 1 to {MaxAttemptsLimit}");
+            }
+        }
+        var gap = Seconds(get(GapSecondsVariable), GapSecondsVariable, DefaultGap, TimeSpan.Zero);
+        var ackMin = Seconds(get(AckMinSecondsVariable), AckMinSecondsVariable, DefaultAckWindowMin, TimeSpan.FromMilliseconds(1));
+        var ackMax = Seconds(get(AckMaxSecondsVariable), AckMaxSecondsVariable, DefaultAckWindowMax, TimeSpan.FromMilliseconds(1));
+        if (ackMax < ackMin)
+        {
+            throw new ArgumentException($"{AckMaxSecondsVariable} must not be below {AckMinSecondsVariable}");
+        }
+        var policyText = get(ContactPolicyVariable)?.Trim();
+        var policy = policyText switch
+        {
+            null or "" or PolicyAssignedFirst => ContactPolicy.AssignedFirst,
+            PolicySyncAll => ContactPolicy.SyncAll,
+            _ => throw new ArgumentException($"{ContactPolicyVariable} must be {PolicyAssignedFirst} or {PolicySyncAll}, not '{policyText}'"),
+        };
+        return new RadioOptions
+        {
+            Endpoint = endpoint,
+            BlindAfter = blindAfter,
+            MaxAttempts = attempts,
+            Gap = gap,
+            AckWindowMin = ackMin,
+            AckWindowMax = ackMax,
+            ContactPolicy = policy,
+        };
+    }
+
+    // Seconds, decimals allowed ("0.5"), at least `least`.
+    private static TimeSpan Seconds(string? text, string variable, TimeSpan fallback, TimeSpan least)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return fallback;
+        }
+        if (!double.TryParse(text.Trim(), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var seconds) || double.IsNaN(seconds) || seconds < 0)
+        {
+            throw new ArgumentException($"{variable} must be a number of seconds, at least {least.TotalSeconds.ToString(CultureInfo.InvariantCulture)}");
+        }
+        var value = TimeSpan.FromSeconds(seconds);
+        if (value < least)
+        {
+            throw new ArgumentException($"{variable} must be a number of seconds, at least {least.TotalSeconds.ToString(CultureInfo.InvariantCulture)}");
+        }
+        return value;
     }
 }

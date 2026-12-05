@@ -3,6 +3,7 @@ using BCentral.Hub.Auth;
 using BCentral.Hub.Contract;
 using BCentral.Hub.Core.Journal;
 using BCentral.Hub.Core.Merge;
+using BCentral.Hub.Core.Radio;
 using BCentral.Hub.Core.Store;
 using BCentral.Hub.Events;
 using BCentral.Hub.Http;
@@ -200,7 +201,7 @@ public static class SyncRoutes
 
     // The envelope: validated, unioned (Core), each entry under the ownership rule, each accepted
     // object fanned out as an event.
-    private static async Task<IResult> PushEntries(HttpContext context, SqliteStore store, EventBus events, Audit audit)
+    private static async Task<IResult> PushEntries(HttpContext context, SqliteStore store, EventBus events, Audit audit, RadioService radio)
     {
         var (session, error) = Guard.Device(context);
         if (error is not null)
@@ -242,6 +243,11 @@ public static class SyncRoutes
         foreach (var entry in result.AcceptedEntries)
         {
             events.Publish(associationId, EventNames.Entry, entry);
+        }
+        if (result.AcceptedRegister.Count > 0 && associationId == radio.Journal.AssociationId)
+        {
+            // The companion's contact table follows the register (P4-05).
+            radio.RegisterChangedExternally();
         }
         var rejected = new JsonArray(result.Rejected.Select(r => (JsonNode)Rejected(r.Id, r.Kind, r.Reason, r.Pointer)).ToArray());
         return Wire.Ok(new JsonObject { ["accepted"] = result.Accepted, ["known"] = result.Known, ["rejected"] = rejected });

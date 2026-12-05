@@ -70,12 +70,24 @@ publicKey}`) and is an admin; it mints invitation codes for the staff devices
 | `BCENTRAL_ASSOCIATION_ID` | minted on first start | the association (tenant) this hub serves in phase 4; a ULID. Set it on both hubs of one association, or let the first hub mint it and copy it |
 | `BCENTRAL_TRUSTED_PROXIES` | none | comma-separated addresses or networks whose `X-Forwarded-For` / `X-Forwarded-Proto` are believed (Caddy in `docker-compose.yml`: `172.16.0.0/12`); without it the connection's own address is the client's |
 | `BCENTRAL_IMAGE_VERSION` | — | the box image's version, shown in `GET /version` (P4-08 sets it) |
+| `BCENTRAL_RADIO` | `none` | the companion radio: `serial:/dev/ttyACM0` on the box, `tcp:<host>:<port>` for the fake companion, `none` on the internet hub; with `none` the radio routes answer 503 `no_radio_here` |
+| `BCENTRAL_RADIO_BLIND_MINUTES` | `15` | connected but nothing heard from the companion for this long is `blind` |
+| `BCENTRAL_RADIO_ATTEMPTS` | `3` | transmissions of one message (same timestamp) before it is given up, 1–10 |
+| `BCENTRAL_RADIO_GAP_SECONDS` | `10` | the send queue's gap between two transmissions; decimals allowed |
+| `BCENTRAL_RADIO_ACK_MIN_SECONDS` | `5` | the least receipt window after `RESP_CODE_SENT` (the companion's estimate plus 2 s, clamped between min and max) |
+| `BCENTRAL_RADIO_ACK_MAX_SECONDS` | `20` | the longest receipt window |
+| `BCENTRAL_RADIO_CONTACT_POLICY` | `assigned-first` | which register radios the hub loads into a companion table smaller than the register: `assigned-first` (assigned to open points, then recently heard, then register order) or `sync-all` (register order) |
 | `BCENTRAL_CHECK_RESPONSES` | — | `1` makes the hub validate every JSON response against the contract and answer 500 `contract_violation` on a mismatch; the tests run with it, a deployment does not |
 | `ASPNETCORE_HTTP_PORTS` | `8080` | the listening port (the aspnet image's) |
 
 There is no peer token and no bearer token anywhere: peers are devices of role `hub`, paired with
 a one-time code (`contract/sync-protocol.md`). Nothing in the environment is read after the first
-start except the role, mode, names, paths and proxies.
+start except the role, mode, names, paths, proxies and the radio settings.
+
+A box runs with the companion on USB: `-e BCENTRAL_RADIO=serial:/dev/ttyACM0 --device
+/dev/ttyACM0` (the compose file for the box is P4-08's). Without a radio, the fake companion
+(`hub/README.md`) stands in: `BCENTRAL_RADIO=tcp:host.docker.internal:5000` from a container,
+`tcp:127.0.0.1:5000` from source.
 
 ## The internet hub with docker compose
 

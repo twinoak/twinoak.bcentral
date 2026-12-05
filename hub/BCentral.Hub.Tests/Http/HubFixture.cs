@@ -40,7 +40,8 @@ public sealed class HubFixture : WebApplicationFactory<Program>
 
     // xunit allows one public constructor on a class fixture; the tests that need a box, setup
     // mode or a tenant of their own use this one.
-    internal HubFixture(string role, string mode = HubOptions.ModeOperational, string? associationId = null, string? name = null, string? appDirectory = null)
+    // `extra` adds or overrides settings (the radio tests point BCENTRAL_RADIO at a fake companion).
+    internal HubFixture(string role, string mode = HubOptions.ModeOperational, string? associationId = null, string? name = null, string? appDirectory = null, IReadOnlyDictionary<string, string>? extra = null)
     {
         DataDirectory = Path.Combine(Path.GetTempPath(), "bcentral-http-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(DataDirectory);
@@ -62,6 +63,10 @@ public sealed class HubFixture : WebApplicationFactory<Program>
         if (associationId is not null)
         {
             settings["BCENTRAL_ASSOCIATION_ID"] = associationId;
+        }
+        foreach (var pair in extra ?? new Dictionary<string, string>())
+        {
+            settings[pair.Key] = pair.Value;
         }
         ClientOptions.BaseAddress = new Uri(PublicUrl);
         ClientOptions.HandleCookies = false;

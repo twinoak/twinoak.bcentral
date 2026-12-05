@@ -1,0 +1,883 @@
+using System.Globalization;
+using System.Net;
+using System.Text.Json.Nodes;
+using BCentral.Hub.Core.Derive;
+using BCentral.Hub.Core.Journal;
+using BCentral.Hub.Core.Merge;
+using BCentral.Hub.Core.Radio;
+using BCentral.Hub.Core.Store;
+using BCentral.Hub.Events;
+using BCentral.Hub.FakeCompanion;
+using BCentral.Hub.Http;
+using BCentral.Hub.Tests.Radio;
+using Microsoft.Extensions.DependencyInjection;
+using Xunit;
+using static BCentral.Hub.FakeCompanion.CompanionFrames;
+
+namespace BCentral.Hub.Tests.Http;
+
+// A box hub with its radio pointed at the fake companion over TCP, an admin device, an open
+// incident and a register: Hans and Peter with radios the fake knows, Grethe without one.
+internal sealed class RadioRig : IAsyncDisposable
+{
+    public const string GretheKeyless = "no radio";
+
+    private RadioRig(FakeCompanionServer fake, HubFixture hub)
+    {
+        Fake = fake;
+        Hub = hub;
+    }
+
+    public FakeCompanionServer Fake { get; }
+    public CompanionScript Script => Fake.Script;
+    public HubFixture Hub { get; }
+    public HubClient Admin { get; private set; } = null!;
+    public string IncidentId { get; } = Ulids.New();
+    public string Hans { get; } = Ulids.New();
+    public string Peter { get; } = Ulids.New();
+    public string Grethe { get; } = Ulids.New();
+
+    public RadioService Radio => Hub.Services.GetRequiredService<RadioService>();
+    public RadioSupervisor Supervisor => Hub.Services.GetRequiredService<RadioSupervisor>();
+    public string Tenant => Hub.HomeAssociationId;
+
+    // `configure` shapes the fake before it listens; `settings` override the radio's settings
+    // (ack window 0.3–0.5 s, gap 0.1 s, 3 attempts by default); `seed` writes into the store
+    // before the hub starts (the restored-queue test).
+    public static async Task<RadioRig> StartAsync(Action<CompanionScript>? configure = null, IReadOnlyDictionary<string, string>? settings = null, bool register = true, bool waitForConnect = true, Action<SqliteStore, string>? seed = null)
+    {
+        var script = new CompanionScript { Name = "Fake", AckDelay = TimeSpan.FromMilliseconds(50), Time = (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds() };
+        script.AddContact(HansKey, "Hans");
+        script.AddContact(PeterKey, "Peter");
+        configure?.Invoke(script);
+        var fake = new FakeCompanionServer(script);
+        fake.Start();
+        var extra = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [RadioOptions.RadioVariable] = $"tcp:127.0.0.1:{fake.Port}",
+            [RadioOptions.AckMinSecondsVariable] = "0.3",
+            [RadioOptions.AckMaxSecondsVariable] = "0.5",
+            [RadioOptions.GapSecondsVariable] = "0.1",
+        };
+        foreach (var pair in settings ?? new Dictionary<string, string>())
+        {
+            extra[pair.Key] = pair.Value;
+        }
+        var hub = new HubFixture(HubOptions.RoleBox, extra: extra);
+        var rig = new RadioRig(fake, hub);
+        if (seed is not null)
+        {
+            // Before the host starts: the same file the hub opens, the home association minted
+            // here and read by the hub on its first start.
+            var store = SqliteStore.OpenInDirectory(hub.DataDirectory, Fixtures.Validator);
+            seed(store, store.HomeAssociationId(null));
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        }
+        rig.Admin = hub.NewClient();
+        await rig.Admin.EnrollWithAdminPassword();
+        if (register)
+        {
+            await rig.Admin.Push(Fixtures.Envelope(rig.Admin.DeviceId!, [rig.Incident()], [RegisterEntry(rig.Hans, "Hans", HansKey), RegisterEntry(rig.Peter, "Peter", PeterKey), RegisterEntry(rig.Grethe, "Grethe", null)], []));
+        }
+        if (waitForConnect)
+        {
+            await rig.WaitForConnectAsync();
+        }
+        return rig;
+    }
+
+    public async Task WaitForConnectAsync()
+    {
+        await Wait.Until(() => Supervisor.State.IsConnected, "the radio to connect", TimeSpan.FromSeconds(15));
+    }
+
+    public JsonObject Incident(bool drill = false, string? id = null)
+    {
+        var incident = new JsonObject
+        {
+            ["id"] = id ?? IncidentId,
+            ["name"] = "Strømsvigt",
+            ["createdAt"] = "2026-12-05T10:00:00Z",
+            ["clockTrust"] = ClockTrusts.Manual,
+            ["createdOnDevice"] = Admin.DeviceId,
+            ["updatedAt"] = "2026-12-05T10:00:00Z",
+            ["createdBy"] = "Thomas",
+        };
+        if (drill)
+        {
+            incident["drill"] = true;
+        }
+        return incident;
+    }
+
+    public static JsonObject RegisterEntry(string id, string label, string? publicKey)
+    {
+        var entry = new JsonObject
+        {
+            ["id"] = id,
+            ["label"] = label,
+            ["createdAt"] = "2026-12-05T10:00:00Z",
+            ["createdOnDevice"] = Fixtures.Device,
+            ["updatedAt"] = "2026-12-05T10:00:00Z",
+        };
+        if (publicKey is not null)
+        {
+            entry["publicKey"] = publicKey;
+            entry["origin"] = "issued";
+        }
+        return entry;
+    }
+
+    // A key for the n-th generated radio: one byte repeated 32 times.
+    public static string Key(int n)
+    {
+        return string.Concat(Enumerable.Repeat(n.ToString("x2", CultureInfo.InvariantCulture), 32));
+    }
+
+    public Task<HttpResponseMessage> Send(string counterpartyId, string text, string operatorName = "Thomas", string? incidentId = null, string? refersTo = null)
+    {
+        var body = new JsonObject
+        {
+            ["incidentId"] = incidentId ?? IncidentId,
+            ["counterpartyId"] = counterpartyId,
+            ["text"] = text,
+            ["operator"] = operatorName,
+        };
+        if (refersTo is not null)
+        {
+            body["refersTo"] = refersTo;
+        }
+        return Admin.Post("/radio/send", body);
+    }
+
+    public async Task<JsonObject> SendOrThrow(string counterpartyId, string text, string operatorName = "Thomas")
+    {
+        var response = await Send(counterpartyId, text, operatorName);
+        var body = await HubClient.Json(response);
+        if (response.StatusCode != HttpStatusCode.Created)
+        {
+            throw new InvalidOperationException($"send answered {(int)response.StatusCode}: {Fields.Serialize(body)}");
+        }
+        return body;
+    }
+
+    public Task<HttpResponseMessage> Action(string route, string messageId, string operatorName = "Thomas", string? text = null)
+    {
+        var body = new JsonObject { ["messageId"] = messageId, ["operator"] = operatorName };
+        if (text is not null)
+        {
+            body["text"] = text;
+        }
+        return Admin.Post(route, body);
+    }
+
+    public async Task<JsonObject> State()
+    {
+        return await HubClient.Json(await Admin.Get("/radio/state"));
+    }
+
+    // The status changes referring to a message, oldest first.
+    public IReadOnlyList<Entry> Chain(string messageId)
+    {
+        return StatusChain.SortedOldestFirst(Entry.From(Hub.Store.EntriesReferringTo(Tenant, messageId)).Where(e => e.Type == EntryTypes.StatusChange));
+    }
+
+    public string? Status(string messageId)
+    {
+        var message = Hub.Store.Entry(Tenant, messageId);
+        return message is null ? null : StatusChain.StatusOf(Entry.From(Hub.Store.EntriesReferringTo(Tenant, messageId)), Entry.From(message));
+    }
+
+    public Task WaitForStatus(string messageId, string status, TimeSpan? timeout = null)
+    {
+        return Wait.Until(() => Status(messageId) == status, $"{messageId} to be {status}", timeout ?? TimeSpan.FromSeconds(15));
+    }
+
+    public IReadOnlyList<Entry> HubEntries()
+    {
+        return StatusChain.SortedOldestFirst(Entry.From(Hub.Store.AllEntries(Tenant)).Where(e => e.DeviceId == Hub.HubId));
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Hub.Dispose();
+        await Fake.StopAsync();
+    }
+}
+
+// The hub as the single writer of radio facts, against the fake companion: the task's tests and
+// the contract's /radio/* answers.
+public sealed class RadioTests
+{
+    [Fact]
+    public async Task A_send_is_sent_then_delivered_and_every_fact_reaches_the_stream()
+    {
+        await using var rig = await RadioRig.StartAsync();
+        await using var stream = await SseReader.Open(rig.Admin);
+
+        var message = await rig.SendOrThrow(rig.Hans, "Meld status for Nørregade");
+        Assert.Equal(EntryTypes.MessageOut, Fields.String(message, "type"));
+        Assert.Equal(Transports.Mesh, Fields.String(message, "transport"));
+        Assert.Equal("Meld status for Nørregade", Fields.String(message, "text"));
+        Assert.Equal("Thomas", Fields.String(message, "operator"));
+        Assert.Equal(rig.Hub.HubId, Fields.String(message, "deviceId"));
+        Assert.Equal(rig.Hans, Fields.String(message, "counterpartyId"));
+        Assert.Equal(ClockTrusts.Unknown, Fields.String(message, "clockTrust"));
+        Assert.Null(message["batchId"]);
+        var id = Fields.RequireString(message, "id");
+
+        await rig.WaitForStatus(id, Statuses.Delivered);
+        var chain = rig.Chain(id);
+        Assert.Equal([Statuses.Sent, Statuses.Delivered], chain.Select(c => c.NewStatus));
+        Assert.Null(chain[0].Text);
+        Assert.Equal("round trip 800 ms", chain[1].Text);
+        Assert.All(chain, c => Assert.Equal("Thomas", c.Operator));
+        Assert.All(chain, c => Assert.Equal(rig.Hub.HubId, c.DeviceId));
+        Assert.Equal([1L, 2L, 3L], rig.HubEntries().Select(e => e.DeviceSeq));
+
+        // The fake got the text as typed to Hans's key prefix, attempt 0.
+        var sent = Assert.Single(rig.Script.Sends);
+        Assert.Equal("Meld status for Nørregade", sent.Text);
+        Assert.Equal(HansKey[..12], sent.KeyPrefix);
+        Assert.Equal(0, sent.Attempt);
+
+        // The stream: the three entries in order, with radio events in between.
+        var entries = new List<JsonObject>();
+        while (entries.Count < 3)
+        {
+            var next = await stream.Next();
+            Assert.NotNull(next);
+            if (next!.Event == EventNames.Entry)
+            {
+                entries.Add((JsonObject)next.Data);
+            }
+            else
+            {
+                Assert.Equal(EventNames.Radio, next.Event);
+                Assert.True(next.Data["connected"]!.GetValue<bool>());
+            }
+        }
+        Assert.Equal([EntryTypes.MessageOut, EntryTypes.StatusChange, EntryTypes.StatusChange], entries.Select(e => Fields.String(e, "type")));
+        Assert.Equal([null, Statuses.Sent, Statuses.Delivered], entries.Select(e => Fields.String(e, "newStatus")));
+
+        // And /sync/since serves the hub's own run.
+        var since = await HubClient.Json(await rig.Admin.Get($"/sync/since?device={rig.Hub.HubId}&seq=0"));
+        Assert.Equal(3, since["entries"]!.AsArray().Count);
+    }
+
+    [Fact]
+    public async Task No_receipt_three_times_is_given_up_with_one_timestamp_and_attempts_0_1_2()
+    {
+        await using var rig = await RadioRig.StartAsync(script => script.AckDelay = null);
+        var message = await rig.SendOrThrow(rig.Hans, "Meld status");
+        var id = Fields.RequireString(message, "id");
+        await rig.WaitForStatus(id, Statuses.GivenUp);
+
+        var chain = rig.Chain(id);
+        Assert.Equal([Statuses.Sent, Statuses.Sent, Statuses.Sent, Statuses.GivenUp], chain.Select(c => c.NewStatus));
+        Assert.Equal([null, "attempt 2/3", "attempt 3/3", "no receipt after 3 attempts"], chain.Select(c => c.Text));
+        var sends = rig.Script.Sends;
+        Assert.Equal(3, sends.Count);
+        Assert.Equal([0, 1, 2], sends.Select(s => (int)s.Attempt));
+        Assert.Single(sends.Select(s => s.Timestamp).Distinct());
+        Assert.Equal(rig.Radio.Outbox.LastTimestamp, sends[0].Timestamp);
+        var state = await rig.State();
+        Assert.Equal("idle", Fields.String((JsonObject)state["queue"]!, "phase"));
+        Assert.Null(state["queue"]!["active"]);
+
+        // Retry: the same message, a new run with a later timestamp, the receipts back on.
+        rig.Script.AckDelay = TimeSpan.FromMilliseconds(50);
+        var retry = await rig.Action("/radio/retry", id);
+        Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
+        await rig.WaitForStatus(id, Statuses.Delivered);
+        Assert.Equal([Statuses.Sent, Statuses.Sent, Statuses.Sent, Statuses.GivenUp, Statuses.Sent, Statuses.Delivered], rig.Chain(id).Select(c => c.NewStatus));
+        Assert.True(rig.Script.Sends[3].Timestamp > sends[0].Timestamp);
+    }
+
+    [Fact]
+    public async Task An_incoming_text_is_one_message_in_and_nothing_else_changes()
+    {
+        await using var rig = await RadioRig.StartAsync();
+        await using var stream = await SseReader.Open(rig.Admin);
+        var before = rig.Hub.Store.AllEntries(rig.Tenant).Count;
+        var timestamp = rig.Script.Time + 5;
+        rig.Fake.Receive(HansKey, "Nr 4 tørt nu", timestamp, snr: 3.5);
+
+        await Wait.Until(() => rig.Hub.Store.EntriesByType(rig.Tenant, EntryTypes.MessageIn).Count == 1, "the message_in");
+        var incoming = Entry.From(rig.Hub.Store.EntriesByType(rig.Tenant, EntryTypes.MessageIn).Single());
+        Assert.Equal("Nr 4 tørt nu", incoming.Text);
+        Assert.Equal(rig.Hans, incoming.CounterpartyId);
+        Assert.Equal(Transports.Mesh, incoming.Transport);
+        Assert.Equal(Compose.HubOperator, incoming.Operator);
+        Assert.Equal(rig.IncidentId, incoming.IncidentId);
+        Assert.Equal(rig.Hub.HubId, incoming.DeviceId);
+        Assert.Equal(Compose.DedupeKey(HansKey, timestamp, "Nr 4 tørt nu"), incoming.DedupeKey);
+        Assert.Null(incoming.RefersTo);
+        // Nothing else: one entry more, no status change, the register as it was.
+        await Wait.Until(() => rig.Script.QueuedMessages == 0 && rig.Script.Syncs >= 2, "the drain to finish");
+        Assert.Equal(before + 1, rig.Hub.Store.AllEntries(rig.Tenant).Count);
+        Assert.Empty(rig.Hub.Store.EntriesByType(rig.Tenant, EntryTypes.StatusChange));
+        Assert.Equal(3, rig.Hub.Store.AllRegisterEntries(rig.Tenant).Count);
+
+        SseReader.Message? entryEvent = null;
+        while (entryEvent is null)
+        {
+            var next = await stream.Next();
+            Assert.NotNull(next);
+            if (next!.Event == EventNames.Entry)
+            {
+                entryEvent = next;
+            }
+        }
+        Assert.Equal(incoming.Id, Fields.String((JsonObject)entryEvent.Data, "id"));
+    }
+
+    [Fact]
+    public async Task The_same_incoming_delivered_twice_is_one_entry()
+    {
+        await using var rig = await RadioRig.StartAsync();
+        var timestamp = rig.Script.Time + 7;
+        rig.Fake.Receive(HansKey, "Alle ok", timestamp);
+        rig.Fake.Receive(HansKey, "Alle ok", timestamp);
+        await Wait.Until(() => rig.Script.QueuedMessages == 0 && rig.Hub.Store.EntriesByType(rig.Tenant, EntryTypes.MessageIn).Count >= 1, "the drain");
+        await Wait.Until(() => rig.Script.Syncs >= 3, "the companion's queue to be empty");
+        Assert.Single(rig.Hub.Store.EntriesByType(rig.Tenant, EntryTypes.MessageIn));
+
+        // A redelivery later is a duplicate too; a different text is a message of its own.
+        rig.Fake.Receive(HansKey, "Alle ok", timestamp);
+        rig.Fake.Receive(HansKey, "Alle ok igen", timestamp);
+        await Wait.Until(() => rig.Hub.Store.EntriesByType(rig.Tenant, EntryTypes.MessageIn).Count == 2, "the second text");
+        await Wait.Until(() => rig.Script.QueuedMessages == 0, "the drain");
+        Assert.Equal(2, rig.Hub.Store.EntriesByType(rig.Tenant, EntryTypes.MessageIn).Count);
+        Assert.True(rig.Hub.Store.HubDeviceSeq() == 2);
+    }
+
+    [Fact]
+    public async Task An_unknown_sender_gets_a_register_entry_and_a_register_event()
+    {
+        await using var rig = await RadioRig.StartAsync();
+        rig.Script.AddContact(StaffKey, "Stab 2");
+        await using var stream = await SseReader.Open(rig.Admin);
+        rig.Fake.Receive(StaffKey, "Hvem er I?", rig.Script.Time + 1);
+        await Wait.Until(() => rig.Hub.Store.RegisterEntriesByPublicKey(rig.Tenant, StaffKey).Count == 1, "the register entry");
+        var created = rig.Hub.Store.RegisterEntriesByPublicKey(rig.Tenant, StaffKey).Single();
+        Assert.Equal("unknown 0123456789ab", Fields.String(created, "label"));
+        Assert.Equal("private", Fields.String(created, "origin"));
+        Assert.Equal(rig.Hub.HubId, Fields.String(created, "createdOnDevice"));
+        await Wait.Until(() => rig.Hub.Store.EntriesByType(rig.Tenant, EntryTypes.MessageIn).Count == 1, "the message_in");
+        Assert.Equal(Fields.String(created, "id"), Entry.From(rig.Hub.Store.EntriesByType(rig.Tenant, EntryTypes.MessageIn).Single()).CounterpartyId);
+
+        var events = new List<string>();
+        while (!events.Contains(EventNames.Register) || !events.Contains(EventNames.Entry))
+        {
+            var next = await stream.Next();
+            Assert.NotNull(next);
+            events.Add(next!.Event);
+        }
+        Assert.True(events.IndexOf(EventNames.Register) < events.IndexOf(EventNames.Entry));
+
+        // A second message from the same radio uses the entry; no second one is made.
+        rig.Fake.Receive(StaffKey, "Stab 2 her", rig.Script.Time + 2);
+        await Wait.Until(() => rig.Hub.Store.EntriesByType(rig.Tenant, EntryTypes.MessageIn).Count == 2, "the second message_in");
+        Assert.Single(rig.Hub.Store.RegisterEntriesByPublicKey(rig.Tenant, StaffKey));
+    }
+
+    [Fact]
+    public async Task Two_concurrent_sends_to_one_recipient_are_two_messages_in_acceptance_order()
+    {
+        await using var rig = await RadioRig.StartAsync();
+        var first = rig.Send(rig.Hans, "Første", "Anne");
+        var second = rig.Send(rig.Hans, "Anden", "Peter");
+        var a = await HubClient.Json(await first);
+        var b = await HubClient.Json(await second);
+        Assert.NotEqual(Fields.String(a, "id"), Fields.String(b, "id"));
+        var seqA = Fields.RequireInteger(a, "deviceSeq");
+        var seqB = Fields.RequireInteger(b, "deviceSeq");
+        // One writer: two distinct deviceSeq values in the order the hub took the requests (the
+        // first run's `sent` may sit between them when the second request arrived after it).
+        Assert.NotEqual(seqA, seqB);
+        var earlier = seqA < seqB ? a : b;
+        var later = seqA < seqB ? b : a;
+
+        await rig.WaitForStatus(Fields.RequireString(later, "id"), Statuses.Delivered);
+        await rig.WaitForStatus(Fields.RequireString(earlier, "id"), Statuses.Delivered);
+        // Hans received both, the lower deviceSeq first, each once.
+        Assert.Equal([Fields.String(earlier, "text"), Fields.String(later, "text")], rig.Script.Sends.Select(s => s.Text));
+        Assert.Equal(2, rig.Hub.Store.EntriesByType(rig.Tenant, EntryTypes.MessageOut).Count);
+        // The operator of each run is the one who asked.
+        Assert.All(rig.Chain(Fields.RequireString(a, "id")), c => Assert.Equal("Anne", c.Operator));
+        Assert.All(rig.Chain(Fields.RequireString(b, "id")), c => Assert.Equal("Peter", c.Operator));
+    }
+
+    [Fact]
+    public async Task Send_all_of_25_is_25_messages_with_one_batchId_spaced_by_the_gap()
+    {
+        await using var rig = await RadioRig.StartAsync(register: false);
+        var radios = Enumerable.Range(1, 25).Select(n => (Id: Ulids.New(), Key: RadioRig.Key(0x40 + n))).ToList();
+        await rig.Admin.Push(Fixtures.Envelope(rig.Admin.DeviceId!, [rig.Incident()], radios.Select(r => RadioRig.RegisterEntry(r.Id, $"Radio {r.Key[..2]}", r.Key)), []));
+        await Wait.Until(() => rig.Radio.Contacts.Loaded is { Known: 25 }, "the 25 radios on the companion");
+
+        var response = await rig.Admin.Post("/radio/send-all", new JsonObject
+        {
+            ["incidentId"] = rig.IncidentId,
+            ["counterpartyIds"] = new JsonArray(radios.Select(r => (JsonNode)r.Id).ToArray()),
+            ["text"] = "Meld status",
+            ["operator"] = "Thomas",
+        });
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var body = await HubClient.Json(response);
+        var batchId = Fields.RequireString(body, "batchId");
+        var messages = body["messages"]!.AsArray().Select(m => (JsonObject)m!).ToList();
+        Assert.Equal(25, messages.Count);
+        Assert.All(messages, m => Assert.Equal(batchId, Fields.String(m, "batchId")));
+        Assert.Equal(radios.Select(r => r.Id), messages.Select(m => Fields.String(m, "counterpartyId")));
+        Assert.Equal(Enumerable.Range(1, 25).Select(n => (long)n), messages.Select(m => Fields.RequireInteger(m, "deviceSeq")));
+
+        var state = await rig.State();
+        var queue = (JsonObject)state["queue"]!;
+        var batch = (JsonObject)Assert.Single(queue["batches"]!.AsArray())!;
+        Assert.Equal(batchId, Fields.String(batch, "id"));
+        Assert.Equal(25, batch["messageIds"]!.AsArray().Count);
+        Assert.False(batch["restored"]!.GetValue<bool>());
+
+        var last = Fields.RequireString(messages[^1], "id");
+        await rig.WaitForStatus(last, Statuses.Delivered, TimeSpan.FromSeconds(30));
+        Assert.All(messages, m => Assert.Equal(Statuses.Delivered, rig.Status(Fields.RequireString(m, "id"))));
+        Assert.Equal(25, rig.Script.Sends.Count);
+        Assert.Equal(radios.Select(r => r.Key[..12]), rig.Script.Sends.Select(s => s.KeyPrefix));
+
+        // Spaced: each transmission's `sent` at least the gap after the previous one ended
+        // (the previous `delivered`).
+        var sentAt = messages.Select(m => rig.Chain(Fields.RequireString(m, "id")).First(c => c.NewStatus == Statuses.Sent).Timestamp).ToList();
+        var deliveredAt = messages.Select(m => rig.Chain(Fields.RequireString(m, "id")).First(c => c.NewStatus == Statuses.Delivered).Timestamp).ToList();
+        for (var i = 1; i < 25; i++)
+        {
+            Assert.True(sentAt[i] - deliveredAt[i - 1] >= TimeSpan.FromMilliseconds(90), $"message {i} went out {(sentAt[i] - deliveredAt[i - 1]).TotalMilliseconds} ms after the previous one");
+        }
+        Assert.Equal("idle", Fields.String((JsonObject)(await rig.State())["queue"]!, "phase"));
+    }
+
+    [Fact]
+    public async Task Disconnect_mid_queue_pauses_and_reconnect_resumes()
+    {
+        await using var rig = await RadioRig.StartAsync(settings: new Dictionary<string, string> { [RadioOptions.GapSecondsVariable] = "1.5" });
+        var response = await rig.Admin.Post("/radio/send-all", new JsonObject
+        {
+            ["incidentId"] = rig.IncidentId,
+            ["counterpartyIds"] = new JsonArray(rig.Hans, rig.Peter),
+            ["text"] = "Meld status",
+            ["operator"] = "Thomas",
+        });
+        var messages = (await HubClient.Json(response))["messages"]!.AsArray().Select(m => Fields.RequireString((JsonObject)m!, "id")).ToList();
+        await rig.WaitForStatus(messages[0], Statuses.Delivered);
+        // In the gap before the second: the companion goes away.
+        Assert.Equal("gap", Fields.String((JsonObject)(await rig.State())["queue"]!, "phase"));
+        rig.Fake.DropConnections();
+        await Wait.Until(() => !rig.Supervisor.State.IsConnected, "the link to be lost");
+        await Wait.Until(() => rig.Radio.Queue.Snapshot.Phase == QueuePhase.Paused, "the queue to pause", TimeSpan.FromSeconds(5));
+        var paused = await rig.State();
+        Assert.False(paused["connected"]!.GetValue<bool>());
+        Assert.Equal("paused", Fields.String((JsonObject)paused["queue"]!, "phase"));
+        Assert.Equal([messages[1]], paused["queue"]!["waiting"]!.AsArray().Select(n => n!.GetValue<string>()));
+        Assert.Equal(Statuses.Pending, rig.Status(messages[1]));
+        Assert.Single(rig.Script.Sends);
+
+        // The supervisor reconnects (2 s backoff); the queue goes on.
+        await rig.WaitForConnectAsync();
+        await rig.WaitForStatus(messages[1], Statuses.Delivered);
+        Assert.Equal(2, rig.Script.Sends.Count);
+        Assert.Equal(2, rig.Fake.Accepted);
+    }
+
+    [Fact]
+    public async Task A_send_while_disconnected_waits_in_the_paused_queue_and_goes_out_on_connect()
+    {
+        await using var rig = await RadioRig.StartAsync(waitForConnect: false, configure: script => script.Broken = true);
+        // The fake is not a companion yet: the supervisor keeps trying, nothing is connected.
+        await Wait.Until(() => rig.Fake.Accepted >= 1, "a connect attempt");
+        var message = await rig.SendOrThrow(rig.Hans, "Meld status");
+        var id = Fields.RequireString(message, "id");
+        await Wait.Until(() => rig.Radio.Queue.Snapshot.Phase == QueuePhase.Paused, "the queue to pause");
+        Assert.Equal(Statuses.Pending, rig.Status(id));
+        Assert.Empty(rig.Script.Sends);
+
+        rig.Script.Broken = false;
+        await rig.WaitForConnectAsync();
+        await rig.WaitForStatus(id, Statuses.Delivered);
+        Assert.Single(rig.Script.Sends);
+    }
+
+    [Fact]
+    public async Task Cancel_works_while_waiting_and_is_refused_while_transmitting()
+    {
+        await using var rig = await RadioRig.StartAsync(script => script.AckDelay = null);
+        var a = Fields.RequireString(await rig.SendOrThrow(rig.Hans, "A"), "id");
+        var b = Fields.RequireString(await rig.SendOrThrow(rig.Peter, "B"), "id");
+        await Wait.Until(() => rig.Radio.Outbox.IsTransmitting(a), "A on the air");
+
+        var cancelB = await rig.Action("/radio/cancel", b);
+        Assert.Equal(HttpStatusCode.OK, cancelB.StatusCode);
+        var queue = await HubClient.Json(cancelB);
+        Assert.Empty(queue["waiting"]!.AsArray());
+        Assert.Equal(a, Fields.String(queue, "sending"));
+        Assert.Equal("sending", Fields.String(queue, "phase"));
+        Assert.Equal(a, Fields.String((JsonObject)queue["active"]!, "messageId"));
+
+        var cancelA = await rig.Action("/radio/cancel", a);
+        Assert.Equal(HttpStatusCode.Conflict, cancelA.StatusCode);
+        Assert.Equal(RadioErrorCodes.Transmitting, await HubClient.Code(cancelA));
+
+        var again = await rig.Action("/radio/cancel", b);
+        Assert.Equal(HttpStatusCode.Conflict, again.StatusCode);
+        Assert.Equal(RadioErrorCodes.NotQueued, await HubClient.Code(again));
+
+        await rig.WaitForStatus(a, Statuses.GivenUp);
+        // B was never transmitted and nothing was written about it.
+        Assert.Equal(Statuses.Pending, rig.Status(b));
+        Assert.Empty(rig.Chain(b));
+        Assert.All(rig.Script.Sends, s => Assert.Equal("A", s.Text));
+
+        // A retry of B queues it again; a second retry while it is held is already_queued.
+        var retry = await rig.Action("/radio/retry", b);
+        Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
+        var twice = await rig.Action("/radio/retry", b);
+        Assert.Equal(HttpStatusCode.Conflict, twice.StatusCode);
+        Assert.Equal(RadioErrorCodes.AlreadyQueued, await HubClient.Code(twice));
+        await rig.WaitForStatus(b, Statuses.GivenUp);
+    }
+
+    [Fact]
+    public async Task Give_up_by_hand_takes_the_message_out_of_the_queue_and_writes_the_reason()
+    {
+        await using var rig = await RadioRig.StartAsync(script => script.AckDelay = null);
+        var a = Fields.RequireString(await rig.SendOrThrow(rig.Hans, "A"), "id");
+        var b = Fields.RequireString(await rig.SendOrThrow(rig.Peter, "B"), "id");
+        await Wait.Until(() => rig.Radio.Outbox.IsTransmitting(a), "A on the air");
+
+        // Transmitting: refused, nothing written.
+        var onAir = await rig.Action("/radio/give-up", a, "Anne", "Sent by courier");
+        Assert.Equal(HttpStatusCode.Conflict, onAir.StatusCode);
+        Assert.Equal(RadioErrorCodes.Transmitting, await HubClient.Code(onAir));
+
+        // Waiting: out of the queue, given up with the operator's reason, by the hub.
+        var gaveUp = await rig.Action("/radio/give-up", b, "Anne", "Sent by courier");
+        Assert.Equal(HttpStatusCode.Created, gaveUp.StatusCode);
+        var written = await HubClient.Json(gaveUp);
+        Assert.Equal(EntryTypes.StatusChange, Fields.String(written, "type"));
+        Assert.Equal(Statuses.GivenUp, Fields.String(written, "newStatus"));
+        Assert.Equal(b, Fields.String(written, "refersTo"));
+        Assert.Equal("Sent by courier", Fields.String(written, "text"));
+        Assert.Equal("Anne", Fields.String(written, "operator"));
+        Assert.Equal(rig.Hub.HubId, Fields.String(written, "deviceId"));
+        Assert.False(rig.Radio.Queue.Holds(b));
+
+        await rig.WaitForStatus(a, Statuses.GivenUp);
+        await Task.Delay(300);
+        Assert.All(rig.Script.Sends, s => Assert.Equal("A", s.Text));
+        Assert.Equal(Statuses.GivenUp, rig.Status(b));
+
+        // A reason is required; delivered is final; a record by hand has no chain.
+        var noReason = await rig.Admin.Post("/radio/give-up", new JsonObject { ["messageId"] = a, ["operator"] = "Anne", ["text"] = "  " });
+        Assert.Equal(HttpStatusCode.BadRequest, noReason.StatusCode);
+        rig.Script.AckDelay = TimeSpan.FromMilliseconds(50);
+        var c = Fields.RequireString(await rig.SendOrThrow(rig.Hans, "C"), "id");
+        await rig.WaitForStatus(c, Statuses.Delivered);
+        var final = await rig.Action("/radio/give-up", c, "Anne", "too late");
+        Assert.Equal(HttpStatusCode.Conflict, final.StatusCode);
+        Assert.Equal(RadioErrorCodes.DeliveredIsFinal, await HubClient.Code(final));
+        var courier = new JsonObject
+        {
+            ["id"] = Ulids.New(),
+            ["incidentId"] = rig.IncidentId,
+            ["deviceId"] = rig.Admin.DeviceId,
+            ["deviceSeq"] = 1,
+            ["timestamp"] = "2026-12-05T10:30:00Z",
+            ["clockTrust"] = ClockTrusts.Manual,
+            ["operator"] = "Thomas",
+            ["type"] = EntryTypes.MessageOut,
+            ["transport"] = Transports.Courier,
+            ["counterpartyId"] = rig.Grethe,
+            ["text"] = "Pumpe på vej",
+        };
+        await rig.Admin.Push(Fixtures.Envelope(rig.Admin.DeviceId!, [], [], [courier]));
+        var record = await rig.Action("/radio/give-up", Fields.RequireString(courier, "id"), "Anne", "no");
+        Assert.Equal(HttpStatusCode.Conflict, record.StatusCode);
+        Assert.Equal(RadioErrorCodes.WrongStatus, await HubClient.Code(record));
+        var unknown = await rig.Action("/radio/give-up", Ulids.New(), "Anne", "no");
+        Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);
+    }
+
+    [Fact]
+    public async Task The_companion_s_table_follows_the_register_up_to_its_capacity()
+    {
+        await using var rig = await RadioRig.StartAsync(script =>
+        {
+            script.ClearContacts();
+            script.MaxContacts = 100;
+        }, register: false);
+        var radios = Enumerable.Range(1, 120).Select(n => (Id: Fixtures.Id(n), Key: RadioRig.Key(n))).ToList();
+        await using var stream = await SseReader.Open(rig.Admin);
+        await rig.Admin.Push(Fixtures.Envelope(rig.Admin.DeviceId!, [rig.Incident()], radios.Select(r => RadioRig.RegisterEntry(r.Id, $"Radio {r.Key[..2]}", r.Key)), []));
+
+        await Wait.Until(() => rig.Radio.Contacts.Loaded is { Known: 100, Registered: 120, Max: 100 }, "the table to be filled by the policy", TimeSpan.FromSeconds(30));
+        var state = await rig.State();
+        var contacts = (JsonObject)state["contacts"]!;
+        Assert.Equal(100, contacts["known"]!.GetValue<int>());
+        Assert.Equal(120, contacts["registered"]!.GetValue<int>());
+        Assert.Equal(100, contacts["max"]!.GetValue<int>());
+        Assert.Equal(100, rig.Script.Contacts.Count);
+        // assigned-first with nothing assigned or heard: register order, the first 100.
+        Assert.Equal(radios.Take(100).Select(r => r.Key), rig.Script.Contacts.Select(c => c.PublicKey));
+        Assert.Equal(radios.Take(100).Select(r => $"Radio {r.Key[..2]}"), rig.Script.Contacts.Select(c => c.Name));
+
+        // /radio/contacts reads the companion's table with the register entry bound to each.
+        var list = await HubClient.JsonArray(await rig.Admin.Get("/radio/contacts"));
+        Assert.Equal(100, list.Count);
+        Assert.Equal(radios[0].Id, Fields.String((JsonObject)list[0]!, "registerEntryId"));
+
+        // A send to a loaded radio goes; a send to one that could not be loaded fails by name.
+        var ok = await rig.Send(radios[0].Id, "Meld status");
+        Assert.Equal(HttpStatusCode.Created, ok.StatusCode);
+        var refused = await rig.Send(radios[119].Id, "Meld status");
+        Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+        var error = await HubClient.Json(refused);
+        Assert.Equal(RadioErrorCodes.ContactNotLoadable, Fields.String(error, "code"));
+        Assert.Equal(radios[119].Id, Fields.String((JsonObject)error["details"]!, "counterpartyId"));
+        Assert.Single(rig.Hub.Store.EntriesByType(rig.Tenant, EntryTypes.MessageOut));
+
+        // The `radio` event said so too.
+        JsonObject? seen = null;
+        while (seen is null)
+        {
+            var next = await stream.Next();
+            Assert.NotNull(next);
+            if (next!.Event == EventNames.Radio && next.Data["contacts"] is JsonObject c && c["known"]!.GetValue<int>() == 100)
+            {
+                seen = (JsonObject)next.Data;
+            }
+        }
+        Assert.Equal(120, seen["contacts"]!["registered"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public async Task Assigned_radios_are_loaded_first_when_the_table_is_small()
+    {
+        await using var rig = await RadioRig.StartAsync(script =>
+        {
+            script.ClearContacts();
+            script.MaxContacts = 2;
+        }, register: false);
+        var radios = Enumerable.Range(1, 4).Select(n => (Id: Fixtures.Id(n), Key: RadioRig.Key(0x60 + n))).ToList();
+        var note = new JsonObject
+        {
+            ["id"] = Ulids.New(),
+            ["incidentId"] = rig.IncidentId,
+            ["deviceId"] = rig.Admin.DeviceId,
+            ["deviceSeq"] = 1,
+            ["timestamp"] = "2026-12-05T10:01:00Z",
+            ["clockTrust"] = ClockTrusts.Manual,
+            ["operator"] = "Thomas",
+            ["type"] = EntryTypes.Note,
+            ["text"] = "Pumpe til nr 4",
+        };
+        var point = new JsonObject
+        {
+            ["id"] = Ulids.New(),
+            ["incidentId"] = rig.IncidentId,
+            ["deviceId"] = rig.Admin.DeviceId,
+            ["deviceSeq"] = 2,
+            ["timestamp"] = "2026-12-05T10:02:00Z",
+            ["clockTrust"] = ClockTrusts.Manual,
+            ["operator"] = "Thomas",
+            ["type"] = EntryTypes.Point,
+            ["refersTo"] = note["id"]!.GetValue<string>(),
+            ["text"] = "Pumpe til nr 4",
+        };
+        var assignment = new JsonObject
+        {
+            ["id"] = Ulids.New(),
+            ["incidentId"] = rig.IncidentId,
+            ["deviceId"] = rig.Admin.DeviceId,
+            ["deviceSeq"] = 3,
+            ["timestamp"] = "2026-12-05T10:03:00Z",
+            ["clockTrust"] = ClockTrusts.Manual,
+            ["operator"] = "Thomas",
+            ["type"] = EntryTypes.Assignment,
+            ["refersTo"] = point["id"]!.GetValue<string>(),
+            ["counterpartyId"] = radios[3].Id,
+            ["assigned"] = true,
+        };
+        await rig.Admin.Push(Fixtures.Envelope(rig.Admin.DeviceId!, [rig.Incident()], radios.Select(r => RadioRig.RegisterEntry(r.Id, $"R{r.Key[..2]}", r.Key)), [note, point, assignment]));
+        await Wait.Until(() => rig.Radio.Contacts.Loaded is { Known: 2, Registered: 4, Max: 2 }, "two of four loaded");
+        // The assigned radio 4 first, then radio 1 (register order).
+        Assert.Equal([radios[3].Key, radios[0].Key], rig.Script.Contacts.Select(c => c.PublicKey));
+    }
+
+    [Fact]
+    public async Task Pending_messages_are_queued_again_on_start_as_a_restored_batch()
+    {
+        var incidentId = Ulids.New();
+        var hans = Ulids.New();
+        var pendingId = Ulids.New();
+        var batchId = Ulids.New();
+        await using var rig = await RadioRig.StartAsync(register: false, seed: (store, tenant) =>
+        {
+            var incident = new JsonObject
+            {
+                ["id"] = incidentId,
+                ["name"] = "Før genstart",
+                ["createdAt"] = "2026-12-05T09:00:00Z",
+                ["clockTrust"] = ClockTrusts.Manual,
+                ["createdOnDevice"] = Fixtures.Device,
+                ["updatedAt"] = "2026-12-05T09:00:00Z",
+                ["createdBy"] = "Thomas",
+            };
+            var pending = new JsonObject
+            {
+                ["id"] = pendingId,
+                ["incidentId"] = incidentId,
+                ["deviceId"] = Fixtures.Device,
+                ["deviceSeq"] = 1,
+                ["timestamp"] = "2026-12-05T09:05:00Z",
+                ["clockTrust"] = ClockTrusts.Manual,
+                ["operator"] = "Thomas",
+                ["type"] = EntryTypes.MessageOut,
+                ["transport"] = Transports.Mesh,
+                ["counterpartyId"] = hans,
+                ["batchId"] = batchId,
+                ["text"] = "Fra før genstarten",
+            };
+            Union.Import(store, tenant, Fixtures.Envelope(Fixtures.Device, [incident], [RadioRig.RegisterEntry(hans, "Hans", HansKey)], [pending]));
+        });
+        await rig.WaitForStatus(pendingId, Statuses.Delivered);
+        var chain = rig.Chain(pendingId);
+        Assert.All(chain, c => Assert.Equal(Compose.HubOperator, c.Operator));
+        var state = await rig.State();
+        var batch = (JsonObject)Assert.Single(state["queue"]!["batches"]!.AsArray())!;
+        Assert.Equal(batchId, Fields.String(batch, "id"));
+        Assert.True(batch["restored"]!.GetValue<bool>());
+        Assert.Equal("Fra før genstarten", rig.Script.Sends.Single().Text);
+    }
+
+    [Fact]
+    public async Task The_routes_refuse_what_the_contract_says()
+    {
+        await using var rig = await RadioRig.StartAsync();
+
+        // 160 bytes pass the contract's rule; 161 are text_too_long with the count; a drill
+        // prefixes ØVELSE. (A 160-byte text is a 173-byte frame, one over the 172-byte frame
+        // limit of the companion protocol as ported: the outbox gives it up by name — see the
+        // report's open question; 159 bytes go through.)
+        var limit = await rig.Send(rig.Hans, new string('x', 160));
+        Assert.Equal(HttpStatusCode.Created, limit.StatusCode);
+        var limitId = Fields.RequireString(await HubClient.Json(limit), "id");
+        await rig.WaitForStatus(limitId, Statuses.GivenUp);
+        Assert.StartsWith("send failed: payload is 173 bytes", rig.Chain(limitId).Single().Text, StringComparison.Ordinal);
+        var exact = await rig.Send(rig.Hans, new string('x', 159));
+        Assert.Equal(HttpStatusCode.Created, exact.StatusCode);
+        var tooLong = await rig.Send(rig.Hans, new string('x', 161));
+        Assert.Equal(HttpStatusCode.BadRequest, tooLong.StatusCode);
+        var error = await HubClient.Json(tooLong);
+        Assert.Equal(RadioErrorCodes.TextTooLong, Fields.String(error, "code"));
+        Assert.Equal(161, error["details"]!["bytes"]!.GetValue<int>());
+        Assert.Equal(160, error["details"]!["max"]!.GetValue<int>());
+        var drillId = Ulids.New();
+        await rig.Admin.Push(Fixtures.Envelope(rig.Admin.DeviceId!, [rig.Incident(drill: true, id: drillId)], [], []));
+        var drill = await HubClient.Json(await rig.Send(rig.Hans, "Meld status", incidentId: drillId));
+        Assert.Equal("ØVELSE Meld status", Fields.String(drill, "text"));
+        var drillTooLong = await rig.Send(rig.Hans, new string('x', 153), incidentId: drillId);
+        Assert.Equal(161, (await HubClient.Json(drillTooLong))["details"]!["bytes"]!.GetValue<int>());
+
+        // Unknown incident or recipient: 404; a contact without a radio: 409.
+        Assert.Equal(HttpStatusCode.NotFound, (await rig.Send(rig.Hans, "x", incidentId: Ulids.New())).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await rig.Send(Ulids.New(), "x")).StatusCode);
+        var noRadio = await rig.Send(rig.Grethe, "x");
+        Assert.Equal(HttpStatusCode.Conflict, noRadio.StatusCode);
+        Assert.Equal(RadioErrorCodes.RecipientHasNoRadio, await HubClient.Code(noRadio));
+
+        // A closed incident: 409.
+        var close = new JsonObject
+        {
+            ["id"] = Ulids.New(),
+            ["incidentId"] = rig.IncidentId,
+            ["deviceId"] = rig.Admin.DeviceId,
+            ["deviceSeq"] = 1,
+            ["timestamp"] = "2026-12-05T11:00:00Z",
+            ["clockTrust"] = ClockTrusts.Manual,
+            ["operator"] = "Thomas",
+            ["type"] = EntryTypes.StatusChange,
+            ["refersTo"] = rig.IncidentId,
+            ["newStatus"] = Statuses.Closed,
+        };
+        await rig.Admin.Push(Fixtures.Envelope(rig.Admin.DeviceId!, [], [], [close]));
+        var closed = await rig.Send(rig.Hans, "x");
+        Assert.Equal(HttpStatusCode.Conflict, closed.StatusCode);
+        Assert.Equal(RadioErrorCodes.IncidentClosed, await HubClient.Code(closed));
+
+        // A reply links the incoming message; a reply to something else is refused.
+        var exactId = Fields.RequireString(await HubClient.Json(exact), "id");
+        var badReply = await rig.Send(rig.Hans, "x", incidentId: drillId, refersTo: exactId);
+        Assert.Equal(HttpStatusCode.BadRequest, badReply.StatusCode);
+        Assert.Equal("/refersTo", Fields.String((JsonObject)(await HubClient.Json(badReply))["details"]!, "pointer"));
+
+        // Retry of a delivered message: wrong_status; cancel of nothing: not_queued.
+        await rig.WaitForStatus(exactId, Statuses.Delivered);
+        var retry = await rig.Action("/radio/retry", exactId);
+        Assert.Equal(HttpStatusCode.Conflict, retry.StatusCode);
+        Assert.Equal(RadioErrorCodes.WrongStatus, await HubClient.Code(retry));
+        var cancel = await rig.Action("/radio/cancel", exactId);
+        Assert.Equal(RadioErrorCodes.NotQueued, await HubClient.Code(cancel));
+
+        // Send-all: an empty list and a keyless recipient are refused whole; nothing is created.
+        var before = rig.Hub.Store.EntriesByType(rig.Tenant, EntryTypes.MessageOut).Count;
+        var empty = await rig.Admin.Post("/radio/send-all", new JsonObject { ["incidentId"] = drillId, ["counterpartyIds"] = new JsonArray(), ["text"] = "x", ["operator"] = "Thomas" });
+        Assert.Equal(HttpStatusCode.BadRequest, empty.StatusCode);
+        var keyless = await rig.Admin.Post("/radio/send-all", new JsonObject { ["incidentId"] = drillId, ["counterpartyIds"] = new JsonArray(rig.Hans, rig.Grethe), ["text"] = "x", ["operator"] = "Thomas" });
+        Assert.Equal(HttpStatusCode.Conflict, keyless.StatusCode);
+        var keylessError = await HubClient.Json(keyless);
+        Assert.Equal(RadioErrorCodes.RecipientHasNoRadio, Fields.String(keylessError, "code"));
+        Assert.Equal(rig.Grethe, Fields.String((JsonObject)keylessError["details"]!, "counterpartyId"));
+        Assert.Equal(before, rig.Hub.Store.EntriesByType(rig.Tenant, EntryTypes.MessageOut).Count);
+
+        // A session is required; a hub session may not use the radio.
+        Assert.Equal(HttpStatusCode.Unauthorized, (await rig.Hub.NewClient().Get("/radio/state")).StatusCode);
+        var me = await HubClient.Json(await rig.Admin.Get("/auth/me"));
+        Assert.True(me["hasRadio"]!.GetValue<bool>());
+        Assert.Equal(HubOptions.RoleBox, Fields.String(me, "hubRole"));
+    }
+
+    [Fact]
+    public async Task The_state_reads_as_the_contract_s_RadioState()
+    {
+        await using var rig = await RadioRig.StartAsync();
+        var state = await rig.State();
+        Assert.True(state["connected"]!.GetValue<bool>());
+        Assert.Equal("connected", Fields.String(state, "state"));
+        Assert.Null(state["reason"]);
+        Assert.NotNull(state["lastHeardAt"]);
+        Assert.Equal(900, state["blindAfterSeconds"]!.GetValue<int>());
+        var self = (JsonObject)state["selfInfo"]!;
+        Assert.Equal("Fake", Fields.String(self, "name"));
+        Assert.Equal(StaffKey, Fields.String(self, "publicKey"));
+        Assert.Equal("v1.7.1", Fields.String(self, "firmwareVersion"));
+        Assert.Equal(200, self["maxContacts"]!.GetValue<int>());
+        Assert.NotNull(state["clockDriftSeconds"]);
+        Assert.Equal(new[] { 2, 2, 200 }, new[] { state["contacts"]!["known"]!.GetValue<int>(), state["contacts"]!["registered"]!.GetValue<int>(), state["contacts"]!["max"]!.GetValue<int>() });
+        var queue = (JsonObject)state["queue"]!;
+        Assert.Equal("idle", Fields.String(queue, "phase"));
+        Assert.Empty(queue["waiting"]!.AsArray());
+        Assert.Null(queue["sending"]);
+        Assert.Null(queue["active"]);
+        Assert.Null(queue["nextTransmissionAt"]);
+        Assert.Equal(0, queue["gapSeconds"]!.GetValue<int>());
+        Assert.Empty(queue["batches"]!.AsArray());
+        Assert.Empty((JsonObject)queue["errors"]!);
+
+        var contacts = await HubClient.JsonArray(await rig.Admin.Get("/radio/contacts"));
+        Assert.Equal(2, contacts.Count);
+        var hans = (JsonObject)contacts.Single(c => Fields.String((JsonObject)c!, "name") == "Hans")!;
+        Assert.Equal(HansKey, Fields.String(hans, "publicKey"));
+        Assert.Equal(rig.Hans, Fields.String(hans, "registerEntryId"));
+        Assert.Equal(-1, hans["outPathLen"]!.GetValue<int>());
+    }
+}
