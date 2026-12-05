@@ -1,0 +1,5 @@
+# The root holds the end-to-end harness (e2e/, `npm run e2e`); app/, hub/ and contract/ have
+# their own ignore files.
+node_modules/
+e2e/test-results/
+e2e/playwright-report/

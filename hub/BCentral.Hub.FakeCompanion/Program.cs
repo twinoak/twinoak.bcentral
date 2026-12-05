@@ -6,14 +6,16 @@ using Microsoft.Extensions.Logging;
 namespace BCentral.Hub.FakeCompanion;
 
 // The fake companion as a console app: listens on a port, prints every frame, and takes
-// commands on stdin (silent / resume / drop / msg / quit) so a hub against it can be driven by
-// hand or by a script (P4-07's e2e harness).
+// commands on stdin (silent / resume / drop / down / up / msg / quit) so a hub against it can be
+// driven by hand — and, with --control-port, the same commands over TCP, one per connection,
+// so a script (P4-07's e2e harness) can drive it as often as it likes.
 internal static class Program
 {
     public static async Task<int> Main(string[] args)
     {
         var port = 5000;
         var bind = IPAddress.Loopback;
+        int? controlPort = null;
         var contacts = 3;
         var script = new CompanionScript { Name = "Fake", AckDelay = TimeSpan.FromMilliseconds(800), Time = (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds() };
         var silent = false;
@@ -28,6 +30,9 @@ internal static class Program
                         break;
                     case "--bind":
                         bind = IPAddress.Parse(Next(args, ref i));
+                        break;
+                    case "--control-port":
+                        controlPort = int.Parse(Next(args, ref i), CultureInfo.InvariantCulture);
                         break;
                     case "--name":
                         script.Name = Next(args, ref i);
@@ -79,8 +84,26 @@ internal static class Program
         };
         var logger = new ConsoleLineLogger();
         await using var server = new FakeCompanionServer(script, logger) { Silent = silent };
+        var fake = new Fake(server, script, port, bind);
         server.Start(port, bind);
-        Console.Out.WriteLine($"commands on stdin: silent | resume | drop | msg <text> | msg-from <n> <text> | contacts | sends | quit");
+        await using var control = new ControlPort(
+            async (line, output) =>
+            {
+                // quit is stdin's: the stdin read does not wake on a token while the pipe is
+                // open (a container's stdin is), so the process is stopped from outside.
+                if (line is "quit" or "exit")
+                {
+                    output.WriteLine("quit is stdin's: stop the process instead");
+                    return;
+                }
+                await CommandAsync(line, fake, output);
+            },
+            logger);
+        if (controlPort is not null)
+        {
+            control.Start(controlPort.Value, bind);
+        }
+        Console.Out.WriteLine($"commands on stdin: silent | resume | drop | down | up | msg <text> | msg-from <n> <text> | contacts | sends | quit");
 
         for (; ; )
         {
@@ -105,18 +128,24 @@ internal static class Program
                 }
                 break;
             }
-            if (!Command(line.Trim(), server, script))
+            if (!await CommandAsync(line.Trim(), fake, Console.Out))
             {
                 break;
             }
         }
+        await control.StopAsync();
         await server.StopAsync();
         return 0;
     }
 
-    // False on quit.
-    private static bool Command(string line, FakeCompanionServer server, CompanionScript script)
+    // What a command acts on: the server, its script, and the port and address to listen on
+    // again after `down`.
+    private sealed record Fake(FakeCompanionServer Server, CompanionScript Script, int Port, IPAddress Bind);
+
+    // One command, its output on `output`. False on quit.
+    private static async Task<bool> CommandAsync(string line, Fake fake, TextWriter output)
     {
+        var (server, script) = (fake.Server, fake.Script);
         var parts = line.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (parts.Length == 0)
         {
@@ -126,26 +155,41 @@ internal static class Program
         {
             case "silent":
                 server.Silent = true;
-                Console.Out.WriteLine("silent: frames are read and not answered");
+                output.WriteLine("silent: frames are read and not answered");
                 return true;
             case "resume":
                 server.Silent = false;
-                Console.Out.WriteLine("answering again");
+                output.WriteLine("answering again");
                 return true;
             case "drop":
                 server.DropConnections();
-                Console.Out.WriteLine("connections dropped");
+                output.WriteLine("connections dropped");
+                return true;
+            case "down":
+                // The companion goes away: the port closes and every connection with it, so the
+                // hub's reconnects are refused until `up`.
+                await server.StopAsync();
+                output.WriteLine($"down: port {fake.Port} closed, connections dropped");
+                return true;
+            case "up":
+                if (server.Listening)
+                {
+                    output.WriteLine("already up");
+                    return true;
+                }
+                server.Start(fake.Port, fake.Bind);
+                output.WriteLine($"up: listening on {fake.Bind}:{fake.Port} again");
                 return true;
             case "msg":
                 {
                     var first = script.Contacts.FirstOrDefault();
                     if (first is null || parts.Length < 2)
                     {
-                        Console.Out.WriteLine("msg needs a text and at least one contact");
+                        output.WriteLine("msg needs a text and at least one contact");
                         return true;
                     }
                     server.Receive(first.PublicKey, parts[1], null, 0);
-                    Console.Out.WriteLine($"queued from {first.Name}: {parts[1]}");
+                    output.WriteLine($"queued from {first.Name}: {parts[1]}");
                     return true;
                 }
             case "msg-from":
@@ -154,30 +198,30 @@ internal static class Program
                     var list = script.Contacts;
                     if (rest.Length < 2 || !int.TryParse(rest[0], CultureInfo.InvariantCulture, out var index) || index < 1 || index > list.Count)
                     {
-                        Console.Out.WriteLine($"msg-from <n> <text>, n from 1 to {list.Count}");
+                        output.WriteLine($"msg-from <n> <text>, n from 1 to {list.Count}");
                         return true;
                     }
                     server.Receive(list[index - 1].PublicKey, rest[1], null, 0);
-                    Console.Out.WriteLine($"queued from {list[index - 1].Name}: {rest[1]}");
+                    output.WriteLine($"queued from {list[index - 1].Name}: {rest[1]}");
                     return true;
                 }
             case "contacts":
                 foreach (var contact in script.Contacts)
                 {
-                    Console.Out.WriteLine($"{contact.Name}  {contact.PublicKey}");
+                    output.WriteLine($"{contact.Name}  {contact.PublicKey}");
                 }
                 return true;
             case "sends":
                 foreach (var sent in script.Sends)
                 {
-                    Console.Out.WriteLine($"to {sent.KeyPrefix}… attempt {sent.Attempt} at {sent.Timestamp}: {sent.Text}");
+                    output.WriteLine($"to {sent.KeyPrefix}… attempt {sent.Attempt} at {sent.Timestamp}: {sent.Text}");
                 }
                 return true;
             case "quit":
             case "exit":
                 return false;
             default:
-                Console.Out.WriteLine("commands: silent | resume | drop | msg <text> | msg-from <n> <text> | contacts | sends | quit");
+                output.WriteLine("commands: silent | resume | drop | down | up | msg <text> | msg-from <n> <text> | contacts | sends | quit");
                 return true;
         }
     }
@@ -212,6 +256,8 @@ internal static class Program
             options
               --port <n>           the TCP port (default 5000)
               --bind <address>     the address to listen on (default 127.0.0.1)
+              --control-port <n>   also take the stdin commands (quit excepted) over TCP on this
+                                   port, one per connection, answered with the output and "ok"
               --name <name>        the companion's node name (default Fake)
               --contacts <n>       how many contacts the companion knows (default 3: Hans, Peter, Anne)
               --ack-delay-ms <ms>  how long after SENT the delivery receipt follows (default 800)
@@ -220,9 +266,11 @@ internal static class Program
               --max-contacts <n>   the contact table's capacity (default 200)
               --silent             start silent (frames read, nothing answered)
 
-            stdin
+            stdin (and the control port)
               silent | resume      stop / start answering (the hub goes blind, then recovers)
-              drop                 close every connection (the hub reconnects)
+              drop                 close every connection (the hub reconnects at once)
+              down | up            close the port and every connection / listen again (the hub's
+                                   reconnects are refused in between)
               msg <text>           a message from the first contact
               msg-from <n> <text>  a message from contact n
               contacts | sends     what the companion holds / what it was asked to send

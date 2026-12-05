@@ -60,5 +60,6 @@ then [spec/ROADMAP.md](spec/ROADMAP.md) and [tasks/](tasks/).
 | `contract/` | the data format and protocols both sides build against |
 | `docs/` | brainstorms, spec, decisions |
 | `deploy/` | how to run a hub |
+| `e2e/` | the end-to-end harness: hub, fake companion and two browsers run the phase-4 walkthrough (`npm run e2e` at the root) |
 | `spec/` | roadmap and phase plans |
 | `tasks/` | task files per phase, runbook, reports |

@@ -1,0 +1,481 @@
+// The phase-4 walkthrough as a script (P4-07): a hub container, the fake companion, two browser
+// contexts — A and B, two laptops at the table — and assertions on what each screen shows. The
+// steps are one story in order (serial: a failed step skips the rest), each a test of its own
+// so a break reads by name in the report. Every wait is a Playwright expectation polled on the
+// DOM: the hub's SSE events land in the store and the rows re-render, and the test asserts the
+// rendered state with an explicit timeout; there is no sleep. The fake is driven over its
+// control port (hub/BCentral.Hub.FakeCompanion, `--control-port`); the hub container is stopped
+// and started with docker compose.
+//
+// The stack is e2e/docker-compose.e2e.yml, brought up by e2e/run.mjs (`npm run e2e`); this file
+// can also be run against a stack that is already up with `npm run e2e:test`.
+import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
+import { execFileSync } from "node:child_process";
+import { once } from "node:events";
+import { readFileSync } from "node:fs";
+import net from "node:net";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const repo = path.join(here, "..");
+// The staff's words, so a renamed label breaks the test and not a hard-coded Danish string.
+const da = JSON.parse(readFileSync(path.join(repo, "app", "src", "i18n", "da.json"), "utf8")) as Record<
+  string,
+  string
+>;
+
+const COMPOSE = ["compose", "-f", path.join(here, "docker-compose.e2e.yml"), "-p", "bcentral-e2e"];
+const CONTROL_PORT = Number(process.env["E2E_CONTROL_PORT"] ?? "5001");
+// The seeded admin password (docker-compose.e2e.yml); the first device is enrolled with it.
+const ADMIN_PASSWORD = "admin-regn-kort-4-vest";
+// The fake companion's three contacts: 0x10 + n repeated 32 times (FakeCompanion Program.cs).
+const RADIOS = [
+  ["Hans", "10".repeat(32)],
+  ["Peter", "11".repeat(32)],
+  ["Anne", "12".repeat(32)],
+] as const;
+const INCIDENT = "Gennemgang fase 4";
+const DRILL = "Stormflodsøvelse";
+const ORDER = "Meld status for Søndergade";
+const INCOMING = "Nr 4 tørt nu";
+const NOTE_B = "Bo noterer: pumpen er på vej";
+const NOTE_OFFLINE = "Bo noterer offline: boksen er væk";
+const TO_ALL = "Meld status for jeres vej inden 21:00";
+const DRILL_ORDER = "Meld status";
+
+// --- the fake and the stack -----------------------------------------------------------------
+
+// One command to the fake's control port: connect, one line, read until the fake closes; the
+// output lines without the closing `ok`.
+async function fake(command: string): Promise<string[]> {
+  const socket = net.createConnection({ host: "127.0.0.1", port: CONTROL_PORT });
+  socket.setEncoding("utf8");
+  await once(socket, "connect");
+  socket.write(`${command}\n`);
+  let text = "";
+  for await (const chunk of socket) {
+    text += chunk as string;
+  }
+  const lines = text.split("\n").filter((line) => line !== "");
+  if (lines.at(-1) !== "ok") {
+    throw new Error(`fake companion did not answer "${command}" with ok: ${JSON.stringify(text)}`);
+  }
+  return lines.slice(0, -1);
+}
+
+function compose(...args: string[]): void {
+  execFileSync("docker", [...COMPOSE, ...args], { stdio: "inherit", cwd: repo });
+}
+
+function composeLogs(): string {
+  return execFileSync("docker", [...COMPOSE, "logs", "--no-color", "--tail", "300"], {
+    cwd: repo,
+    encoding: "utf8",
+  });
+}
+
+// --- the screens --------------------------------------------------------------------------
+
+function timelineRow(page: Page, text: string): Locator {
+  return page.locator(".timeline .rows > li", { hasText: text }).first();
+}
+
+function slot(row: Locator, name: "sent" | "delivered"): Locator {
+  return row.locator(`.slot[data-slot="${name}"]`).first();
+}
+
+function chip(page: Page, id: "sync" | "radio"): Locator {
+  return page.locator(`[data-chip="${id}"]`);
+}
+
+function chipLabel(page: Page, id: "sync" | "radio"): Locator {
+  return chip(page, id).locator(".chip-label");
+}
+
+async function expectSyncLive(page: Page, timeout = 30_000): Promise<void> {
+  await expect(chip(page, "sync")).toHaveAttribute("data-tint", "neutral", { timeout });
+}
+
+async function expectRadio(page: Page, state: "connected" | "disconnected", timeout = 60_000): Promise<void> {
+  await expect(chipLabel(page, "radio")).toHaveText(da[`radio.status.${state}`]!, { timeout });
+  await expect(chip(page, "radio")).toHaveAttribute(
+    "data-tint",
+    state === "connected" ? "neutral" : "danger",
+    { timeout },
+  );
+}
+
+// The first device of a fresh hub is enrolled with the admin password straight at the API, from
+// inside the browser context with the key the app would make (the enrol card takes a code; the
+// admin bootstrap is the portal's, P4-10): the pair goes into the store's `meta` under
+// `deviceKey`, the hub answers with the device id, the settings carry it with the origin it was
+// enrolled on, and the app starts over as an enrolled device.
+async function enrolAdmin(page: Page, deviceName: string): Promise<void> {
+  await page.goto("/#/journal");
+  await expect(page.locator("[data-enrol-card]")).toBeVisible();
+  const outcome = await page.evaluate(
+    async ({ adminPassword, name }) => {
+      const open = indexedDB.open("bcentral", 2);
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        open.onsuccess = () => resolve(open.result);
+        open.onerror = () => reject(open.error);
+      });
+      const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, [
+        "sign",
+        "verify",
+      ]);
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction("meta", "readwrite");
+        tx.objectStore("meta").put({ privateKey: pair.privateKey, publicKey: pair.publicKey }, "deviceKey");
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      const jwk = await crypto.subtle.exportKey("jwk", pair.publicKey);
+      const response = await fetch("/auth/enroll", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-BCentral-Request": "1" },
+        credentials: "include",
+        body: JSON.stringify({
+          adminPassword,
+          deviceName: name,
+          publicKey: { kty: "EC", crv: "P-256", x: jwk.x, y: jwk.y },
+        }),
+      });
+      const body = (await response.json()) as { deviceId?: string };
+      if (response.status !== 201) {
+        return { error: `${response.status} ${JSON.stringify(body)}` };
+      }
+      const settings = JSON.parse(localStorage.getItem("bcentral.settings") ?? "{}") as Record<string, unknown>;
+      localStorage.setItem(
+        "bcentral.settings",
+        JSON.stringify({ ...settings, deviceId: body.deviceId, enrolledOn: location.origin, deviceName: name }),
+      );
+      return { deviceId: body.deviceId };
+    },
+    { adminPassword: ADMIN_PASSWORD, name: deviceName },
+  );
+  if ("error" in outcome) {
+    throw new Error(`admin enrol failed: ${outcome.error}`);
+  }
+  await page.reload();
+  await expect(chip(page, "sync")).toBeVisible();
+}
+
+// "Let someone in" on a logged-in device: the six-digit code from the operator chip's popover.
+async function mintInvitation(page: Page): Promise<string> {
+  await page.locator("[data-operator] button.chip").click();
+  await page.getByRole("button", { name: da["invite.action"]! }).click();
+  const code = await page.locator("[data-invitation-code]").getAttribute("data-invitation-code");
+  await expect(page.locator("[data-invitation-countdown]")).toContainText("5:00");
+  await page.keyboard.press("Escape");
+  if (code === null || !/^[0-9]{6}$/.test(code)) {
+    throw new Error(`no invitation code on the popover: ${String(code)}`);
+  }
+  return code;
+}
+
+// A fresh browser: the enrol card, the code typed digit by digit, the device name, Join.
+async function enrolWithCode(page: Page, code: string, deviceName: string): Promise<void> {
+  await page.goto("/#/journal");
+  await expect(page.locator("[data-enrol-card]")).toBeVisible();
+  await page.locator("[data-enrol-boxes] input").first().click();
+  await page.keyboard.type(code, { delay: 30 });
+  await page.locator("#enrol-device-name").fill(deviceName);
+  await page.getByRole("button", { name: da["enrol.join"]!, exact: true }).click();
+  await expect(page.locator("[data-enrol-card]")).toBeHidden();
+}
+
+// What A writes locally reaches the hub on the next push (coalesced 300 ms after the write); a
+// radio action that names it is refused until then. The test waits on the hub's own state,
+// read with the page's session, before it asks the radio for anything.
+async function expectHubHolds(page: Page, shape: "incidents" | "register", name: string): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        page.evaluate(async (kind) => {
+          const response = await fetch(`/sync/${kind}`, { credentials: "include" });
+          const body = (await response.json()) as Record<string, { name?: string; label?: string }[]>;
+          return (body[kind] ?? []).map((item) => item.name ?? item.label ?? "");
+        }, shape),
+      { timeout: 10_000 },
+    )
+    .toContain(name);
+}
+
+async function createIncident(page: Page, name: string, drill: boolean): Promise<void> {
+  await page.locator("[data-incident-state] button.chip").click();
+  await page.locator("#incident-new").fill(name);
+  if (drill) {
+    await page.getByLabel(da["journal.incident.drill"]!).check();
+  }
+  await page.getByRole("button", { name: da["journal.incident.create"]!, exact: true }).click();
+  await expect(page.locator(".compose-card")).toBeVisible();
+  await expectHubHolds(page, "incidents", name);
+}
+
+// The incident is per browser: B picks the one A created once the sync has brought it in. The
+// switcher reads its list when it mounts, so the page is reloaded first (a follow-up).
+async function pickIncident(page: Page, name: string): Promise<void> {
+  await page.reload();
+  await expectSyncLive(page);
+  await page.locator("[data-incident-state] button.chip").click();
+  await expect(page.locator("#incident-select option", { hasText: name })).toBeAttached();
+  await page.locator("#incident-select").selectOption({ label: name });
+  await expect(page.locator(".compose-card")).toBeVisible();
+}
+
+async function addRadioContact(page: Page, label: string, publicKey: string): Promise<void> {
+  await page.goto("/#/register");
+  await page.getByRole("button", { name: da["register.add"]!, exact: true }).first().click();
+  await page.locator("#register-label").fill(label);
+  await page.locator("#register-public-key").fill(publicKey);
+  await page.getByRole("button", { name: da["register.save"]!, exact: true }).click();
+  await expect(page.locator("[data-register-form]")).toBeHidden();
+  await expectHubHolds(page, "register", label);
+}
+
+async function sendMeshCore(page: Page, recipient: string, text: string): Promise<void> {
+  await page.getByRole("tab", { name: da["journal.compose.title"]! }).click();
+  await page.locator("#send-recipient").selectOption({ label: recipient });
+  await page.locator("#send-text").fill(text);
+  await page.locator("#send-text").press("Control+Enter");
+}
+
+async function addNote(page: Page, text: string): Promise<void> {
+  await page.getByRole("tab", { name: da["journal.add.title"]! }).click();
+  await page.locator("#manual-kind").selectOption("note");
+  await page.locator("#manual-text").fill(text);
+  await page.locator("#manual-text").press("Control+Enter");
+}
+
+// --- the walkthrough ----------------------------------------------------------------------
+
+test.describe.configure({ mode: "serial" });
+
+let contextA: BrowserContext;
+let contextB: BrowserContext;
+let a: Page;
+let b: Page;
+const pageErrors: string[] = [];
+// Timings worth reading in the report: how long each promised event took.
+const timings: string[] = [];
+
+test.beforeAll(async ({ browser }, testInfo) => {
+  const use = testInfo.project.use;
+  const options = {
+    baseURL: use.baseURL,
+    viewport: use.viewport ?? undefined,
+    locale: use.locale,
+    timezoneId: use.timezoneId,
+    bypassCSP: use.bypassCSP,
+  };
+  contextA = await browser.newContext(options);
+  contextB = await browser.newContext(options);
+  // What the staff's browser holds before the app starts: the operator's name and Danish; the
+  // device id comes from the hub at enrolment. Headless Chromium refuses persistent storage,
+  // which an installed app is granted, so the promise is given here.
+  for (const [context, operator] of [
+    [contextA, "Anne"],
+    [contextB, "Bo"],
+  ] as const) {
+    await context.addInitScript((name: string) => {
+      if (localStorage.getItem("bcentral.settings") === null) {
+        localStorage.setItem("bcentral.settings", JSON.stringify({ operatorName: name }));
+        localStorage.setItem("bcentral.language", "da");
+      }
+      Object.defineProperty(navigator.storage, "persist", { value: async () => true });
+    }, operator);
+  }
+  a = await contextA.newPage();
+  b = await contextB.newPage();
+  a.on("pageerror", (error) => pageErrors.push(`A: ${error.message}`));
+  b.on("pageerror", (error) => pageErrors.push(`B: ${error.message}`));
+});
+
+test.afterEach(async ({}, testInfo) => {
+  if (testInfo.status === testInfo.expectedStatus) {
+    return;
+  }
+  for (const [name, page] of [
+    ["A", a],
+    ["B", b],
+  ] as const) {
+    const file = testInfo.outputPath(`${name}.png`);
+    await page.screenshot({ path: file, fullPage: true });
+    await testInfo.attach(`screen ${name}`, { path: file, contentType: "image/png" });
+  }
+  await testInfo.attach("compose logs", { body: composeLogs(), contentType: "text/plain" });
+});
+
+test.afterAll(async () => {
+  for (const line of timings) {
+    console.log(`timing: ${line}`);
+  }
+  await contextA?.close();
+  await contextB?.close();
+});
+
+test("1. two contexts log in: A as the first device, B with A's invitation code", async () => {
+  await enrolAdmin(a, "E2E A (admin)");
+  await expectSyncLive(a);
+  await expectRadio(a, "connected");
+  const code = await mintInvitation(a);
+  await enrolWithCode(b, code, "E2E B");
+  // Found by this harness (P4-07 report, follow-ups): after a code enrolment nothing restarts
+  // the sync client, so the chip reads "Not logged in" until the page is reloaded or the tab
+  // changes visibility. The reload stands in for the fix; remove it when sync/index.ts runs a
+  // round after auth.enrol() and auth.loginWithPassword() succeed.
+  await b.reload();
+  await expectSyncLive(b);
+  await expectRadio(b, "connected");
+});
+
+test("1b. A opens the incident and binds the fake's three radios; B sees both", async () => {
+  await createIncident(a, INCIDENT, false);
+  for (const [label, publicKey] of RADIOS) {
+    await addRadioContact(a, label, publicKey);
+  }
+  await a.goto("/#/journal");
+  await expect(a.locator(".compose-card")).toBeVisible();
+  await pickIncident(b, INCIDENT);
+  // The register reached B: the MeshCore tab lists the three radios.
+  await b.getByRole("tab", { name: da["journal.compose.title"]! }).click();
+  for (const [label] of RADIOS) {
+    await expect(b.locator("#send-recipient option", { hasText: label })).toBeAttached();
+  }
+});
+
+test("2. A sends to Hans: both see sent, then delivered", async () => {
+  const started = Date.now();
+  await sendMeshCore(a, "Hans", ORDER);
+  await expect(slot(timelineRow(a, ORDER), "sent")).toHaveAttribute("data-shape", "filled");
+  const sentA = Date.now() - started;
+  await expect(slot(timelineRow(b, ORDER), "sent")).toHaveAttribute("data-shape", "filled");
+  const sentB = Date.now() - started;
+  await expect(slot(timelineRow(a, ORDER), "delivered")).toHaveAttribute("data-shape", "filled");
+  const deliveredA = Date.now() - started;
+  await expect(slot(timelineRow(b, ORDER), "delivered")).toHaveAttribute("data-shape", "filled");
+  const deliveredB = Date.now() - started;
+  timings.push(`step 2: sent on A after ${sentA} ms, on B ${sentB} ms; delivered on A ${deliveredA} ms, on B ${deliveredB} ms`);
+  // The fake received the text as typed (no drill prefix, text-protocol.md v2).
+  const sends = await fake("sends");
+  expect(sends).toHaveLength(1);
+  // The fake names the recipient by the 6-byte key prefix the wire carries.
+  expect(sends[0]).toMatch(new RegExp(`^to 101010101010… attempt 0 at \\d+: ${ORDER}$`));
+});
+
+test("3. the fake injects an incoming text: both show the incoming row within 2 s", async () => {
+  const answer = await fake(`msg ${INCOMING}`);
+  expect(answer).toEqual([`queued from Hans: ${INCOMING}`]);
+  const deadline = Date.now() + 2_000;
+  const rowA = timelineRow(a, INCOMING);
+  await expect(rowA).toBeVisible({ timeout: Math.max(1, deadline - Date.now()) });
+  const seenA = 2_000 - (deadline - Date.now());
+  const rowB = timelineRow(b, INCOMING);
+  await expect(rowB).toBeVisible({ timeout: Math.max(1, deadline - Date.now()) });
+  const seenB = 2_000 - (deadline - Date.now());
+  await expect(rowA).toHaveAttribute("data-type", "message_in");
+  await expect(rowB).toHaveAttribute("data-type", "message_in");
+  timings.push(`step 3: incoming row on A after ${seenA} ms, on B ${seenB} ms`);
+});
+
+test("4. B types a note: A sees it", async () => {
+  const started = Date.now();
+  await addNote(b, NOTE_B);
+  await expect(timelineRow(b, NOTE_B)).toBeVisible();
+  await expect(timelineRow(a, NOTE_B)).toBeVisible();
+  await expect(timelineRow(a, NOTE_B)).toHaveAttribute("data-type", "note");
+  timings.push(`step 4: B's note on A after ${Date.now() - started} ms`);
+});
+
+test("5. A sends to all three: both see one batch row draining to 3/3", async () => {
+  await a.goto("/#/queue");
+  await expect(a.locator(".queue-card")).toBeVisible();
+  await a.getByRole("button", { name: da["queue.compose.all"]!, exact: true }).click();
+  await a.locator("#batch-text").fill(TO_ALL);
+  const started = Date.now();
+  await a.locator("#batch-text").press("Control+Enter");
+  await a.goto("/#/journal");
+  const batchA = a.locator('.timeline .rows > li[data-type="batch"]');
+  const batchB = b.locator('.timeline .rows > li[data-type="batch"]');
+  await expect(batchA).toHaveCount(1);
+  await expect(batchB).toHaveCount(1);
+  await expect(batchA).toContainText(TO_ALL);
+  await expect(batchB).toContainText(TO_ALL);
+  // Draining: the first reading of the delivered count is below the total (the fake acks a
+  // second after each SENT, the hub waits its gap between transmissions) …
+  const firstReading = await slot(batchA, "delivered").textContent();
+  expect(firstReading).not.toBe("3/3");
+  // … and then every recipient is reached, on both screens.
+  await expect(slot(batchA, "sent")).toHaveText("3/3");
+  await expect(slot(batchA, "delivered")).toHaveText("3/3");
+  await expect(slot(batchB, "sent")).toHaveText("3/3");
+  await expect(slot(batchB, "delivered")).toHaveText("3/3");
+  timings.push(`step 5: batch of 3 drained on both after ${Date.now() - started} ms (first delivered reading ${firstReading})`);
+  const sends = await fake("sends");
+  expect(sends).toHaveLength(4);
+  expect(sends.slice(1).map((line) => line.slice(0, 17)).sort()).toEqual([
+    "to 101010101010… ",
+    "to 111111111111… ",
+    "to 121212121212… ",
+  ]);
+});
+
+test("6. the hub container stopped: both say not connected, B adds a note; started: A sees it", async () => {
+  compose("stop", "hub");
+  const stopped = Date.now();
+  for (const page of [a, b]) {
+    await expect(chip(page, "sync")).toHaveAttribute("data-tint", "danger", { timeout: 90_000 });
+    await expect(chipLabel(page, "sync")).toHaveText(da["sync.offline"]!);
+  }
+  const noticed = Date.now() - stopped;
+  // The journal stays, and the MeshCore tab says why it cannot send.
+  await expect(timelineRow(a, ORDER)).toBeVisible();
+  await expect(a.locator("[data-send-disabled]")).toBeAttached();
+  await addNote(b, NOTE_OFFLINE);
+  await expect(timelineRow(b, NOTE_OFFLINE)).toBeVisible();
+  await expect(timelineRow(a, NOTE_OFFLINE)).toHaveCount(0);
+  compose("start", "hub");
+  const started = Date.now();
+  await expect(timelineRow(a, NOTE_OFFLINE)).toBeVisible({ timeout: 120_000 });
+  const arrived = Date.now() - started;
+  await expectSyncLive(a, 60_000);
+  await expectSyncLive(b, 60_000);
+  timings.push(`step 6: both chips said not connected ${noticed} ms after the stop; B's offline note reached A ${arrived} ms after the start`);
+});
+
+test("7. the fake drops the companion link: both chips disconnected; it returns: connected", async () => {
+  await expectRadio(a, "connected");
+  await expectRadio(b, "connected");
+  const down = await fake("down");
+  expect(down[0]).toMatch(/^down: port 5000 closed/);
+  const dropped = Date.now();
+  await expectRadio(a, "disconnected", 30_000);
+  await expectRadio(b, "disconnected", 30_000);
+  const noticed = Date.now() - dropped;
+  const up = await fake("up");
+  expect(up[0]).toMatch(/^up: listening on/);
+  const returned = Date.now();
+  // The hub's reconnect backoff is 2, 5, 10, 30 s (P1-07's rule), so the chip can take a
+  // while; it comes back without anyone touching the browser.
+  await expectRadio(a, "connected", 90_000);
+  await expectRadio(b, "connected", 90_000);
+  timings.push(`step 7: disconnected on both ${noticed} ms after the drop; connected again ${Date.now() - returned} ms after the return`);
+});
+
+test("8. a drill incident: the fake receives the text with the ØVELSE prefix", async () => {
+  await createIncident(a, DRILL, true);
+  await expect(a.locator(".chip-drill")).toBeVisible();
+  await sendMeshCore(a, "Hans", DRILL_ORDER);
+  await expect(slot(timelineRow(a, DRILL_ORDER), "delivered")).toHaveAttribute("data-shape", "filled");
+  const sends = await fake("sends");
+  expect(sends).toHaveLength(5);
+  expect(sends[4]).toMatch(new RegExp(`: ØVELSE ${DRILL_ORDER}$`));
+  // The real incident's texts went out as typed.
+  expect(sends[0]).toMatch(new RegExp(`: ${ORDER}$`));
+});
+
+test("9. no page error on either screen", async () => {
+  expect(pageErrors).toEqual([]);
+});

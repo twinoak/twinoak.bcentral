@@ -1,0 +1,39 @@
+# The end-to-end harness (P4-07): on every push and pull request, build the hub and the fake
+# companion images in the job (amd64), bring the stack up and run the phase-4 walkthrough in two
+# headless browser contexts (e2e/walkthrough.spec.ts). Playwright's report, traces, screenshots
+# and the containers' logs are kept as an artefact when a step fails.
+
+name: E2E
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  walkthrough:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      # Builds bcentral-hub:e2e and bcentral-fake-companion:e2e from this checkout, runs the
+      # walkthrough, takes the stack down.
+      - run: npm run e2e
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-results
+          path: |
+            e2e/test-results
+            e2e/playwright-report
+          if-no-files-found: ignore

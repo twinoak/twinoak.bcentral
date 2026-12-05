@@ -25,7 +25,7 @@ P4-09 (the box routes answer 501).
 | `BCentral.Hub` | the executable: `serve` (default) and the CLI (`backup`, `identity`, `hash-password`, `box add`); `Http/` (host, options, limits, middleware, errors, static app), `Contract/` (the OpenAPI document, request validation, route metadata), `Auth/`, `Sync/`, `Events/`, `Peers/`, `Radio/` (the `/radio/*` routes and the fan-out of radio facts to `/events`) |
 | `BCentral.Hub.Core` | `Store/` (migrations, `SqliteStore`, `Migrator`), `Validation/` (`SchemaValidator` over `contract/journal.schema.json`), `Merge/` (`Union`, `NewestWins`, RFC 8785 `Canonical`), `Derive/` (status chain, points, undelivered, corrections), `Journal/` (the contract's words and field readers), `Radio/` (`Protocol/` — every constant, frame helper, parser and payload builder of the companion protocol —, `CompanionLink`, `Transports/` serial and TCP, `RadioSupervisor`, `RadioOptions`, `RadioState`; P4-05: `Compose`, `RadioJournal`, `CompanionContacts`, `Outbox`, `Inbox`, `SendQueue`, `RadioService`, `RadioStateJson`) |
 | `BCentral.Hub.Tests` | xunit: the store, the merge rules, a property test for union, tenancy, the derivations; `Http/` hosts the hub in process and tests every route against the contract, the radio routes against the fake companion; `Radio/` the protocol with the app's fixtures, the link over an in-memory transport and over TCP against the fake companion, the supervisor, the compose and contact-policy rules |
-| `BCentral.Hub.FakeCompanion` | a TCP companion for tests and demos: `FakeCompanionServer` and `CompanionScript` in process, and a console app (`dotnet run --project BCentral.Hub.FakeCompanion -- --port 5000`) that takes `silent`, `resume`, `drop` and `msg <text>` on stdin |
+| `BCentral.Hub.FakeCompanion` | a TCP companion for tests and demos: `FakeCompanionServer` and `CompanionScript` in process, and a console app (`dotnet run --project BCentral.Hub.FakeCompanion -- --port 5000`) that takes `silent`, `resume`, `drop`, `down`, `up` and `msg <text>` on stdin and, with `--control-port`, over TCP (P4-07's harness) |
 
 ## Building
 
@@ -153,9 +153,13 @@ dotnet run --project BCentral.Hub.FakeCompanion -- --port 5000      # then BCENT
 
 It answers like a companion (identity, clock, contacts, SENT and the receipt after
 `--ack-delay-ms`, or never with `--never-ack`), and takes commands on stdin: `silent` and
-`resume` (the hub goes blind, then recovers), `drop` (the hub reconnects), `msg <text>` (a message
-from the first contact, pushed as "message waiting" and handed over on the drain), `contacts`,
-`sends`, `quit`. In tests the same thing is `FakeCompanionServer` on a free port.
+`resume` (the hub goes blind, then recovers), `drop` (the hub reconnects at once), `down` and `up`
+(the port closes with every connection and the hub's reconnects are refused until `up`), `msg
+<text>` (a message from the first contact, pushed as "message waiting" and handed over on the
+drain), `contacts`, `sends`, `quit`. With `--control-port <n>` the same commands (`quit` excepted)
+are taken over TCP, one per connection, answered with the command's output and a last line `ok` —
+how the e2e harness (`e2e/`, P4-07) drives the fake in its container, where stdin is one `docker
+attach` per run. In tests the same thing is `FakeCompanionServer` on a free port.
 
 ## The store
 

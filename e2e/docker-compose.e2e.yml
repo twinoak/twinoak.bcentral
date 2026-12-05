@@ -1,0 +1,70 @@
+# The stack the end-to-end harness runs against (P4-07): a box-role hub built from this
+# repository, serving the app on http://localhost:8080 and talking to the fake companion over
+# TCP; the fake with a control port the test drives (inject a message, drop and restore the
+# link, read what it was asked to send). No TLS and no Caddy: BCENTRAL_PUBLIC_URL is the origin
+# the browser opens, because the devices sign it at login.
+#
+# The two passwords are seeded as their hashes (`hash-password` output of the hub image), so the
+# stack needs no environment: staff `stab-kaffe-lygte-9-nord`, admin `admin-regn-kort-4-vest` —
+# the dev passwords of hub/dev/docker-compose.yml, never real ones. `$$` is a literal `$`.
+#
+# The fake's timings are the harness's parameters: E2E_ACK_DELAY_MS (the receipt after SENT,
+# default 1000) and E2E_GAP_SECONDS (the hub's gap between two transmissions, default 0.5).
+# E2E_HUB_PORT and E2E_CONTROL_PORT move the two published ports (8080, 5001), both on
+# 127.0.0.1 only.
+#
+#   docker compose -f e2e/docker-compose.e2e.yml -p bcentral-e2e up --build -d
+#   docker compose -f e2e/docker-compose.e2e.yml -p bcentral-e2e down -v
+#
+# `npm run e2e` at the repository root does both around the Playwright run (e2e/run.mjs).
+
+name: bcentral-e2e
+
+services:
+  hub:
+    build:
+      context: ..
+      dockerfile: hub/Dockerfile
+    image: bcentral-hub:e2e
+    container_name: bcentral-e2e-hub
+    depends_on:
+      - fake
+    ports:
+      - "127.0.0.1:${E2E_HUB_PORT:-8080}:8080"
+    environment:
+      BCENTRAL_ROLE: box
+      BCENTRAL_NAME: e2e
+      BCENTRAL_PUBLIC_URL: http://localhost:${E2E_HUB_PORT:-8080}
+      BCENTRAL_STAFF_PASSWORD_HASH: pbkdf2-sha256$$600000$$JnYLEdn/WXqsnq7feRJxSA==$$SXW59MZfheAWiFEakOEbhAHWmZnSh3JB2e6D2H9fblg=
+      BCENTRAL_ADMIN_PASSWORD_HASH: pbkdf2-sha256$$600000$$b5YCMvwzk4FJyHZrjMZLqw==$$TpQzi5lUdB62nuqb5QwmAs8SbmIprivsCekjftslmlA=
+      BCENTRAL_RADIO: tcp:fake:5000
+      BCENTRAL_RADIO_GAP_SECONDS: ${E2E_GAP_SECONDS:-0.5}
+      BCENTRAL_RADIO_ACK_MIN_SECONDS: "2"
+      BCENTRAL_RADIO_ACK_MAX_SECONDS: "5"
+    volumes:
+      - hub-e2e-data:/data
+
+  fake:
+    build:
+      context: ..
+      dockerfile: hub/dev/Dockerfile.fake
+    image: bcentral-fake-companion:e2e
+    container_name: bcentral-e2e-fake
+    # The stdin pipe stays open so the fake runs; the harness talks to the control port.
+    stdin_open: true
+    command:
+      - "--bind"
+      - "0.0.0.0"
+      - "--port"
+      - "5000"
+      - "--control-port"
+      - "5001"
+      - "--ack-delay-ms"
+      - ${E2E_ACK_DELAY_MS:-1000}
+    expose:
+      - "5000"
+    ports:
+      - "127.0.0.1:${E2E_CONTROL_PORT:-5001}:5001"
+
+volumes:
+  hub-e2e-data:
