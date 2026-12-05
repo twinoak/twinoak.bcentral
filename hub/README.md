@@ -8,21 +8,23 @@ two deployments: the box in the kit (with radio) and the internet hub (without).
 See `docs/architecture-v2.md`, `docs/security.md`, `contract/sync-protocol.md`, `spec/ROADMAP.md`
 phase 4 and `tasks/CONVENTIONS.md` (Hub).
 
-## What is here (P4-02, P4-03)
+## What is here (P4-02, P4-03, P4-04)
 
 The core (P4-02): a SQLite store of entries that are never changed, schema validation at the
 door, union merge, the derivations the radio logic needs, the hub's own identity. The HTTP server
 (P4-03): the contract's auth (device keys, vouching, challenge-response, sessions, invitations,
 admin, audit), the sync routes, the event stream, peers and pairing, the app served at `/`, and
-the Dockerfile. The companion link is P4-04, the radio logic P4-05 (the radio routes answer 503
-`no_radio_here` until then), the box agent P4-09 (the box routes answer 501).
+the Dockerfile. The companion link (P4-04): the MeshCore companion protocol in C#, the link over
+USB serial or TCP, the radio supervisor, and a fake companion. The radio logic is P4-05 (the
+radio routes answer 503 `no_radio_here` and the supervisor is not yet hosted until then), the box
+agent P4-09 (the box routes answer 501).
 
 | Project | Holds |
 | --- | --- |
 | `BCentral.Hub` | the executable: `serve` (default) and the CLI (`backup`, `identity`, `hash-password`, `box add`); `Http/` (host, options, limits, middleware, errors, static app), `Contract/` (the OpenAPI document, request validation, route metadata), `Auth/`, `Sync/`, `Events/`, `Peers/` |
-| `BCentral.Hub.Core` | `Store/` (migrations, `SqliteStore`, `Migrator`), `Validation/` (`SchemaValidator` over `contract/journal.schema.json`), `Merge/` (`Union`, `NewestWins`, RFC 8785 `Canonical`), `Derive/` (status chain, points, undelivered, corrections), `Journal/` (the contract's words and field readers) |
-| `BCentral.Hub.Tests` | xunit: the store, the merge rules, a property test for union, tenancy, the derivations; `Http/` hosts the hub in process and tests every route against the contract |
-| `BCentral.Hub.FakeCompanion` | a TCP companion for tests and demos (P4-04; a stub until then) |
+| `BCentral.Hub.Core` | `Store/` (migrations, `SqliteStore`, `Migrator`), `Validation/` (`SchemaValidator` over `contract/journal.schema.json`), `Merge/` (`Union`, `NewestWins`, RFC 8785 `Canonical`), `Derive/` (status chain, points, undelivered, corrections), `Journal/` (the contract's words and field readers), `Radio/` (`Protocol/` — every constant, frame helper, parser and payload builder of the companion protocol —, `CompanionLink`, `Transports/` serial and TCP, `RadioSupervisor`, `RadioOptions`, `RadioState`) |
+| `BCentral.Hub.Tests` | xunit: the store, the merge rules, a property test for union, tenancy, the derivations; `Http/` hosts the hub in process and tests every route against the contract; `Radio/` the protocol with the app's fixtures, the link over an in-memory transport and over TCP against the fake companion, the supervisor |
+| `BCentral.Hub.FakeCompanion` | a TCP companion for tests and demos: `FakeCompanionServer` and `CompanionScript` in process, and a console app (`dotnet run --project BCentral.Hub.FakeCompanion -- --port 5000`) that takes `silent`, `resume`, `drop` and `msg <text>` on stdin |
 
 ## Building
 
@@ -75,6 +77,38 @@ test); and `OpenApiTests.The_routes_equal_the_contract` compares the document th
 about its routes — paths, methods, operationIds, parameters, request and response shapes by
 reference — with the contract file, both ways. The served document, `GET /openapi.json`, is the
 contract file as JSON.
+
+## The companion link
+
+`BCentral.Hub.Core/Radio` talks to a MeshCore companion the way the browser app did before
+phase 4: the same frames (`<` towards the radio, `>` from it, a little-endian length, the payload),
+the same commands, responses and pushes, the same byte layouts — written above every parser and
+tested with the fixtures of `app/src/radio/serial.test.ts`. `CompanionLink` runs one command at a
+time over a transport and keeps the pushes (delivery receipts, "message waiting") in an inbox;
+`SerialTransport` (`System.IO.Ports`, 115200 baud, DTR/RTS asserted, a 1.2 s boot wait) and
+`TcpTransport` carry the frames. `RadioSupervisor` is the background service that owns the link:
+it connects on start, reads the companion's identity, sets its clock (and logs the drift), reads
+the contact list, reconnects with the P1-07 backoff (2, 5, 10, 30 s, the last repeating) when the
+link is lost or an attempt fails, and reports `blind` when nothing has been heard for the
+configured time. Configuration (read by `RadioOptions.FromEnvironment`; the server wires it in
+P4-05):
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `BCENTRAL_RADIO` | `none` | `serial:/dev/ttyACM0`, `tcp:<host>:<port>`, or `none` |
+| `BCENTRAL_RADIO_BLIND_MINUTES` | `15` | connected but nothing heard for this long is `blind` |
+
+Without a radio, run the fake companion and point the hub at it:
+
+```
+dotnet run --project BCentral.Hub.FakeCompanion -- --port 5000      # then BCENTRAL_RADIO=tcp:localhost:5000
+```
+
+It answers like a companion (identity, clock, contacts, SENT and the receipt after
+`--ack-delay-ms`, or never with `--never-ack`), and takes commands on stdin: `silent` and
+`resume` (the hub goes blind, then recovers), `drop` (the hub reconnects), `msg <text>` (a message
+from the first contact, pushed as "message waiting" and handed over on the drain), `contacts`,
+`sends`, `quit`. In tests the same thing is `FakeCompanionServer` on a free port.
 
 ## The store
 

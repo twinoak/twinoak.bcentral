@@ -18,6 +18,8 @@
   <ItemGroup>
     <ProjectReference Include="..\BCentral.Hub.Core\BCentral.Hub.Core.csproj" />
     <ProjectReference Include="..\BCentral.Hub\BCentral.Hub.csproj" />
+    <!-- The radio tests run the link and the supervisor against the fake companion (P4-04). -->
+    <ProjectReference Include="..\BCentral.Hub.FakeCompanion\BCentral.Hub.FakeCompanion.csproj" />
   </ItemGroup>
 
 </Project>

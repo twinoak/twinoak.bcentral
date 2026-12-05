@@ -1,0 +1,287 @@
+using BCentral.Hub.Core.Radio.Protocol;
+
+namespace BCentral.Hub.FakeCompanion;
+
+// What one CMD_SEND_TXT_MSG payload carried, read back from its bytes (layout in Payloads).
+public sealed record SentText(byte TextType, byte Attempt, uint Timestamp, string KeyPrefix, string Text)
+{
+    public static SentText Decode(ReadOnlySpan<byte> payload)
+    {
+        if (payload.Length < 13 || payload[0] != Cmd.SendTxtMsg)
+        {
+            throw new ArgumentException($"not a CMD_SEND_TXT_MSG payload ({payload.Length} bytes)");
+        }
+        return new SentText(payload[1], payload[2], CompanionFrames.ReadU32(payload, 3), Hex.ToHex(payload.Slice(7, Wire.PubKeyPrefixSize)), System.Text.Encoding.UTF8.GetString(payload[13..]));
+    }
+}
+
+// A frame to send after a delay: the ack push behind a SENT.
+public sealed record Scheduled(TimeSpan Delay, byte[] Frame);
+
+// The companion's answer to one command: frames to send now, frames to send later.
+public sealed record Answer(IReadOnlyList<byte[]> Now, IReadOnlyList<Scheduled> Later)
+{
+    public static Answer Of(params byte[][] now)
+    {
+        return new Answer(now, []);
+    }
+}
+
+// The behaviour of a companion, free of any transport (the port of scriptedCompanion in
+// companionFrames.ts): a configurable self, a contact table with a capacity, a clock that only
+// moves forward, SENT with an ack id and the ack push after a delay (or never), a queue of
+// incoming messages drained by CMD_SYNC_NEXT_MESSAGE. Thread-safe: the TCP server calls it
+// from a connection's read loop, a test from its own thread.
+public sealed class CompanionScript
+{
+    private readonly object gate = new();
+    private readonly List<Contact> contacts = [];
+    private readonly List<SentText> sends = [];
+    private readonly List<byte> commands = [];
+    private readonly Queue<byte[]> messages = new();
+    private uint time;
+
+    public CompanionScript()
+    {
+        time = CompanionFrames.Epoch;
+    }
+
+    public string Name { get; set; } = "Stab 1";
+    public string PublicKey { get; set; } = CompanionFrames.StaffKey;
+    public byte TxPower { get; set; } = 22;
+    public double Lat { get; set; } = 55.7;
+    public double Lon { get; set; } = 12.6;
+    public string FirmwareVersion { get; set; } = "v1.7.1";
+    public string FirmwareBuildDate { get; set; } = "19 Feb 2025";
+    public string Model { get; set; } = "Fake companion";
+    public byte ProtocolVersion { get; set; } = 7;
+
+    // The contact table's capacity (DeviceInfo.maxContacts); CMD_ADD_UPDATE_CONTACT beyond it
+    // answers ERR 3 (table full). Even, as the firmware reports it halved.
+    public int MaxContacts { get; set; } = 200;
+
+    // How long after SENT the PUSH_CODE_SEND_CONFIRMED follows; zero is "in the same answer";
+    // null is never (a message that will be given up).
+    public TimeSpan? AckDelay { get; set; } = TimeSpan.Zero;
+    public uint RoundTripMs { get; set; } = 800;
+
+    // When true every command is answered with ERR (a device that is not a companion).
+    public bool Broken { get; set; }
+
+    // The companion's clock, epoch seconds; CMD_SET_DEVICE_TIME only moves it forward.
+    public uint Time
+    {
+        get
+        {
+            lock (gate)
+            {
+                return time;
+            }
+        }
+        set
+        {
+            lock (gate)
+            {
+                time = value;
+            }
+        }
+    }
+
+    public IReadOnlyList<Contact> Contacts
+    {
+        get
+        {
+            lock (gate)
+            {
+                return [.. contacts];
+            }
+        }
+    }
+
+    // Every text message handed in, in order.
+    public IReadOnlyList<SentText> Sends
+    {
+        get
+        {
+            lock (gate)
+            {
+                return [.. sends];
+            }
+        }
+    }
+
+    // The command codes received, in order.
+    public IReadOnlyList<byte> Commands
+    {
+        get
+        {
+            lock (gate)
+            {
+                return [.. commands];
+            }
+        }
+    }
+
+    public int Syncs { get; private set; }
+
+    public void AddContact(Contact contact)
+    {
+        lock (gate)
+        {
+            contacts.RemoveAll(c => c.PublicKey == contact.PublicKey);
+            contacts.Add(contact);
+        }
+    }
+
+    public void AddContact(string publicKey, string name, byte type = AdvType.Chat)
+    {
+        AddContact(new Contact(publicKey, type, 0, -1, "", name, 0, 0, 0, Time));
+    }
+
+    public void ClearContacts()
+    {
+        lock (gate)
+        {
+            contacts.Clear();
+        }
+    }
+
+    // A message from a contact landed on the companion: queued for CMD_SYNC_NEXT_MESSAGE. The
+    // PUSH_CODE_MSG_WAITING the firmware sends is the transport's to push.
+    public void QueueMessage(byte[] frame)
+    {
+        lock (gate)
+        {
+            messages.Enqueue(frame);
+        }
+    }
+
+    public int QueuedMessages
+    {
+        get
+        {
+            lock (gate)
+            {
+                return messages.Count;
+            }
+        }
+    }
+
+    public byte[] SelfInfoFrame()
+    {
+        return CompanionFrames.SelfInfoFrame(Name, PublicKey, TxPower, Lat, Lon);
+    }
+
+    public byte[] DeviceInfoFrame()
+    {
+        return CompanionFrames.DeviceInfoFrame(FirmwareVersion, ProtocolVersion, (byte)(MaxContacts / 2), 8, 123456, FirmwareBuildDate, Model);
+    }
+
+    public Answer Reply(byte[] payload)
+    {
+        lock (gate)
+        {
+            if (payload.Length == 0)
+            {
+                return Answer.Of();
+            }
+            commands.Add(payload[0]);
+            if (Broken)
+            {
+                return Answer.Of(CompanionFrames.ErrFrame(ErrCode.UnsupportedCmd));
+            }
+            switch (payload[0])
+            {
+                case Cmd.SendTxtMsg:
+                    {
+                        var sent = SentText.Decode(payload);
+                        var index = sends.Count;
+                        sends.Add(sent);
+                        var ack = CompanionFrames.FirstAck + (uint)index;
+                        var sentFrame = CompanionFrames.SentFrame(false, ack, CompanionFrames.EstTimeoutMs);
+                        var ackFrame = CompanionFrames.AckFrame(ack, RoundTripMs);
+                        if (AckDelay is null)
+                        {
+                            return Answer.Of(sentFrame);
+                        }
+                        if (AckDelay == TimeSpan.Zero)
+                        {
+                            return Answer.Of(sentFrame, ackFrame);
+                        }
+                        return new Answer([sentFrame], [new Scheduled(AckDelay.Value, ackFrame)]);
+                    }
+                case Cmd.SyncNextMessage:
+                    Syncs++;
+                    return Answer.Of(messages.TryDequeue(out var next) ? next : CompanionFrames.NoMoreMessagesFrame());
+                case Cmd.DeviceQuery:
+                    return Answer.Of(DeviceInfoFrame());
+                case Cmd.AppStart:
+                    return Answer.Of(SelfInfoFrame());
+                case Cmd.GetDeviceTime:
+                    return Answer.Of(CompanionFrames.CurrTimeFrame(time));
+                case Cmd.SetDeviceTime:
+                    {
+                        var requested = CompanionFrames.ReadU32(payload, 1);
+                        if (requested > time)
+                        {
+                            time = requested;
+                        }
+                        return Answer.Of(CompanionFrames.OkFrame());
+                    }
+                case Cmd.GetContacts:
+                    {
+                        var frames = new List<byte[]> { CompanionFrames.ContactsStartFrame((uint)contacts.Count) };
+                        frames.AddRange(contacts.Select(contact => CompanionFrames.ContactFrame(contact)));
+                        frames.Add(CompanionFrames.EndOfContactsFrame());
+                        return new Answer(frames, []);
+                    }
+                case Cmd.AddUpdateContact:
+                    return Answer.Of(AddOrUpdate(payload));
+                default:
+                    return Answer.Of(CompanionFrames.ErrFrame(ErrCode.UnsupportedCmd));
+            }
+        }
+    }
+
+    // CMD_ADD_UPDATE_CONTACT as the firmware reads it (layout in Payloads.AddContact).
+    private byte[] AddOrUpdate(byte[] payload)
+    {
+        if (payload.Length < Payloads.AddContactLength)
+        {
+            return CompanionFrames.ErrFrame(ErrCode.IllegalArg);
+        }
+        var span = payload.AsSpan();
+        var key = Hex.ToHex(span.Slice(1, Wire.PubKeySize));
+        var outPathLen = (sbyte)span[35];
+        var used = Math.Clamp(outPathLen, (sbyte)0, (sbyte)Wire.MaxPathSize);
+        var contact = new Contact(
+            key,
+            span[33],
+            span[34],
+            outPathLen,
+            Hex.ToHex(span.Slice(36, used)),
+            ReadName(span.Slice(100, Wire.ContactNameSize)),
+            CompanionFrames.ReadU32(span, 132),
+            System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(span.Slice(136, 4)) / 1e6,
+            System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(span.Slice(140, 4)) / 1e6,
+            time);
+        var existing = contacts.FindIndex(c => c.PublicKey == key);
+        if (existing >= 0)
+        {
+            contacts[existing] = contact;
+            return CompanionFrames.OkFrame();
+        }
+        if (contacts.Count >= MaxContacts)
+        {
+            return CompanionFrames.ErrFrame(ErrCode.TableFull);
+        }
+        contacts.Add(contact);
+        return CompanionFrames.OkFrame();
+    }
+
+    private static string ReadName(ReadOnlySpan<byte> field)
+    {
+        var end = field.IndexOf((byte)0);
+        return System.Text.Encoding.UTF8.GetString(end < 0 ? field : field[..end]);
+    }
+}
