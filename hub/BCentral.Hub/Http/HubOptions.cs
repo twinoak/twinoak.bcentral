@@ -27,6 +27,8 @@ public sealed class HubOptions
     public string? AssociationId { get; init; }
     public IReadOnlyList<string> TrustedProxies { get; init; } = [];
     public string? ImageVersion { get; init; }
+    // How long POST /box/apply waits for the agent (the contract says 30 s; the tests shorten it).
+    public TimeSpan ApplyTimeout { get; init; } = Limits.BoxApplyTimeout;
     // The tests turn this on: every JSON response is checked against the contract's schema.
     public bool CheckResponses { get; init; }
 
@@ -64,6 +66,15 @@ public sealed class HubOptions
         }
         var proxies = (configuration["BCENTRAL_TRUSTED_PROXIES"] ?? "")
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var applyTimeout = Limits.BoxApplyTimeout;
+        if (configuration["BCENTRAL_APPLY_TIMEOUT_SECONDS"] is { } timeoutText)
+        {
+            if (!double.TryParse(timeoutText, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var seconds) || seconds <= 0)
+            {
+                throw new ArgumentException("BCENTRAL_APPLY_TIMEOUT_SECONDS must be a positive number");
+            }
+            applyTimeout = TimeSpan.FromSeconds(seconds);
+        }
         return new HubOptions
         {
             Role = role,
@@ -80,6 +91,7 @@ public sealed class HubOptions
             AssociationId = Blank(configuration["BCENTRAL_ASSOCIATION_ID"]),
             TrustedProxies = proxies,
             ImageVersion = Blank(configuration["BCENTRAL_IMAGE_VERSION"]),
+            ApplyTimeout = applyTimeout,
             CheckResponses = configuration["BCENTRAL_CHECK_RESPONSES"] == "1",
         };
     }

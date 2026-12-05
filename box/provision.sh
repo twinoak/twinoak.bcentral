@@ -93,6 +93,7 @@ files() {
 	for f in "$SRC"/agent/*.py; do
 		install_file "$f" "$LIB/agent/$(basename "$f")" 644
 	done
+	install_file "$SRC/agent/box-agent" "$LIB/agent/box-agent" 755
 	# Admin commands on the PATH.
 	for f in box-ssh box-overlay box-eeprom box-factory-reset; do
 		ln -sfn "$LIB/$f" "/usr/local/sbin/$f"

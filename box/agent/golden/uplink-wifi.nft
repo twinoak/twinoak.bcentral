@@ -1,0 +1,5 @@
+#!/usr/sbin/nft -f
+# Rendered by box-agent from /data/box.json: the active uplink. table inet bcentral forwards
+# the AP network and the hub container to this set and masquerades behind it; empty = none.
+flush set inet bcentral uplink
+add element inet bcentral uplink { "wlan-up" }

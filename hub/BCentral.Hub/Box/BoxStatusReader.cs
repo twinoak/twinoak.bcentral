@@ -1,0 +1,56 @@
+using System.Text.Json.Nodes;
+using BCentral.Hub.Auth;
+using BCentral.Hub.Core.Journal;
+using BCentral.Hub.Core.Radio;
+using BCentral.Hub.Core.Store;
+using BCentral.Hub.Http;
+
+namespace BCentral.Hub.Box;
+
+// GET /box/status and the `box` event: the agent's status.json with the hub's own facts merged in
+// — the radio's connection state into the agent's radio block, the peers from the store. Before
+// the agent has written anything the answer is the little the hub knows: its mode and a closed
+// presence window, never a faked block.
+public sealed class BoxStatusReader
+{
+    private readonly BoxFiles files;
+    private readonly HubOptions options;
+    private readonly SqliteStore store;
+    private readonly RadioSupervisor radio;
+    private readonly HomeAssociation home;
+    private readonly IClock clock;
+
+    public BoxStatusReader(BoxFiles files, HubOptions options, SqliteStore store, RadioSupervisor radio, HomeAssociation home, IClock clock)
+    {
+        this.files = files;
+        this.options = options;
+        this.store = store;
+        this.radio = radio;
+        this.home = home;
+        this.clock = clock;
+    }
+
+    public JsonObject Current()
+    {
+        var status = files.ReadJson(files.Status) ?? new JsonObject
+        {
+            ["mode"] = options.Mode,
+            ["at"] = Timestamps.Wire(clock.Now),
+            ["presence"] = new JsonObject { ["open"] = false, ["until"] = null },
+        };
+        if (status["at"] is null)
+        {
+            // `at` is the time of the agent's last write; a file without it says so by its mtime.
+            status["at"] = Timestamps.Wire(File.GetLastWriteTimeUtc(files.Status));
+        }
+        if (status["radio"] is JsonObject radioBlock)
+        {
+            radioBlock["state"] = RadioWords.Of(radio.State.Connection);
+        }
+        status["peers"] = new JsonArray(store.Peers(home.AssociationId)
+            .OrderBy(p => Fields.RequireString(p, "pairedAt"), StringComparer.Ordinal)
+            .Select(p => (JsonNode)p)
+            .ToArray());
+        return status;
+    }
+}

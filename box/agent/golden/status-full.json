@@ -1,0 +1,187 @@
+{
+  "mode": "operational",
+  "at": "2025-12-06T05:46:40Z",
+  "presence": {
+    "open": true,
+    "until": "2025-12-06T05:55:00Z"
+  },
+  "interfaces": [
+    {
+      "name": "eth0",
+      "role": "ethernet",
+      "mac": "d8:3a:dd:00:00:01",
+      "ipv4": null,
+      "state": "down",
+      "at": "2025-12-06T05:46:40Z"
+    },
+    {
+      "name": "wlan-ap",
+      "role": "ap",
+      "mac": "00:c0:ca:11:22:33",
+      "ipv4": "192.168.4.1",
+      "state": "up",
+      "at": "2025-12-06T05:46:40Z"
+    },
+    {
+      "name": "wlan-up",
+      "role": "uplink",
+      "mac": "00:c0:ca:44:55:66",
+      "ipv4": "10.0.0.17",
+      "state": "up",
+      "at": "2025-12-06T05:46:40Z"
+    },
+    {
+      "name": "bcentral0",
+      "role": "container",
+      "mac": "02:42:ac:1e:00:01",
+      "ipv4": "172.30.0.1",
+      "state": "up",
+      "at": "2025-12-06T05:46:40Z"
+    }
+  ],
+  "ap": {
+    "ssid": "BCentral-GVF",
+    "channel": 36,
+    "band": "5 GHz",
+    "state": "ENABLED",
+    "clients": [
+      {
+        "mac": "aa:bb:cc:dd:ee:01",
+        "ip": "192.168.4.23",
+        "hostname": "thomas-laptop",
+        "signal": -48,
+        "since": "2025-12-06T05:44:35Z"
+      },
+      {
+        "mac": "aa:bb:cc:dd:ee:02",
+        "ip": "192.168.4.24",
+        "hostname": null,
+        "signal": -71,
+        "since": "2025-12-06T05:46:33Z"
+      }
+    ],
+    "at": "2025-12-06T05:46:40Z"
+  },
+  "uplink": {
+    "kind": "wifi",
+    "up": true,
+    "interface": "wlan-up",
+    "ip": "10.0.0.17",
+    "ssid": "Hjemmenet",
+    "signal": -58,
+    "gateway": "10.0.0.1",
+    "dns": [
+      "10.0.0.1"
+    ],
+    "since": "2025-12-06T04:56:40Z",
+    "at": "2025-12-06T05:46:40Z"
+  },
+  "power": {
+    "source": "mains",
+    "percent": 92,
+    "voltage": 4.032,
+    "minutesLeft": null,
+    "powerOffPercent": 10,
+    "at": "2025-12-06T05:46:40Z"
+  },
+  "time": {
+    "source": "ntp",
+    "stratum": 3,
+    "offsetMs": -0.012,
+    "gnssFix": null,
+    "at": "2025-12-06T05:46:40Z"
+  },
+  "disk": {
+    "dataUsedBytes": 40960000000,
+    "dataFreeBytes": 200704000000,
+    "nvmeTempC": 37.9,
+    "smartHealthy": true,
+    "lastBackupAt": "2025-12-06T01:20:00Z",
+    "lastBackupBytes": 4096,
+    "at": "2025-12-06T05:46:40Z"
+  },
+  "system": {
+    "imageVersion": "0.5.0",
+    "hubVersion": "0.5.0",
+    "hostname": "gvf",
+    "at": "2025-12-06T05:46:40Z",
+    "uptimeSeconds": 86400,
+    "socTempC": 48.1,
+    "throttled": {
+      "raw": "0x0",
+      "underVoltageNow": false,
+      "frequencyCappedNow": false,
+      "throttledNow": false,
+      "underVoltageOccurred": false,
+      "throttledOccurred": false
+    },
+    "load": [
+      0.42,
+      0.31,
+      0.25
+    ],
+    "memFreeBytes": 7168000000,
+    "memTotalBytes": 8589934592,
+    "overlayRoot": true,
+    "watchdog": true
+  },
+  "radio": {
+    "devicePresent": true,
+    "at": "2025-12-06T05:46:40Z"
+  },
+  "cert": {
+    "name": "gvf.box.bcentral.dk",
+    "daysLeft": 89,
+    "notAfter": "2026-03-05T10:00:00Z",
+    "issuer": "C = US, O = Let's Encrypt, CN = R11",
+    "lastRenewalAt": "2025-12-05T03:00:00Z",
+    "lastRenewalResult": "ok",
+    "at": "2025-12-06T05:46:40Z"
+  },
+  "lastApply": {
+    "at": "2025-12-06T05:36:40Z",
+    "items": [
+      {
+        "item": "association",
+        "result": "unchanged",
+        "reason": null
+      },
+      {
+        "item": "wifi",
+        "result": "unchanged",
+        "reason": null
+      },
+      {
+        "item": "uplink",
+        "result": "unchanged",
+        "reason": null
+      },
+      {
+        "item": "passwords",
+        "result": "unchanged",
+        "reason": null
+      },
+      {
+        "item": "certificate",
+        "result": "unchanged",
+        "reason": null
+      },
+      {
+        "item": "timezone",
+        "result": "unchanged",
+        "reason": null
+      },
+      {
+        "item": "ssh",
+        "result": "unchanged",
+        "reason": null
+      },
+      {
+        "item": "mode",
+        "result": "unchanged",
+        "reason": null
+      }
+    ],
+    "needsReboot": false
+  }
+}

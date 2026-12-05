@@ -1,13 +1,15 @@
-# The box agent (P4-09). In P4-08 a stub: writes /data/hub/status.json every 10 s with the mode,
-# the presence window, the uplink and the versions, each block only when it is known.
+# The box agent (P4-09, box/agent/): applies /data/box.json when the hub asks (wifi, uplink, name,
+# mode, certificate token, time zone, SSH), honours the reboot and factory-reset flags, and writes
+# /data/hub/status.json every 10 s. Root: it renders validated portal values into the host's
+# configuration and restarts the services that read them.
 [Unit]
-Description=BCentral box agent (stub: status.json)
-After=box-data.service box-uplink.service
+Description=BCentral box agent
+After=box-data.service box-uplink.service NetworkManager.service nftables.service
 Wants=box-uplink.service
 
 [Service]
 Type=exec
-ExecStart=/usr/bin/python3 /usr/lib/bcentral/agent/box_agent_stub.py
+ExecStart=/usr/lib/bcentral/agent/box-agent
 Restart=always
 RestartSec=5
 

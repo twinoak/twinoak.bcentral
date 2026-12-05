@@ -1,0 +1,2 @@
+# Written by box-agent from /data/box.json (ssh.authorizedKey); box-ssh enable reads it.
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGb9 thomas@laptop

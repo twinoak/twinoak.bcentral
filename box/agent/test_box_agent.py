@@ -1,0 +1,873 @@
+"""Unit tests for the box agent (python3 -m unittest, run by box/check.sh): the contract's
+patterns, the hostile inputs that must render nothing, the renderers against their golden files,
+the parsers against samples of the real outputs, apply and status against a fake system, and the
+presence reader.
+
+UPDATE_GOLDENS=1 rewrites box/agent/golden/ from the renderers (then read the diff)."""
+
+import fnmatch
+import json
+import os
+import re
+import tempfile
+import types
+import unittest
+
+import box_agent as agent
+import box_agent_config as config
+import box_agent_parse as parse
+import box_agent_render as render
+import box_presence as presence
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+GOLDEN = os.path.join(HERE, "golden")
+REPO = os.path.dirname(os.path.dirname(HERE))
+CONTRACT = os.path.join(REPO, "contract", "sync-api.openapi.yaml")
+NOW = 1_765_000_000.0  # 2025-12-06T06:26:40Z
+
+# The contract's boxConfig example (sync-api.openapi.yaml, examples/boxConfig) as the hub writes it:
+# the passwords hashed away, the token kept for the agent.
+EXAMPLE = {
+    "association": {"name": "Grundejerforeningen Vestre Fælled", "boxName": "gvf"},
+    "wifi": {"ssid": "BCentral-GVF", "passphrase": "korrekt-hest-batteri-7"},
+    "uplink": {"kind": "wifi", "wifi": {"ssid": "Hjemmenet", "passphrase": "sommerhus2026"}},
+    "certificate": {"provider": "desec", "token": "pQ7xJ3mK9vL2nR8tW4yB6cD1fG5h"},
+    "timezone": "Europe/Copenhagen",
+    "ssh": {"enabled": False},
+}
+
+IW_PHY_5GHZ = """Wiphy phy1
+	Band 1:
+		Frequencies:
+			* 2412 MHz [1] (20.0 dBm)
+			* 2437 MHz [6] (20.0 dBm)
+	Band 2:
+		Frequencies:
+			* 5180 MHz [36] (20.0 dBm)
+			* 5200 MHz [40] (20.0 dBm)
+			* 5260 MHz [52] (20.0 dBm) (radar detection)
+"""
+IW_PHY_2GHZ_ONLY = """Wiphy phy1
+	Band 1:
+		Frequencies:
+			* 2412 MHz [1] (20.0 dBm)
+			* 2437 MHz [6] (20.0 dBm)
+"""
+IW_PHY_5GHZ_DISABLED = "\t\t\t* 5180 MHz [36] (disabled)\n"
+HOSTAPD_STATUS = "state=ENABLED\nphy=phy1\nfreq=5180\nnum_sta_non_erp=0\nchannel=36\nssid[0]=BCentral-GVF\nbssid[0]=00:c0:ca:11:22:33\n"
+HOSTAPD_ALL_STA = (
+    "aa:bb:cc:dd:ee:01\nflags=[AUTH][ASSOC][AUTHORIZED]\naid=1\nsignal=-48\nconnected_time=125\n"
+    "aa:bb:cc:dd:ee:02\nflags=[AUTH][ASSOC][AUTHORIZED]\naid=2\nsignal=-71\nconnected_time=7\n"
+)
+LEASES = "1765010000 aa:bb:cc:dd:ee:01 192.168.4.23 thomas-laptop 01:aa:bb:cc:dd:ee:01\n1765010000 aa:bb:cc:dd:ee:02 192.168.4.24 * *\n"
+IW_LINK = "Connected to 11:22:33:44:55:66 (on wlan-up)\n\tSSID: Hjemmenet\n\tfreq: 5500\n\tsignal: -58 dBm\n\ttx bitrate: 433.3 MBit/s\n"
+IP_ADDR = json.dumps([
+    {"ifname": "lo", "operstate": "UNKNOWN", "address": "00:00:00:00:00:00", "addr_info": [{"family": "inet", "local": "127.0.0.1"}]},
+    {"ifname": "eth0", "operstate": "DOWN", "address": "d8:3a:dd:00:00:01", "addr_info": []},
+    {"ifname": "wlan-ap", "operstate": "UP", "address": "00:c0:ca:11:22:33", "addr_info": [{"family": "inet", "local": "192.168.4.1", "prefixlen": 24}]},
+    {"ifname": "wlan-up", "operstate": "UP", "address": "00:c0:ca:44:55:66", "addr_info": [{"family": "inet", "local": "10.0.0.17", "prefixlen": 24}]},
+    {"ifname": "bcentral0", "operstate": "UP", "address": "02:42:ac:1e:00:01", "addr_info": [{"family": "inet", "local": "172.30.0.1", "prefixlen": 24}]},
+    {"ifname": "veth1a2b", "operstate": "UP", "address": "aa:aa:aa:aa:aa:aa", "addr_info": []},
+])
+IP_ADDR_UPLINK = json.dumps([{"ifname": "wlan-up", "operstate": "UP", "address": "00:c0:ca:44:55:66", "addr_info": [{"family": "inet", "local": "10.0.0.17", "prefixlen": 24}]}])
+IP_ROUTE = json.dumps([{"dst": "default", "gateway": "10.0.0.1", "dev": "wlan-up", "protocol": "dhcp", "metric": 600}])
+CHRONY_NTP = "A9FEA97B,169.254.169.123,3,1765000000.123456789,-0.000012345,0.000020000,0.000050000,1.234,0.010,0.500,0.001000,0.002000,64.5,Normal\n"
+CHRONY_RTC = "7F7F0101,127.127.1.1,10,1765000000.000000000,0.000000000,0.000000000,0.000000000,0.000,0.000,0.000,0.000000,0.000000,0.0,Normal\n"
+CHRONY_GNSS = "474E5353,GNSS,1,1765000000.000000000,0.000500000,0.000400000,0.000100000,0.100,0.010,0.100,0.000000,0.000100,16.0,Normal\n"
+CHRONY_NONE = "00000000,,0,0.000000000,0.000000000,0.000000000,0.000000000,0.000,0.000,0.000,0.000000,0.000000,0.0,Not synchronised\n"
+OPENSSL_X509 = (
+    "subject=CN = gvf.box.bcentral.dk\n"
+    "issuer=C = US, O = Let's Encrypt, CN = R11\n"
+    "notAfter=Mar  5 10:00:00 2026 GMT\n"
+    "X509v3 Subject Alternative Name: \n"
+    "    DNS:gvf.box.bcentral.dk\n"
+)
+NVME_SMART = json.dumps({"critical_warning": 0, "temperature": 311, "avail_spare": 100})
+IMAGE_ENV = "BOX_IMAGE_VERSION=0.5.0\nBCENTRAL_HUB_IMAGE=ghcr.io/twinoak/bcentral-hub:0.5.0\nBCENTRAL_HUB_IMAGE_DIGEST=sha256:" + "0" * 64 + "\nBOX_DOMAIN=bcentral.dk\n"
+BOX_ENV_SETUP = "# Created by box-data on first boot. Mode 600, root only.\nBOX_SETUP_PASSPHRASE=bcentral-setup\nBOX_DOMAIN=bcentral.dk\n"
+MODE_ENV_SETUP = "# The box's mode\nBOX_MODE=setup\nBOX_NAME=box\nBOX_PUBLIC_URL=http://192.168.4.1\n"
+ETC_HOSTS = "127.0.0.1\tlocalhost\n::1\t\tlocalhost ip6-localhost ip6-loopback\n127.0.1.1\tbcentral-box\n"
+
+
+class FakeSystem:
+    """The agent's side effects as dictionaries: files by path, commands as argument lists."""
+
+    def __init__(self):
+        self.files = {}
+        self.modes = {}
+        self.mtimes = {}
+        self.writes = []
+        self.commands = []
+        self.responses = []
+        self.hostname_value = "bcentral-box"
+        self.time = NOW
+        self.slept = 0.0
+        self.i2c = None
+        self.statvfs_result = None
+        self.load = None
+
+    def respond(self, prefix, out="", code=0, err=""):
+        self.responses.append((tuple(prefix), agent.Result(code, out, err)))
+
+    def now(self):
+        return self.time
+
+    def sleep(self, seconds):
+        self.slept += seconds
+        self.time += seconds
+
+    def hostname(self):
+        return self.hostname_value
+
+    def read_text(self, path):
+        return self.files.get(path)
+
+    def write_text(self, path, text, mode):
+        self.files[path] = text
+        self.modes[path] = mode
+        self.mtimes[path] = self.time
+        self.writes.append(path)
+
+    def append_text(self, path, text, mode):
+        self.files[path] = self.files.get(path, "") + text
+        self.modes.setdefault(path, mode)
+
+    def remove(self, path):
+        return self.files.pop(path, None) is not None
+
+    def exists(self, path):
+        return path in self.files or any(k.startswith(path + "/") for k in self.files)
+
+    def mtime(self, path):
+        return self.mtimes.get(path, NOW - 3600 if path in self.files else None)
+
+    def size(self, path):
+        return len(self.files[path].encode("utf-8")) if path in self.files else None
+
+    def listdir(self, path):
+        names = {k[len(path) + 1:].split("/")[0] for k in self.files if k.startswith(path + "/")}
+        return sorted(names)
+
+    def glob(self, pattern):
+        return sorted(k for k in self.files if fnmatch.fnmatch(k, pattern))
+
+    def statvfs(self, path):
+        return self.statvfs_result
+
+    def loadavg(self):
+        return self.load
+
+    def run(self, argv, timeout=20):
+        self.commands.append(list(argv))
+        if argv[:2] == ["hostnamectl", "set-hostname"]:
+            self.hostname_value = argv[2]
+        # The longest matching prefix wins; among equals the latest `respond` call (a test overrides).
+        best = None
+        for prefix, result in self.responses:
+            if tuple(argv[:len(prefix)]) == prefix and (best is None or len(prefix) >= len(best[0])):
+                best = (prefix, result)
+        return best[1] if best else agent.Result(0, "", "")
+
+    def i2c_read_words(self, bus, address, registers):
+        return self.i2c(registers) if callable(self.i2c) else self.i2c
+
+
+def golden(name: str, actual: str) -> str:
+    """The golden file's text (written from `actual` when UPDATE_GOLDENS=1)."""
+    path = os.path.join(GOLDEN, name)
+    if os.environ.get("UPDATE_GOLDENS") == "1":
+        os.makedirs(GOLDEN, exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(actual)
+    with open(path, encoding="utf-8", newline="") as f:
+        return f.read()
+
+
+def box_with_setup_files(system: FakeSystem) -> None:
+    system.files[agent.BOX_ENV] = BOX_ENV_SETUP
+    system.files[agent.MODE_ENV] = MODE_ENV_SETUP
+    system.files[agent.ETC_HOSTS] = ETC_HOSTS
+    system.files[agent.IMAGE_ENV] = IMAGE_ENV
+    system.files["/sys/class/net/wlan-ap/phy80211/name"] = "phy1\n"
+    system.files["/sys/class/net/wlan-up/phy80211/name"] = "phy2\n"
+    system.files["/sys/class/net/eth0/address"] = "d8:3a:dd:00:00:01\n"
+    system.respond(["iw", "phy", "phy1", "info"], IW_PHY_5GHZ)
+    system.respond(["nmcli", "-g", "connection.autoconnect", "connection", "show", "box-eth0"], "yes\n")
+    system.respond(["nmcli", "-g", "NAME", "connection", "show", "--active"], "box-eth0\n")
+    system.respond(["nmcli", "-g", "GENERAL.DEVICES", "connection", "show", "box-uplink-wifi"], "wlan-up\n")
+    system.respond(["timedatectl", "show", "-p", "Timezone", "--value"], "Etc/UTC\n")
+    system.respond(["systemctl", "is-active", "--quiet", "ssh.service"], "", code=3)
+
+
+# --- the contract's patterns ----------------------------------------------------------------------
+
+
+class ContractPatterns(unittest.TestCase):
+    def read_contract(self) -> str:
+        with open(CONTRACT, encoding="utf-8") as f:
+            return f.read()
+
+    def pattern_of_schema(self, yaml: str, name: str) -> str:
+        block = re.search(rf"\n    {re.escape(name)}:\n((?:      .*\n)+)", yaml)
+        self.assertIsNotNone(block, name)
+        match = re.search(r'pattern: ("(?:[^"\\]|\\.)*")', block.group(1))
+        self.assertIsNotNone(match, name)
+        return json.loads(match.group(1))
+
+    def pattern_of_property(self, yaml: str, parent: str, prop: str) -> str:
+        block = re.search(rf"\n        {re.escape(parent)}:\n((?:          .*\n)+)", yaml)
+        self.assertIsNotNone(block, parent)
+        inner = re.search(rf"\n            {re.escape(prop)}:\n((?:              .*\n)+)", block.group(0))
+        self.assertIsNotNone(inner, f"{parent}.{prop}")
+        match = re.search(r'pattern: ("(?:[^"\\]|\\.)*")', inner.group(1))
+        self.assertIsNotNone(match, f"{parent}.{prop}")
+        return json.loads(match.group(1))
+
+    def test_the_agent_carries_the_contract_patterns_verbatim(self):
+        yaml = self.read_contract()
+        for name in ("BoxName", "Ssid", "Passphrase", "Apn", "Timezone"):
+            self.assertEqual(self.pattern_of_schema(yaml, name), config.PATTERNS[name], name)
+        self.assertEqual(self.pattern_of_property(yaml, "association", "name"), config.PATTERNS["association.name"])
+        self.assertEqual(self.pattern_of_property(yaml, "certificate", "token"), config.PATTERNS["certificate.token"])
+        self.assertEqual(self.pattern_of_property(yaml, "ssh", "authorizedKey"), config.PATTERNS["ssh.authorizedKey"])
+
+    def test_the_enums_match_the_contract(self):
+        yaml = self.read_contract()
+        self.assertIn("enum: [none, wifi, ethernet, tether, lte]", yaml)
+        self.assertEqual(("none", "wifi", "ethernet", "tether", "lte"), config.UPLINK_KINDS)
+        self.assertIn("enum: [desec, cloudflare, manual]", yaml)
+        self.assertIn("enum: [association, wifi, uplink, passwords, certificate, timezone, ssh, mode]", yaml)
+        self.assertEqual(("association", "wifi", "uplink", "passwords", "certificate", "timezone", "ssh", "mode"), config.ITEMS)
+
+    def test_the_example_validates(self):
+        self.assertEqual(EXAMPLE, config.validate(json.loads(json.dumps(EXAMPLE))))
+
+
+# --- hostile inputs: rejected, nothing rendered ----------------------------------------------------
+
+
+def with_(path: str, value):
+    """The example with one value replaced (path like /wifi/ssid)."""
+    doc = json.loads(json.dumps(EXAMPLE))
+    parts = path.strip("/").split("/")
+    target = doc
+    for part in parts[:-1]:
+        target = target.setdefault(part, {})
+    target[parts[-1]] = value
+    return doc
+
+
+HOSTILE = [
+    ("an SSID with a newline", with_("/wifi/ssid", "BCentral\nGVF"), "wifi", "/wifi/ssid"),
+    ("an SSID with #", with_("/wifi/ssid", "BCentral#GVF"), "wifi", "/wifi/ssid"),
+    ("an SSID with a quote", with_("/wifi/ssid", 'BCentral"GVF'), "wifi", "/wifi/ssid"),
+    ("an SSID of 33 bytes in 17 characters", with_("/wifi/ssid", "æ" * 16 + "a"), "wifi", "/wifi/ssid"),
+    ("an SSID of 33 characters", with_("/wifi/ssid", "a" * 33), "wifi", "/wifi/ssid"),
+    ("an SSID with a trailing space", with_("/uplink/wifi/ssid", "Hjemmenet "), "uplink", "/uplink/wifi/ssid"),
+    ("a passphrase of 7 characters", with_("/wifi/passphrase", "kort-77"), "wifi", "/wifi/passphrase"),
+    ("a passphrase of 64 characters", with_("/wifi/passphrase", "k" * 64), "wifi", "/wifi/passphrase"),
+    ("a passphrase with a backslash", with_("/uplink/wifi/passphrase", "sommer\\shus2026"), "uplink", "/uplink/wifi/passphrase"),
+    ("a passphrase with a non-ASCII letter", with_("/wifi/passphrase", "korrekt-hæst-batteri"), "wifi", "/wifi/passphrase"),
+    ("a boxName with a dot", with_("/association/boxName", "gvf.evil"), "association", "/association/boxName"),
+    ("a boxName with an uppercase letter", with_("/association/boxName", "GVF"), "association", "/association/boxName"),
+    ("an APN with a space", {**with_("/uplink/kind", "lte"), "uplink": {"kind": "lte", "lte": {"apn": "internet; rm -rf /"}}}, "uplink", "/uplink/lte/apn"),
+    ("a url field with http://", {**EXAMPLE, "url": "http://evil.example"}, "association", "/url"),
+    ("a password in the file", {**EXAMPLE, "staffPassword": "stab-kaffe-lygte-9-nord"}, "passwords", "/staffPassword"),
+    ("a token with a quote", with_("/certificate/token", 'pQ7xJ3mK9vL2"nR8tW4yB6cD1fG5h'), "certificate", "/certificate/token"),
+    ("a time zone with ..", with_("/timezone", "Europe/../../etc/passwd"), "timezone", "/timezone"),
+    ("an SSH key with a newline in the comment", {**EXAMPLE, "ssh": {"enabled": True, "authorizedKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGb9 thomas\nevil"}}, "ssh", "/ssh/authorizedKey"),
+    ("an uplink of kind wifi without the wifi object", {**EXAMPLE, "uplink": {"kind": "wifi"}}, "uplink", "/uplink/wifi"),
+    ("an unknown uplink kind", {**EXAMPLE, "uplink": {"kind": "satellite"}}, "uplink", "/uplink/kind"),
+    ("not an object", ["gvf"], "association", ""),
+]
+
+
+class HostileInputs(unittest.TestCase):
+    def test_each_hostile_value_is_refused_at_its_pointer(self):
+        for label, doc, item, pointer in HOSTILE:
+            with self.subTest(label):
+                with self.assertRaises(config.ConfigError) as caught:
+                    config.validate(doc)
+                self.assertEqual(pointer, caught.exception.pointer, label)
+                self.assertEqual(item, caught.exception.item, label)
+
+    def test_a_refused_file_renders_nothing_and_runs_nothing(self):
+        for label, doc, item, pointer in HOSTILE:
+            with self.subTest(label):
+                system = FakeSystem()
+                box_with_setup_files(system)
+                before = dict(system.files)
+                result = agent.Agent(system, log=lambda text: None).apply(doc, "test")
+                self.assertEqual([], system.commands, label)
+                self.assertEqual([], system.writes, label)
+                self.assertEqual(before, system.files, label)
+                failed = [i for i in result["items"] if i["result"] == "failed"]
+                self.assertEqual(1, len(failed), label)
+                self.assertEqual(item, failed[0]["item"])
+                self.assertIn(pointer, failed[0]["reason"])
+                self.assertIn("nothing was applied", failed[0]["reason"])
+                self.assertTrue(all(i["result"] == "unchanged" for i in result["items"] if i["item"] != item))
+                self.assertFalse(result["needsReboot"])
+
+
+# --- renderers against the golden files ------------------------------------------------------------
+
+
+class Renderers(unittest.TestCase):
+    def check(self, name: str, actual: str):
+        self.assertEqual(golden(name, actual), actual, name)
+        self.assertTrue(actual.endswith("\n"))
+        self.assertNotIn("\r", actual)
+
+    def test_hostapd_5ghz_is_the_p4_08_sample_byte_for_byte(self):
+        actual = render.hostapd_conf("BCentral-GVF", "korrekt-hest-batteri-7", render.BAND_5GHZ)
+        self.check("hostapd-5ghz.conf", actual)
+        with open(os.path.join(REPO, "box", "hostapd", "hostapd-operational.conf"), encoding="utf-8", newline="") as f:
+            self.assertEqual(f.read(), actual)
+
+    def test_hostapd_2ghz(self):
+        actual = render.hostapd_conf("BCentral-GVF", "korrekt-hest-batteri-7", render.BAND_2GHZ)
+        self.check("hostapd-2ghz.conf", actual)
+        self.assertIn("hw_mode=g\nchannel=6\n", actual)
+        self.assertNotIn("ieee80211ac", actual)
+
+    def test_uplink_nft(self):
+        self.check("uplink-wifi.nft", render.uplink_nft("wlan-up"))
+        self.check("uplink-none.nft", render.uplink_nft(None))
+
+    def test_hosts_name(self):
+        self.check("hosts.d-box", render.hosts_name("gvf", "bcentral.dk"))
+
+    def test_networkmanager_profiles(self):
+        self.check("box-uplink-wifi.nmconnection", render.nm_wifi("Hjemmenet", "sommerhus2026", "wlan-up"))
+        self.check("box-uplink-tether.nmconnection", render.nm_tether())
+        self.check("box-uplink-lte.nmconnection", render.nm_lte("internet"))
+
+    def test_box_env_keeps_the_other_lines_and_switches_providers(self):
+        with_desec = render.cert_env(BOX_ENV_SETUP, "desec", "pQ7xJ3mK9vL2nR8tW4yB6cD1fG5h")
+        self.check("box.env", with_desec)
+        self.assertTrue(with_desec.startswith(BOX_ENV_SETUP))
+        with_cloudflare = render.cert_env(with_desec, "cloudflare", "cf-token-12345")
+        self.assertNotIn("DESEC_TOKEN", with_cloudflare)
+        self.assertIn("CLOUDFLARE_DNS_API_TOKEN=cf-token-12345\n", with_cloudflare)
+        self.assertIn("BOX_CERT_PROVIDER=cloudflare\n", with_cloudflare)
+        manual = render.cert_env(with_cloudflare, "manual", None)
+        self.assertEqual(BOX_ENV_SETUP + "BOX_CERT_PROVIDER=manual\n", manual)
+        # The same text again changes nothing.
+        self.assertEqual(with_desec, render.cert_env(with_desec, "desec", "pQ7xJ3mK9vL2nR8tW4yB6cD1fG5h"))
+
+    def test_mode_env(self):
+        self.check("mode-operational.env", render.mode_env("operational", "gvf", "bcentral.dk"))
+        setup = render.mode_env("setup", "gvf", "bcentral.dk")
+        self.assertEqual({"BOX_MODE": "setup", "BOX_NAME": "box", "BOX_PUBLIC_URL": "http://192.168.4.1"}, parse.parse_env(setup))
+
+    def test_hosts_file_and_authorized_keys(self):
+        self.assertEqual(ETC_HOSTS.replace("bcentral-box", "gvf"), render.hosts_file(ETC_HOSTS, "gvf"))
+        self.assertTrue(render.hosts_file("127.0.0.1\tlocalhost\n", "gvf").endswith("127.0.1.1\tgvf\n"))
+        self.check("authorized_keys", render.authorized_keys("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGb9 thomas@laptop"))
+
+
+# --- parsers ------------------------------------------------------------------------------------------
+
+
+class Parsers(unittest.TestCase):
+    def test_hostapd_status_and_stations(self):
+        self.assertEqual({"ssid": "BCentral-GVF", "channel": 36, "band": "5 GHz", "state": "ENABLED"}, parse.hostapd_status(HOSTAPD_STATUS))
+        self.assertEqual("2.4 GHz", parse.hostapd_status("freq=2437\n")["band"])
+        stations = parse.hostapd_stations(HOSTAPD_ALL_STA, NOW)
+        self.assertEqual([{"mac": "aa:bb:cc:dd:ee:01", "signal": -48, "since": parse.iso(NOW - 125)}, {"mac": "aa:bb:cc:dd:ee:02", "signal": -71, "since": parse.iso(NOW - 7)}], stations)
+        clients = parse.ap_clients(stations, parse.dnsmasq_leases(LEASES))
+        self.assertEqual("thomas-laptop", clients[0]["hostname"])
+        self.assertEqual("192.168.4.24", clients[1]["ip"])
+        self.assertIsNone(clients[1]["hostname"])
+        self.assertEqual([], parse.hostapd_stations("", NOW))
+
+    def test_phy_5ghz(self):
+        self.assertTrue(parse.phy_has_5ghz(IW_PHY_5GHZ))
+        self.assertFalse(parse.phy_has_5ghz(IW_PHY_2GHZ_ONLY))
+        self.assertFalse(parse.phy_has_5ghz(IW_PHY_5GHZ_DISABLED))
+
+    def test_uplink_readings(self):
+        self.assertEqual({"ssid": "Hjemmenet", "signal": -58}, parse.iw_link(IW_LINK))
+        self.assertEqual({}, parse.iw_link("Not connected.\n"))
+        self.assertEqual({"interface": "wlan-up", "gateway": "10.0.0.1"}, parse.ip_default_route(IP_ROUTE))
+        self.assertIsNone(parse.ip_default_route("[]"))
+        self.assertEqual(["10.0.0.1", "1.1.1.1"], parse.nameservers("# written by box-uplink\nnameserver 10.0.0.1\nnameserver 1.1.1.1\n"))
+        self.assertEqual({"interface": "wlan-up", "kind": "wifi", "up": True}, parse.uplink_line("wlan-up wifi up\n"))
+        self.assertIsNone(parse.uplink_line(None))
+        entries = parse.ip_addr(IP_ADDR)
+        self.assertEqual(("wlan-up", "00:c0:ca:44:55:66", "up", "10.0.0.17"), tuple(entries[3][k] for k in ("name", "mac", "state", "ipv4")))
+        self.assertIsNone(entries[1]["ipv4"])
+
+    def test_interface_roles(self):
+        roles = {n: parse.interface_role(n, "wlan-ap", "wlan-up") for n in ("lo", "veth1a2b", "wlan-ap", "wlan-up", "eth0", "bcentral0", "docker0", "usb0", "enx001122334455", "eth1", "wwan0", "wlan2", "tun0")}
+        self.assertEqual({"lo": None, "veth1a2b": None, "wlan-ap": "ap", "wlan-up": "uplink", "eth0": "ethernet", "bcentral0": "container", "docker0": "container", "usb0": "tether", "enx001122334455": "tether", "eth1": "tether", "wwan0": "lte", "wlan2": "wifi", "tun0": "other"}, roles)
+        self.assertEqual("uplink", parse.interface_role("eth0", "wlan-ap", "eth0"))
+
+    def test_chrony_tracking(self):
+        self.assertEqual({"source": "ntp", "stratum": 3, "offsetMs": -0.012, "gnssFix": None}, parse.chrony_tracking(CHRONY_NTP))
+        self.assertEqual("rtc", parse.chrony_tracking(CHRONY_RTC)["source"])
+        self.assertEqual("gnss", parse.chrony_tracking(CHRONY_GNSS)["source"])
+        self.assertEqual({"source": "none", "stratum": None, "offsetMs": None, "gnssFix": None}, parse.chrony_tracking(CHRONY_NONE))
+        self.assertIsNone(parse.chrony_tracking("506 Cannot talk to daemon\n"))
+
+    def test_x509_summary(self):
+        summary = parse.x509_summary(OPENSSL_X509, NOW)
+        self.assertEqual("gvf.box.bcentral.dk", summary["name"])
+        self.assertEqual(["gvf.box.bcentral.dk"], summary["names"])
+        self.assertEqual("C = US, O = Let's Encrypt, CN = R11", summary["issuer"])
+        self.assertEqual("2026-03-05T10:00:00Z", summary["notAfter"])
+        self.assertEqual(89, summary["daysLeft"])
+        expired = parse.x509_summary(OPENSSL_X509, NOW + 100 * 86400)
+        self.assertEqual(-11, expired["daysLeft"])
+        self.assertIsNone(parse.x509_summary("unable to load certificate\n", NOW))
+
+    def test_system_readings(self):
+        flags = parse.throttled("throttled=0x50005\n")
+        self.assertEqual({"raw": "0x50005", "underVoltageNow": True, "frequencyCappedNow": False, "throttledNow": True, "underVoltageOccurred": True, "throttledOccurred": True}, flags)
+        self.assertIsNone(parse.throttled("VCHI initialization failed\n"))
+        self.assertEqual({"MemTotal": 8_388_608 * 1024, "MemAvailable": 7_000_000 * 1024}, parse.meminfo("MemTotal:        8388608 kB\nMemFree:          100 kB\nMemAvailable:    7000000 kB\n"))
+        self.assertEqual({"smartHealthy": True, "nvmeTempC": 37.9}, parse.nvme_smart_log(NVME_SMART))
+
+    def test_max17043_registers(self):
+        # VCELL: 12 bits in the upper nibbles, 1.25 mV per LSB: 0xC9A0 >> 4 = 3226 → 4.0325 V, kept
+        # to the millivolt (the gauge's own resolution is 1.25 mV).
+        self.assertEqual(4.032, parse.max17043_voltage(0xC9A0))
+        self.assertEqual(4.04, parse.max17043_voltage(0xCA00))
+        # SOC: high byte percent, low byte 1/256 %: 0x5B80 → 91 + 128/256.
+        self.assertEqual(91.5, parse.max17043_percent(0x5B80))
+        self.assertEqual(100.0, parse.max17043_percent(0x6E00))
+
+    def test_power_source_is_the_discharge_rule(self):
+        samples = [{"at": NOW - 120 + 10 * i, "voltage": 4.0, "percent": 90 - i * 0.05, "soc": 0x5A00 - i * 13} for i in range(13)]
+        self.assertEqual("battery", parse.power_source(samples, NOW))
+        rising = [dict(s, soc=0x5000 + i * 13) for i, s in enumerate(samples)]
+        self.assertEqual("mains", parse.power_source(rising, NOW))
+        steady = [dict(s, soc=0x6400) for s in samples]
+        self.assertEqual("mains", parse.power_source(steady, NOW))
+        self.assertEqual("mains", parse.power_source(samples[-3:], NOW), "less than a minute of samples")
+        self.assertEqual("mains", parse.power_source([], NOW))
+
+    def test_minutes_left_from_an_hour_of_discharge(self):
+        # 6 % in an hour from 60 %: ten hours left.
+        samples = [{"at": NOW - 3600, "voltage": 3.9, "percent": 60.0, "soc": 0x3C00}, {"at": NOW, "voltage": 3.8, "percent": 54.0, "soc": 0x3600}]
+        self.assertEqual(540, parse.minutes_left(samples))
+        self.assertIsNone(parse.minutes_left(samples[1:]))
+        self.assertIsNone(parse.minutes_left([dict(samples[0], percent=50.0), samples[1]]))
+
+    def test_power_log_round_trip(self):
+        samples = [{"at": NOW - 10, "voltage": 4.033, "percent": 91.5, "soc": 0x5B80}, {"at": NOW, "voltage": 4.03, "percent": 91.4, "soc": 0x5B66}]
+        text = parse.power_log_lines(samples)
+        self.assertEqual("1764999990 4.033 91.50 23424\n1765000000 4.030 91.40 23398\n", text)
+        self.assertEqual(samples, parse.power_log_parse(text, NOW - 3600))
+        self.assertEqual(samples[1:], parse.power_log_parse(text + "garbage line\n", NOW - 5))
+
+    def test_env_update(self):
+        text = render.env_update("# c\nA=1\nB=2\n", {"B": "3", "C": "4", "A": None})
+        self.assertEqual("# c\nB=3\nC=4\n", text)
+
+
+# --- apply against a fake system -------------------------------------------------------------------------
+
+
+class Apply(unittest.TestCase):
+    def setUp(self):
+        self.system = FakeSystem()
+        box_with_setup_files(self.system)
+        self.logs = []
+        self.agent = agent.Agent(self.system, log=self.logs.append)
+
+    def results(self, result):
+        return {i["item"]: i["result"] for i in result["items"]}
+
+    def test_the_example_is_applied_item_by_item(self):
+        result = self.agent.apply(json.loads(json.dumps(EXAMPLE)), "portal")
+        self.assertEqual(
+            {"association": "applied", "wifi": "applied", "uplink": "applied", "passwords": "unchanged", "certificate": "applied", "timezone": "applied", "ssh": "unchanged", "mode": "unchanged"},
+            self.results(result),
+        )
+        self.assertTrue(all(i["reason"] is None for i in result["items"]))
+        self.assertFalse(result["needsReboot"])
+        self.assertEqual(parse.iso(NOW), result["at"])
+        files = self.system.files
+        self.assertEqual(render.hostapd_conf("BCentral-GVF", "korrekt-hest-batteri-7", render.BAND_5GHZ), files[agent.HOSTAPD_CONF])
+        self.assertEqual(0o600, self.system.modes[agent.HOSTAPD_CONF])
+        self.assertEqual(render.nm_wifi("Hjemmenet", "sommerhus2026", "wlan-up"), files[f"{agent.NM_DIR}/box-uplink-wifi.nmconnection"])
+        self.assertEqual(0o600, self.system.modes[f"{agent.NM_DIR}/box-uplink-wifi.nmconnection"])
+        self.assertEqual(render.uplink_nft("wlan-up"), files[agent.UPLINK_NFT])
+        self.assertEqual(render.hosts_name("gvf", "bcentral.dk"), files[agent.HOSTS_D_NAME])
+        self.assertIn("DESEC_TOKEN=pQ7xJ3mK9vL2nR8tW4yB6cD1fG5h\n", files[agent.BOX_ENV])
+        self.assertEqual(0o600, self.system.modes[agent.BOX_ENV])
+        self.assertEqual("127.0.1.1\tgvf\n", files[agent.ETC_HOSTS].splitlines(keepends=True)[-1])
+        self.assertEqual(EXAMPLE, json.loads(files[agent.APPLIED_JSON]))
+        self.assertEqual(0o600, self.system.modes[agent.APPLIED_JSON])
+        # Still setup: no certificate, so mode.env is untouched and the hub is not restarted.
+        self.assertEqual(MODE_ENV_SETUP, files[agent.MODE_ENV])
+        commands = self.system.commands
+        self.assertIn(["hostnamectl", "set-hostname", "gvf"], commands)
+        self.assertIn(["systemctl", "restart", "box-hostapd.service"], commands)
+        self.assertIn(["nmcli", "connection", "reload"], commands)
+        self.assertIn(["nmcli", "connection", "modify", "box-eth0", "connection.autoconnect", "no"], commands)
+        self.assertIn(["nmcli", "connection", "down", "box-eth0"], commands)
+        self.assertIn(["nmcli", "--wait", "20", "connection", "up", "box-uplink-wifi"], commands)
+        self.assertIn(["nft", "-f", agent.UPLINK_NFT], commands)
+        self.assertIn(["timedatectl", "set-timezone", "Europe/Copenhagen"], commands)
+        self.assertNotIn(["systemctl", "restart", "box-hub.service"], commands)
+        # Every command is an argument list; none of them is a shell.
+        for argv in commands:
+            self.assertIsInstance(argv, list)
+            self.assertNotIn(argv[0], ("sh", "bash", "/bin/sh"))
+
+    def test_the_second_apply_changes_nothing(self):
+        self.agent.apply(json.loads(json.dumps(EXAMPLE)), "portal")
+        self.system.respond(["nmcli", "-g", "connection.autoconnect", "connection", "show", "box-eth0"], "no\n")
+        self.system.respond(["nmcli", "-g", "NAME", "connection", "show", "--active"], "box-uplink-wifi\n")
+        self.system.respond(["timedatectl", "show", "-p", "Timezone", "--value"], "Europe/Copenhagen\n")
+        self.system.commands.clear()
+        self.system.writes.clear()
+        result = self.agent.apply(json.loads(json.dumps(EXAMPLE)), "boot")
+        self.assertTrue(all(i["result"] == "unchanged" for i in result["items"]), result)
+        mutating = [c for c in self.system.commands if c[0] in ("hostnamectl", "nft", "nmcli") and c[1] not in ("-g",) or c[:2] == ["systemctl", "restart"] or c[:2] == ["timedatectl", "set-timezone"]]
+        self.assertEqual([], mutating)
+        self.assertEqual([], self.system.writes)
+
+    def test_an_uplink_the_network_refuses_is_a_failed_item_with_the_reason(self):
+        self.system.respond(["nmcli", "--wait", "20", "connection", "up", "box-uplink-wifi"], "", code=4, err="Error: Connection activation failed: Secrets were required, but not provided\n")
+        result = self.agent.apply(json.loads(json.dumps(EXAMPLE)), "portal")
+        uplink = next(i for i in result["items"] if i["item"] == "uplink")
+        self.assertEqual("failed", uplink["result"])
+        self.assertIn("box-uplink-wifi: Error: Connection activation failed", uplink["reason"])
+        # The other items were still applied, and the profile is in place for the next attempt.
+        self.assertEqual("applied", self.results(result)["wifi"])
+        self.assertIn(f"{agent.NM_DIR}/box-uplink-wifi.nmconnection", self.system.files)
+
+    def test_the_2_4_ghz_adapter_gets_the_2_4_ghz_configuration(self):
+        self.system.respond(["iw", "phy", "phy1", "info"], IW_PHY_2GHZ_ONLY)
+        self.agent.apply(json.loads(json.dumps(EXAMPLE)), "portal")
+        self.assertEqual(render.hostapd_conf("BCentral-GVF", "korrekt-hest-batteri-7", render.BAND_2GHZ), self.system.files[agent.HOSTAPD_CONF])
+
+    def test_hostapd_not_starting_is_a_failed_wifi_item(self):
+        self.system.respond(["systemctl", "is-active", "--quiet", "box-hostapd.service"], "", code=3)
+        result = self.agent.apply(json.loads(json.dumps(EXAMPLE)), "portal")
+        wifi = next(i for i in result["items"] if i["item"] == "wifi")
+        self.assertEqual("failed", wifi["result"])
+        self.assertIn("hostapd did not start", wifi["reason"])
+
+    def test_other_uplink_kinds(self):
+        for kind, extra, profile, device in (
+            ("ethernet", {}, "box-eth0", "eth0"),
+            ("tether", {}, "box-uplink-tether", "usb0"),
+            ("lte", {"lte": {"apn": "internet"}}, "box-uplink-lte", "wwan0"),
+            ("none", {}, None, None),
+        ):
+            with self.subTest(kind):
+                system = FakeSystem()
+                box_with_setup_files(system)
+                system.respond(["nmcli", "-g", "NAME", "connection", "show", "--active"], "box-uplink-wifi\n")
+                system.respond(["nmcli", "-g", "connection.autoconnect", "connection", "show", "box-eth0"], "no\n")
+                if profile:
+                    system.respond(["nmcli", "-g", "GENERAL.DEVICES", "connection", "show", profile], device + "\n")
+                system.files[f"{agent.NM_DIR}/box-uplink-wifi.nmconnection"] = "old"
+                doc = {**EXAMPLE, "uplink": {"kind": kind, **extra}}
+                result = agent.Agent(system, log=lambda text: None).apply(doc, "portal")
+                self.assertEqual("applied", self.results(result)["uplink"], kind)
+                self.assertNotIn(f"{agent.NM_DIR}/box-uplink-wifi.nmconnection", system.files)
+                self.assertIn(["nmcli", "connection", "down", "box-uplink-wifi"], system.commands)
+                self.assertEqual(render.uplink_nft(device), system.files[agent.UPLINK_NFT])
+                if kind == "ethernet":
+                    self.assertIn(["nmcli", "connection", "modify", "box-eth0", "connection.autoconnect", "yes"], system.commands)
+                if profile and kind != "ethernet":
+                    self.assertIn(f"{agent.NM_DIR}/{profile}.nmconnection", system.files)
+                    self.assertIn(["nmcli", "--wait", "20", "connection", "up", profile], system.commands)
+                if kind == "none":
+                    self.assertNotIn("up", [c[3] for c in system.commands if c[0] == "nmcli" and len(c) > 3])
+
+    def test_ssh_enable_and_disable(self):
+        key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGb9 thomas@laptop"
+        doc = {**EXAMPLE, "ssh": {"enabled": True, "authorizedKey": key}}
+        result = self.agent.apply(doc, "portal")
+        self.assertEqual("applied", self.results(result)["ssh"])
+        self.assertEqual(render.authorized_keys(key), self.system.files[agent.AUTHORIZED_KEYS])
+        self.assertIn([agent.LIB + "/box-ssh", "enable", "--eth0"], self.system.commands)
+        # With the Ethernet port as the uplink, SSH never opens on it.
+        self.system.commands.clear()
+        self.agent.apply({**doc, "uplink": {"kind": "ethernet"}}, "portal")
+        self.assertIn([agent.LIB + "/box-ssh", "enable"], self.system.commands)
+        self.system.respond(["systemctl", "is-active", "--quiet", "ssh.service"], "", code=0)
+        self.system.commands.clear()
+        result = self.agent.apply(json.loads(json.dumps(EXAMPLE)), "portal")
+        self.assertEqual("applied", self.results(result)["ssh"])
+        self.assertIn([agent.LIB + "/box-ssh", "disable"], self.system.commands)
+        self.assertNotIn(agent.AUTHORIZED_KEYS, self.system.files)
+
+    def test_the_certificate_for_the_box_name_switches_to_operational(self):
+        self.agent.apply(json.loads(json.dumps(EXAMPLE)), "portal")
+        self.system.files[agent.CERT_FULLCHAIN] = "-----BEGIN CERTIFICATE-----\n"
+        self.system.files[agent.CERT_PRIVKEY] = "-----BEGIN EC PRIVATE KEY-----\n"
+        self.system.respond(["openssl", "x509", "-in", agent.CERT_FULLCHAIN], OPENSSL_X509)
+        self.system.commands.clear()
+        result = self.agent.apply(json.loads(json.dumps(EXAMPLE)), "certificate")
+        self.assertEqual("applied", self.results(result)["mode"])
+        self.assertEqual({"BOX_MODE": "operational", "BOX_NAME": "gvf", "BOX_PUBLIC_URL": "https://gvf.box.bcentral.dk"}, parse.parse_env(self.system.files[agent.MODE_ENV]))
+        self.assertIn(["systemctl", "reload", "caddy.service"], self.system.commands)
+        self.assertIn(["systemctl", "restart", "box-hub.service"], self.system.commands)
+        # A certificate for another name does not: back to setup.
+        self.system.respond(["openssl", "x509", "-in", agent.CERT_FULLCHAIN], OPENSSL_X509.replace("gvf.box", "other.box"))
+        result = self.agent.apply(json.loads(json.dumps(EXAMPLE)), "certificate")
+        self.assertEqual("applied", self.results(result)["mode"])
+        self.assertEqual("setup", parse.parse_env(self.system.files[agent.MODE_ENV])["BOX_MODE"])
+
+    def test_the_cloudflare_and_manual_providers(self):
+        doc = {**EXAMPLE, "certificate": {"provider": "cloudflare", "token": "cf-token-12345"}}
+        self.agent.apply(doc, "portal")
+        self.assertIn("CLOUDFLARE_DNS_API_TOKEN=cf-token-12345\n", self.system.files[agent.BOX_ENV])
+        self.agent.apply({**EXAMPLE, "certificate": {"provider": "manual"}}, "portal")
+        self.assertNotIn("TOKEN", self.system.files[agent.BOX_ENV])
+        self.assertIn("BOX_CERT_PROVIDER=manual\n", self.system.files[agent.BOX_ENV])
+        self.assertIn("BOX_SETUP_PASSPHRASE=bcentral-setup\n", self.system.files[agent.BOX_ENV])
+
+
+# --- status against a fake system --------------------------------------------------------------------
+
+
+def box_with_everything(system: FakeSystem) -> None:
+    """Every source of status.json present, so every block is written."""
+    box_with_setup_files(system)
+    system.files[agent.MODE_ENV] = render.mode_env("operational", "gvf", "bcentral.dk")
+    system.files[agent.PRESENCE_FILE] = f"{int(NOW) - 100}\n"
+    system.files[agent.UPLINK_FILE] = "wlan-up wifi up\n"
+    system.mtimes[agent.UPLINK_FILE] = NOW - 3000
+    system.files[agent.RESOLV_FILE] = "# written by box-uplink from wlan-up\nnameserver 10.0.0.1\n"
+    system.files[agent.LEASES_FILE] = LEASES
+    system.files[agent.UPTIME_FILE] = "86400.55 170000.00\n"
+    system.files[agent.MEMINFO_FILE] = "MemTotal:        8388608 kB\nMemAvailable:    7000000 kB\n"
+    system.files[agent.CMDLINE_FILE] = "console=serial0,115200 root=PARTUUID=x-02 overlayroot=tmpfs:recurse=0 cfg80211.ieee80211_regdom=DK\n"
+    system.files[agent.SOC_TEMP_FILE] = "48123\n"
+    system.files[agent.MESHCORE_DEVICE] = ""
+    system.files[agent.WATCHDOG_DEVICE] = ""
+    system.files["/sys/class/hwmon/hwmon2/name"] = "nvme\n"
+    system.files["/sys/class/hwmon/hwmon2/temp1_input"] = "37850\n"
+    system.files[agent.BACKUPS_DIR + "/bcentral-20251205-020000.sqlite"] = "x" * 4096
+    system.mtimes[agent.BACKUPS_DIR + "/bcentral-20251205-020000.sqlite"] = NOW - 16000
+    system.files[agent.CERT_FULLCHAIN] = "-----BEGIN CERTIFICATE-----\n"
+    system.files[agent.CERT_PRIVKEY] = "-----BEGIN EC PRIVATE KEY-----\n"
+    system.files[agent.CERT_RENEWAL] = json.dumps({"at": "2025-12-05T03:00:00Z", "result": "ok"})
+    system.respond(["openssl", "x509", "-in", agent.CERT_FULLCHAIN], OPENSSL_X509)
+    system.respond(["ip", "-j", "addr", "show"], IP_ADDR)
+    system.respond(["ip", "-j", "-4", "addr", "show", "dev", "wlan-up"], IP_ADDR_UPLINK)
+    system.respond(["ip", "-j", "-4", "route", "show", "default"], IP_ROUTE)
+    system.respond(["iw", "dev", "wlan-up", "link"], IW_LINK)
+    system.respond(["hostapd_cli", "-i", "wlan-ap", "status"], HOSTAPD_STATUS)
+    system.respond(["hostapd_cli", "-i", "wlan-ap", "all_sta"], HOSTAPD_ALL_STA)
+    system.respond(["chronyc", "-c", "tracking"], CHRONY_NTP)
+    system.respond(["nvme", "smart-log", "-o", "json", "/dev/nvme0"], NVME_SMART)
+    system.respond(["vcgencmd", "get_throttled"], "throttled=0x0\n")
+    system.i2c = [0x0012, 0xC9A0, 0x5B80]
+    system.statvfs_result = types.SimpleNamespace(f_blocks=60_000_000, f_bfree=50_000_000, f_bavail=49_000_000, f_frsize=4096)
+    system.load = (0.42, 0.31, 0.25)
+    system.hostname_value = "gvf"
+
+
+class Status(unittest.TestCase):
+    def test_every_block_with_its_time_matches_the_golden_status(self):
+        system = FakeSystem()
+        box_with_everything(system)
+        box = agent.Agent(system, log=lambda text: None)
+        box.applied = json.loads(json.dumps(EXAMPLE))
+        box.last_apply = {"at": parse.iso(NOW - 600), "items": [{"item": i, "result": "unchanged", "reason": None} for i in config.ITEMS], "needsReboot": False}
+        doc = box.status(NOW)
+        text = json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
+        self.assertEqual(json.loads(golden("status-full.json", text)), doc)
+        self.assertEqual("operational", doc["mode"])
+        self.assertEqual({"open": True, "until": parse.iso(NOW - 100 + 600)}, doc["presence"])
+        for name in ("interfaces", "ap", "uplink", "power", "time", "disk", "system", "radio", "cert", "lastApply"):
+            self.assertIn(name, doc, name)
+        for name in ("ap", "uplink", "power", "time", "disk", "system", "radio", "cert"):
+            self.assertEqual(parse.iso(NOW), doc[name]["at"], name)
+        self.assertEqual({"wlan-ap": "ap", "wlan-up": "uplink", "eth0": "ethernet", "bcentral0": "container"}, {i["name"]: i["role"] for i in doc["interfaces"]})
+        self.assertEqual("BCentral-GVF", doc["ap"]["ssid"])
+        self.assertEqual(2, len(doc["ap"]["clients"]))
+        self.assertEqual({"kind": "wifi", "up": True, "interface": "wlan-up", "ip": "10.0.0.17", "ssid": "Hjemmenet", "signal": -58, "gateway": "10.0.0.1", "dns": ["10.0.0.1"], "since": parse.iso(NOW - 3000), "at": parse.iso(NOW)}, doc["uplink"])
+        self.assertEqual({"source": "mains", "percent": 92, "voltage": 4.032, "minutesLeft": None, "powerOffPercent": 10, "at": parse.iso(NOW)}, doc["power"])
+        self.assertEqual("ntp", doc["time"]["source"])
+        self.assertEqual({"dataUsedBytes": 40_960_000_000, "dataFreeBytes": 200_704_000_000, "nvmeTempC": 37.9, "smartHealthy": True, "lastBackupAt": parse.iso(NOW - 16000), "lastBackupBytes": 4096, "at": parse.iso(NOW)}, doc["disk"])
+        self.assertEqual("0.5.0", doc["system"]["imageVersion"])
+        self.assertEqual("0.5.0", doc["system"]["hubVersion"])
+        self.assertEqual(86400, doc["system"]["uptimeSeconds"])
+        self.assertTrue(doc["system"]["overlayRoot"])
+        self.assertTrue(doc["radio"]["devicePresent"])
+        self.assertEqual(89, doc["cert"]["daysLeft"])
+        self.assertEqual("ok", doc["cert"]["lastRenewalResult"])
+
+    def test_blocks_are_omitted_when_the_hardware_is_not_there(self):
+        system = FakeSystem()
+        system.respond(["hostapd_cli"], "", code=255, err="Failed to connect to hostapd")
+        system.respond(["ip"], "", code=1)
+        system.respond(["chronyc"], "", code=1)
+        system.respond(["vcgencmd"], "", code=127)
+        box = agent.Agent(system, log=lambda text: None)
+        doc = box.status(NOW)
+        self.assertEqual({"mode": "setup", "at": parse.iso(NOW), "presence": {"open": False, "until": None}, "uplink": {"kind": "none", "up": False, "interface": None, "ip": None, "ssid": None, "signal": None, "gateway": None, "dns": [], "since": None, "at": parse.iso(NOW)}, "radio": {"devicePresent": False, "at": parse.iso(NOW)}}, doc)
+
+    def test_the_power_log_is_a_24_hour_ring(self):
+        system = FakeSystem()
+        box_with_setup_files(system)
+        old = NOW - 25 * 3600
+        system.files[agent.POWER_LOG] = parse.power_log_lines([{"at": old, "voltage": 4.1, "percent": 99.0, "soc": 0x6300}, {"at": NOW - 100, "voltage": 4.0, "percent": 91.6, "soc": 0x5B99}])
+        system.i2c = [0x0012, 0xC9A0, 0x5B80]
+        box = agent.Agent(system, log=lambda text: None)
+        block = box.power_block(NOW)
+        self.assertEqual("battery", block["source"], "the state of charge fell since the sample a minute ago")
+        self.assertEqual(2, len(box.power_samples), "the sample older than 24 h is dropped")
+        self.assertEqual(3, len(system.files[agent.POWER_LOG].splitlines()), "appended; rewritten every 60 samples")
+        box.power_appended = agent.POWER_LOG_REWRITE_EVERY
+        box.power_block(NOW + 10)
+        self.assertEqual(3, len(system.files[agent.POWER_LOG].splitlines()), "rewritten without the old sample")
+
+
+# --- the loop: flags, apply results, the low-battery power-off ----------------------------------------
+
+
+class Loop(unittest.TestCase):
+    def setUp(self):
+        self.system = FakeSystem()
+        box_with_setup_files(self.system)
+        self.logs = []
+        self.agent = agent.Agent(self.system, log=self.logs.append)
+
+    def test_an_apply_flag_produces_the_result_the_hub_waits_for(self):
+        self.system.files[agent.BOX_JSON] = json.dumps(EXAMPLE)
+        self.system.files[agent.APPLY_FLAG] = "01JEJ0000000000000000REQ01\n"
+        self.agent.start()
+        self.assertIn("no configuration applied yet", "\n".join(self.logs))
+        self.agent.tick(NOW)
+        self.assertNotIn(agent.APPLY_FLAG, self.system.files, "the flag is taken so the next request is new")
+        result = json.loads(self.system.files[agent.APPLY_RESULT])
+        self.assertEqual("01JEJ0000000000000000REQ01", result["requestId"])
+        self.assertEqual(config.ITEMS, tuple(i["item"] for i in result["items"]))
+        self.assertEqual(0o644, self.system.modes[agent.APPLY_RESULT], "the hub's user reads it")
+        status = json.loads(self.system.files[agent.STATUS_JSON])
+        self.assertEqual("applied", next(i for i in status["lastApply"]["items"] if i["item"] == "wifi")["result"])
+        self.assertEqual(0o644, self.system.modes[agent.STATUS_JSON])
+
+    def test_a_refused_box_json_is_reported_not_applied(self):
+        self.system.files[agent.BOX_JSON] = json.dumps(with_("/wifi/ssid", "BCentral\nGVF"))
+        self.system.files[agent.APPLY_FLAG] = "req\n"
+        self.agent.tick(NOW)
+        result = json.loads(self.system.files[agent.APPLY_RESULT])
+        self.assertEqual("failed", next(i for i in result["items"] if i["item"] == "wifi")["result"])
+        self.assertNotIn(agent.HOSTAPD_CONF, self.system.files)
+        self.assertNotIn(agent.APPLIED_JSON, self.system.files)
+
+    def test_boot_reapplies_the_applied_file_not_box_json(self):
+        self.system.files[agent.APPLIED_JSON] = json.dumps(EXAMPLE)
+        self.system.files[agent.BOX_JSON] = json.dumps(with_("/wifi/ssid", "Saved-but-not-applied"))
+        self.agent.start()
+        self.assertIn("ssid=BCentral-GVF\n", self.system.files[agent.HOSTAPD_CONF])
+        self.assertIn(agent.STATUS_JSON, self.system.files)
+
+    def test_reboot_and_factory_reset_flags(self):
+        self.system.files[agent.REBOOT_FLAG] = ""
+        self.agent.tick(NOW)
+        self.assertEqual([["systemctl", "reboot"]], self.system.commands)
+        self.assertNotIn(agent.REBOOT_FLAG, self.system.files)
+        self.system.commands.clear()
+        self.system.files[agent.FACTORY_RESET_FLAG] = ""
+        self.agent.tick(NOW + 2)
+        self.assertEqual([[agent.LIB + "/box-factory-reset", "--yes"]], self.system.commands)
+
+    def test_a_new_certificate_reloads_caddy_and_switches_the_mode(self):
+        self.system.files[agent.APPLIED_JSON] = json.dumps(EXAMPLE)
+        self.agent.start()
+        self.system.files[agent.CERT_FULLCHAIN] = "-----BEGIN CERTIFICATE-----\n"
+        self.system.files[agent.CERT_PRIVKEY] = "-----BEGIN EC PRIVATE KEY-----\n"
+        self.system.mtimes[agent.CERT_FULLCHAIN] = NOW + 5
+        self.system.respond(["openssl", "x509", "-in", agent.CERT_FULLCHAIN], OPENSSL_X509)
+        self.system.commands.clear()
+        self.agent.tick(NOW + 10)
+        self.assertEqual("operational", parse.parse_env(self.system.files[agent.MODE_ENV])["BOX_MODE"])
+        self.assertIn(["systemctl", "reload", "caddy.service"], self.system.commands)
+        self.assertIn(["systemctl", "restart", "box-hub.service"], self.system.commands)
+        self.assertEqual("operational", json.loads(self.system.files[agent.STATUS_JSON])["mode"])
+        self.assertEqual(89, json.loads(self.system.files[agent.STATUS_JSON])["cert"]["daysLeft"])
+
+    def test_low_battery_warns_in_status_then_powers_off_cleanly(self):
+        soc = {"value": 0x0A80}  # 10.5 %
+        self.system.i2c = lambda registers: [0x0012, 0xB000, soc["value"]]
+        self.system.files[agent.POWER_LOG] = parse.power_log_lines([{"at": NOW - 70 + 10 * i, "voltage": 3.5, "percent": 11.0, "soc": 0x0B00 - i * 10} for i in range(7)])
+        self.agent.tick(NOW)
+        power = json.loads(self.system.files[agent.STATUS_JSON])["power"]
+        self.assertEqual("battery", power["source"])
+        self.assertNotIn("shutdown", power, "10.5 % is above the 10 % threshold")
+        self.assertEqual(0, self.system.slept)
+        soc["value"] = 0x09C0  # 9.75 %
+        self.agent.tick(NOW + 10)
+        power = json.loads(self.system.files[agent.STATUS_JSON])["power"]
+        self.assertEqual({"at": parse.iso(NOW + 10), "percent": 10, "reason": "battery at 10 %, below 10 %: clean power-off"}, power["shutdown"])
+        self.assertEqual(agent.SHUTDOWN_GRACE_SECONDS, self.system.slept, "the hub gets its chance to journal the warning")
+        self.assertEqual(["systemctl", "poweroff"], self.system.commands[-1])
+        self.system.commands.clear()
+        self.agent.tick(NOW + 30)
+        self.assertNotIn(["systemctl", "poweroff"], self.system.commands, "once")
+
+    def test_the_threshold_comes_from_box_env(self):
+        self.system.files[agent.BOX_ENV] = BOX_ENV_SETUP + "BOX_POWER_OFF_PERCENT=25\n"
+        self.assertEqual(25, self.agent.power_off_percent())
+        self.system.files[agent.BOX_ENV] = BOX_ENV_SETUP + "BOX_POWER_OFF_PERCENT=abc\n"
+        self.assertEqual(10, self.agent.power_off_percent())
+
+    def test_on_mains_a_low_charge_does_not_power_off(self):
+        self.system.i2c = [0x0012, 0xB000, 0x0500]
+        self.agent.tick(NOW)
+        power = json.loads(self.system.files[agent.STATUS_JSON])["power"]
+        self.assertEqual("mains", power["source"])
+        self.assertNotIn("shutdown", power)
+        self.assertNotIn(["systemctl", "poweroff"], self.system.commands)
+
+
+# --- the presence reader ----------------------------------------------------------------------------------
+
+
+class PresenceReader(unittest.TestCase):
+    def test_key_power_bit(self):
+        # KEY_POWER is bit 116: word 1 of 2 (64-bit words), bit 52 → 0x10000000000000.
+        self.assertTrue(presence.has_key("10000000000000 0", presence.KEY_POWER))
+        self.assertFalse(presence.has_key("0", presence.KEY_POWER))
+        self.assertFalse(presence.has_key("", presence.KEY_POWER))
+
+    def test_event_size_is_24_bytes(self):
+        # struct input_event on arm64 (and every 64-bit Linux): two longs, two shorts, an int. On a
+        # Windows workstation `long` is 4 bytes and the same format packs to 16; the box is Linux.
+        import struct
+        self.assertEqual(presence.EVENT_SIZE, 24 if struct.calcsize("l") == 8 else 16)
+
+    def test_record_press_writes_the_integer_time(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "presence")
+            presence.record_press(1_700_000_000.7, path)
+            with open(path, encoding="ascii") as f:
+                self.assertEqual(f.read(), "1700000000\n")
+
+    def test_the_agent_reads_the_window_the_reader_writes(self):
+        system = FakeSystem()
+        system.files[agent.PRESENCE_FILE] = "1700000000\n"
+        box = agent.Agent(system, log=lambda text: None)
+        self.assertEqual({"open": True, "until": parse.iso(1_700_000_600)}, box.presence(1_700_000_599))
+        self.assertEqual({"open": False, "until": None}, box.presence(1_700_000_600))
+        self.assertEqual({"open": False, "until": None}, box.presence(1_699_999_999), "a press in the future does not open")
+        system.files[agent.PRESENCE_FILE] = "garbage\n"
+        self.assertEqual({"open": False, "until": None}, box.presence(1_700_000_000))
+
+
+class RealSystemWrites(unittest.TestCase):
+    def test_write_text_is_atomic_and_leaves_no_temporary_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "nested", "status.json")
+            agent.System().write_text(path, '{"mode":"setup"}\n', 0o644)
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual({"mode": "setup"}, json.load(f))
+            self.assertEqual(["status.json"], sorted(os.listdir(os.path.dirname(path))))
+
+
+if __name__ == "__main__":
+    unittest.main()

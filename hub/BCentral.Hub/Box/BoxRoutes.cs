@@ -1,0 +1,249 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Text.Json.Nodes;
+using BCentral.Hub.Auth;
+using BCentral.Hub.Contract;
+using BCentral.Hub.Core.Journal;
+using BCentral.Hub.Core.Store;
+using BCentral.Hub.Http;
+
+namespace BCentral.Hub.Box;
+
+// /box/*: the portal's API (sync-api.openapi.yaml, box). The hub never touches the host: it
+// writes the desired configuration and request flags into its data directory, and the box agent
+// (box/agent) does the rest and answers through files. Every route is 501 not_a_box on an
+// internet hub; in setup mode these are the only routes besides auth.
+public static class BoxRoutes
+{
+    private const string PendingStaffHash = "box.pending.staffPasswordHash";
+    private const string PendingAdminHash = "box.pending.adminPasswordHash";
+
+    public static void Map(WebApplication app)
+    {
+        app.MapGet("/box/status", Status)
+            .Operation("getBoxStatus", [(200, "BoxStatus"), (401, "Error"), (501, "Error")]);
+        app.MapGet("/box/config", GetConfig)
+            .Operation("getBoxConfig", [(200, "BoxConfig"), (401, "Error"), (403, "Error"), (501, "Error")]);
+        app.MapPut("/box/config", PutConfig)
+            .Operation("putBoxConfig", [(200, "BoxConfig"), (400, "Error"), (401, "Error"), (403, "Error"), (501, "Error")], body: "BoxConfig");
+        app.MapPost("/box/apply", Apply)
+            .Operation("applyBoxConfig", [(200, "ApplyResult"), (401, "Error"), (403, "Error"), (409, "Error"), (501, "Error"), (504, "Error")]);
+        app.MapPost("/box/reboot", Reboot)
+            .Operation("rebootBox", [(202, null), (401, "Error"), (403, "Error"), (501, "Error")]);
+        app.MapPost("/box/factory-reset", FactoryReset)
+            .Operation("factoryResetBox", [(202, null), (400, "Error"), (401, "Error"), (403, "Error"), (501, "Error")], body: "FactoryResetRequest");
+    }
+
+    // Staff, admin or the wizard's setup session (the wizard polls presence).
+    private static IResult Status(HttpContext context, HubOptions options, BoxStatusReader reader)
+    {
+        var resolution = context.RequestServices.GetRequiredService<Sessions>().Resolve(context);
+        if (resolution.Session is null)
+        {
+            return resolution.Unauthorized();
+        }
+        if (!resolution.Session.IsSetup && !resolution.Session.IsStaffOrAdmin)
+        {
+            return Errors.Forbidden(ErrorCodes.StaffRoleRequired, "A staff, admin or setup session is required here.");
+        }
+        if (!options.IsBox)
+        {
+            return Errors.NotABox();
+        }
+        return Wire.Ok(reader.Current());
+    }
+
+    private static IResult GetConfig(HttpContext context, HubOptions options, BoxFiles files)
+    {
+        var (_, error) = Guard.AdminOrSetup(context);
+        if (error is not null)
+        {
+            return error;
+        }
+        if (!options.IsBox)
+        {
+            return Errors.NotABox();
+        }
+        var stored = files.ReadJson(files.Config);
+        // Nothing saved yet (a fresh box): the one error body, as the wizard expects on its first
+        // visit. Not in the contract's response list; a follow-up of the report.
+        return stored is null ? Errors.NotFound() : Wire.Ok(BoxConfigs.Readable(stored));
+    }
+
+    private static async Task<IResult> PutConfig(HttpContext context, HubOptions options, BoxFiles files, OpenApiContract contract, SqliteStore store, ILogger<BoxFiles> logger)
+    {
+        var (session, error) = Guard.AdminOrSetup(context);
+        if (error is not null)
+        {
+            return error;
+        }
+        if (!options.IsBox)
+        {
+            return Errors.NotABox();
+        }
+        var read = await Bodies.Json(context);
+        if (read.Error is not null)
+        {
+            return read.Error;
+        }
+        if (read.Node is not JsonObject body)
+        {
+            return Errors.InvalidBody("", "The configuration must be a JSON object.");
+        }
+        var invalid = BoxConfigs.Validate(contract, body);
+        if (invalid is not null)
+        {
+            return invalid;
+        }
+        // The passwords are hashed now and applied with the rest on POST /box/apply; they never
+        // reach the file or the agent.
+        foreach (var (field, key) in new[] { (BoxConfigs.StaffPassword, PendingStaffHash), (BoxConfigs.AdminPassword, PendingAdminHash) })
+        {
+            if (Fields.String(body, field) is { } password)
+            {
+                store.PutMeta(key, Passwords.Hash(password));
+                body.Remove(field);
+            }
+        }
+        BoxConfigs.KeepStoredToken(body, files.ReadJson(files.Config));
+        files.WriteJson(files.Config, body);
+        logger.LogInformation("box configuration saved by {Role}; apply pending", session!.Role);
+        return Wire.Ok(BoxConfigs.Readable(body));
+    }
+
+    // Writes the flag with a request id and waits for the agent's result that names it.
+    private static async Task<IResult> Apply(HttpContext context, HubOptions options, BoxFiles files, SqliteStore store, IClock clock, ILogger<BoxFiles> logger)
+    {
+        var (session, error) = Guard.AdminOrSetup(context);
+        if (error is not null)
+        {
+            return error;
+        }
+        if (!options.IsBox)
+        {
+            return Errors.NotABox();
+        }
+        if (!files.Exists(files.Config))
+        {
+            return Errors.NotFound();
+        }
+        if (files.Exists(files.ApplyFlag))
+        {
+            return Errors.Conflict(ErrorCodes.ApplyRunning, "An apply is running; wait for its result.");
+        }
+        var requestId = Ulids.New();
+        files.WriteText(files.ApplyFlag, requestId + "\n");
+        var started = Stopwatch.StartNew();
+        while (started.Elapsed < options.ApplyTimeout)
+        {
+            var result = files.ReadJson(files.ApplyResult);
+            if (result is not null && Fields.String(result, "requestId") == requestId)
+            {
+                result.Remove("requestId");
+                result["items"] = MergePasswords(result["items"] as JsonArray, ApplyPendingPasswords(store, session!.AssociationId, clock.Now));
+                logger.LogInformation("box configuration applied: {Items}", Summary(result));
+                return Wire.Ok(result);
+            }
+            await Task.Delay(Limits.BoxApplyPoll, context.RequestAborted);
+        }
+        // The agent did not take the request: the flag must not block the next one.
+        if (files.ReadText(files.ApplyFlag)?.Trim() == requestId)
+        {
+            files.Delete(files.ApplyFlag);
+        }
+        return new ErrorResult(504, ErrorCodes.AgentTimeout, $"The box agent gave no result within {options.ApplyTimeout.TotalSeconds.ToString(CultureInfo.InvariantCulture)} s.");
+    }
+
+    // The hashes PUT /box/config left pending become the association's passwords; that role's
+    // sessions end (the same rule as POST /admin/password). `applied` when there was something.
+    private static string ApplyPendingPasswords(SqliteStore store, string associationId, DateTimeOffset now)
+    {
+        var applied = false;
+        foreach (var (key, role) in new[] { (PendingStaffHash, Roles.Staff), (PendingAdminHash, Roles.Admin) })
+        {
+            var hash = store.GetMeta(key);
+            if (string.IsNullOrEmpty(hash))
+            {
+                continue;
+            }
+            store.SetPasswordHash(associationId, role, hash, now);
+            store.DeleteSessionsForRole(associationId, role);
+            store.PutMeta(key, "");
+            applied = true;
+        }
+        return applied ? "applied" : "unchanged";
+    }
+
+    private static JsonArray MergePasswords(JsonArray? items, string passwords)
+    {
+        var merged = new JsonArray();
+        var seen = false;
+        foreach (var node in items ?? [])
+        {
+            if (node is JsonObject item && Fields.String(item, "item") == "passwords")
+            {
+                merged.Add(new JsonObject { ["item"] = "passwords", ["result"] = passwords, ["reason"] = null });
+                seen = true;
+            }
+            else
+            {
+                merged.Add(node?.DeepClone());
+            }
+        }
+        if (!seen)
+        {
+            merged.Add(new JsonObject { ["item"] = "passwords", ["result"] = passwords, ["reason"] = null });
+        }
+        return merged;
+    }
+
+    private static string Summary(JsonObject result)
+    {
+        return string.Join(", ", (result["items"] as JsonArray ?? [])
+            .OfType<JsonObject>()
+            .Select(i => $"{Fields.String(i, "item")} {Fields.String(i, "result")}"));
+    }
+
+    private static IResult Reboot(HttpContext context, HubOptions options, BoxFiles files, IClock clock, ILogger<BoxFiles> logger)
+    {
+        var (session, error) = Guard.Admin(context);
+        if (error is not null)
+        {
+            return error;
+        }
+        if (!options.IsBox)
+        {
+            return Errors.NotABox();
+        }
+        files.WriteText(files.RebootFlag, Timestamps.Wire(clock.Now) + "\n");
+        logger.LogWarning("reboot requested by device {Device}", session!.DeviceId);
+        return Results.StatusCode(202);
+    }
+
+    private static async Task<IResult> FactoryReset(HttpContext context, HubOptions options, BoxFiles files, Presence presence, Audit audit, IClock clock, ILogger<BoxFiles> logger)
+    {
+        var (session, error) = Guard.Admin(context);
+        if (error is not null)
+        {
+            return error;
+        }
+        if (!options.IsBox)
+        {
+            return Errors.NotABox();
+        }
+        var (_, bodyError) = await Bodies.Shaped(context, "FactoryResetRequest");
+        if (bodyError is not null)
+        {
+            return bodyError;
+        }
+        var now = clock.Now;
+        if (!presence.IsOpen(now))
+        {
+            return Errors.Forbidden(ErrorCodes.PresenceRequired, "Press the box's button and try again within ten minutes.");
+        }
+        audit.Write(context, session!.AssociationId, AuditEvents.FactoryReset, session.DeviceId, role: session.Role);
+        files.WriteText(files.FactoryResetFlag, Timestamps.Wire(now) + "\n");
+        logger.LogWarning("factory reset requested by device {Device}; the agent wipes /data and reboots", session.DeviceId);
+        return Results.StatusCode(202);
+    }
+}

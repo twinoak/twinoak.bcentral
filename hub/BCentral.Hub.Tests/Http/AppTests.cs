@@ -152,10 +152,12 @@ public sealed class SetupModeTests
         Assert.Null(me["role"]);
         Assert.Equal(box.HomeAssociationId, Fields.String(me, "associationId"));
 
-        // The setup session reaches the box routes (501 until P4-09) and nothing else.
+        // The setup session reaches the box routes (the wizard polls the presence window) and
+        // nothing else.
         var status = await client.Get("/box/status");
-        Assert.Equal(HttpStatusCode.NotImplemented, status.StatusCode);
-        Assert.Equal(ErrorCodes.NotImplemented, await HubClient.Code(status));
+        Assert.Equal(HttpStatusCode.OK, status.StatusCode);
+        var presence = (JsonObject)(await HubClient.Json(status))["presence"]!;
+        Assert.True(presence["open"]!.GetValue<bool>());
         Assert.Equal(HttpStatusCode.ServiceUnavailable, (await client.Get("/sync/summary")).StatusCode);
 
         // The wizard enrols the device it runs on as the association's first (role admin).

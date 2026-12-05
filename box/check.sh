@@ -117,9 +117,11 @@ hostapd_check() {
 		return 1
 	}
 }
-for f in box/hostapd/hostapd-setup.conf box/hostapd/hostapd-operational.conf; do
+for f in box/hostapd/hostapd-setup.conf box/hostapd/hostapd-operational.conf box/agent/golden/hostapd-5ghz.conf box/agent/golden/hostapd-2ghz.conf; do
 	check "$f parses" hostapd_check "$f"
 done
+check "operational AP: the P4-08 sample is the agent's rendering, byte for byte" cmp box/hostapd/hostapd-operational.conf box/agent/golden/hostapd-5ghz.conf
+grep_check "agent AP 2.4 GHz: hw_mode g channel 6" '^channel=6$' box/agent/golden/hostapd-2ghz.conf
 grep_check "setup AP: SSID BCentral-setup" '^ssid=BCentral-setup$' box/hostapd/hostapd-setup.conf
 grep_check "setup AP: 2.4 GHz channel 6" '^channel=6$' box/hostapd/hostapd-setup.conf
 grep_check "setup AP: hw_mode g" '^hw_mode=g$' box/hostapd/hostapd-setup.conf
@@ -144,6 +146,8 @@ grep_check "dnsmasq: local answers from hosts.d only" '^hostsdir=/run/bcentral/h
 grep_check "dnsmasq: no /etc/hosts" '^no-hosts$' box/dnsmasq/dnsmasq.conf
 grep_check "dnsmasq: upstream from the uplink only" '^resolv-file=/run/bcentral/resolv\.conf$' box/dnsmasq/dnsmasq.conf
 absent_check "dnsmasq: no static address= answers" '^address=' box/dnsmasq/dnsmasq.conf
+grep_check "dnsmasq: the agent's name file answers the box name with the AP address" '^192\.168\.4\.1 [a-z0-9-]+\.box\.bcentral\.dk$' box/agent/golden/hosts.d-box
+check "dnsmasq: the agent's name file holds nothing else" bash -c "! grep -v '^#' box/agent/golden/hosts.d-box | grep -v '^192\.168\.4\.1 ' | grep -q ."
 captive_hosts() {
 	# The hosts file, the Caddy sites and the README name the same five hosts.
 	local a b c
@@ -169,8 +173,17 @@ absent_check "nftables: never flushes the whole ruleset (Docker's tables)" '^\s*
 grep_check "nftables: input policy drop" 'hook input priority filter; policy drop;' box/nftables/bcentral.nft
 grep_check "nftables: forward policy drop" 'hook forward priority filter; policy drop;' box/nftables/bcentral.nft
 grep_check "nftables: output policy drop" 'hook output priority filter; policy drop;' box/nftables/bcentral.nft
-grep_check "nftables: AP never forwarded into private ranges" 'iifname \$ap oifname \$uplinks ip daddr \$never_forward counter drop' box/nftables/bcentral.nft
-grep_check "nftables: containers never forwarded into private ranges" 'iifname \$containers oifname \$uplinks ip daddr \$never_forward counter drop' box/nftables/bcentral.nft
+grep_check "nftables: AP never forwarded into private ranges" 'iifname \$ap oifname @uplink ip daddr \$never_forward counter drop' box/nftables/bcentral.nft
+grep_check "nftables: containers never forwarded into private ranges" 'iifname \$containers oifname @uplink ip daddr \$never_forward counter drop' box/nftables/bcentral.nft
+grep_check "nftables: the active uplink is a set the agent fills" '^\s*set uplink \{$' box/nftables/bcentral.nft
+absent_check "nftables: nothing is forwarded to the static uplink list" 'oifname \$uplinks accept|oifname \$uplinks tcp dport 443 accept|oifname \$uplinks masquerade' box/nftables/bcentral.nft
+for g in uplink-wifi uplink-none; do
+	# The agent's rendered set file applies on top of the ruleset: both in one dry run.
+	cat box/nftables/bcentral.nft "box/agent/golden/$g.nft" > "$TMP/$g.nft"
+	check "agent $g.nft applies to the ruleset (nft -c -f)" nft -c -f "$TMP/$g.nft"
+done
+grep_check "agent uplink-wifi.nft: one element, the uplink interface" '^add element inet bcentral uplink \{ "wlan-up" \}$' box/agent/golden/uplink-wifi.nft
+absent_check "agent uplink-none.nft: no element at all" '^add element' box/agent/golden/uplink-none.nft
 for range in '10\.0\.0\.0/8' '172\.16\.0\.0/12' '192\.168\.0\.0/16' '169\.254\.0\.0/16' '100\.64\.0\.0/10'; do
 	check "nftables: $range in the never-forward set" bash -c "sed -n '/^define never_forward/,/}/p' box/nftables/bcentral.nft | grep -q '$range'"
 done
@@ -178,7 +191,7 @@ grep_check "nftables: the box's own outbound 53/123" 'oifname \$uplinks udp dpor
 grep_check "nftables: the box's own outbound 53/80/443" 'oifname \$uplinks tcp dport \{ 53, 80, 443 \} accept' box/nftables/bcentral.nft
 grep_check "nftables: every uplink name" '"wlan-up", "eth0", "usb0", "wwan0"' box/nftables/bcentral.nft
 grep_check "nftables: SSH chain empty by default" '^\s*chain ssh \{$' box/nftables/bcentral.nft
-grep_check "nftables: masquerade from the AP network only" 'ip saddr \$ap_net oifname \$uplinks masquerade' box/nftables/bcentral.nft
+grep_check "nftables: masquerade from the AP network only, behind the active uplink" 'ip saddr \$ap_net oifname @uplink masquerade' box/nftables/bcentral.nft
 
 echo "caddy"
 check "box/caddy/Caddyfile.setup (caddy validate)" env BOX_NAME=box BOX_DOMAIN=bcentral.dk caddy validate --config box/caddy/Caddyfile.setup --adapter caddyfile
@@ -243,6 +256,7 @@ systemd_verify() {
 		install -m 755 "$f" "$root/usr/lib/bcentral/$(basename "$f")"
 	done
 	install -m 644 box/agent/*.py "$root/usr/lib/bcentral/agent/"
+	install -m 755 box/agent/box-agent "$root/usr/lib/bcentral/agent/box-agent"
 	install -m 755 /dev/null "$root/usr/bin/python3"
 	systemd-analyze verify --root="$root" --recursive-errors=no --man=no "$root"/etc/systemd/system/box-*.service
 }
@@ -252,6 +266,8 @@ grep_check "journald: persistent on /data with a cap" '^SystemMaxUse=200M$' box/
 grep_check "logind: the power key is the presence button" '^HandlePowerKey=ignore$' box/systemd/logind.conf.d/bcentral.conf
 grep_check "box-hostapd: falls back on failure" '^OnFailure=box-fallback\.service$' box/systemd/box-hostapd.service
 grep_check "box-presence: runs the Python reader" 'box_presence\.py$' box/systemd/box-presence.service
+grep_check "box-agent: runs the agent" '^ExecStart=/usr/lib/bcentral/agent/box-agent$' box/systemd/box-agent.service
+grep_check "box-agent: after the network and the firewall" '^After=.*NetworkManager\.service.*nftables\.service' box/systemd/box-agent.service
 check "every unit file is referenced by provision.sh" bash -c '
 	for u in box/systemd/*.service; do
 		n=$(basename "$u" .service)
@@ -259,12 +275,17 @@ check "every unit file is referenced by provision.sh" bash -c '
 		grep -q "$n" box/provision.sh || { echo "$n not enabled by provision.sh"; exit 1; }
 	done'
 
-echo "python (agent stub, presence)"
+echo "python (agent, presence)"
 check "python3 syntax (ast.parse; the tree may be read-only)" python3 -c 'import ast, sys
 for f in sys.argv[1:]:
     with open(f, encoding="utf-8") as h:
-        ast.parse(h.read(), f)' box/agent/box_agent_stub.py box/agent/box_presence.py box/agent/test_box_agent_stub.py
-check "python3 -m unittest" env PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s box/agent -p 'test_*.py' -q
+        ast.parse(h.read(), f)' box/agent/box-agent box/agent/box_agent.py box/agent/box_agent_config.py box/agent/box_agent_parse.py box/agent/box_agent_render.py box/agent/box_presence.py box/agent/test_box_agent.py
+check "python3 -m unittest (the contract's patterns, hostile inputs, goldens, parsers, apply, status, the loop)" env PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s box/agent -p 'test_*.py' -q
+check "agent: no shell=True, no os.system, no string-built command" bash -c "! grep -nE 'shell=True|os\.system|os\.popen|subprocess\.(call|check_output|Popen)\(\"' box/agent/*.py"
+check "agent: the full status golden is JSON" python3 -m json.tool box/agent/golden/status-full.json
+check "agent: every golden ends with a newline" bash -c 'for f in box/agent/golden/*; do [ "$(tail -c1 "$f" | od -An -c | tr -d " ")" = "\\n" ] || { echo "$f"; exit 1; }; done'
+grep_check "provision: the agent installed executable" 'install_file "\$SRC/agent/box-agent" "\$LIB/agent/box-agent" 755' box/provision.sh
+grep_check "box-data: /data/box.json is the hub's file" '^ln -sfn hub/box\.json "\$DATA/box\.json"$' box/bin/box-data
 
 echo "hardware settings (docs/box-hardware.md)"
 B=box/boot/bcentral.txt
@@ -304,6 +325,9 @@ grep_check "provision: no pi user" 'deluser --remove-home pi' box/provision.sh
 grep_check "provision: lego preinstalled (P4-11)" '^lego$' box/packages.txt
 grep_check "provision: the mt7610u firmware package" '^firmware-misc-nonfree$' box/packages.txt
 grep_check "provision: every named package" '^(hostapd|dnsmasq|nftables|caddy|chrony|network-manager|iw|overlayroot)$' box/packages.txt
+for p in openssl nvme-cli python3 i2c-tools; do
+	grep_check "provision: $p for the agent" "^$p\$" box/packages.txt
+done
 grep_check "sysctl: forwarding on" '^net\.ipv4\.ip_forward = 1$' box/sysctl/90-bcentral.conf
 grep_check "pi-gen: bookworm arm64 branch pinned" '^PI_GEN_REF=' box/build.sh
 grep_check "pi-gen: Pi OS Lite stages plus ours" '^STAGE_LIST="stage0 stage1 stage2 stage-bcentral"$' box/pi-gen/config

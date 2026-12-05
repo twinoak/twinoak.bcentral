@@ -61,7 +61,8 @@ publicKey}`) and is an admin; it mints invitation codes for the staff devices
 | `BCENTRAL_NAME` | `hub` / `box` | the hub's name in `/.well-known/bcentral-hub.json` and `/auth/me`; a box's short name |
 | `BCENTRAL_DOMAIN` | `bcentral.dk` | the domain under which boxes are `<short>.box.<domain>` and the internet hub `hub.<domain>` |
 | `BCENTRAL_PUBLIC_URL` | `https://hub.<domain>` / `https://<name>.box.<domain>` | the hub's origin as the browser sees it: devices sign it at login, it is the first entry of `/auth/me`'s `hubs`. Set it to what you actually serve on (`http://localhost:8080` for a local run) |
-| `BCENTRAL_DATA` | `/data` in the image | the data directory: `bcentral.sqlite`, `backups/`, the box agent's `status.json` |
+| `BCENTRAL_DATA` | `/data` in the image | the data directory: `bcentral.sqlite`, `backups/`, and on a box the files shared with the agent (`box.json`, `status.json`, the apply and reboot flags; hub/README.md) |
+| `BCENTRAL_APPLY_TIMEOUT_SECONDS` | `30` | how long `POST /box/apply` waits for the box agent's result before 504 `agent_timeout` (the contract says 30 s; the tests shorten it) |
 | `BCENTRAL_CONTRACT` | `/contract` in the image | where `journal.schema.json` and `sync-api.openapi.yaml` are read from; never copied into the hub |
 | `BCENTRAL_APP` | `/app` in the image | the Vite build to serve; the checkout's `app/dist` when running from source |
 | `BCENTRAL_STAFF_PASSWORD_HASH` | — | the staff password's hash, **first-start bootstrap only**: after the first start the hashes live in the store and `POST /admin/password` changes them without a restart |

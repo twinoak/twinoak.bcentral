@@ -1,0 +1,22 @@
+# Rendered by box-agent from /data/box.json: the uplink as a wifi client on the adapter that is not the AP.
+# Replaced whole on every apply; the root is an overlay, so it is rendered again at boot.
+[connection]
+id=box-uplink-wifi
+type=wifi
+interface-name=wlan-up
+autoconnect=true
+autoconnect-priority=20
+
+[wifi]
+mode=infrastructure
+ssid=Hjemmenet
+
+[wifi-security]
+key-mgmt=wpa-psk
+psk=sommerhus2026
+
+[ipv4]
+method=auto
+
+[ipv6]
+method=disabled

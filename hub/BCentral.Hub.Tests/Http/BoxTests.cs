@@ -1,0 +1,390 @@
+using System.Net;
+using System.Text.Json.Nodes;
+using BCentral.Hub.Auth;
+using BCentral.Hub.Box;
+using BCentral.Hub.Contract;
+using BCentral.Hub.Core.Journal;
+using BCentral.Hub.Events;
+using BCentral.Hub.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Xunit;
+
+namespace BCentral.Hub.Tests.Http;
+
+// The box portal's routes (P4-09) against a fake /data directory: the agent is a test that
+// watches for the apply flag and answers through the result file, exactly as box/agent does.
+public sealed class BoxTests
+{
+    private static readonly string AgentGolden = Path.Combine(Path.GetDirectoryName(Fixtures.ContractDirectory)!, "box", "agent", "golden", "status-full.json");
+
+    // The contract's boxConfig example: what the wizard saves.
+    private static JsonObject WizardConfig()
+    {
+        return new JsonObject
+        {
+            ["association"] = new JsonObject { ["name"] = "Grundejerforeningen Vestre Fælled", ["boxName"] = "gvf" },
+            ["wifi"] = new JsonObject { ["ssid"] = "BCentral-GVF", ["passphrase"] = "korrekt-hest-batteri-7" },
+            ["uplink"] = new JsonObject { ["kind"] = "wifi", ["wifi"] = new JsonObject { ["ssid"] = "Hjemmenet", ["passphrase"] = "sommerhus2026" } },
+            ["staffPassword"] = "stab-kaffe-lygte-9-nord",
+            ["adminPassword"] = "admin-regn-kort-4-vest",
+            ["certificate"] = new JsonObject { ["provider"] = "desec", ["token"] = "pQ7xJ3mK9vL2nR8tW4yB6cD1fG5h" },
+            ["timezone"] = "Europe/Copenhagen",
+            ["ssh"] = new JsonObject { ["enabled"] = false },
+        };
+    }
+
+    private static void WritePresence(HubFixture box, bool open)
+    {
+        File.WriteAllText(Path.Combine(box.DataDirectory, "status.json"), Fields.Serialize(new JsonObject
+        {
+            ["mode"] = "setup",
+            ["at"] = Timestamps.Wire(box.Clock.Now),
+            ["presence"] = new JsonObject { ["open"] = open, ["until"] = open ? Timestamps.Wire(box.Clock.Now.AddMinutes(10)) : null },
+        }));
+    }
+
+    // The wizard's session on a box in setup mode: the button, then the kit label's password.
+    private static async Task<HubClient> SetupSession(HubFixture box)
+    {
+        WritePresence(box, open: true);
+        var client = box.NewClient();
+        var login = await client.Post("/auth/login", new JsonObject { ["setupPassword"] = HubFixture.SetupPassword });
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+        return client;
+    }
+
+    // The agent's half of POST /box/apply: takes the flag, writes the result naming the request.
+    private static Task FakeAgent(HubFixture box, string result = "applied", bool needsReboot = false)
+    {
+        var files = box.Services.GetRequiredService<BoxFiles>();
+        return Task.Run(async () =>
+        {
+            for (var i = 0; i < 200; i++)
+            {
+                var request = files.ReadText(files.ApplyFlag);
+                if (request is not null)
+                {
+                    files.Delete(files.ApplyFlag);
+                    var items = new JsonArray();
+                    foreach (var item in new[] { "association", "wifi", "uplink", "passwords", "certificate", "timezone", "ssh", "mode" })
+                    {
+                        items.Add(new JsonObject { ["item"] = item, ["result"] = item == "passwords" ? "unchanged" : result, ["reason"] = result == "failed" ? "the test said so" : null });
+                    }
+                    files.WriteJson(files.ApplyResult, new JsonObject
+                    {
+                        ["requestId"] = request.Trim(),
+                        ["at"] = Timestamps.Wire(DateTimeOffset.UtcNow),
+                        ["items"] = items,
+                        ["needsReboot"] = needsReboot,
+                    });
+                    return;
+                }
+                await Task.Delay(50);
+            }
+        });
+    }
+
+    [Fact]
+    public async Task On_an_internet_hub_every_box_route_is_501_not_a_box()
+    {
+        using var hub = new HubFixture();
+        var admin = hub.NewClient();
+        await admin.EnrollWithAdminPassword();
+        foreach (var (method, path, body) in new (HttpMethod, string, JsonNode?)[]
+        {
+            (HttpMethod.Get, "/box/status", null),
+            (HttpMethod.Get, "/box/config", null),
+            (HttpMethod.Put, "/box/config", WizardConfig()),
+            (HttpMethod.Post, "/box/apply", null),
+            (HttpMethod.Post, "/box/reboot", null),
+            (HttpMethod.Post, "/box/factory-reset", new JsonObject { ["confirm"] = "factory reset" }),
+        })
+        {
+            var response = await admin.Send(method, path, body);
+            Assert.Equal(HttpStatusCode.NotImplemented, response.StatusCode);
+            Assert.Equal(ErrorCodes.NotABox, await HubClient.Code(response));
+        }
+        // A session first, as the contract orders the answers.
+        Assert.Equal(HttpStatusCode.Unauthorized, (await hub.NewClient().Get("/box/status")).StatusCode);
+    }
+
+    [Fact]
+    public async Task The_configuration_is_validated_field_by_field_stored_without_its_secrets_and_read_back()
+    {
+        using var box = new HubFixture(HubOptions.RoleBox, HubOptions.ModeSetup, name: "gvf");
+        var wizard = await SetupSession(box);
+        var files = box.Services.GetRequiredService<BoxFiles>();
+
+        // A fresh box has nothing saved.
+        var none = await wizard.Get("/box/config");
+        Assert.Equal(HttpStatusCode.NotFound, none.StatusCode);
+
+        // The field's own rule: 400 invalid_field naming the pointer.
+        foreach (var (pointer, value) in new (string, JsonNode)[]
+        {
+            ("/wifi/ssid", "BCentral#GVF"),
+            ("/wifi/ssid", "BCentral\nGVF"),
+            ("/wifi/ssid", new string('æ', 16) + "a"),
+            ("/wifi/ssid", "BCentral GVF "),
+            ("/wifi/passphrase", "kort-77"),
+            ("/uplink/wifi/passphrase", "sommer\\shus"),
+            ("/association/boxName", "GVF"),
+            ("/association/boxName", "gvf.evil"),
+            ("/timezone", "Europe/../etc"),
+            ("/certificate/provider", "letsencrypt"),
+            ("/uplink/kind", "satellite"),
+        })
+        {
+            var config = WizardConfig();
+            JsonNode target = config;
+            var parts = pointer.Split('/').Skip(1).ToArray();
+            foreach (var part in parts[..^1])
+            {
+                target = target[part]!;
+            }
+            target[parts[^1]] = value;
+            var response = await wizard.Send(HttpMethod.Put, "/box/config", config);
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            var error = await HubClient.Json(response);
+            Assert.Equal(ErrorCodes.InvalidField, Fields.String(error, "code"));
+            Assert.Equal(pointer, Fields.String((JsonObject)error["details"]!, "pointer"));
+        }
+        // The shape: 400 invalid_body.
+        var noUplink = WizardConfig();
+        noUplink.Remove("uplink");
+        Assert.Equal(ErrorCodes.InvalidBody, await HubClient.Code(await wizard.Send(HttpMethod.Put, "/box/config", noUplink)));
+        var withUrl = WizardConfig();
+        withUrl["url"] = "http://evil.example";
+        Assert.Equal(ErrorCodes.InvalidBody, await HubClient.Code(await wizard.Send(HttpMethod.Put, "/box/config", withUrl)));
+        var wifiWithoutWifi = WizardConfig();
+        wifiWithoutWifi["uplink"] = new JsonObject { ["kind"] = "wifi" };
+        Assert.Equal(ErrorCodes.InvalidBody, await HubClient.Code(await wizard.Send(HttpMethod.Put, "/box/config", wifiWithoutWifi)));
+        Assert.False(files.Exists(files.Config), "nothing was stored");
+
+        // The example: stored without the passwords, answered without the token.
+        var saved = await wizard.Send(HttpMethod.Put, "/box/config", WizardConfig());
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        var answer = await HubClient.Json(saved);
+        Assert.Null(answer["staffPassword"]);
+        Assert.Null(answer["adminPassword"]);
+        Assert.Null(answer["certificate"]!["token"]);
+        Assert.Equal("desec", Fields.String((JsonObject)answer["certificate"]!, "provider"));
+        var onDisk = Fields.ParseObject(File.ReadAllText(files.Config));
+        Assert.Null(onDisk["staffPassword"]);
+        Assert.Null(onDisk["adminPassword"]);
+        Assert.Equal("pQ7xJ3mK9vL2nR8tW4yB6cD1fG5h", Fields.String((JsonObject)onDisk["certificate"]!, "token"));
+        var read = await HubClient.Json(await wizard.Get("/box/config"));
+        Assert.Equal(Fields.Serialize(answer), Fields.Serialize(read));
+
+        // A second PUT without the token (the portal never saw it) keeps the stored one.
+        var again = WizardConfig();
+        again.Remove("staffPassword");
+        again.Remove("adminPassword");
+        ((JsonObject)again["certificate"]!).Remove("token");
+        Assert.Equal(HttpStatusCode.OK, (await wizard.Send(HttpMethod.Put, "/box/config", again)).StatusCode);
+        Assert.Equal("pQ7xJ3mK9vL2nR8tW4yB6cD1fG5h", Fields.String((JsonObject)Fields.ParseObject(File.ReadAllText(files.Config))["certificate"]!, "token"));
+        // A new provider without a token: no token.
+        again["certificate"] = new JsonObject { ["provider"] = "manual" };
+        Assert.Equal(HttpStatusCode.OK, (await wizard.Send(HttpMethod.Put, "/box/config", again)).StatusCode);
+        Assert.Null(Fields.ParseObject(File.ReadAllText(files.Config))["certificate"]!["token"]);
+
+        // No secret in the logs.
+        foreach (var secret in new[] { "stab-kaffe-lygte-9-nord", "admin-regn-kort-4-vest", "pQ7xJ3mK9vL2nR8tW4yB6cD1fG5h", "korrekt-hest-batteri-7", "sommerhus2026" })
+        {
+            Assert.DoesNotContain(box.Logs.Lines, line => line.Contains(secret, StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
+    public async Task Apply_hands_the_file_to_the_agent_and_merges_the_passwords_outcome()
+    {
+        using var box = new HubFixture(HubOptions.RoleBox, HubOptions.ModeSetup, name: "gvf");
+        var wizard = await SetupSession(box);
+        var files = box.Services.GetRequiredService<BoxFiles>();
+
+        // Nothing saved: nothing to apply.
+        Assert.Equal(HttpStatusCode.NotFound, (await wizard.Post("/box/apply")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await wizard.Send(HttpMethod.Put, "/box/config", WizardConfig())).StatusCode);
+        // Saved is not applied: the fixture's bootstrap passwords still stand.
+        Assert.True(Passwords.Verify(HubFixture.StaffPassword, box.Store.Association(box.HomeAssociationId)!.StaffPasswordHash));
+
+        var agent = FakeAgent(box);
+        var applied = await wizard.Post("/box/apply");
+        await agent;
+        Assert.Equal(HttpStatusCode.OK, applied.StatusCode);
+        var result = await HubClient.Json(applied);
+        Assert.Null(result["requestId"]);
+        Assert.False(result["needsReboot"]!.GetValue<bool>());
+        var items = result["items"]!.AsArray().Select(i => (JsonObject)i!).ToDictionary(i => Fields.RequireString(i, "item"), i => Fields.RequireString(i, "result"));
+        Assert.Equal("applied", items["wifi"]);
+        Assert.Equal("applied", items["passwords"]);
+        Assert.Equal(8, items.Count);
+        Assert.False(files.Exists(files.ApplyFlag));
+
+        // The passwords are the association's now: a device enrolled by the wizard logs in with them.
+        var association = box.Store.Association(box.HomeAssociationId)!;
+        Assert.True(Passwords.Verify("stab-kaffe-lygte-9-nord", association.StaffPasswordHash));
+        Assert.True(Passwords.Verify("admin-regn-kort-4-vest", association.AdminPasswordHash));
+        Assert.False(Passwords.Verify(HubFixture.StaffPassword, association.StaffPasswordHash));
+
+        // A second apply with nothing pending: the agent's own `unchanged` stands.
+        var secondAgent = FakeAgent(box, "unchanged");
+        var second = await HubClient.Json(await wizard.Post("/box/apply"));
+        await secondAgent;
+        Assert.All(second["items"]!.AsArray(), i => Assert.Equal("unchanged", Fields.String((JsonObject)i!, "result")));
+
+        // An agent that refuses the file reports it item by item.
+        var failing = FakeAgent(box, "failed");
+        var failed = await HubClient.Json(await wizard.Post("/box/apply"));
+        await failing;
+        Assert.Equal("the test said so", Fields.String((JsonObject)failed["items"]![0]!, "reason"));
+    }
+
+    [Fact]
+    public async Task Apply_is_409_while_one_runs_and_504_when_the_agent_does_not_answer()
+    {
+        using var box = new HubFixture(HubOptions.RoleBox, HubOptions.ModeSetup, name: "gvf", extra: new Dictionary<string, string> { ["BCENTRAL_APPLY_TIMEOUT_SECONDS"] = "0.6" });
+        var wizard = await SetupSession(box);
+        var files = box.Services.GetRequiredService<BoxFiles>();
+        Assert.Equal(HttpStatusCode.OK, (await wizard.Send(HttpMethod.Put, "/box/config", WizardConfig())).StatusCode);
+
+        files.WriteText(files.ApplyFlag, Ulids.New() + "\n");
+        var running = await wizard.Post("/box/apply");
+        Assert.Equal(HttpStatusCode.Conflict, running.StatusCode);
+        Assert.Equal(ErrorCodes.ApplyRunning, await HubClient.Code(running));
+        files.Delete(files.ApplyFlag);
+
+        var silent = await wizard.Post("/box/apply");
+        Assert.Equal(HttpStatusCode.GatewayTimeout, silent.StatusCode);
+        Assert.Equal(ErrorCodes.AgentTimeout, await HubClient.Code(silent));
+        Assert.False(files.Exists(files.ApplyFlag), "the untaken flag is removed so the next apply is accepted");
+        // A stale result for another request never counts.
+        files.WriteJson(files.ApplyResult, new JsonObject { ["requestId"] = Ulids.New(), ["at"] = Timestamps.Wire(DateTimeOffset.UtcNow), ["items"] = new JsonArray(), ["needsReboot"] = false });
+        Assert.Equal(HttpStatusCode.GatewayTimeout, (await wizard.Post("/box/apply")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Reboot_and_factory_reset_are_flags_the_admin_writes_and_the_reset_needs_the_button()
+    {
+        using var box = new HubFixture(HubOptions.RoleBox, HubOptions.ModeSetup, name: "gvf");
+        var wizard = await SetupSession(box);
+        var files = box.Services.GetRequiredService<BoxFiles>();
+
+        // The wizard's setup session is not an admin device: the two routes want one.
+        Assert.Equal(HttpStatusCode.Unauthorized, (await wizard.Post("/box/reboot")).StatusCode);
+        // The wizard enrols its device as the association's first admin.
+        var admin = box.NewClient();
+        admin.Cookie = wizard.Cookie;
+        var enrolled = await admin.Post("/auth/enroll", new JsonObject { ["deviceName"] = "wizard iPad", ["publicKey"] = admin.Jwk });
+        Assert.Equal(HttpStatusCode.Created, enrolled.StatusCode);
+        admin.DeviceId = Fields.String(await HubClient.Json(enrolled), "deviceId");
+
+        var reboot = await admin.Post("/box/reboot");
+        Assert.Equal(HttpStatusCode.Accepted, reboot.StatusCode);
+        Assert.True(files.Exists(files.RebootFlag));
+        Assert.Equal("", await reboot.Content.ReadAsStringAsync());
+
+        var wrongWord = await admin.Post("/box/factory-reset", new JsonObject { ["confirm"] = "reset" });
+        Assert.Equal(HttpStatusCode.BadRequest, wrongWord.StatusCode);
+        Assert.Equal(ErrorCodes.InvalidBody, await HubClient.Code(wrongWord));
+
+        WritePresence(box, open: false);
+        var closed = await admin.Post("/box/factory-reset", new JsonObject { ["confirm"] = "factory reset" });
+        Assert.Equal(HttpStatusCode.Forbidden, closed.StatusCode);
+        Assert.Equal(ErrorCodes.PresenceRequired, await HubClient.Code(closed));
+        Assert.False(files.Exists(files.FactoryResetFlag));
+
+        WritePresence(box, open: true);
+        var reset = await admin.Post("/box/factory-reset", new JsonObject { ["confirm"] = "factory reset" });
+        Assert.Equal(HttpStatusCode.Accepted, reset.StatusCode);
+        Assert.True(files.Exists(files.FactoryResetFlag));
+        var audit = box.Store.AuditPage(box.HomeAssociationId, null, 50);
+        Assert.Contains(audit, row => Fields.String(row, "event") == AuditEvents.FactoryReset && Fields.String(row, "deviceId") == admin.DeviceId);
+    }
+
+    [Fact]
+    public async Task Status_is_the_agents_file_with_the_hubs_facts_merged_and_the_agents_full_golden_is_a_BoxStatus()
+    {
+        using var box = new HubFixture(HubOptions.RoleBox, HubOptions.ModeSetup, name: "gvf");
+        var wizard = await SetupSession(box);
+
+        // Before the agent wrote anything but presence: mode, at, presence, the hub's peers.
+        var early = await HubClient.Json(await wizard.Get("/box/status"));
+        Assert.Equal("setup", Fields.String(early, "mode"));
+        Assert.True(early["presence"]!["open"]!.GetValue<bool>());
+        Assert.Empty(early["peers"]!.AsArray());
+        Assert.Null(early["radio"]);
+
+        // The agent's golden status with every block (box/agent/golden, written by its tests): the
+        // response check validates it against the contract's BoxStatus.
+        File.Copy(AgentGolden, Path.Combine(box.DataDirectory, "status.json"), overwrite: true);
+        var response = await wizard.Get("/box/status");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var status = await HubClient.Json(response);
+        Assert.Equal("operational", Fields.String(status, "mode"));
+        Assert.Equal("disconnected", Fields.String((JsonObject)status["radio"]!, "state"));
+        Assert.True(status["radio"]!["devicePresent"]!.GetValue<bool>());
+        Assert.Equal(4, status["interfaces"]!.AsArray().Count);
+        Assert.Equal("mains", Fields.String((JsonObject)status["power"]!, "source"));
+        Assert.Equal(89, (int)Fields.Integer((JsonObject)status["cert"]!, "daysLeft")!);
+        Assert.NotNull(status["lastApply"]);
+        var contract = box.Services.GetRequiredService<OpenApiContract>();
+        Assert.Null(contract.Check("BoxStatus", status));
+
+        // Without any file: the hub's mode and a closed window.
+        File.Delete(Path.Combine(box.DataDirectory, "status.json"));
+        var bare = await HubClient.Json(await wizard.Get("/box/status"));
+        Assert.Equal(new JsonObject { ["open"] = false, ["until"] = null }.ToJsonString(), bare["presence"]!.ToJsonString());
+        Assert.Equal("setup", Fields.String(bare, "mode"));
+    }
+
+    [Fact]
+    public async Task A_changed_status_is_a_box_event_and_the_low_battery_warning_becomes_a_note_in_the_open_incident()
+    {
+        using var box = new HubFixture(HubOptions.RoleBox, name: "gvf");
+        var admin = box.NewClient();
+        await admin.EnrollWithAdminPassword();
+        var incidentId = Ulids.New();
+        await admin.Push(Fixtures.Envelope(admin.DeviceId!, [new JsonObject
+        {
+            ["id"] = incidentId,
+            ["name"] = "Strømsvigt",
+            ["createdAt"] = "2026-12-05T10:00:00Z",
+            ["clockTrust"] = ClockTrusts.Manual,
+            ["createdOnDevice"] = admin.DeviceId,
+            ["updatedAt"] = "2026-12-05T10:00:00Z",
+            ["createdBy"] = "Thomas",
+        }], [], []));
+
+        await using var events = await SseReader.Open(admin);
+        var status = Fields.ParseObject(File.ReadAllText(AgentGolden));
+        status["power"]!["shutdown"] = new JsonObject { ["at"] = "2026-12-05T21:00:00Z", ["percent"] = 9, ["reason"] = "battery at 9 %, below 10 %: clean power-off" };
+        var files = box.Services.GetRequiredService<BoxFiles>();
+        files.WriteJson(files.Status, status);
+
+        var seen = new List<string>();
+        JsonObject? note = null;
+        while (note is null || !seen.Contains(EventNames.Box))
+        {
+            var message = await events.Next(TimeSpan.FromSeconds(10));
+            Assert.NotNull(message);
+            seen.Add(message!.Event);
+            if (message.Event == EventNames.Entry && Fields.String((JsonObject)message.Data, "type") == EntryTypes.Note)
+            {
+                note = (JsonObject)message.Data;
+            }
+        }
+        Assert.Equal(incidentId, Fields.String(note!, "incidentId"));
+        Assert.Equal(box.HubId, Fields.String(note, "deviceId"));
+        Assert.Equal(Core.Radio.Compose.HubOperator, Fields.String(note, "operator"));
+        Assert.Equal("The box's battery is at 9 %: the box agent is powering the box off cleanly.", Fields.String(note, "text"));
+
+        // The same warning again (the agent rewrites status.json every 10 s) is not a second note;
+        // another block changing still is a box event.
+        status["at"] = "2026-12-05T21:00:10Z";
+        files.WriteJson(files.Status, status);
+        var next = await events.Next(TimeSpan.FromSeconds(10));
+        Assert.Equal(EventNames.Box, next!.Event);
+        Assert.Single(box.Store.AllEntries(box.HomeAssociationId), e => Fields.String(e, "type") == EntryTypes.Note);
+    }
+}
