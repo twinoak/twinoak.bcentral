@@ -8,7 +8,14 @@ internal static class Sql
     // The tables that hold one association's data; a statement on any of them filters on the
     // tenant. meta and schema_migrations are the hub's own and are not listed.
     public static readonly IReadOnlyList<string> TenantTables =
-        ["entries", "incidents", "register", "devices", "sessions", "peers", "audit"];
+        ["entries", "incidents", "register", "devices", "sessions", "peers", "audit", "associations", "invitations", "events"];
+
+    // The statements that select a tenant *by* a capability and so cannot filter on one: a
+    // login body names a device and no tenant, an enrol body names a code and no tenant, and
+    // the CORS allowlist is every peer's origin. TenancyTests asserts this list is exactly these
+    // and that nothing else on a tenant table lacks the filter.
+    public static readonly IReadOnlyList<string> HubWideStatements =
+        [nameof(DeviceByIdAnyTenant), nameof(InvitationsRecentAnyTenant), nameof(InvitationsCountWrongGuessAnyTenant), nameof(PeerUrlsAnyTenant)];
 
     // --- meta -------------------------------------------------------------------------------
 
@@ -98,7 +105,137 @@ internal static class Sql
 
     public const string RegisterNewest = "SELECT json FROM register WHERE association_id = @association_id ORDER BY updated_at DESC, id DESC LIMIT 1";
 
-    // --- devices (rows come with P4-03; the summary already reads them) ----------------------
+    // --- devices (P4-03) --------------------------------------------------------------------
 
     public const string DevicesNewest = "SELECT json FROM devices WHERE association_id = @association_id ORDER BY updated_at DESC, device_id DESC LIMIT 1";
+
+    public const string DeviceUpsert = """
+        INSERT INTO devices (association_id, device_id, role, revoked, updated_at, json, public_key)
+        VALUES (@association_id, @device_id, @role, @revoked, @updated_at, @json, @public_key)
+        ON CONFLICT (association_id, device_id) DO UPDATE SET role = excluded.role, revoked = excluded.revoked, updated_at = excluded.updated_at, json = excluded.json, public_key = excluded.public_key
+        """;
+
+    public const string DeviceById = "SELECT json, last_seen_at FROM devices WHERE association_id = @association_id AND device_id = @device_id";
+
+    // The login body names a device and no tenant: the device selects the tenant (HubWideStatements).
+    public const string DeviceByIdAnyTenant = "SELECT association_id, json, last_seen_at FROM devices WHERE device_id = @device_id";
+
+    public const string DeviceByPublicKey = "SELECT json FROM devices WHERE association_id = @association_id AND public_key = @public_key LIMIT 1";
+
+    public const string DevicesAll = "SELECT json, last_seen_at FROM devices WHERE association_id = @association_id ORDER BY device_id DESC";
+
+    public const string DevicesSince = """
+        SELECT json FROM devices
+        WHERE association_id = @association_id AND (updated_at, device_id) > (@updated_at, @id)
+        ORDER BY updated_at, device_id
+        LIMIT @limit
+        """;
+
+    public const string DeviceTouch = "UPDATE devices SET last_seen_at = @last_seen_at WHERE association_id = @association_id AND device_id = @device_id";
+
+    // --- sessions (P4-03) -------------------------------------------------------------------
+
+    public const string SessionInsert = """
+        INSERT INTO sessions (association_id, id, device_id, created_at, expires_at, json)
+        VALUES (@association_id, @id, @device_id, @created_at, @expires_at, @json)
+        """;
+
+    // The session with its device: role and revoked are the device's, read on every request.
+    public const string SessionWithDevice = """
+        SELECT s.device_id, s.expires_at, s.json, d.json
+        FROM sessions s JOIN devices d ON d.association_id = s.association_id AND d.device_id = s.device_id
+        WHERE s.association_id = @association_id AND s.id = @id
+        """;
+
+    public const string SessionSlide = "UPDATE sessions SET expires_at = @expires_at WHERE association_id = @association_id AND id = @id";
+
+    public const string SessionDelete = "DELETE FROM sessions WHERE association_id = @association_id AND id = @id";
+
+    public const string SessionsDeleteForDevice = "DELETE FROM sessions WHERE association_id = @association_id AND device_id = @device_id";
+
+    public const string SessionsDeleteForRole = """
+        DELETE FROM sessions WHERE association_id = @association_id
+        AND device_id IN (SELECT device_id FROM devices WHERE association_id = @association_id AND role = @role)
+        """;
+
+    public const string SessionsDeleteExpired = "DELETE FROM sessions WHERE association_id = @association_id AND expires_at <= @now";
+
+    public const string SessionLiveForDevice = "SELECT 1 FROM sessions WHERE association_id = @association_id AND device_id = @device_id AND expires_at > @now LIMIT 1";
+
+    // --- associations (P4-03) ---------------------------------------------------------------
+
+    public const string AssociationInsertIfMissing = """
+        INSERT INTO associations (association_id, staff_password_hash, admin_password_hash, created_at, updated_at)
+        VALUES (@association_id, @staff_password_hash, @admin_password_hash, @now, @now)
+        ON CONFLICT (association_id) DO NOTHING
+        """;
+
+    public const string AssociationById = "SELECT staff_password_hash, admin_password_hash, require_signatures FROM associations WHERE association_id = @association_id";
+
+    public const string AssociationSetStaffHash = "UPDATE associations SET staff_password_hash = @hash, updated_at = @now WHERE association_id = @association_id";
+
+    public const string AssociationSetAdminHash = "UPDATE associations SET admin_password_hash = @hash, updated_at = @now WHERE association_id = @association_id";
+
+    // --- invitations (P4-03) ----------------------------------------------------------------
+
+    public const string InvitationInsert = """
+        INSERT INTO invitations (association_id, id, code, role, name, voucher_device_id, created_at, expires_at)
+        VALUES (@association_id, @id, @code, @role, @name, @voucher_device_id, @created_at, @expires_at)
+        """;
+
+    // An enrol body names a code and no tenant: the recent codes (open, used, dead or expired
+    // within a day) are read hub-wide and compared in constant time; the match selects the
+    // tenant and its state decides between enrolment, 410 and a wrong guess (HubWideStatements).
+    public const string InvitationsRecentAnyTenant = "SELECT association_id, id, code, role, name, voucher_device_id, expires_at, wrong_guesses, used_at, dead FROM invitations WHERE expires_at > @since";
+
+    public const string InvitationMarkUsed = "UPDATE invitations SET used_at = @used_at WHERE association_id = @association_id AND id = @id";
+
+    // A wrong guess cannot be attributed to a tenant either: every open code counts it, and the
+    // sixth kills the code (HubWideStatements).
+    public const string InvitationsCountWrongGuessAnyTenant = "UPDATE invitations SET wrong_guesses = wrong_guesses + 1, dead = CASE WHEN wrong_guesses + 1 > @allowed THEN 1 ELSE dead END WHERE used_at IS NULL AND dead = 0";
+
+    public const string InvitationsKillOpen = "UPDATE invitations SET dead = 1 WHERE association_id = @association_id AND used_at IS NULL AND dead = 0";
+
+    // --- peers (P4-03) ----------------------------------------------------------------------
+
+    public const string PeerUpsert = """
+        INSERT INTO peers (association_id, id, hub_id, url, updated_at, json)
+        VALUES (@association_id, @id, @hub_id, @url, @updated_at, @json)
+        ON CONFLICT (association_id, id) DO UPDATE SET hub_id = excluded.hub_id, url = excluded.url, updated_at = excluded.updated_at, json = excluded.json
+        """;
+
+    public const string PeersAll = "SELECT json FROM peers WHERE association_id = @association_id ORDER BY id";
+
+    public const string PeerById = "SELECT json FROM peers WHERE association_id = @association_id AND id = @id";
+
+    public const string PeerByHubId = "SELECT json FROM peers WHERE association_id = @association_id AND hub_id = @hub_id";
+
+    public const string PeerDelete = "DELETE FROM peers WHERE association_id = @association_id AND id = @id";
+
+    // The CORS allowlist is every paired hub's origin, whatever its tenant (HubWideStatements).
+    public const string PeerUrlsAnyTenant = "SELECT url FROM peers";
+
+    // --- audit (P4-03) ----------------------------------------------------------------------
+
+    public const string AuditInsert = """
+        INSERT INTO audit (association_id, id, at, event, device_id, voucher_device_id, role, ip, detail)
+        VALUES (@association_id, @id, @at, @event, @device_id, @voucher_device_id, @role, @ip, @detail)
+        """;
+
+    public const string AuditPage = """
+        SELECT id, at, event, device_id, voucher_device_id, role, ip, detail FROM audit
+        WHERE association_id = @association_id AND id < @before
+        ORDER BY id DESC
+        LIMIT @limit
+        """;
+
+    // --- events (P4-03) ---------------------------------------------------------------------
+
+    public const string EventInsert = "INSERT INTO events (association_id, seq, event, at, data) VALUES (@association_id, @seq, @event, @at, @data)";
+
+    public const string EventsTrim = "DELETE FROM events WHERE association_id = @association_id AND seq <= @below";
+
+    public const string EventsAfter = "SELECT seq, event, at, data FROM events WHERE association_id = @association_id AND seq > @seq ORDER BY seq LIMIT @limit";
+
+    public const string EventsOldest = "SELECT MIN(seq) FROM events WHERE association_id = @association_id";
 }

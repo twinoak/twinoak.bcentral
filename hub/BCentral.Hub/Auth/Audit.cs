@@ -1,0 +1,45 @@
+using BCentral.Hub.Core.Store;
+
+namespace BCentral.Hub.Auth;
+
+// The audit events (sync-api.openapi.yaml, AuditRow.event) and one way to write them. `detail`
+// is a reason code, a role or an id — never a code, password, nonce, cookie, signature or key.
+public static class AuditEvents
+{
+    public const string Login = "login";
+    public const string LoginFailed = "login_failed";
+    public const string Logout = "logout";
+    public const string Enrolled = "enrolled";
+    public const string EnrolFailed = "enrol_failed";
+    public const string InvitationMinted = "invitation_minted";
+    public const string InvitationsPaused = "invitations_paused";
+    public const string DeviceRevoked = "device_revoked";
+    public const string PasswordChanged = "password_changed";
+    public const string PeerPaired = "peer_paired";
+    public const string PeerRemoved = "peer_removed";
+    public const string PeerSyncFailed = "peer_sync_failed";
+    public const string EntryRejected = "entry_rejected";
+    public const string FactoryReset = "factory_reset";
+}
+
+public sealed class Audit
+{
+    private readonly SqliteStore store;
+    private readonly IClock clock;
+
+    public Audit(SqliteStore store, IClock clock)
+    {
+        this.store = store;
+        this.clock = clock;
+    }
+
+    public void Write(HttpContext context, string associationId, string eventName, string? deviceId = null, string? voucherDeviceId = null, string? role = null, string? detail = null)
+    {
+        store.AppendAudit(associationId, eventName, clock.Now, deviceId, voucherDeviceId, role, ClientIp(context), detail);
+    }
+
+    public static string ClientIp(HttpContext context)
+    {
+        return context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+    }
+}

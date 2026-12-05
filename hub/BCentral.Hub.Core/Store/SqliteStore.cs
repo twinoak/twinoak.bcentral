@@ -10,8 +10,10 @@ namespace BCentral.Hub.Core.Store;
 // The hub's store: one SQLite file, WAL, a busy timeout, one connection per operation. Entries
 // are appended and never changed; incidents and register entries are replaced whole by the
 // newest version; everything is validated against the contract schema before it is written.
-// Every method takes the tenant (the association's id) and every statement filters on it.
-public sealed class SqliteStore
+// Every method takes the tenant (the association's id) and every statement filters on it. The
+// journal side is here; devices, sessions, invitations, peers, audit and the event ring (P4-03)
+// are in SqliteStore.Auth.cs.
+public sealed partial class SqliteStore
 {
     public const string FileName = "bcentral.sqlite";
     private const string MetaHubDeviceId = "hub.deviceId";
@@ -271,7 +273,8 @@ public sealed class SqliteStore
         return PageByUpdatedAt(Sql.RegisterSince, associationId, since, limit, cursor);
     }
 
-    private MutablePage PageByUpdatedAt(string sql, string associationId, string? since, int limit, string? cursor)
+    // `idField` is the object's id property: "id" for incidents and the register, "deviceId" for devices.
+    private MutablePage PageByUpdatedAt(string sql, string associationId, string? since, int limit, string? cursor, string idField = "id")
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
         // The row-value comparison (updated_at, id) > (@updated_at, @id) pages after a cursor;
@@ -298,7 +301,7 @@ public sealed class SqliteStore
         if (more)
         {
             var last = page[^1];
-            next = EncodeCursor(Timestamps.Sortable(Fields.RequireString(last, "updatedAt")), Fields.RequireString(last, "id"));
+            next = EncodeCursor(Timestamps.Sortable(Fields.RequireString(last, "updatedAt")), Fields.RequireString(last, idField));
         }
         return new MutablePage(page, next);
     }
@@ -456,8 +459,9 @@ public sealed class SqliteStore
     }
 
     // The writes of one transaction. Every object is validated against the schema before its
-    // statement runs; a failure throws ValidationError and the statement never runs.
-    public sealed class Writer
+    // statement runs; a failure throws ValidationError and the statement never runs. The
+    // auth-side writes of the same transaction are in SqliteStore.Auth.cs.
+    public sealed partial class Writer
     {
         private readonly SqliteStore store;
         private readonly SqliteConnection connection;

@@ -1,0 +1,28 @@
+# Weekly dependency proposals for every ecosystem the repository builds with (docs/security.md:
+# a human reviews the lockfile and dependency diffs before anything is deployed).
+version: 2
+updates:
+  - package-ecosystem: nuget
+    directory: /hub
+    schedule:
+      interval: weekly
+  - package-ecosystem: npm
+    directory: /app
+    schedule:
+      interval: weekly
+  - package-ecosystem: npm
+    directory: /contract
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /hub
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /deploy
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

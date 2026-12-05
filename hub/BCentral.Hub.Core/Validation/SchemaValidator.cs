@@ -67,11 +67,20 @@ public sealed class SchemaValidator
 
     public string SchemaPath { get; }
 
+    // One validator per schema file per process: JsonSchema.Net registers a schema under its $id
+    // in the process-wide registry and refuses a second registration, and the file does not
+    // change while the hub runs (several hubs in one test process load it many times).
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SchemaValidator> Loaded = new(StringComparer.Ordinal);
+
     // `contractDirectory` null: ContractLocator decides (BCENTRAL_CONTRACT, /contract, the tree).
     public static SchemaValidator Load(string? contractDirectory = null)
     {
         var directory = ContractLocator.Resolve(contractDirectory);
-        return new SchemaValidator(Path.Combine(directory, ContractLocator.SchemaFileName));
+        var path = Path.GetFullPath(Path.Combine(directory, ContractLocator.SchemaFileName));
+        lock (Loaded)
+        {
+            return Loaded.GetOrAdd(path, p => new SchemaValidator(p));
+        }
     }
 
     public ValidationFailure? Check(SchemaShape shape, JsonNode node)
@@ -114,7 +123,8 @@ public sealed class SchemaValidator
     // envelope), or, when the branch whose `type` matched is itself invalid, that branch's
     // errors. Of those, the deepest instance location wins; a `required` message names the
     // missing property, which becomes the pointer's last segment.
-    private static (string Pointer, string Message) Explain(EvaluationResults results)
+    // Also used by the HTTP layer for the API's request bodies (sync-api.openapi.yaml shapes).
+    public static (string Pointer, string Message) Explain(EvaluationResults results)
     {
         var details = new List<EvaluationResults>();
         Flatten(results, details);

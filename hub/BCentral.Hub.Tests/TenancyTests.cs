@@ -88,11 +88,21 @@ public sealed class TenancyTests : IDisposable
             .Select(f => (f.Name, Sql: (string)f.GetRawConstantValue()!))
             .ToList();
         Assert.NotEmpty(statements);
+        // The hub-wide lookups are exactly the ones named: a device by id (login names no
+        // tenant), the recent codes and the wrong-guess count (enrol names no tenant), the
+        // peers' origins (CORS). Each is a SELECT that returns the tenant, or the guess counter.
+        Assert.Equal(new[] { "DeviceByIdAnyTenant", "InvitationsRecentAnyTenant", "InvitationsCountWrongGuessAnyTenant", "PeerUrlsAnyTenant" }, Sql.HubWideStatements);
         foreach (var (name, sql) in statements)
         {
             var touchesTenantTable = Sql.TenantTables.Any(table => Regex.IsMatch(sql, $@"\b{table}\b", RegexOptions.IgnoreCase));
             if (!touchesTenantTable)
             {
+                continue;
+            }
+            if (Sql.HubWideStatements.Contains(name))
+            {
+                Assert.True(sql.StartsWith("SELECT association_id", StringComparison.Ordinal) || sql.StartsWith("SELECT url FROM peers", StringComparison.Ordinal) || name == "InvitationsCountWrongGuessAnyTenant",
+                    $"Sql.{name} is hub-wide but does not select the tenant:\n{sql}");
                 continue;
             }
             Assert.True(sql.Contains("association_id = @association_id", StringComparison.Ordinal) || sql.Contains("association_id, ", StringComparison.Ordinal) && sql.Contains("@association_id", StringComparison.Ordinal),
@@ -101,17 +111,18 @@ public sealed class TenancyTests : IDisposable
     }
 
     [Fact]
-    public void The_first_migration_puts_association_id_on_every_tenant_table()
+    public void The_migrations_put_association_id_on_every_tenant_table()
     {
-        var initial = Migrator.All().First();
-        Assert.Equal(1, initial.Version);
+        var migrations = Migrator.All();
+        Assert.Equal(new[] { 1, 2 }, migrations.Select(m => m.Version));
+        var all = string.Join("\n", migrations.Select(m => m.Sql));
         foreach (var table in Sql.TenantTables)
         {
-            var match = Regex.Match(initial.Sql, $@"CREATE TABLE {table} \((.*?)\);", RegexOptions.Singleline);
+            var match = Regex.Match(all, $@"CREATE TABLE {table} \((.*?)\);", RegexOptions.Singleline);
             Assert.True(match.Success, $"no CREATE TABLE {table}");
             Assert.Contains("association_id TEXT NOT NULL", match.Groups[1].Value, StringComparison.Ordinal);
-            Assert.Contains("PRIMARY KEY (association_id, ", match.Groups[1].Value, StringComparison.Ordinal);
+            Assert.Contains("PRIMARY KEY (association_id", match.Groups[1].Value, StringComparison.Ordinal);
         }
-        Assert.Contains("UNIQUE (association_id, device_id, device_seq)", initial.Sql, StringComparison.Ordinal);
+        Assert.Contains("UNIQUE (association_id, device_id, device_seq)", all, StringComparison.Ordinal);
     }
 }

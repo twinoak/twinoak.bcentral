@@ -1,0 +1,414 @@
+using System.Text.Json.Nodes;
+using BCentral.Hub.Contract;
+using BCentral.Hub.Core.Journal;
+using BCentral.Hub.Core.Store;
+using BCentral.Hub.Events;
+using BCentral.Hub.Http;
+using BCentral.Hub.Peers;
+
+namespace BCentral.Hub.Auth;
+
+// /auth/*: the challenge, enrolment, login, logout, me, invitations (sync-api.openapi.yaml, auth).
+public static class AuthRoutes
+{
+    public static void Map(WebApplication app)
+    {
+        app.MapGet("/auth/challenge", Challenge)
+            .Operation("getChallenge", [(200, "Challenge"), (429, "Error")]);
+        app.MapPost("/auth/enroll", Enroll)
+            .Operation("enroll", [(201, "EnrollResponse"), (400, "Error"), (403, "Error"), (409, "Error"), (410, "Error"), (429, "Error")], body: "EnrollRequest");
+        app.MapPost("/auth/login", Login)
+            .Operation("login", [(200, "Me"), (400, "Error"), (401, "Error"), (403, "Error"), (429, "Error")], body: "oneOf:LoginRequest|SetupLoginRequest");
+        app.MapPost("/auth/logout", Logout)
+            .Operation("logout", [(204, null), (401, "Error"), (403, "Error")]);
+        app.MapGet("/auth/me", Me)
+            .Operation("getMe", [(200, "Me")]);
+        app.MapPost("/auth/invitations", CreateInvitation)
+            .Operation("createInvitation", [(201, "Invitation"), (401, "Error"), (403, "Error"), (429, "Error")]);
+    }
+
+    private static IResult Challenge(HttpContext context, Nonces nonces, IClock clock)
+    {
+        var nonce = nonces.Mint(clock.Now, out var expiresAt);
+        return Wire.Ok(new JsonObject { ["nonce"] = nonce, ["expiresAt"] = Timestamps.Wire(expiresAt) });
+    }
+
+    private static async Task<IResult> Enroll(
+        HttpContext context,
+        SqliteStore store,
+        OpenApiContract contract,
+        Invitations invitations,
+        Sessions sessions,
+        Audit audit,
+        EventBus events,
+        HubIdentityInfo hub,
+        HubOptions options,
+        HomeAssociation home,
+        PeerDirectory peers,
+        RateLimits limits,
+        IClock clock)
+    {
+        var read = await Bodies.Json(context);
+        if (read.Error is not null)
+        {
+            return read.Error;
+        }
+        if (read.Node is JsonObject raw && raw.ContainsKey("role"))
+        {
+            return Errors.Forbidden(ErrorCodes.RoleNotClaimable, "The role comes from the code, never from the body.");
+        }
+        var failure = contract.Check("EnrollRequest", read.Node);
+        if (failure is not null)
+        {
+            return Errors.InvalidBody(failure.Pointer, failure.Message);
+        }
+        var body = (JsonObject)read.Node!;
+        var publicKey = (JsonObject)body["publicKey"]!;
+        using var parsedKey = DeviceKeys.FromJwk(publicKey);
+        if (parsedKey is null)
+        {
+            return Errors.InvalidBody("/publicKey", "publicKey is not a P-256 point.");
+        }
+        var deviceName = Fields.RequireString(body, "deviceName");
+        var ip = Audit.ClientIp(context);
+        var now = clock.Now;
+
+        string associationId;
+        string role;
+        string enrolledBy;
+        string? voucherDeviceId = null;
+        InvitationRow? invitation = null;
+        var code = Fields.String(body, "code");
+        var adminPassword = Fields.String(body, "adminPassword");
+        if (code is not null)
+        {
+            var lockKey = "enrol-ip:" + ip;
+            if (limits.Count(lockKey, Limits.LockoutWindow, now) >= Limits.LoginFailuresPerIp)
+            {
+                return Errors.TooMany(ErrorCodes.LockedOut, "Too many failed attempts from this address.", limits.RetryAfterSeconds(lockKey, Limits.LockoutWindow, now));
+            }
+            var redemption = invitations.Redeem(code);
+            switch (redemption.Outcome)
+            {
+                case Invitations.Outcome.Used:
+                    audit.Write(context, redemption.Invitation!.AssociationId, AuditEvents.EnrolFailed, detail: ErrorCodes.CodeUsed);
+                    return Errors.Gone(ErrorCodes.CodeUsed, "This code has been used.");
+                case Invitations.Outcome.Expired:
+                    audit.Write(context, redemption.Invitation!.AssociationId, AuditEvents.EnrolFailed, detail: ErrorCodes.CodeExpired);
+                    return Errors.Gone(ErrorCodes.CodeExpired, "This code has expired.");
+                case Invitations.Outcome.Wrong:
+                case Invitations.Outcome.Paused:
+                    limits.Hit(lockKey, Limits.LockoutWindow, now);
+                    audit.Write(context, home.AssociationId, AuditEvents.EnrolFailed, detail: ErrorCodes.BadCode);
+                    return Errors.Forbidden(ErrorCodes.BadCode, "Wrong code.");
+            }
+            invitation = redemption.Invitation!;
+            associationId = invitation.AssociationId;
+            role = invitation.Role;
+            enrolledBy = role == Roles.Hub ? Devices.EnrolledBy.Pairing : Devices.EnrolledBy.Invitation;
+            voucherDeviceId = invitation.VoucherDeviceId;
+        }
+        else if (adminPassword is not null)
+        {
+            var lockKey = "enrol-ip:" + ip;
+            if (limits.Count(lockKey, Limits.LockoutWindow, now) >= Limits.LoginFailuresPerIp)
+            {
+                return Errors.TooMany(ErrorCodes.LockedOut, "Too many failed attempts from this address.", limits.RetryAfterSeconds(lockKey, Limits.LockoutWindow, now));
+            }
+            associationId = home.AssociationId;
+            var association = store.Association(associationId);
+            if (!Passwords.Verify(adminPassword, association?.AdminPasswordHash))
+            {
+                limits.Hit(lockKey, Limits.LockoutWindow, now);
+                audit.Write(context, associationId, AuditEvents.EnrolFailed, detail: ErrorCodes.BadPassword);
+                return Errors.Forbidden(ErrorCodes.BadPassword, "Wrong admin password.");
+            }
+            role = Roles.Admin;
+            enrolledBy = Devices.EnrolledBy.Admin;
+        }
+        else
+        {
+            var resolution = sessions.Resolve(context);
+            if (!options.IsSetup || resolution.Session is null || !resolution.Session.IsSetup)
+            {
+                return Errors.InvalidBody("", "One of code or adminPassword is required (or a setup session on a box in setup mode).");
+            }
+            associationId = home.AssociationId;
+            role = Roles.Admin;
+            enrolledBy = Devices.EnrolledBy.Setup;
+        }
+
+        var thumbprint = DeviceKeys.Thumbprint(publicKey);
+        if (store.DeviceByPublicKey(associationId, thumbprint) is not null)
+        {
+            return Errors.Conflict(ErrorCodes.PublicKeyInUse, "This key is already an enrolled device.");
+        }
+
+        var deviceId = Ulids.New();
+        var device = Devices.New(deviceId, associationId, deviceName, role, publicKey, now, enrolledBy, voucherDeviceId, hub.HubId);
+        store.UpsertDevice(associationId, device, thumbprint);
+        store.TouchDevice(associationId, deviceId, now);
+        if (invitation is not null)
+        {
+            invitations.MarkUsed(invitation);
+        }
+        audit.Write(context, associationId, AuditEvents.Enrolled, deviceId, voucherDeviceId, role, enrolledBy);
+        events.Publish(associationId, EventNames.Device, device);
+
+        if (role == Roles.Hub)
+        {
+            // The internet hub side of pairing: the box is listed as a peer under its name
+            // (CORS allowlist, /auth/me hubs). Its hubId here is the device the box logs in as.
+            var peer = Peering.NewPeer(
+                url: $"https://{invitation!.Name}.box.{options.Domain}",
+                hubId: deviceId,
+                name: invitation.Name ?? deviceName,
+                role: HubOptions.RoleBox,
+                publicKey: publicKey,
+                now: now);
+            store.UpsertPeer(associationId, peer);
+            peers.Invalidate();
+            audit.Write(context, associationId, AuditEvents.PeerPaired, deviceId, detail: Fields.RequireString(peer, "id"));
+            events.Publish(associationId, EventNames.Peer, peer);
+        }
+        else
+        {
+            sessions.Create(context, associationId, device);
+        }
+        return Wire.Ok(new JsonObject { ["deviceId"] = deviceId, ["role"] = role, ["associationId"] = associationId }, 201);
+    }
+
+    private static async Task<IResult> Login(
+        HttpContext context,
+        SqliteStore store,
+        OpenApiContract contract,
+        Nonces nonces,
+        Sessions sessions,
+        Audit audit,
+        HubOptions options,
+        HomeAssociation home,
+        RateLimits limits,
+        Presence presence,
+        IClock clock)
+    {
+        var (body, error) = await Bodies.Shaped(context, "oneOf:LoginRequest|SetupLoginRequest");
+        if (error is not null)
+        {
+            return error;
+        }
+        var now = clock.Now;
+        var ip = Audit.ClientIp(context);
+
+        if (body!.ContainsKey("setupPassword"))
+        {
+            if (!options.IsSetup)
+            {
+                return Errors.InvalidBody("/setupPassword", "A setup login is accepted in setup mode only.");
+            }
+            if (!presence.IsOpen(now))
+            {
+                return Errors.Forbidden(ErrorCodes.PresenceRequired, "Press the box's button and try again within ten minutes.");
+            }
+            var ipKey = "login-ip:" + ip;
+            if (limits.Count(ipKey, Limits.LockoutWindow, now) >= Limits.LoginFailuresPerIp)
+            {
+                return Errors.TooMany(ErrorCodes.LockedOut, "Too many failed logins from this address.", limits.RetryAfterSeconds(ipKey, Limits.LockoutWindow, now));
+            }
+            if (!Passwords.Verify(Fields.RequireString(body, "setupPassword"), options.SetupPasswordHash))
+            {
+                limits.Hit(ipKey, Limits.LockoutWindow, now);
+                audit.Write(context, home.AssociationId, AuditEvents.LoginFailed, role: Roles.Setup, detail: ErrorCodes.BadPassword);
+                return Errors.Unauthorized(ErrorCodes.BadPassword, "Wrong setup password.");
+            }
+            var setup = sessions.CreateSetup(context);
+            audit.Write(context, home.AssociationId, AuditEvents.Login, role: Roles.Setup);
+            return Wire.Ok(MeRoutes.Build(context, setup));
+        }
+
+        var deviceId = Fields.RequireString(body, "deviceId");
+        var ipLock = "login-ip:" + ip;
+        var deviceLock = "login-device:" + deviceId;
+        if (limits.Count(ipLock, Limits.LockoutWindow, now) >= Limits.LoginFailuresPerIp)
+        {
+            return Errors.TooMany(ErrorCodes.LockedOut, "Too many failed logins from this address.", limits.RetryAfterSeconds(ipLock, Limits.LockoutWindow, now));
+        }
+        if (limits.Count(deviceLock, Limits.LockoutWindow, now) >= Limits.LoginFailuresPerDevice)
+        {
+            return Errors.TooMany(ErrorCodes.LockedOut, "Too many failed logins for this device.", limits.RetryAfterSeconds(deviceLock, Limits.LockoutWindow, now));
+        }
+
+        IResult Failed(string associationId, string code, int status, string message)
+        {
+            limits.Hit(ipLock, Limits.LockoutWindow, now);
+            limits.Hit(deviceLock, Limits.LockoutWindow, now);
+            audit.Write(context, associationId, AuditEvents.LoginFailed, deviceId, detail: code);
+            return new ErrorResult(status, code, message);
+        }
+
+        var row = store.DeviceAnyTenant(deviceId);
+        if (row is null)
+        {
+            return Failed(home.AssociationId, ErrorCodes.DeviceNotEnrolled, 403, "This device is not enrolled on this hub.");
+        }
+        var device = row.Device;
+        var associationId = row.AssociationId;
+        var nonce = Fields.RequireString(body, "nonce");
+        if (!nonces.Consume(nonce, now))
+        {
+            return Failed(associationId, ErrorCodes.BadNonce, 401, "The nonce is unknown, used or expired.");
+        }
+        var unixTime = Fields.RequireInteger(body, "unixTime");
+        if (Math.Abs(unixTime - now.ToUnixTimeSeconds()) > Limits.ClockSkew.TotalSeconds)
+        {
+            return Failed(associationId, ErrorCodes.StaleTime, 401, "unixTime is outside the window.");
+        }
+        var message = DeviceKeys.LoginMessage(nonce, options.PublicUrl, unixTime);
+        if (!DeviceKeys.Verify(Devices.PublicKey(device), message, Fields.RequireString(body, "signature")))
+        {
+            return Failed(associationId, ErrorCodes.BadSignature, 401, "The signature does not verify against this device's key.");
+        }
+        if (Devices.IsRevoked(device))
+        {
+            audit.Write(context, associationId, AuditEvents.LoginFailed, deviceId, detail: ErrorCodes.DeviceRevoked);
+            return Errors.Forbidden(ErrorCodes.DeviceRevoked, "This device has been revoked.");
+        }
+        var role = Devices.Role(device);
+        if (role != Roles.Hub && !store.HasLiveSession(associationId, deviceId, now))
+        {
+            var password = Fields.String(body, "password");
+            if (password is null)
+            {
+                return Errors.Unauthorized(ErrorCodes.PasswordRequired, role == Roles.Admin ? "Send the admin password." : "Send the staff password.");
+            }
+            var association = store.Association(associationId);
+            var hash = role == Roles.Admin ? association?.AdminPasswordHash : association?.StaffPasswordHash;
+            if (!Passwords.Verify(password, hash))
+            {
+                return Failed(associationId, ErrorCodes.BadPassword, 401, "Wrong password.");
+            }
+        }
+        store.DeleteExpiredSessions(associationId, now);
+        var session = sessions.Create(context, associationId, device);
+        store.TouchDevice(associationId, deviceId, now);
+        limits.Clear(deviceLock);
+        audit.Write(context, associationId, AuditEvents.Login, deviceId, role: role);
+        return Wire.Ok(MeRoutes.Build(context, session));
+    }
+
+    private static IResult Logout(HttpContext context, Sessions sessions, Audit audit)
+    {
+        var resolution = sessions.Resolve(context);
+        if (resolution.Session is null)
+        {
+            return resolution.Unauthorized();
+        }
+        sessions.Delete(resolution.Session);
+        sessions.Clear(context);
+        audit.Write(context, resolution.Session.AssociationId, AuditEvents.Logout, resolution.Session.IsSetup ? null : resolution.Session.DeviceId, role: resolution.Session.Role);
+        return Results.NoContent();
+    }
+
+    private static IResult Me(HttpContext context, Sessions sessions)
+    {
+        var resolution = sessions.Resolve(context);
+        return Wire.Ok(MeRoutes.Build(context, resolution.Session));
+    }
+
+    private static IResult CreateInvitation(HttpContext context, Invitations invitations, Audit audit)
+    {
+        var (session, error) = Guard.StaffOrAdmin(context);
+        if (error is not null)
+        {
+            return error;
+        }
+        var paused = invitations.PausedForSeconds();
+        if (paused is not null)
+        {
+            return Errors.TooMany(ErrorCodes.InvitationsPaused, "Ten wrong codes in fifteen minutes; invitations are paused.", paused.Value);
+        }
+        var (code, expiresAt) = invitations.MintStaff(session!.AssociationId, session.DeviceId);
+        audit.Write(context, session.AssociationId, AuditEvents.InvitationMinted, session.DeviceId, role: Roles.Staff);
+        return Wire.Ok(new JsonObject { ["code"] = code, ["expiresAt"] = Timestamps.Wire(expiresAt), ["role"] = Roles.Staff }, 201);
+    }
+}
+
+// The Me shape, with the hubs list in failover priority order: this hub, then its peers.
+public static class MeRoutes
+{
+    public static JsonObject Build(HttpContext context, Session? session)
+    {
+        var services = context.RequestServices;
+        var options = services.GetRequiredService<HubOptions>();
+        var hub = services.GetRequiredService<HubIdentityInfo>();
+        var app = services.GetRequiredService<AppInfo>();
+        var store = services.GetRequiredService<SqliteStore>();
+
+        var hubs = new JsonArray
+        {
+            new JsonObject { ["url"] = options.PublicUrl, ["role"] = options.Role, ["name"] = options.Name, ["hubId"] = hub.HubId },
+        };
+        var me = new JsonObject
+        {
+            ["authenticated"] = session is not null,
+            ["hubId"] = hub.HubId,
+            ["hubRole"] = options.Role,
+            ["mode"] = options.Mode,
+            ["appVersion"] = app.Version,
+            // The radio arrives with P4-05.
+            ["hasRadio"] = false,
+        };
+        if (session is not null)
+        {
+            if (!session.IsSetup)
+            {
+                me["role"] = session.Role;
+                me["deviceId"] = session.DeviceId;
+                me["deviceName"] = session.DeviceName;
+            }
+            me["associationId"] = session.AssociationId;
+            me["sessionExpiresAt"] = Timestamps.Wire(session.ExpiresAt);
+            foreach (var peer in store.Peers(session.AssociationId).OrderBy(p => Fields.RequireString(p, "pairedAt"), StringComparer.Ordinal))
+            {
+                hubs.Add(new JsonObject
+                {
+                    ["url"] = Fields.RequireString(peer, "url"),
+                    ["role"] = Fields.RequireString(peer, "role"),
+                    ["name"] = Fields.RequireString(peer, "name"),
+                    ["hubId"] = Fields.RequireString(peer, "hubId"),
+                });
+            }
+        }
+        me["hubs"] = hubs;
+        return me;
+    }
+}
+
+// The box's presence window (a press on its button within the last ten minutes), read from the
+// agent's status.json under the data directory (P4-09 writes it: {"presence": {"until": …}}).
+public sealed class Presence
+{
+    private readonly string path;
+
+    public Presence(HubOptions options)
+    {
+        path = Path.Combine(options.Data, "status.json");
+    }
+
+    public bool IsOpen(DateTimeOffset now)
+    {
+        if (!File.Exists(path))
+        {
+            return false;
+        }
+        try
+        {
+            var status = Fields.ParseObject(File.ReadAllText(path));
+            var until = status["presence"] is JsonObject presence ? Fields.String(presence, "until") : null;
+            return until is not null && Timestamps.TryParse(until, out var at) && at > now;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return false;
+        }
+    }
+}

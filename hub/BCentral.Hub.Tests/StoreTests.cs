@@ -23,7 +23,7 @@ public sealed class StoreTests : IDisposable
     {
         using var connection = new SqliteConnection($"Data Source={temp.Store.Path}");
         connection.Open();
-        Assert.Equal(["0001_initial"], Migrator.Applied(connection));
+        Assert.Equal(["0001_initial", "0002_auth_events"], Migrator.Applied(connection));
         Assert.Empty(Migrator.Apply(connection));
         using var command = connection.CreateCommand();
         command.CommandText = "PRAGMA journal_mode";

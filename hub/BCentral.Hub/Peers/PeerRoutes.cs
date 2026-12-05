@@ -1,0 +1,238 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using BCentral.Hub.Auth;
+using BCentral.Hub.Contract;
+using BCentral.Hub.Core.Journal;
+using BCentral.Hub.Core.Store;
+using BCentral.Hub.Events;
+using BCentral.Hub.Http;
+
+namespace BCentral.Hub.Peers;
+
+// The peers' public origins, for CORS and the CSP's connect-src: read once, refreshed on change.
+public sealed class PeerDirectory
+{
+    private readonly SqliteStore store;
+    private readonly object gate = new();
+    private IReadOnlyList<string>? origins;
+
+    public PeerDirectory(SqliteStore store)
+    {
+        this.store = store;
+    }
+
+    public IReadOnlyList<string> Origins()
+    {
+        lock (gate)
+        {
+            origins ??= store.PeerUrlsAnyTenant().Select(u => u.TrimEnd('/')).Distinct(StringComparer.Ordinal).ToList();
+            return origins;
+        }
+    }
+
+    public bool IsAllowedOrigin(string origin)
+    {
+        return Origins().Contains(origin.TrimEnd('/'), StringComparer.Ordinal);
+    }
+
+    public void Invalidate()
+    {
+        lock (gate)
+        {
+            origins = null;
+        }
+    }
+}
+
+// The Peer shape (sync-api.openapi.yaml, Peer) and the pairing call a box makes.
+public static class Peering
+{
+    public static JsonObject NewPeer(string url, string hubId, string name, string role, JsonObject publicKey, DateTimeOffset now)
+    {
+        return new JsonObject
+        {
+            ["id"] = Ulids.New(),
+            ["url"] = url,
+            ["hubId"] = hubId,
+            ["name"] = name,
+            ["role"] = role,
+            ["publicKey"] = Fields.Clone(publicKey),
+            ["pairedAt"] = Timestamps.Wire(now),
+            ["lastAttempt"] = null,
+            ["lastSuccessAt"] = null,
+            ["syncing"] = false,
+            ["updatedAt"] = Timestamps.Wire(now),
+        };
+    }
+
+    // The meta key under which the box keeps the device it logs in as on a peer (P4-12 reads it).
+    public static string LoginDeviceKey(string peerId)
+    {
+        return "peer." + peerId + ".loginDeviceId";
+    }
+}
+
+// /peers: list, pair, remove, sync-now (the scheduler is P4-12).
+public static class PeerRoutes
+{
+    public const string HttpClientName = "peer";
+
+    public static void Map(WebApplication app)
+    {
+        app.MapGet("/peers", List)
+            .Operation("listPeers", [(200, "Peer[]"), (401, "Error")]);
+        app.MapPost("/peers/pair", Pair)
+            .Operation("pairPeer", [(201, "Peer"), (400, "Error"), (401, "Error"), (403, "Error"), (409, "Error"), (410, "Error"), (502, "Error")], body: "PairRequest");
+        app.MapDelete("/peers/{peerId}", Remove)
+            .Operation("removePeer", [(204, null), (401, "Error"), (403, "Error"), (404, "Error")]);
+        app.MapPost("/peers/{peerId}/sync-now", SyncNow)
+            .Operation("syncPeerNow", [(202, "Peer"), (401, "Error"), (403, "Error"), (404, "Error"), (409, "Error")]);
+    }
+
+    private static IResult List(HttpContext context, SqliteStore store)
+    {
+        var (session, error) = Guard.StaffOrAdmin(context);
+        if (error is not null)
+        {
+            return error;
+        }
+        var peers = store.Peers(session!.AssociationId).OrderBy(p => Fields.RequireString(p, "pairedAt"), StringComparer.Ordinal);
+        return Wire.Ok(new JsonArray(peers.Select(p => (JsonNode)p).ToArray()));
+    }
+
+    // The box side: read the peer's identity, enrol our key there with the code, keep the row.
+    private static async Task<IResult> Pair(
+        HttpContext context,
+        SqliteStore store,
+        OpenApiContract contract,
+        HubIdentityInfo hub,
+        HubOptions options,
+        PeerDirectory peers,
+        EventBus events,
+        Audit audit,
+        IHttpClientFactory clients,
+        IClock clock)
+    {
+        var (session, error) = Guard.AdminOrSetup(context);
+        if (error is not null)
+        {
+            return error;
+        }
+        var (body, bodyError) = await Bodies.Shaped(context, "PairRequest");
+        if (bodyError is not null)
+        {
+            return bodyError;
+        }
+        var url = Fields.RequireString(body!, "url").TrimEnd('/');
+        var code = Fields.RequireString(body!, "code");
+        var associationId = session!.AssociationId;
+
+        using var client = clients.CreateClient(HttpClientName);
+        client.Timeout = TimeSpan.FromSeconds(10);
+        JsonObject identity;
+        try
+        {
+            using var identityResponse = await client.GetAsync(new Uri(url + "/.well-known/bcentral-hub.json"), context.RequestAborted);
+            if (!identityResponse.IsSuccessStatusCode)
+            {
+                return new ErrorResult(502, ErrorCodes.PeerUnreachable, "The peer did not answer with its identity.");
+            }
+            identity = Fields.ParseObject(await identityResponse.Content.ReadAsStringAsync(context.RequestAborted));
+            if (contract.Check("HubIdentity", identity) is not null)
+            {
+                return new ErrorResult(502, ErrorCodes.PeerUnreachable, "The peer answered without a valid identity.");
+            }
+        }
+        catch (Exception reached) when (reached is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            return new ErrorResult(502, ErrorCodes.PeerUnreachable, "The peer did not answer.");
+        }
+        var peerHubId = Fields.RequireString(identity, "hubId");
+        if (store.PeerByHubId(associationId, peerHubId) is not null)
+        {
+            return Errors.Conflict(ErrorCodes.AlreadyPaired, "Already paired with that hub.");
+        }
+
+        var enrol = new JsonObject
+        {
+            ["code"] = code,
+            ["deviceName"] = options.Name,
+            ["publicKey"] = Fields.Clone(hub.PublicKey),
+        };
+        HttpResponseMessage enrolResponse;
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(url + "/auth/enroll"));
+            request.Headers.Add(ContractRouteExtensions.CsrfHeader, "1");
+            request.Content = new StringContent(Fields.Serialize(enrol), Encoding.UTF8, "application/json");
+            enrolResponse = await client.SendAsync(request, context.RequestAborted);
+        }
+        catch (Exception reached) when (reached is HttpRequestException or TaskCanceledException)
+        {
+            return new ErrorResult(502, ErrorCodes.PeerUnreachable, "The peer did not answer the enrolment.");
+        }
+        using (enrolResponse)
+        {
+            var text = await enrolResponse.Content.ReadAsStringAsync(context.RequestAborted);
+            if (enrolResponse.StatusCode != HttpStatusCode.Created)
+            {
+                string peerCode;
+                try
+                {
+                    peerCode = Fields.String(Fields.ParseObject(text), "code") ?? ErrorCodes.PeerUnreachable;
+                }
+                catch (JsonException)
+                {
+                    peerCode = ErrorCodes.PeerUnreachable;
+                }
+                return enrolResponse.StatusCode switch
+                {
+                    HttpStatusCode.Forbidden => Errors.Forbidden(ErrorCodes.BadCode, "The peer refused the code."),
+                    HttpStatusCode.Gone => Errors.Gone(peerCode is ErrorCodes.CodeUsed or ErrorCodes.CodeExpired ? peerCode : ErrorCodes.CodeExpired, "The peer says the code is gone."),
+                    _ => new ErrorResult(502, ErrorCodes.PeerUnreachable, "The peer answered the enrolment with " + ((int)enrolResponse.StatusCode).ToString(System.Globalization.CultureInfo.InvariantCulture) + "."),
+                };
+            }
+            var enrolled = Fields.ParseObject(text);
+            var peer = Peering.NewPeer(url, peerHubId, Fields.RequireString(identity, "name"), Fields.RequireString(identity, "hubRole"), (JsonObject)identity["publicKey"]!, clock.Now);
+            store.UpsertPeer(associationId, peer);
+            store.PutMeta(Peering.LoginDeviceKey(Fields.RequireString(peer, "id")), Fields.RequireString(enrolled, "deviceId"));
+            peers.Invalidate();
+            audit.Write(context, associationId, AuditEvents.PeerPaired, session.IsSetup ? null : session.DeviceId, detail: peerHubId);
+            events.Publish(associationId, EventNames.Peer, peer);
+            return Wire.Ok(peer, 201);
+        }
+    }
+
+    private static IResult Remove(HttpContext context, string peerId, SqliteStore store, PeerDirectory peers, Audit audit)
+    {
+        var (session, error) = Guard.Admin(context);
+        if (error is not null)
+        {
+            return error;
+        }
+        if (!Ulids.IsValid(peerId) || store.Peer(session!.AssociationId, peerId) is null)
+        {
+            return Errors.NotFound();
+        }
+        store.DeletePeer(session.AssociationId, peerId);
+        peers.Invalidate();
+        audit.Write(context, session.AssociationId, AuditEvents.PeerRemoved, session.DeviceId, detail: peerId);
+        return Results.NoContent();
+    }
+
+    private static IResult SyncNow(HttpContext context, string peerId, SqliteStore store)
+    {
+        var (session, error) = Guard.Admin(context);
+        if (error is not null)
+        {
+            return error;
+        }
+        if (!Ulids.IsValid(peerId) || store.Peer(session!.AssociationId, peerId) is null)
+        {
+            return Errors.NotFound();
+        }
+        return Errors.NotImplemented("the peer sync round (P4-12)");
+    }
+}

@@ -1,0 +1,91 @@
+using System.Reflection;
+using BCentral.Hub.Core.Config;
+
+namespace BCentral.Hub.Http;
+
+// Configuration by environment (deploy/README.md lists every variable). Read once at start; the
+// tests set the same keys through the host configuration.
+public sealed class HubOptions
+{
+    public const string RoleBox = "box";
+    public const string RoleInternet = "internet";
+    public const string ModeSetup = "setup";
+    public const string ModeOperational = "operational";
+
+    public string Role { get; init; } = RoleInternet;
+    public string Mode { get; init; } = ModeOperational;
+    public string Name { get; init; } = "hub";
+    public string Domain { get; init; } = "bcentral.dk";
+    // The origin the devices sign at login and the first entry of /auth/me's hubs.
+    public string PublicUrl { get; init; } = "";
+    public string Data { get; init; } = "data";
+    public string? Contract { get; init; }
+    public string? App { get; init; }
+    public string? StaffPasswordHash { get; init; }
+    public string? AdminPasswordHash { get; init; }
+    public string? SetupPasswordHash { get; init; }
+    public string? AssociationId { get; init; }
+    public IReadOnlyList<string> TrustedProxies { get; init; } = [];
+    public string? ImageVersion { get; init; }
+    // The tests turn this on: every JSON response is checked against the contract's schema.
+    public bool CheckResponses { get; init; }
+
+    public bool IsBox => Role == RoleBox;
+    public bool IsSetup => Mode == ModeSetup;
+
+    public static string HubVersion { get; } =
+        typeof(HubOptions).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0]
+        ?? "0.0.0";
+
+    public static HubOptions From(IConfiguration configuration)
+    {
+        var role = configuration["BCENTRAL_ROLE"] ?? RoleInternet;
+        if (role is not (RoleBox or RoleInternet))
+        {
+            throw new ArgumentException("BCENTRAL_ROLE must be box or internet");
+        }
+        var mode = configuration["BCENTRAL_MODE"] ?? ModeOperational;
+        if (mode is not (ModeSetup or ModeOperational))
+        {
+            throw new ArgumentException("BCENTRAL_MODE must be setup or operational");
+        }
+        if (mode == ModeSetup && role != RoleBox)
+        {
+            throw new ArgumentException("setup mode exists on a box only");
+        }
+        var domain = configuration["BCENTRAL_DOMAIN"] ?? "bcentral.dk";
+        var name = configuration["BCENTRAL_NAME"] ?? (role == RoleBox ? "box" : "hub");
+        var publicUrl = configuration["BCENTRAL_PUBLIC_URL"]
+            ?? (role == RoleBox ? $"https://{name}.box.{domain}" : $"https://hub.{domain}");
+        publicUrl = publicUrl.TrimEnd('/');
+        if (!Uri.TryCreate(publicUrl, UriKind.Absolute, out var parsed) || parsed.Scheme is not ("http" or "https"))
+        {
+            throw new ArgumentException("BCENTRAL_PUBLIC_URL must be an http(s) origin");
+        }
+        var proxies = (configuration["BCENTRAL_TRUSTED_PROXIES"] ?? "")
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return new HubOptions
+        {
+            Role = role,
+            Mode = mode,
+            Name = name,
+            Domain = domain,
+            PublicUrl = publicUrl,
+            Data = configuration["BCENTRAL_DATA"] ?? "data",
+            Contract = configuration[ContractLocator.EnvironmentVariable],
+            App = configuration["BCENTRAL_APP"],
+            StaffPasswordHash = Blank(configuration["BCENTRAL_STAFF_PASSWORD_HASH"]),
+            AdminPasswordHash = Blank(configuration["BCENTRAL_ADMIN_PASSWORD_HASH"]),
+            SetupPasswordHash = Blank(configuration["BCENTRAL_SETUP_PASSWORD_HASH"]),
+            AssociationId = Blank(configuration["BCENTRAL_ASSOCIATION_ID"]),
+            TrustedProxies = proxies,
+            ImageVersion = Blank(configuration["BCENTRAL_IMAGE_VERSION"]),
+            CheckResponses = configuration["BCENTRAL_CHECK_RESPONSES"] == "1",
+        };
+    }
+
+    private static string? Blank(string? value)
+    {
+        return string.IsNullOrWhiteSpace(value) ? null : value;
+    }
+}

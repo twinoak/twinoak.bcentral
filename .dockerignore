@@ -1,0 +1,16 @@
+# What the hub image build (hub/Dockerfile, built from the repository root) never needs.
+.git
+.github
+**/node_modules
+**/bin
+**/obj
+**/dist
+**/dev-dist
+**/data
+**/TestResults
+app/public/icon-*.png
+box
+docs
+spec
+tasks
+deploy
