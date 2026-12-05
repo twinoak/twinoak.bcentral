@@ -8,22 +8,23 @@ two deployments: the box in the kit (with radio) and the internet hub (without).
 See `docs/architecture-v2.md`, `docs/security.md`, `contract/sync-protocol.md`, `spec/ROADMAP.md`
 phase 4 and `tasks/CONVENTIONS.md` (Hub).
 
-## What is here (P4-02, P4-03, P4-04)
+## What is here (P4-02, P4-03, P4-04, P4-05)
 
 The core (P4-02): a SQLite store of entries that are never changed, schema validation at the
 door, union merge, the derivations the radio logic needs, the hub's own identity. The HTTP server
 (P4-03): the contract's auth (device keys, vouching, challenge-response, sessions, invitations,
 admin, audit), the sync routes, the event stream, peers and pairing, the app served at `/`, and
 the Dockerfile. The companion link (P4-04): the MeshCore companion protocol in C#, the link over
-USB serial or TCP, the radio supervisor, and a fake companion. The radio logic is P4-05 (the
-radio routes answer 503 `no_radio_here` and the supervisor is not yet hosted until then), the box
-agent P4-09 (the box routes answer 501).
+USB serial or TCP, the radio supervisor, and a fake companion. The radio logic (P4-05): the hub as
+the single writer of every radio fact — the outbox, the inbox, the send queue, the companion's
+contact table kept equal to the register, and `/radio/*` with the `radio` event. The box agent is
+P4-09 (the box routes answer 501).
 
 | Project | Holds |
 | --- | --- |
-| `BCentral.Hub` | the executable: `serve` (default) and the CLI (`backup`, `identity`, `hash-password`, `box add`); `Http/` (host, options, limits, middleware, errors, static app), `Contract/` (the OpenAPI document, request validation, route metadata), `Auth/`, `Sync/`, `Events/`, `Peers/` |
-| `BCentral.Hub.Core` | `Store/` (migrations, `SqliteStore`, `Migrator`), `Validation/` (`SchemaValidator` over `contract/journal.schema.json`), `Merge/` (`Union`, `NewestWins`, RFC 8785 `Canonical`), `Derive/` (status chain, points, undelivered, corrections), `Journal/` (the contract's words and field readers), `Radio/` (`Protocol/` — every constant, frame helper, parser and payload builder of the companion protocol —, `CompanionLink`, `Transports/` serial and TCP, `RadioSupervisor`, `RadioOptions`, `RadioState`) |
-| `BCentral.Hub.Tests` | xunit: the store, the merge rules, a property test for union, tenancy, the derivations; `Http/` hosts the hub in process and tests every route against the contract; `Radio/` the protocol with the app's fixtures, the link over an in-memory transport and over TCP against the fake companion, the supervisor |
+| `BCentral.Hub` | the executable: `serve` (default) and the CLI (`backup`, `identity`, `hash-password`, `box add`); `Http/` (host, options, limits, middleware, errors, static app), `Contract/` (the OpenAPI document, request validation, route metadata), `Auth/`, `Sync/`, `Events/`, `Peers/`, `Radio/` (the `/radio/*` routes and the fan-out of radio facts to `/events`) |
+| `BCentral.Hub.Core` | `Store/` (migrations, `SqliteStore`, `Migrator`), `Validation/` (`SchemaValidator` over `contract/journal.schema.json`), `Merge/` (`Union`, `NewestWins`, RFC 8785 `Canonical`), `Derive/` (status chain, points, undelivered, corrections), `Journal/` (the contract's words and field readers), `Radio/` (`Protocol/` — every constant, frame helper, parser and payload builder of the companion protocol —, `CompanionLink`, `Transports/` serial and TCP, `RadioSupervisor`, `RadioOptions`, `RadioState`; P4-05: `Compose`, `RadioJournal`, `CompanionContacts`, `Outbox`, `Inbox`, `SendQueue`, `RadioService`, `RadioStateJson`) |
+| `BCentral.Hub.Tests` | xunit: the store, the merge rules, a property test for union, tenancy, the derivations; `Http/` hosts the hub in process and tests every route against the contract, the radio routes against the fake companion; `Radio/` the protocol with the app's fixtures, the link over an in-memory transport and over TCP against the fake companion, the supervisor, the compose and contact-policy rules |
 | `BCentral.Hub.FakeCompanion` | a TCP companion for tests and demos: `FakeCompanionServer` and `CompanionScript` in process, and a console app (`dotnet run --project BCentral.Hub.FakeCompanion -- --port 5000`) that takes `silent`, `resume`, `drop` and `msg <text>` on stdin |
 
 ## Building
@@ -90,13 +91,59 @@ time over a transport and keeps the pushes (delivery receipts, "message waiting"
 it connects on start, reads the companion's identity, sets its clock (and logs the drift), reads
 the contact list, reconnects with the P1-07 backoff (2, 5, 10, 30 s, the last repeating) when the
 link is lost or an attempt fails, and reports `blind` when nothing has been heard for the
-configured time. Configuration (read by `RadioOptions.FromEnvironment`; the server wires it in
-P4-05):
+configured time. Configuration (read by `RadioOptions.FromEnvironment` when the server starts;
+`deploy/README.md` has the same table):
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `BCENTRAL_RADIO` | `none` | `serial:/dev/ttyACM0`, `tcp:<host>:<port>`, or `none` |
 | `BCENTRAL_RADIO_BLIND_MINUTES` | `15` | connected but nothing heard for this long is `blind` |
+| `BCENTRAL_RADIO_ATTEMPTS` | `3` | transmissions of one message (the same timestamp) before `given_up`, 1–10 |
+| `BCENTRAL_RADIO_GAP_SECONDS` | `10` | the send queue's gap between two transmissions (decimals allowed) |
+| `BCENTRAL_RADIO_ACK_MIN_SECONDS` / `_MAX_SECONDS` | `5` / `20` | the bounds of the receipt window: the companion's estimate plus 2 s, clamped |
+| `BCENTRAL_RADIO_CONTACT_POLICY` | `assigned-first` | which register radios go into a companion table smaller than the register: `assigned-first` (assigned to open points, then recently heard, then register order) or `sync-all` (register order) |
+
+## The radio logic (P4-05)
+
+`RadioService` (Core, hosted) is the single writer of radio facts (`contract/sync-protocol.md`):
+every mesh `message_out`, every `sent` / `delivered` / `given_up` on one, every mesh `message_in`
+and the register entry of an unknown sender are written under the hub's own `deviceId` through
+`RadioJournal`, and each one goes out as an `entry` (or `register`) event; the whole radio state
+goes out as a `radio` event on every change. The pieces, each the port of its file in
+`app/src/radio/` before phase 4:
+
+- `Compose` — the text as typed with `ØVELSE ` in front in a drill incident, the 160-byte rule
+  counted in UTF-8 and refused with the count (400 `text_too_long`), the drafts of every entry
+  the hub writes, the dedupe key.
+- `CompanionContacts` — the hub decides what the companion knows: on connect and on every
+  register change it loads the register's keyed entries into the companion's contact table
+  (`CMD_ADD_UPDATE_CONTACT`, the label as the name) as far as `DeviceInfo.maxContacts` allows,
+  by the contact policy; `/radio/state` reports `contacts: {known, registered, max}`. Before a
+  send the recipient's key must be in the table; a radio that cannot be loaded fails with 409
+  `contact_not_loadable` (or `given_up` with the reason when the queue reaches it). What the
+  companion learned by itself is read for `/radio/contacts` and never trusted as the register.
+- `Outbox` — one transmission at a time: `CMD_SEND_TXT_MSG` with the companion-aligned
+  timestamp (never backwards) → `RESP_CODE_SENT` → `sent`; the receipt → `delivered` with the
+  round trip; no receipt within the window → the same payload with attempt + 1, up to the
+  configured attempts, then `given_up`. A send that is preparing can be cancelled; one that is
+  transmitting cannot (409 `transmitting`).
+- `Inbox` — on `PUSH_CODE_MSG_WAITING` and after every connect the companion's queue is
+  drained; the sender's key prefix is resolved against the companion's contacts, then the
+  register; an unknown sender gets a `private` register entry labelled `unknown <prefix>`; the
+  `message_in` carries its dedupe key and a second delivery stores nothing. Messages are filed
+  under the open incident; with none open they stay on the companion.
+- `SendQueue` — the batch loop with the gap, paused while no radio is connected and resumed on
+  connect; `batchId` on every message of a send-to-all; the pending messages of the open
+  incidents are queued again on start as restored batches.
+- `/radio/send`, `/radio/send-all`, `/radio/retry`, `/radio/cancel`, `/radio/give-up` (the one
+  manual status, with the operator's reason), `/radio/state`, `/radio/contacts` — in
+  `BCentral.Hub/Radio/RadioRoutes.cs`, with the contract's error codes.
+
+The `operator` on the status changes of a run is the operator of the request that caused it
+(send, send-all, retry); a run no request caused (a message restored on start) and every
+incoming message carry `hub`. The texts the hub writes on the radio's status changes are
+English: `attempt 2/3`, `round trip 800 ms`, `no receipt after 3 attempts`, `companion error 3`,
+`send failed: …`.
 
 Without a radio, run the fake companion and point the hub at it:
 

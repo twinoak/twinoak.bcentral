@@ -1,0 +1,177 @@
+using System.Text.Json.Nodes;
+using BCentral.Hub.Core.Derive;
+using BCentral.Hub.Core.Journal;
+using BCentral.Hub.Core.Store;
+
+namespace BCentral.Hub.Core.Radio;
+
+// The single writer of radio facts (contract/sync-protocol.md, "The single-writer rule"): every
+// mesh message_out, every sent / delivered / given_up on one, every mesh message_in and the
+// register entry of an unknown sender go through here, into the home association's store under
+// the hub's own deviceId and its gap-free deviceSeq. The reads the radio logic needs are here
+// too, so the outbox, the inbox and the queue never touch the store directly. Every write is
+// announced (EntryWritten, RegisterChanged) for the HTTP layer to fan out on /events.
+public sealed class RadioJournal
+{
+    private readonly SqliteStore store;
+    private readonly TimeProvider time;
+
+    public RadioJournal(SqliteStore store, string associationId, TimeProvider time)
+    {
+        this.store = store;
+        this.time = time;
+        AssociationId = Ulids.Require(associationId, "associationId");
+    }
+
+    public string AssociationId { get; }
+
+    public string HubId => store.Identity.DeviceId;
+
+    // The hub's own clock trust (tasks/CONVENTIONS.md: ntp when the host reports sync, else
+    // unknown, never manual). Nothing reads the host's time source until P4-15 brings the GNSS
+    // clock through chrony, so every entry the hub writes says unknown.
+    public string ClockTrust => ClockTrusts.Unknown;
+
+    public DateTimeOffset Now => time.GetUtcNow();
+
+    // Every entry written here, as stored.
+    public event Action<JsonObject>? EntryWritten;
+
+    // Every register entry written here (the unknown sender's), as stored.
+    public event Action<JsonObject>? RegisterChanged;
+
+    // --- writes -----------------------------------------------------------------------------
+
+    // Stores a draft (Compose.*) as the hub's next entry and announces it. A mesh message_in
+    // whose dedupeKey is held already would come back as the held entry: the inbox checks the
+    // key first, so what comes back here is always new.
+    public Entry Append(JsonObject draft)
+    {
+        var stored = store.AppendHubEntry(AssociationId, draft);
+        EntryWritten?.Invoke(stored);
+        return Journal.Entry.From(stored);
+    }
+
+    public Entry RecordStatus(Entry message, string newStatus, string operatorName, string? text)
+    {
+        return Append(Compose.StatusChange(message, Now, ClockTrust, operatorName, newStatus, text));
+    }
+
+    // The register entry of a sender nobody registered; validated like every other write.
+    public JsonObject CreateRegisterEntry(JsonObject entry)
+    {
+        store.Transact(writer =>
+        {
+            var outcome = writer.UpsertRegisterEntry(AssociationId, entry);
+            if (outcome != UpsertOutcome.Accepted)
+            {
+                throw new InvalidOperationException($"the hub's register entry was not stored: {outcome}");
+            }
+        });
+        RegisterChanged?.Invoke(entry);
+        return entry;
+    }
+
+    // --- reads ------------------------------------------------------------------------------
+
+    public Entry? EntryById(string id)
+    {
+        var json = store.Entry(AssociationId, id);
+        return json is null ? null : Journal.Entry.From(json);
+    }
+
+    // The held mesh message_in with this dedupe key, when there is one.
+    public JsonObject? EntryByDedupeKey(string dedupeKey)
+    {
+        return store.EntryByDedupeKey(AssociationId, dedupeKey);
+    }
+
+    // The derived status of a message (StatusChain): null for one without a chain.
+    public string? StatusOf(Entry message)
+    {
+        if (!StatusChain.HasStatusChain(message))
+        {
+            return null;
+        }
+        return StatusChain.StatusOf(Journal.Entry.From(store.EntriesReferringTo(AssociationId, message.Id)), message);
+    }
+
+    public JsonObject? Incident(string id)
+    {
+        return store.Incident(AssociationId, id);
+    }
+
+    public bool IsIncidentOpen(string incidentId)
+    {
+        return StatusChain.IsIncidentOpen(Journal.Entry.From(store.EntriesReferringTo(AssociationId, incidentId)), incidentId);
+    }
+
+    // The incident incoming messages are filed under: the open one (journal.schema.json: one
+    // incident is open per hub at a time). Should a journal hold several open ones, the newest
+    // by createdAt then id, so the choice is the same on every read. Null when none is open:
+    // the companion keeps its queue until one is (P0-06).
+    public JsonObject? OpenIncident()
+    {
+        JsonObject? chosen = null;
+        foreach (var incident in store.AllIncidents(AssociationId))
+        {
+            var id = Fields.RequireString(incident, "id");
+            if (!IsIncidentOpen(id))
+            {
+                continue;
+            }
+            if (chosen is null || IsNewer(incident, chosen))
+            {
+                chosen = incident;
+            }
+        }
+        return chosen;
+    }
+
+    private static bool IsNewer(JsonObject candidate, JsonObject current)
+    {
+        var byTime = Timestamps.Parse(Fields.RequireString(candidate, "createdAt")).CompareTo(Timestamps.Parse(Fields.RequireString(current, "createdAt")));
+        if (byTime != 0)
+        {
+            return byTime > 0;
+        }
+        return string.CompareOrdinal(Fields.RequireString(candidate, "id"), Fields.RequireString(current, "id")) > 0;
+    }
+
+    public JsonObject? RegisterEntry(string id)
+    {
+        return store.RegisterEntry(AssociationId, id);
+    }
+
+    public JsonObject? RegisterEntryByPublicKey(string publicKey)
+    {
+        return store.RegisterEntriesByPublicKey(AssociationId, publicKey).FirstOrDefault();
+    }
+
+    // The register's radios: every entry with a publicKey, in register order (by id).
+    public IReadOnlyList<JsonObject> KeyedRegisterEntries()
+    {
+        return store.AllRegisterEntries(AssociationId).Where(entry => Fields.String(entry, "publicKey") is not null).ToList();
+    }
+
+    public IReadOnlyList<Entry> AllEntries()
+    {
+        return Journal.Entry.From(store.AllEntries(AssociationId));
+    }
+
+    // The mesh messages still pending in the open incidents, oldest first: what the queue takes
+    // up again on start. A closed incident's pending messages stay as they are.
+    public IReadOnlyList<Entry> PendingMeshMessages()
+    {
+        var entries = AllEntries();
+        var openIncidents = store.AllIncidents(AssociationId)
+            .Select(incident => Fields.RequireString(incident, "id"))
+            .Where(id => StatusChain.IsIncidentOpen(entries, id))
+            .ToHashSet(StringComparer.Ordinal);
+        return StatusChain.SortedOldestFirst(entries)
+            .Where(entry => StatusChain.HasStatusChain(entry)
+                && openIncidents.Contains(entry.IncidentId)
+                && StatusChain.StatusOf(entries, entry) == Statuses.Pending)
+            .ToList();
+    }
+}

@@ -1,10 +1,12 @@
 using System.Net;
 using BCentral.Hub.Auth;
 using BCentral.Hub.Contract;
+using BCentral.Hub.Core.Radio;
 using BCentral.Hub.Core.Store;
 using BCentral.Hub.Core.Validation;
 using BCentral.Hub.Events;
 using BCentral.Hub.Peers;
+using BCentral.Hub.Radio;
 using BCentral.Hub.Sync;
 using Microsoft.AspNetCore.HttpOverrides;
 using IPNetwork = System.Net.IPNetwork;
@@ -31,6 +33,8 @@ public static class HubHost
         var identity = new HubIdentityInfo(store, options);
         EnrolSelf(store, identity, home, options, clock);
         var appDirectory = StaticApp.Locate(options);
+        var radioOptions = RadioOptions.FromEnvironment(key => builder.Configuration[key]);
+        var time = new ClockTimeProvider(clock);
 
         builder.Services.AddSingleton(options);
         builder.Services.AddSingleton(store);
@@ -50,10 +54,22 @@ public static class HubHost
         builder.Services.AddSingleton<Presence>();
         builder.Services.AddHttpClient(PeerRoutes.HttpClientName);
         builder.Services.AddCors();
+        // The radio (P4-04, P4-05): the supervisor owns the link, the service is the single writer
+        // of radio facts; both are hosted and stop with the server. Without BCENTRAL_RADIO they
+        // say so once and do nothing.
+        builder.Services.AddSingleton(radioOptions);
+        builder.Services.AddSingleton<TimeProvider>(time);
+        builder.Services.AddSingleton(sp => new RadioSupervisor(radioOptions, sp.GetRequiredService<ILogger<RadioSupervisor>>(), time));
+        builder.Services.AddHostedService(sp => sp.GetRequiredService<RadioSupervisor>());
+        builder.Services.AddSingleton(sp => new RadioService(sp.GetRequiredService<RadioSupervisor>(), store, home.AssociationId, radioOptions, time, sp.GetRequiredService<ILogger<RadioService>>()));
+        builder.Services.AddHostedService(sp => sp.GetRequiredService<RadioService>());
+        builder.Services.AddSingleton<RadioFanout>();
 
         var app = builder.Build();
         var peers = app.Services.GetRequiredService<PeerDirectory>();
         var limits = app.Services.GetRequiredService<RateLimits>();
+        // Subscribes the radio's writes to /events before anything can happen on the radio.
+        app.Services.GetRequiredService<RadioFanout>();
 
         if (options.TrustedProxies.Count > 0)
         {
@@ -108,8 +124,8 @@ public static class HubHost
         BoxRoutes.Map(app);
         StaticApp.MapFallback(app, options, appDirectory);
 
-        app.Logger.LogInformation("bcentral hub {Version} as {Role} ({Mode}) for association {Association}, data {Data}, app {App}",
-            HubOptions.HubVersion, options.Role, options.Mode, home.AssociationId, Path.GetFullPath(options.Data), appDirectory ?? "(none)");
+        app.Logger.LogInformation("bcentral hub {Version} as {Role} ({Mode}) for association {Association}, data {Data}, app {App}, radio {Radio}",
+            HubOptions.HubVersion, options.Role, options.Mode, home.AssociationId, Path.GetFullPath(options.Data), appDirectory ?? "(none)", radioOptions.Endpoint?.ToString() ?? "none");
         return app;
     }
 

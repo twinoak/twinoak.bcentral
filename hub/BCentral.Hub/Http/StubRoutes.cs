@@ -65,40 +65,6 @@ public static class DiscoveryRoutes
     }
 }
 
-// The radio routes exist and answer 503 no_radio_here until P4-05 gives the hub its companion;
-// a session is required first, as the contract says.
-public static class RadioRoutes
-{
-    public static void Map(WebApplication app)
-    {
-        app.MapGet("/radio/state", NoRadio)
-            .Operation("getRadioState", [(200, "RadioState"), (401, "Error"), (503, "Error")]);
-        app.MapGet("/radio/contacts", NoRadio)
-            .Operation("getRadioContacts", [(200, "CompanionContact[]"), (401, "Error"), (503, "Error")]);
-        app.MapPost("/radio/send", NoRadio)
-            .Operation("sendMessage", [(201, "journal:journalEntry"), (400, "Error"), (401, "Error"), (403, "Error"), (404, "Error"), (409, "Error"), (429, "Error"), (503, "Error")], body: "SendRequest");
-        app.MapPost("/radio/send-all", NoRadio)
-            .Operation("sendToAll", [(201, "SendAllResponse"), (400, "Error"), (401, "Error"), (403, "Error"), (404, "Error"), (409, "Error"), (429, "Error"), (503, "Error")], body: "SendAllRequest");
-        app.MapPost("/radio/retry", NoRadio)
-            .Operation("retryMessage", [(200, "QueueState"), (401, "Error"), (403, "Error"), (404, "Error"), (409, "Error"), (503, "Error")], body: "MessageAction");
-        app.MapPost("/radio/cancel", NoRadio)
-            .Operation("cancelMessage", [(200, "QueueState"), (401, "Error"), (403, "Error"), (404, "Error"), (409, "Error"), (503, "Error")], body: "MessageAction");
-        app.MapPost("/radio/give-up", NoRadio)
-            .Operation("giveUpMessage", [(201, "journal:journalEntry"), (400, "Error"), (401, "Error"), (403, "Error"), (404, "Error"), (409, "Error"), (503, "Error")], body: "GiveUpRequest");
-    }
-
-    private static IResult NoRadio(HttpContext context, SqliteStore store)
-    {
-        var (session, error) = Guard.StaffOrAdmin(context);
-        if (error is not null)
-        {
-            return error;
-        }
-        var box = store.Peers(session!.AssociationId).FirstOrDefault(p => Fields.String(p, "role") == HubOptions.RoleBox);
-        return Errors.NoRadioHere(box is null ? null : Fields.RequireString(box, "url"));
-    }
-}
-
 // The box portal's routes exist and answer 501: not_a_box on an internet hub, not_implemented on a
 // box until P4-09 brings the agent.
 public static class BoxRoutes
