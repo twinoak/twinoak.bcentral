@@ -29,7 +29,11 @@ import {
 } from "./registerCsv.ts";
 import type { RegisterEntry } from "./types.ts";
 
-const STAMP = { createdAt: "2026-10-28T18:00:00Z", createdOnDevice: "01JB8ZK3QX9V2M4N6P8R0T2W4Y" };
+const STAMP = {
+  createdAt: "2026-10-28T18:00:00Z",
+  createdOnDevice: "01JB8ZK3QX9V2M4N6P8R0T2W4Y",
+  updatedAt: "2026-10-28T18:00:00Z",
+};
 
 function hans(id = "01JB8ZK3QX9V2M4N6P8R0T2W50"): RegisterEntry {
   return { ...STAMP, id, publicKey: KEY_D, label: "Hans", origin: "adhoc" };

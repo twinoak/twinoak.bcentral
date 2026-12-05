@@ -1,0 +1,17 @@
+{
+  "name": "bcentral-contract",
+  "private": true,
+  "version": "0.0.1",
+  "description": "BCentral contract: the journal schema and the sync, radio and box API every peer builds against. This package only pins the OpenAPI validator (P4-01).",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20.11"
+  },
+  "scripts": {
+    "lint": "redocly lint sync-api.openapi.yaml"
+  },
+  "devDependencies": {
+    "@redocly/cli": "2.87.0"
+  }
+}

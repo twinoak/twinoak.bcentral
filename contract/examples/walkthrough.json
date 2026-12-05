@@ -10,6 +10,7 @@
       "createdAt": "2026-10-28T18:00:00Z",
       "clockTrust": "manual",
       "createdOnDevice": "01JB8ZK3QX9V2M4N6P8R0T2W4Y",
+      "updatedAt": "2026-10-28T18:00:00Z",
       "createdBy": "Thomas"
     }
   ],
@@ -24,7 +25,8 @@
       "origin": "adhoc",
       "notes": "radio #7, handed out 18:05",
       "createdAt": "2026-10-28T18:00:00Z",
-      "createdOnDevice": "01JB8ZK3QX9V2M4N6P8R0T2W4Y"
+      "createdOnDevice": "01JB8ZK3QX9V2M4N6P8R0T2W4Y",
+      "updatedAt": "2026-10-28T18:05:00Z"
     }
   ],
   "entries": [

@@ -1174,6 +1174,7 @@ describe("last heard from", () => {
       origin: "issued",
       createdAt: "2026-10-28T18:00:00Z",
       createdOnDevice: DEVICE,
+      updatedAt: "2026-10-28T18:00:00Z",
     },
     {
       id: "01JB8ZK3QX9V2M4N6P8R0T2W71",
@@ -1182,6 +1183,7 @@ describe("last heard from", () => {
       origin: "adhoc",
       createdAt: "2026-10-28T18:00:00Z",
       createdOnDevice: DEVICE,
+      updatedAt: "2026-10-28T18:00:00Z",
     },
   ];
 

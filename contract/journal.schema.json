@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/twinoak/twinoak.bcentral/contract/journal.schema.json",
   "title": "BCentral journal",
-  "description": "Draft of 2026-10-28, batchId added 2026-10-29, point added 2026-11-16, register entries are contacts with an optional radio and the status chain is mesh-only since 2026-11-16; roger and #n dropped 2026-12-05; points carry assignments and entries carry pointIds since 2026-12-05; optional device signature since 2026-12-05. The data the app stores, exports and syncs to a hub. Entries are append-only and immutable; status is derived from status_change entries, never stored on the thing it describes. Every id is a ULID minted at creation, so objects can be created offline on any device and merged by union.",
+  "description": "Draft of 2026-10-28, batchId added 2026-10-29, point added 2026-11-16, register entries are contacts with an optional radio and the status chain is mesh-only since 2026-11-16; roger and #n dropped 2026-12-05; points carry assignments and entries carry pointIds since 2026-12-05; optional device signature since 2026-12-05; updatedAt required on incidents and register entries since 2026-12-05 (P4-01, the sync contract's one change to this schema: they are the two mutable shapes, and a peer replaces its copy by the newest updatedAt — sync-protocol.md). The data the app stores, exports and syncs to a hub. Entries are append-only and immutable; status is derived from status_change entries, never stored on the thing it describes. Every id is a ULID minted at creation, so objects can be created offline on any device and merged by union.",
   "type": "object",
   "properties": {
     "format": { "const": "bcentral-journal" },
@@ -46,10 +46,11 @@
         "createdAt": { "type": "string", "format": "date-time" },
         "clockTrust": { "$ref": "#/$defs/clockTrust" },
         "createdOnDevice": { "$ref": "#/$defs/ulid" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Set by the writer at every write, create and edit alike (P4-01, 2026-12-05). An incident is mutable (its name; the drill flag is fixed); a peer that holds two versions keeps the one with the newest updatedAt, and on equal timestamps the one whose RFC 8785 canonical form sorts higher (sync-protocol.md, 'Incidents and the register')." },
         "createdBy": { "type": "string", "description": "Operator name as typed" },
-        "drill": { "type": "boolean", "description": "True for an exercise (øvelse): every outgoing text of the incident is prefixed 'ØVELSE ' before '#n ' (text-protocol.md), and the incident is kept apart from real ones in lists and exports. Fixed at creation; absent means a real incident." }
+        "drill": { "type": "boolean", "description": "True for an exercise (øvelse): every outgoing text of the incident is prefixed 'ØVELSE ' (text-protocol.md), and the incident is kept apart from real ones in lists and exports. Fixed at creation; absent means a real incident." }
       },
-      "required": ["id", "name", "createdAt", "clockTrust", "createdOnDevice", "createdBy"],
+      "required": ["id", "name", "createdAt", "clockTrust", "createdOnDevice", "updatedAt", "createdBy"],
       "additionalProperties": false
     },
 
@@ -71,9 +72,10 @@
         },
         "notes": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
-        "createdOnDevice": { "$ref": "#/$defs/ulid" }
+        "createdOnDevice": { "$ref": "#/$defs/ulid" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Set by the writer at every write, create and edit alike (P4-01, 2026-12-05). A register entry is mutable; a peer that holds two versions keeps the one with the newest updatedAt, and on equal timestamps the one whose RFC 8785 canonical form sorts higher (sync-protocol.md, 'Incidents and the register')." }
       },
-      "required": ["id", "label", "createdAt", "createdOnDevice"],
+      "required": ["id", "label", "createdAt", "createdOnDevice", "updatedAt"],
       "additionalProperties": false,
       "dependentRequired": { "origin": ["publicKey"] },
       "if": { "required": ["publicKey"] },

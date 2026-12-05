@@ -1,0 +1,523 @@
+# Sync protocol
+
+Version 1, 2026-12-05 (P4-01). The words behind `sync-api.openapi.yaml`: how a journal gets
+from every device to every other device, who may write what, and what a client does when
+the hub is away. The shapes and status codes are in the OpenAPI file; the journal's shapes
+are in `journal.schema.json`. Where this document and the YAML disagree, the YAML is wrong
+and is fixed.
+
+Three pairs speak this protocol, and it is the same protocol for all three:
+
+| Client | Hub | Over |
+| --- | --- | --- |
+| a browser at the table | the box | the box's wifi, HTTPS |
+| a browser at home | the internet hub | the internet, HTTPS |
+| the box | the internet hub | the box's uplink, HTTPS |
+
+A **hub** is one binary in one of two roles: `box` (owns the companion radio, is the staff
+wifi) or `internet` (public address, no radio). The box is a client of the internet hub; a
+browser is a client of whichever hub it reaches. **The internet hub never calls anyone**: boxes
+are not reachable from the internet, so every connection is opened by the side that is
+further from it — the browser calls the hub, the box calls the internet hub.
+
+## Vocabulary
+
+- **Device** — anything that creates journal entries: a browser, a hub. A device is an
+  ECDSA P-256 key pair; its `deviceId` is a ULID; its public key is enrolled on the hub. Every
+  entry carries its `deviceId` and a gap-free `deviceSeq` (`journal.schema.json`).
+- **Association** — the tenant. Every device, session, entry, incident, register entry and
+  peer belongs to exactly one (`associationId`); the hub never shows one association anything
+  of another, and a request that names another association's id answers 404.
+- **Entry** — an immutable fact (`journalEntry`). Once written, never changed; a correction is a
+  new entry. The union of two sets of entries is the merge; there is nothing to resolve.
+- **Incident**, **register entry**, **device** — the three *mutable* shapes. Each carries
+  `updatedAt`, and a peer keeps the newest version ("Incidents, the register and the
+  devices" below).
+- **Envelope** — the export file's shape (`format`, `version`, `deviceId`, `exportedAt`,
+  `incidents`, `register`, `entries`), also the body of `POST /sync/entries`.
+- **Watermark** — the highest `deviceSeq` a party holds for one device; for the mutable
+  shapes, the newest `updatedAt` it has seen. A client keeps a set of watermarks **per hub**.
+- **Session** — a server-side record keyed by device on one hub, 30 days sliding, carried in
+  the `__Host-bcentral` cookie of that hub's origin. Not transferable between hubs.
+
+## Authorization
+
+### Devices, not passwords
+
+A password alone gets nobody in. A browser is let in by **enrolment**: its app generates a key
+pair (WebCrypto, the private key non-extractable), and sends the public key together with one
+of three proofs to `POST /auth/enroll`:
+
+1. an **invitation code** — six digits a logged-in staff device minted with
+   `POST /auth/invitations` and read out across the table (vouching; the voucher's device is
+   in the audit row); valid five minutes, single use, five wrong guesses kill it, ten wrong
+   guesses in the association within fifteen minutes kill every open code and pause minting
+   for fifteen minutes;
+2. the **admin password** — the bootstrap when no enrolled device is left (`docs/security.md`,
+   "Enrol this device"); audited as enrolled by admin;
+3. a **setup session** — on a box in setup mode the wizard enrols the device it runs on as the
+   association's first; audited as enrolled by setup.
+
+A hub is enrolled on another hub the same way, with a **pairing code** (16 base32 characters,
+24 hours, single use) minted by the internet hub's CLI and nothing else. The role of the new
+device comes from the code — `staff` for an invitation, `hub` for a pairing code — never from
+the body: an enrol body that names a role is refused.
+
+Enrolment answers with the `deviceId` **and**, for a staff device, a session in the same step,
+so the newcomer is journaling the moment the code is accepted.
+
+### Login is challenge-response
+
+Every later login proves the key: `GET /auth/challenge` gives a nonce (60 s, single use, this
+hub's); the device signs `nonce + "|" + origin + "|" + unixTime` and posts the signature with
+`POST /auth/login`. No secret crosses the wire, and a copied hub database logs nobody in.
+
+The **staff password** is asked for once per device per hub — the first time a device meets a
+hub, and again whenever its session has expired — and never within a live session. The hub
+says when it wants it (401 `password_required`). The password is the same on every hub of an
+association (pairing carries the hash, `POST /admin/password` syncs a change), so one login
+per hub origin is all a device ever does. Role `hub` has no password: a peer logs in by
+signature alone.
+
+### Three roles
+
+| Role | Who | May |
+| --- | --- | --- |
+| `staff` | every enrolled browser | read everything of the association; push its **own** entries; create incidents, register entries, points; use the radio routes; mint invitations |
+| `admin` | the people who run the box | everything staff may, plus the portal: devices, revocation, passwords, peers, box configuration, factory reset |
+| `hub` | a paired peer hub | read everything; push entries of **any** device of the association; push devices; nothing of the portal, no radio |
+
+There are **no bearer tokens anywhere**: not for peers, not for the CLI, not for scripts. A
+peer is a device of role `hub` with a session like any browser. The CLI acts on the hub's own
+store and has no network identity.
+
+### The ownership rule
+
+What `POST /sync/entries` accepts from whom (every case is a test in P4-03 and an attack in
+P4-17):
+
+- a `staff` session may push only entries whose `deviceId` is **its own device** — anything
+  else is rejected `not_your_device`, entry by entry, never the whole batch;
+- a `hub` session may push entries of any enrolled device of the same association; an entry
+  of a device the hub does not know is `unknown_device`;
+- an entry whose `incidentId` is not an incident of the tenant is `unknown_incident`;
+- an entry whose `(deviceId, deviceSeq)` is already held under a different id is
+  `device_seq_conflict` — a device that forked; the first version stays, the second is
+  refused, and the operator is told to export and re-enrol;
+- an entry from a **revoked** device is `device_revoked`, whatever its timestamp: the unsynced
+  tail of a lost box is lost by design;
+- the **single-writer rule** below: `hub_only`.
+
+Another association's incident id, device id or entry id is simply unknown to this tenant:
+the answer is the same `unknown_*` reason or a 404, and nothing says whether it exists.
+
+### The single-writer rule for radio facts
+
+Every fact that comes from the companion radio is written by **the hub that owns the radio**,
+with the hub's own `deviceId`, and by nobody else:
+
+| Fact | Writer |
+| --- | --- |
+| `message_out` on transport `mesh` | the hub, on a client's `POST /radio/send` or `/radio/send-all` — one writer, so two operators' sends are ordered and never duplicated |
+| `status_change` `sent` / `delivered` / `given_up` on a mesh message | the hub (the companion's receipts, the retry rule, or `POST /radio/give-up` by hand) |
+| `message_in` on transport `mesh`, with its `dedupeKey` | the hub, as the companion hands it over |
+| `pointIds` on an incoming radio message | the hub, from the sender's assignments at arrival |
+
+A `message_in`, or a `status_change` that refers to a mesh `message_out`, pushed under any
+device that is not a hub is rejected `hub_only`. A client never writes these, online or
+offline; it asks the hub to. What a client does write — notes, records by phone / courier /
+verbal, points, corrections, assignments, incidents, register entries — it writes locally
+first and pushes.
+
+### Signatures
+
+Every entry may carry a `signature` (`journal.schema.json`, optional since 2026-12-05; made
+mandatory by P4-16). The rules, so that every implementation signs the same bytes:
+
+- **Canonical form**: RFC 8785 (JSON Canonicalization Scheme) over the entry object **without
+  the `signature` property** — members sorted by code point, no whitespace, the number and
+  string serialisation of the RFC. Nothing is normalised first: the entry is signed as it
+  will be stored.
+- **Algorithm**: ECDSA with P-256 and SHA-256; the signature is `r || s` (64 bytes) as
+  base64url without padding (86 characters) — the same encoding as the login signature.
+- **Key**: the enrolment key of the device named in `deviceId` — the browser's key for
+  everything it creates, the **hub's own key** for the radio facts the hub writes. A device
+  that re-enrols keeps its `deviceId`, and the hub keeps its previous keys, so old entries
+  still verify.
+- **Verification on ingest** (`/sync/entries`, peer sync) and on export checking is turned on
+  by P4-16: an entry whose signature does not verify against the claimed device's key is
+  rejected `bad_signature`; an unsigned entry is rejected `signature_required` once the
+  association's `requireSignatures` flag is on. **Until then hubs accept unsigned entries**,
+  and a hub that verifies accepts a signed entry that verifies and rejects one that does not.
+
+Incidents, register entries and devices are not signed (they are mutable; phase 5 if wanted).
+
+## Sync
+
+### One round, client to hub
+
+A **round** is what a client does on start, on every reconnect, and after every local write:
+
+1. `GET /sync/summary` → for every device the hub holds, its `maxSeq`; the newest `updatedAt`
+   of incidents, register and devices; the hub's `eventSeq`.
+2. **Pull the mutable shapes first** — `GET /sync/register?since=`, `GET /sync/incidents?since=`,
+   `GET /sync/devices?since=` with the client's watermark for this hub — and apply them by
+   the newest-wins rule. A browser that has just joined has the association's radios and
+   contacts before it has a single entry.
+3. **Pull entries**: for every device in the summary whose `maxSeq` is above the client's
+   watermark for `(hub, device)`, `GET /sync/since?device=&seq=` page by page until `nextSeq`
+   is null; store each entry (validated, union: an id already held is skipped), move the
+   watermark.
+4. **Push**: `POST /sync/entries` with the envelope of the client's **own** device's entries
+   above the hub's `maxSeq` for it (the summary said), plus every incident and register entry
+   it has written since its last push. Read `accepted`, `known` and `rejected`; a rejection is
+   shown to the operator and the entry stays local (it is never deleted — the export has it).
+5. Open or keep `GET /events` from the summary's `eventSeq` (or the last event id seen), and
+   apply what arrives as it arrives.
+
+The client **initiates** every step. The hub keeps no state about clients beyond their
+sessions and the entries it holds: a client can be wiped and start again from step 1.
+
+### Idempotency
+
+Nothing in a round harms a repeat of it. Ids are ULIDs minted at creation; `(deviceId,
+deviceSeq)` is unique; an entry pushed twice is `known` the second time; a mesh `message_in`
+whose `dedupeKey` is already held is `known` under its new id (the companion's retry and a
+replay look the same); an incident or register entry with an `updatedAt` not newer than the
+held one is `known`. A round that dies halfway leaves both stores valid, and the next round
+finishes it, because watermarks are per device, not per round.
+
+### Incidents, the register and the devices
+
+These are the three mutable shapes, and the rule is the same for all three:
+
+> The version with the newest `updatedAt` wins. On equal `updatedAt`, the version whose RFC
+> 8785 canonical form sorts higher (by code point) wins. The loser is replaced, not merged.
+
+`updatedAt` is **set by the writer at every write**, create and edit alike; a client that
+edits a contact stamps its own time. Equal timestamps to the millisecond from two writers are
+a rare accident; the canonical-form rule exists so that every peer, given the same two
+versions, keeps the same one and the association never diverges. (The task wording "higher
+device ULID wins" was not used: a row carries no writer-device field and the envelope's
+`deviceId` changes as a row is relayed, so it would not be deterministic.)
+
+Two things are not covered by newest-wins, on purpose:
+
+- an incident's `drill` flag is fixed at creation; a version that flips it is `invalid_schema`
+  on the hub, as it is in the app's store;
+- a device's `revoked: true` is **sticky**: it never loses to a later rename, whatever the
+  timestamps.
+
+Nothing is deleted. A contact that must go is emptied by an edit (`docs/security.md`,
+"Personal data"); an incident is closed by a `status_change`, never removed.
+
+The register is **master data** (`docs/architecture-v2.md`): it belongs to the association,
+not to an operation, and it lives before, between and after incidents. Devices are tenant data
+in the same sense: enrolled once, known on every hub of the association after the next peer
+round, revoked everywhere the same way.
+
+### What a client does offline
+
+A client that cannot reach any hub keeps working on its local store:
+
+- it **writes** notes, records (phone / courier / verbal), points, corrections, assignments,
+  incidents and register edits locally, with its own `deviceId` and the next `deviceSeq`; the
+  push happens on the next round — nothing is lost, nothing is renumbered;
+- it **cannot** send a radio message, retry one, cancel one or give one up — there is no radio
+  to ask — and the MeshCore tab says so ("Not connected to the box");
+- it **shows** the journal as it last synced it, with a line that says so and when;
+- it keeps its **watermarks**: on reconnect it pulls only what it missed.
+
+A client is a cache of the hub, never the copy that matters: the hub's data partition and its
+backups are. A client may lose its store (an iPad that evicts storage) and come back with a
+new device key; it re-enrols with a code and pulls everything again. Entries it created and
+never pushed are gone with it — the staff guide says to keep the box reachable.
+
+### Live events
+
+`GET /events` carries every change: an `entry` event per entry, `incident`, `register`,
+`device`, `radio` (the whole radio state, queue included), `peer`, `box`, and a `heartbeat`
+every 15 s. A client that misses two heartbeats closes and reopens the stream with
+`Last-Event-ID`; the hub replays from a bounded ring. When the id is older than the ring
+holds, the first message is `reset`, and the client runs a full round (summary → since) before
+it trusts the stream again. Entries arriving over the stream are applied exactly like pulled
+ones (validated, union), so the stream can never make a client's store differ from a pull.
+
+### Two clients send to the same recipient at the same second
+
+Two operators, two laptops, both press Send to Hans within the same second.
+
+1. Each laptop does `POST /radio/send {incidentId, counterpartyId: Hans, text, operator}` to
+   the box. Neither writes a `message_out` itself: a radio message is the hub's to write.
+2. The box accepts the two requests **in the order it received them** and serialises its radio
+   writes: it creates `message_out` A then `message_out` B, both with the box's `deviceId`, with
+   consecutive `deviceSeq` values, and answers each request 201 with its own entry. The two
+   timestamps may be equal to the second; the sequence numbers are not.
+3. Both messages go into the one send queue in that order. The outbox transmits A; the queue
+   waits the configured gap; then B. Each gets its own `sent`, then `delivered` or, after the
+   configured attempts without a receipt, `given_up` — one `status_change` per transition,
+   written by the box.
+4. Every client of the box — the two laptops and anyone else at the table — learns the
+   outcome the same way: `entry` events on `/events`, one per entry, as the box writes them;
+   the laptop that sent A also sees B appear, and the other way round. A client that was
+   offline sees the same entries in its next round from `GET /sync/since?device=<box>`.
+5. Both journals order the two messages the same way, because the order is read off the data
+   and not off arrival: timestamp, then `deviceSeq`, then id (the app's `status.ts` ordering).
+   Hans receives two messages, A first, with the gap between them.
+
+Nothing is merged, resolved or deduplicated here: two sends are two messages. The one thing
+the single writer buys is that there is one queue, so the mesh sees one transmission at a
+time, and one `deviceSeq` run, so the order is the same on every screen.
+
+### Client failover
+
+A client knows **several hubs** in priority order: the origin it was loaded from first, then
+the list that hub announces in `GET /auth/me` → `hubs` (a box announces its internet hub; the
+internet hub announces the association's boxes). A field "additional hubs" in Settings goes
+below the announced list, never above it.
+
+- The client talks to **one hub at a time**: the highest-priority one that is reachable.
+- A hub is **unreachable** after **3 failed attempts within 30 seconds**. A failed attempt is a
+  network error, a timeout (10 s for a request, two missed heartbeats for the stream) or a
+  5xx; a 4xx is an answer, not a failure (a 401 means log in again, once).
+- While on a fallback hub the client **probes the higher-priority hubs every 30 seconds**
+  (`GET /healthz`), and **returns to the first one that answers** as soon as it does: it
+  finishes the request in flight, runs a round against the better hub and switches its stream.
+- **Watermarks are kept per hub**: the `(device → maxSeq)` map, the `since` cursors of the
+  mutable shapes and the last SSE event id all belong to one hub origin. Switching hubs never
+  reuses them; the first round on a fallback hub pulls what that hub holds, and the entries
+  written while on the fallback reach the primary later through the hubs' peer sync.
+- **Login is per hub origin** with the same staff password. A fallback hub that has never seen
+  this device asks for the password once (401 `password_required`); a hub that does not know
+  the device at all (no peer round since the enrolment) answers 403 `device_not_enrolled`, and
+  the client shows the enrol card for that hub with a line saying why.
+- **What the client shows**: the "Last synced" chip says which hub — "via box" / "via internet
+  hub" — and the popover explains; on a hub without a radio the MeshCore tab is disabled with
+  the 503's reason ("the radio is on the box; you are connected through the internet hub")
+  while records, points and notes keep working and syncing.
+
+A device key belongs to the **origin** the app was loaded from. The laptop taken home keeps
+running the app cached from the box's origin and fails over to the internet hub over CORS with
+the same key; opening `hub.bcentral.dk` directly in a fresh tab is a different origin and a
+new device that needs vouching.
+
+### Cross-origin
+
+A client served by one hub may call another hub in its `hubs` list. The hub states the rules:
+
+- **Allowed origins** = the public names of its paired hubs (added at pairing, removed with
+  the peer); nothing else, never `*`.
+- **Credentials allowed**: `Access-Control-Allow-Credentials: true`, the `X-BCentral-Request`
+  header allowed, preflights cached; `EventSource` is opened with `withCredentials: true`.
+- Cookies stay per origin (`__Host-`): a session on the box is not a session on the internet
+  hub; the login above makes one.
+- The CSP's `connect-src` of the served app names the paired hubs, for the same reason.
+
+### One round between hubs
+
+Peer sync is the client round, run by the **box** against the internet hub, both ways, with
+the box's hub-role session:
+
+1. `GET /sync/summary` on the peer.
+2. Pull register, devices, incidents (`since` per shape, per peer), then entries per device
+   above the box's watermark for `(peer, device)`.
+3. Push: devices with `POST /sync/devices`, then one envelope per batch of up to 1000 entries
+   with `POST /sync/entries` — every device the box holds that the peer's summary lacks or is
+   behind on, in `deviceSeq` order, plus the incidents and register entries newer than the
+   peer's watermark. A `hub` session may push any device's entries, so the internet hub ends up
+   with the table's browsers' entries without those browsers ever reaching it.
+4. Record the outcome on the peer row (`GET /peers`, the `peer` event).
+
+The internet hub does not initiate; it syncs back to a box only when that box calls (step 2
+of the box's round is the internet hub's push). Two boxes of one association meet through the
+internet hub.
+
+The round runs **every 60 seconds while the box's uplink is up**, at once when the uplink
+comes up, and never while it is down (`status.json`, P4-09); `POST /peers/{id}/sync-now` runs
+one now. A round interrupted after a pull and before the push leaves both stores valid, and
+the next round finishes it. Entries from a hub whose device the other side has revoked are
+refused from the moment of revocation (`device_revoked`), whatever their timestamps.
+
+## Box lifecycle
+
+What a box serves, and to whom, in each state:
+
+| State | Reached by | Network | Hub serves | Session |
+| --- | --- | --- | --- | --- |
+| **flashed** | the image written to the NVMe | — | — | — |
+| **first boot / setup** | power on with no configuration | AP `BCentral-setup` (passphrase on the kit label), plain HTTP on `192.168.4.1` | `/auth/*`, `/box/*`, `POST /peers/pair`, `/healthz`, `/version`, `/.well-known/bcentral-hub.json`; every other route 503 `setup_mode`; no PWA, no sync, no radio | `bcentral_setup` (HttpOnly, SameSite=Strict, no `Secure` — impossible over HTTP), set by `POST /auth/login {setupPassword}` **only while the presence window is open** (a press on the box's button within the last 10 minutes); accepted only on those routes; every setup session is dropped when the mode switches |
+| **configured** | the wizard's `PUT /box/config` + `POST /box/apply` | staff AP up with the chosen SSID; uplink coming up | as setup, plus the agent's apply results in `/box/status` | setup |
+| **certificate fetched** | `lego` on the box, over the uplink, DNS-01 with the box's own token | as configured | as setup | setup |
+| **operational** | the agent sees a certificate for `boxName` under `/data/cert` and switches Caddy and the SSID | staff AP, HTTPS under `<boxName>.box.<domain>`, local DNS answers the name | **everything**: the PWA, sync, events, radio, peers, the portal under Settings → Box | `__Host-bcentral` (Secure, HttpOnly, SameSite=Strict); the first staff device is the one the wizard enrolled; the rest come in by vouching |
+| **factory reset** | `POST /box/factory-reset` with the typed confirmation **and** the presence window open (else 403 `presence_required`) | back to the setup AP | back to setup | every session gone; `/data` wiped — journal, keys, certificate, configuration |
+
+Rules that follow from the table:
+
+- The documented setup passphrase alone gets nobody in: setup login needs the button. A box
+  found in a cupboard cannot be reconfigured or reset by someone who has not touched it.
+- The certificate is the box's own; it is renewed whenever the box has an uplink, and the
+  drill checklist carries "the box has been online within 60 days". An expired certificate
+  means browsers refuse the box until it has been online again — the one operational rule
+  this design adds.
+- A box in setup mode is not a peer and holds no journal: pairing (`POST /peers/pair`) may be
+  done from the wizard, but the first round runs when the box is operational and the uplink
+  is up.
+- Lost box: on the internet hub, `DELETE /admin/devices/{id}` of the box's hub device revokes
+  it like any device — its sessions die, nothing it signs is accepted from that moment, the
+  remaining boxes see it revoked in their next round; its certificate and DNS token are
+  revoked by `box-remove.sh` (P4-11); the staff and wifi passphrases are rotated from the
+  remaining box's portal.
+
+## Errors and limits
+
+One error body: `{code, message, details?}`. `code` is stable and listed per route in the
+YAML; `message` is English for logs; `details` carries the facts (`bytes` and `max` on
+`text_too_long`, `radioHubUrl` on `no_radio_here`, `pointer` on `invalid_body`,
+`retryAfterSeconds` on 429). Nothing in an error says what exists in another tenant.
+
+| Code | When |
+| --- | --- |
+| 400 | the body does not validate (`invalid_body`, `invalid_field`), or the text is too long |
+| 401 | no session, expired session, revoked device; login failures (`password_required`, `bad_signature`, `bad_nonce`, `stale_time`, `bad_password`) |
+| 403 | the role may not (`admin_role_required`, `hub_role_required`), the CSRF header is missing, the device is not enrolled or is revoked at login, the presence window is closed, a wrong code |
+| 404 | no such id **in this tenant** |
+| 409 | the state does not allow it (`transmitting`, `delivered_is_final`, `wrong_status`, `already_queued`, `not_queued`, `recipient_has_no_radio`, `incident_closed`, `already_paired`, `sync_running`, `apply_running`) |
+| 410 | a code that was used or has expired |
+| 413 | the body is too large: 1 MiB on `/sync/entries`, 16 KiB elsewhere |
+| 429 | a rate limit, with `Retry-After`: `rate_limited` (per device, per IP), `locked_out` (failed logins), `invitations_paused` |
+| 501 | a box route on a hub that is not a box (`not_a_box`) |
+| 502 | the peer did not answer or answered nonsense (`peer_unreachable`) |
+| 503 | the route is not served in setup mode (`setup_mode`); no radio on this hub (`no_radio_here`, with the url of the hub that has one — relaying is phase 5); the store is unavailable |
+| 504 | the box agent gave no result within 30 s (`agent_timeout`) |
+
+The 160-byte rule is the hub's: the text with the drill prefix is counted as UTF-8 at
+`/radio/send` and `/radio/send-all`, and refused with the count. A client may count too, for
+feedback; the hub is the judge.
+
+## Example: one full round between a client and a box
+
+The walkthrough's device `01JB8ZK3QX9V2M4N6P8R0T2W4Y` (Thomas' laptop) joins the box
+`01JEJ00000000000000000B0X1` after an evening offline. It holds `walkthrough.json`'s eleven
+entries; the box holds two of its own (a `message_in` from Hans's radio and the `sent` of a
+message another laptop asked it to send). The laptop's watermarks for this hub are empty.
+
+**1. Summary**
+
+```http
+GET /sync/summary
+Cookie: __Host-bcentral=…
+```
+
+```json
+{
+  "hubId": "01JEJ00000000000000000B0X1",
+  "devices": [{ "deviceId": "01JEJ00000000000000000B0X1", "maxSeq": 2 }],
+  "incidentsUpdatedAt": "2026-10-28T18:00:00Z",
+  "registerUpdatedAt": "2026-10-28T18:05:00Z",
+  "devicesUpdatedAt": "2026-10-28T17:55:00Z",
+  "eventSeq": 1042
+}
+```
+
+The box has never heard of the laptop's device: it is not in `devices`, so everything the
+laptop holds is new to the box.
+
+**2. The mutable shapes**
+
+```http
+GET /sync/register
+GET /sync/incidents
+GET /sync/devices
+```
+
+Each answers a page (`{"register": [...], "next": null}` and so on). The laptop applies every
+object by newest `updatedAt`: Hans's register entry on the box, `updatedAt`
+`2026-10-28T18:05:00Z`, replaces the laptop's older copy (`18:00:00Z`) — someone at the
+table added his street while the laptop was away. The laptop remembers `18:05:00Z` as its
+register watermark for this hub.
+
+**3. Entries the box holds**
+
+```http
+GET /sync/since?device=01JEJ00000000000000000B0X1&seq=0
+```
+
+```json
+{
+  "hubId": "01JEJ00000000000000000B0X1",
+  "deviceId": "01JEJ00000000000000000B0X1",
+  "entries": [
+    { "id": "01JEJ0000000000000000000E1", "deviceId": "01JEJ00000000000000000B0X1", "deviceSeq": 1,
+      "incidentId": "01JB8ZK3QX9V2M4N6P8R0T2W4Z", "timestamp": "2026-10-28T19:20:00Z",
+      "clockTrust": "ntp", "operator": "hub", "type": "message_in", "transport": "mesh",
+      "counterpartyId": "01JB8ZK3QX9V2M4N6P8R0T2W50", "text": "Nr 4 tørt nu",
+      "dedupeKey": "0c6f7e2d3b1a4958e7f6d5c4b3a2918877665544332211ffeeddccbbaa998877" },
+    { "id": "01JEJ0000000000000000000E2", "deviceId": "01JEJ00000000000000000B0X1", "deviceSeq": 2,
+      "incidentId": "01JB8ZK3QX9V2M4N6P8R0T2W4Z", "timestamp": "2026-10-28T19:21:00Z",
+      "clockTrust": "ntp", "operator": "Anne", "type": "status_change",
+      "refersTo": "01JEJ0000000000000000000M1", "newStatus": "sent" }
+  ],
+  "nextSeq": null
+}
+```
+
+Both are stored (validated against the schema, neither id known); the laptop's watermark for
+`(box, box)` is now 2. The `sent` refers to a `message_out` the laptop does not hold yet
+(`…M1`, another device's — or a page the box has not sent); the laptop shows what it has and
+the row completes when the message arrives.
+
+**4. Push**
+
+```http
+POST /sync/entries
+X-BCentral-Request: 1
+Content-Type: application/json
+
+{ "format": "bcentral-journal", "version": 1, "deviceId": "01JB8ZK3QX9V2M4N6P8R0T2W4Y",
+  "exportedAt": "2026-10-28T19:30:00Z",
+  "incidents": [ …the walkthrough's incident… ],
+  "register": [ …Hans as the laptop now holds him, updatedAt 18:05:00Z… ],
+  "entries": [ …the walkthrough's eleven entries… ] }
+```
+
+```json
+{
+  "accepted": 11,
+  "known": 2,
+  "rejected": []
+}
+```
+
+Eleven entries accepted (the box had none of this device). The incident and Hans are `known`:
+the incident's `updatedAt` equals the box's, Hans's too — nothing newer. Had the laptop pushed
+the walkthrough's `message_in` from Hans under its own `deviceId` while claiming
+`transport: mesh`, that one entry would have come back as
+`{"id": "01JB8ZK3QX9V2M4N6P8R0T2W57", "kind": "entry", "reason": "hub_only"}` and the other
+ten would still have been stored — in version 2 of the text protocol the laptop never creates
+one, so the list is empty.
+
+**5. Live**
+
+```http
+GET /events
+Last-Event-ID: 1042
+```
+
+```
+id: 1043
+event: entry
+data: {"id":"01JB8ZK3QX9V2M4N6P8R0T2W51", …}
+
+id: 1054
+event: entry
+data: {"id":"01JB8ZK3QX9V2M4N6P8R0T2W63", …}
+
+id: 1055
+event: heartbeat
+data: {"at":"2026-10-28T19:30:15Z"}
+```
+
+The laptop's own eleven entries come back as events 1043–1053 (every client at the table gets
+them, the laptop included; it already holds them and skips them by id). From here on, every
+entry the box writes — the receipts of the radio, the other laptops' notes — reaches the
+screen within a second, and the next round is a formality.

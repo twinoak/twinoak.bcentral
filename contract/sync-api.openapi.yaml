@@ -1,0 +1,2893 @@
+openapi: 3.1.0
+# The protocol every BCentral peer speaks (P4-01, 2026-12-05): browser ↔ box, browser ↔
+# internet hub, box ↔ internet hub. The hub's served OpenAPI document must equal this file
+# (P4-03's equality test). Every entry, incident and register shape is a $ref into
+# journal.schema.json — nothing of the journal is redefined here. The words are in
+# sync-protocol.md; this file is the shapes and the status codes.
+info:
+  title: BCentral hub API
+  version: "1.0.0"
+  summary: Auth, sync, events, radio, peers and the box portal of a BCentral hub.
+  description: |
+    One hub binary runs in two roles: `box` (the Raspberry Pi in the kit, owner of the
+    companion radio) and `internet` (the public peer, no radio). A client is an enrolled
+    **device** (an ECDSA P-256 key pair) with a server-side session per hub origin, carried in
+    the `__Host-bcentral` cookie. A peer hub is a device too, of role `hub`. There are no
+    bearer tokens anywhere.
+
+    Tenancy: every token, session and row belongs to one **association** (`associationId`,
+    a ULID). A request that names another association's id answers **404**, never 403, so
+    nothing can be enumerated.
+
+    CSRF: every state-changing route (POST, PUT, DELETE) requires the header
+    `X-BCentral-Request: 1`; without it the answer is 403 `csrf_header_missing`.
+
+    Setup mode (a box before its certificate exists) serves the portal over plain HTTP on
+    `192.168.4.1` with the `bcentral_setup` cookie and answers only `/auth/*`, `/box/*`,
+    `/healthz`, `/version` and `/.well-known/bcentral-hub.json` (every other route: 503
+    `setup_mode`). The PWA is served only in operational mode over HTTPS.
+
+    Routes answering without a session: `GET /auth/challenge`, `POST /auth/enroll`,
+    `POST /auth/login`, `GET /.well-known/bcentral-hub.json`, `GET /healthz`,
+    `GET /version` and the app's static files.
+
+    Rate limits: 429 with a `Retry-After` header and an `Error` body whose code says which
+    limit (`rate_limited` per device or per IP, `locked_out` after repeated failed logins,
+    `invitations_paused` after ten wrong code guesses in the association within 15 minutes).
+
+    Times are RFC 3339 `date-time` strings in UTC; ids are ULIDs; `Error` is the one error
+    body.
+  license:
+    name: MIT
+    identifier: MIT
+
+servers:
+  - url: https://{boxName}.box.{domain}
+    description: A box, operational mode (HTTPS, PWA served).
+    variables:
+      boxName:
+        default: gvf
+        description: The association's short box name (pattern `^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`).
+      domain:
+        default: bcentral.dk
+        description: "`BCENTRAL_DOMAIN`."
+  - url: https://hub.{domain}
+    description: The internet hub.
+    variables:
+      domain:
+        default: bcentral.dk
+  - url: http://192.168.4.1
+    description: A box in setup mode (first boot, no certificate yet). Auth and box routes only.
+
+tags:
+  - name: discovery
+    description: Public facts about this hub.
+  - name: auth
+    description: Devices, invitations, challenge-response login, sessions.
+  - name: admin
+    description: The admin role's routes (portal).
+  - name: sync
+    description: The union of journals, incidents, the register and the devices.
+  - name: events
+    description: Server-sent events.
+  - name: radio
+    description: The hub's companion radio (the single writer of radio facts).
+  - name: peers
+    description: Pairing and syncing with the other hubs of the association.
+  - name: box
+    description: The portal's API; served only when `hubRole` is `box`.
+
+security:
+  - sessionCookie: []
+
+paths:
+  # ---- discovery ------------------------------------------------------------------------------
+  /.well-known/bcentral-hub.json:
+    get:
+      tags: [discovery]
+      operationId: getHubIdentity
+      summary: This hub's published identity
+      description: |
+        Read by a box during pairing (`POST /peers/pair`) to learn and store the peer's
+        `hubId`, name and public key, and by anyone to check a hub's signing key. Public.
+      security: []
+      responses:
+        "200":
+          description: The hub's identity.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HubIdentity"
+              examples:
+                box:
+                  $ref: "#/components/examples/hubIdentityBox"
+
+  /healthz:
+    get:
+      tags: [discovery]
+      operationId: getHealth
+      summary: Liveness
+      description: 200 while the hub can answer and open its store. Public; no body is required.
+      security: []
+      responses:
+        "200":
+          description: Alive.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
+  /version:
+    get:
+      tags: [discovery]
+      operationId: getVersion
+      summary: Hub and app versions
+      security: []
+      responses:
+        "200":
+          description: Versions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Version"
+
+  # ---- auth -----------------------------------------------------------------------------------
+  /auth/challenge:
+    get:
+      tags: [auth]
+      operationId: getChallenge
+      summary: A login nonce
+      description: |
+        A single-use nonce, valid 60 s, bound to this hub origin. The device signs
+        `nonce + "|" + origin + "|" + unixTime` and posts it to `/auth/login`. Public; rate
+        limited per IP.
+      security: []
+      responses:
+        "200":
+          description: The nonce.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Challenge"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /auth/enroll:
+    post:
+      tags: [auth]
+      operationId: enroll
+      summary: Enrol this device and log it in
+      description: |
+        The newcomer's app generated an ECDSA P-256 key pair (WebCrypto, private key
+        non-extractable) and sends the public key with one of:
+
+        - `code` — a 6-digit **staff invitation** read off a logged-in staff device
+          (`POST /auth/invitations`), or a 16-character base32 **hub pairing code** minted by
+          the internet hub's CLI (`bcentral box add`). The role comes from the code (`staff`
+          or `hub`), never from the body: a body cannot claim a role.
+        - `adminPassword` — the bootstrap when no enrolled device is left (`docs/security.md`,
+          "Enrol this device"); recorded in the audit as enrolled by admin.
+        - neither, with a **setup session** (`bcentral_setup`, setup mode only): the setup
+          wizard enrols the device it runs on as the association's first; recorded as
+          enrolled by setup.
+
+        On success the hub stores the public key, name, voucher and time, writes the audit row
+        (the voucher's device, or the bootstrap kind), and answers with the `deviceId` **and a
+        staff session cookie in one step** (a hub-role enrolment gets no cookie: peers log in
+        by challenge-response like everyone else). Codes are single use and allow 5 wrong
+        guesses; 10 wrong guesses per association within 15 minutes invalidate every open code
+        and pause minting for 15 minutes.
+      security:
+        - {}
+        - setupCookie: []
+      parameters:
+        - $ref: "#/components/parameters/csrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EnrollRequest"
+            examples:
+              withCode:
+                value:
+                  code: "483920"
+                  deviceName: "Thomas' iPad"
+                  publicKey:
+                    kty: EC
+                    crv: P-256
+                    x: "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU"
+                    y: "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"
+      responses:
+        "201":
+          description: Enrolled. A staff enrolment also sets the session cookie.
+          headers:
+            Set-Cookie:
+              $ref: "#/components/headers/SetSessionCookie"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnrollResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          description: |
+            `bad_code` (a wrong guess; the code dies after the fifth), `bad_password` (the
+            bootstrap), `csrf_header_missing`, `presence_required` (setup mode without the
+            box's button pressed within 10 minutes), `role_not_claimable` (a body that names a
+            role).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "`public_key_in_use`: this key is already an enrolled device."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "410":
+          description: "`code_used` or `code_expired`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /auth/login:
+    post:
+      tags: [auth]
+      operationId: login
+      summary: Challenge-response login
+      description: |
+        Proves the device: `signature` is ECDSA P-256 (SHA-256, IEEE P1363 `r||s`, base64url
+        without padding) over the UTF-8 bytes of `nonce + "|" + origin + "|" + unixTime`,
+        where `origin` is this hub's origin as the browser sees it (`https://gvf.box.bcentral.dk`)
+        and `unixTime` is the device's clock in seconds, within ±120 s of the hub's. The nonce
+        must be this hub's and unused.
+
+        `password` (the staff password) is required the first time this device meets this hub
+        and whenever its session expired, never again within a live session; the hub says so
+        with 401 `password_required`. Role `hub` never sends a password.
+
+        In **setup mode** the body is `{setupPassword}` alone (the kit label's setup password;
+        there is no device yet), accepted only while the presence window is open, and the
+        answer sets the `bcentral_setup` cookie instead.
+
+        Sessions are server-side, keyed by device, 30 days sliding, one cookie per hub origin.
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/csrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/LoginRequest"
+                - $ref: "#/components/schemas/SetupLoginRequest"
+      responses:
+        "200":
+          description: Logged in; the session cookie is set.
+          headers:
+            Set-Cookie:
+              $ref: "#/components/headers/SetSessionCookie"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Me"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          description: |
+            `password_required` (first contact or expired session: send the staff password),
+            `bad_password`, `bad_signature`, `bad_nonce` (unknown, used, expired or another
+            hub's), `stale_time` (`unixTime` outside the window).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: |
+            `device_not_enrolled` (no public key is known for `deviceId`), `device_revoked`,
+            `presence_required` (setup login without the button), `csrf_header_missing`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /auth/logout:
+    post:
+      tags: [auth]
+      operationId: logout
+      summary: End this session
+      parameters:
+        - $ref: "#/components/parameters/csrfHeader"
+      responses:
+        "204":
+          description: The session is gone; the cookie is cleared.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /auth/me:
+    get:
+      tags: [auth]
+      operationId: getMe
+      summary: Who I am on this hub, and which hubs exist
+      description: |
+        The session's role and tenant, this hub's id and role, the app version to expect, and
+        the association's hubs in **priority order** for client failover (this hub first, then
+        its paired peers as announced by the pairing). Answers 200 with `authenticated: false`
+        and the public fields only when there is no session, so the app can decide what to show.
+      security:
+        - {}
+        - sessionCookie: []
+        - setupCookie: []
+      responses:
+        "200":
+          description: The session and the hub list.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Me"
+              examples:
+                staffOnBox:
+                  $ref: "#/components/examples/meStaffOnBox"
+
+  /auth/invitations:
+    post:
+      tags: [auth]
+      operationId: createInvitation
+      summary: Mint a 6-digit invitation code (vouching)
+      description: |
+        Any logged-in **staff** device can vouch for a newcomer: the hub mints a 6-digit code,
+        valid 5 minutes, single use, and records this device as the voucher. The code is shown
+        on screen and typed into the newcomer's app (`POST /auth/enroll`). Only role `staff`
+        comes out of this route: hub pairing codes are minted by the hub's CLI alone. Minting
+        is paused for 15 minutes after 10 wrong guesses in the association (429
+        `invitations_paused`).
+      parameters:
+        - $ref: "#/components/parameters/csrfHeader"
+      responses:
+        "201":
+          description: The code.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Invitation"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  # ---- admin ----------------------------------------------------------------------------------
+  /admin/devices:
+    get:
+      tags: [admin]
+      operationId: listDevices
+      summary: The association's enrolled devices
+      description: |
+        Name, role, voucher, the hub it was enrolled on, last seen (on this hub), revoked.
+        Devices are tenant data and sync between the association's hubs; `lastSeenAt` is this
+        hub's own. Admin role.
+      responses:
+        "200":
+          description: The devices, newest enrolment first.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Device"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/devices/{deviceId}:
+    parameters:
+      - $ref: "#/components/parameters/deviceIdPath"
+    delete:
+      tags: [admin]
+      operationId: revokeDevice
+      summary: Revoke a device
+      description: |
+        Marks the device revoked, ends every session it holds on this hub at once, and syncs
+        the revocation to the other hubs in the next round (a revocation is sticky: it never
+        loses to a later edit of the device). A hub-role device (a lost box) is revoked the
+        same way: nothing it signs is accepted from that moment. The public key is kept so old
+        entries still verify (P4-16). Admin role. 404 for a device of another tenant.
+      parameters:
+        - $ref: "#/components/parameters/csrfHeader"
+      responses:
+        "200":
+          description: The device as it now reads.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Device"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /admin/password:
+    post:
+      tags: [admin]
+      operationId: changePassword
+      summary: Change the staff or the admin password
+      description: |
+        Stores the new hash and logs everyone of that role out on this hub; the hash syncs to
+        the paired hubs (the staff password is the same on every hub of one association, so a
+        device logs in to a fallback hub with the password it knows). Admin role.
+      parameters:
+        - $ref: "#/components/parameters/csrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PasswordChange"
+      responses:
+        "204":
+          description: Changed; sessions of that role are gone.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/audit:
+    get:
+      tags: [admin]
+      operationId: listAudit
+      summary: The audit log, paged
+      description: |
+        Login, failed login, enrolment, revocation, password change, peer changes (pairing,
+        removal, sync failures) — journal-independent rows of this hub, newest first. Admin role.
+      parameters:
+        - name: before
+          in: query
+          description: Return rows older than this row id (the previous page's last `id`).
+          schema:
+            $ref: "#/components/schemas/Ulid"
+        - $ref: "#/components/parameters/limit"
+      responses:
+        "200":
+          description: A page of audit rows.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditPage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  # ---- sync -----------------------------------------------------------------------------------
+  /sync/summary:
+    get:
+      tags: [sync]
+      operationId: getSyncSummary
+      summary: What this hub holds, per device
+      description: |
+        Every device the hub has entries from, including itself, with the highest `deviceSeq`
+        it holds for each; and the newest `updatedAt` of its incidents, register entries and
+        devices. A client compares with its own watermarks and pulls what it has not seen
+        (`/sync/since`, `/sync/incidents`, `/sync/register`, `/sync/devices`) and pushes what
+        the hub lacks (`/sync/entries`). Staff and hub roles.
+      responses:
+        "200":
+          description: The summary.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SyncSummary"
+              examples:
+                box:
+                  $ref: "#/components/examples/syncSummary"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /sync/since:
+    get:
+      tags: [sync]
+      operationId: getEntriesSince
+      summary: One device's entries after a sequence number
+      description: |
+        The entries of `device` with `deviceSeq > seq`, in `deviceSeq` order, at most `limit`;
+        `nextSeq` is the last `deviceSeq` of the page when more follow, null when the page is
+        the end. Entries are returned exactly as stored (signatures included). 404 for a device
+        the hub does not hold or of another tenant.
+      parameters:
+        - name: device
+          in: query
+          required: true
+          schema:
+            $ref: "#/components/schemas/Ulid"
+        - name: seq
+          in: query
+          required: true
+          description: The caller's watermark for this device; 0 for everything.
+          schema:
+            type: integer
+            minimum: 0
+        - $ref: "#/components/parameters/limit"
+      responses:
+        "200":
+          description: A page of one device's entries.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EntriesPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /sync/incidents:
+    get:
+      tags: [sync]
+      operationId: getIncidentsSince
+      summary: Incidents changed after a time
+      description: |
+        The tenant's incidents with `updatedAt > since` (every incident when `since` is
+        absent), by `updatedAt` then id, paged by `next`. A client applies them by the
+        newest-wins rule (sync-protocol.md, "Incidents and the register").
+      parameters:
+        - $ref: "#/components/parameters/since"
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/next"
+      responses:
+        "200":
+          description: A page of incidents.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IncidentsPage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /sync/register:
+    get:
+      tags: [sync]
+      operationId: getRegisterSince
+      summary: Register entries changed after a time
+      description: |
+        The association's register entries with `updatedAt > since`, by `updatedAt` then id,
+        paged by `next`. The register is master data: a client pulls it, and the incidents,
+        before any entries on its first sync.
+      parameters:
+        - $ref: "#/components/parameters/since"
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/next"
+      responses:
+        "200":
+          description: A page of register entries.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RegisterPage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /sync/devices:
+    get:
+      tags: [sync]
+      operationId: getDevicesSince
+      summary: Devices changed after a time
+      description: |
+        The association's devices (public key, name, role, voucher, revoked — never anything
+        secret) with `updatedAt > since`, by `updatedAt` then id. Devices sync between the
+        hubs in the same round as the register, so a device enrolled at the table is known to
+        the internet hub; sessions stay per hub. Staff and hub roles (a client uses it to show
+        who is enrolled; the portal uses `/admin/devices`).
+      parameters:
+        - $ref: "#/components/parameters/since"
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/next"
+      responses:
+        "200":
+          description: A page of devices.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DevicesPage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      tags: [sync]
+      operationId: pushDevices
+      summary: Push devices (peer hubs only)
+      description: |
+        A paired hub pushes the devices the other side lacks or holds in an older version. Union
+        by `deviceId`: the newest `updatedAt` wins, and `revoked: true` is sticky whatever the
+        timestamps. Hub role only (403 `hub_role_required` for a staff session): a browser
+        never writes devices but through `/auth/enroll`.
+      parameters:
+        - $ref: "#/components/parameters/csrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DevicesPush"
+      responses:
+        "200":
+          description: What was taken.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PushResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+
+  /sync/entries:
+    post:
+      tags: [sync]
+      operationId: pushEntries
+      summary: Push an envelope (entries, incidents, register)
+      description: |
+        The body is the export envelope of `journal.schema.json` (`format`, `version`,
+        `deviceId`, `exportedAt`, `incidents`, `register`, `entries`). The hub validates each
+        object against the schema, unions, and answers with what it accepted, what it already
+        had (`known`: same id — or, for a mesh `message_in`, same `dedupeKey`) and what it
+        rejected, each with a reason. **A batch is never rejected for one bad object**: the
+        valid ones are stored. Incidents and register entries are upserted by the newest
+        `updatedAt`; an older version counts as `known`.
+
+        **Ownership** (tested in P4-03, attacked in P4-17):
+        - a `staff` session may push only entries whose `deviceId` is its own device →
+          otherwise `not_your_device`;
+        - a `hub` session (a paired peer) may push entries of any device of the same
+          association; an unknown device → `unknown_device`;
+        - `message_in`, and `status_change` with `transport: mesh` semantics (sent / delivered /
+          given_up on a mesh `message_out`), are accepted only with a hub's `deviceId` — the
+          single-writer rule → `hub_only`;
+        - an entry whose `incidentId` is not in the tenant → `unknown_incident`;
+        - an entry whose `(deviceId, deviceSeq)` is already held under another id →
+          `device_seq_conflict` (a device that forked);
+        - an entry from a revoked device, whatever its timestamp → `device_revoked`;
+        - a `signature` that does not verify → `bad_signature`; an unsigned entry is accepted
+          until P4-16 turns verification on (`requireSignatures`), then `signature_required`.
+
+        Anything that names another tenant's id is `unknown_incident` / `unknown_device` in the
+        rejected list — never a 403 and never a hint of what exists. Bodies above 1 MiB → 413.
+      parameters:
+        - $ref: "#/components/parameters/csrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "./journal.schema.json"
+      responses:
+        "200":
+          description: Accepted, known and rejected, per object.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PushResult"
+              examples:
+                oneRejected:
+                  $ref: "#/components/examples/pushResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+
+  # ---- events ---------------------------------------------------------------------------------
+  /events:
+    get:
+      tags: [events]
+      operationId: streamEvents
+      summary: Server-sent events
+      description: |
+        `text/event-stream` with the session cookie (an `EventSource` with
+        `withCredentials: true` from a paired hub's origin is allowed by CORS). Every change in
+        the hub reaches this stream: nothing is updated by polling. Each message has an `id`
+        (the hub-wide event sequence, persisted), an `event` name and a JSON `data`:
+
+        | event | data |
+        | --- | --- |
+        | `entry` | one journal entry (`journal.schema.json#/$defs/journalEntry`), one message per entry |
+        | `incident` | one incident as it now reads |
+        | `register` | one register entry as it now reads |
+        | `device` | one device as it now reads (enrolment, rename, revocation) |
+        | `radio` | the whole `RadioState` object (connection, queue progress, contacts) |
+        | `peer` | one `Peer` as it now reads (sync attempt, outcome) |
+        | `box` | the `BoxStatus` object (box role only) |
+        | `heartbeat` | `{"at": <date-time>}` every 15 s; a client that misses two reconnects |
+
+        Resume: `Last-Event-ID` (header, or the `lastEventId` query for clients that cannot set
+        headers) replays everything after that sequence from a bounded ring; when the id is
+        older than the ring holds, the first message is `event: reset` and the client does a
+        full sync round before trusting the stream. At most 3 open streams per device; a
+        fourth closes the oldest. A revoked device's stream is closed within 5 s.
+      parameters:
+        - name: Last-Event-ID
+          in: header
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+        - name: lastEventId
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+      responses:
+        "200":
+          description: The stream.
+          content:
+            text/event-stream:
+              schema:
+                $ref: "#/components/schemas/EventStreamMessage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  # ---- radio ----------------------------------------------------------------------------------
+  /radio/state:
+    get:
+      tags: [radio]
+      operationId: getRadioState
+      summary: The companion radio and the send queue
+      description: |
+        What the browser's radio chip, queue page and radio page showed before P4-06, now read
+        off the hub. On a hub without a radio: 503 `no_radio_here` with the url of the hub that
+        has one.
+      responses:
+        "200":
+          description: The radio state.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RadioState"
+              examples:
+                connected:
+                  $ref: "#/components/examples/radioState"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "503":
+          $ref: "#/components/responses/NoRadioHere"
+
+  /radio/contacts:
+    get:
+      tags: [radio]
+      operationId: getRadioContacts
+      summary: The companion's contact list
+      description: |
+        The register picker's source for binding a radio to a person, as the companion holds
+        it (adverts it heard plus what the hub loaded from the register). Read, never trusted
+        as the register.
+      responses:
+        "200":
+          description: The contacts.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/CompanionContact"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "503":
+          $ref: "#/components/responses/NoRadioHere"
+
+  /radio/send:
+    post:
+      tags: [radio]
+      operationId: sendMessage
+      summary: Send one radio message
+      description: |
+        The hub creates the `message_out` (transport `mesh`, its own `deviceId`, the drill
+        prefix `ØVELSE ` when the incident is a drill — the client sends the text as typed),
+        queues it and answers with the entry; `sent`, `delivered` and `given_up` follow as
+        `status_change` entries on `/events`. The 160-byte rule is the hub's: the text with
+        the prefix is counted as UTF-8 and refused with the count. Two sends to one recipient
+        are two messages in the order the hub accepted them. A companion that is disconnected
+        does not refuse the send: the queue pauses (text-protocol.md, "Send to all") and the
+        message waits as `pending`.
+      parameters:
+        - $ref: "#/components/parameters/csrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SendRequest"
+      responses:
+        "201":
+          description: The created `message_out`.
+          content:
+            application/json:
+              schema:
+                $ref: "./journal.schema.json#/$defs/journalEntry"
+        "400":
+          description: "`text_too_long` with `bytes` and `max`, or `invalid_body`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                tooLong:
+                  $ref: "#/components/examples/textTooLong"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Unknown incident or recipient (or another tenant's).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: |
+            `recipient_has_no_radio` (the register entry has no public key),
+            `incident_closed`, `contact_not_loadable` (the companion's contact table is full
+            and the recipient could not be loaded, P4-05).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "503":
+          $ref: "#/components/responses/NoRadioHere"
+
+  /radio/send-all:
+    post:
+      tags: [radio]
+      operationId: sendToAll
+      summary: Send one text to many recipients
+      description: |
+        One `message_out` per recipient, every one stamped with the same new `batchId`, queued
+        in the given order with the hub's configured gap between transmissions. The whole
+        batch is refused when the text is too long or any recipient has no radio (nothing is
+        created).
+      parameters:
+        - $ref: "#/components/parameters/csrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SendAllRequest"
+      responses:
+        "201":
+          description: The batch.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SendAllResponse"
+        "400":
+          description: "`text_too_long`, `no_recipients`, `invalid_body`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: "`recipient_has_no_radio` (names the `counterpartyId`), `incident_closed`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "503":
+          $ref: "#/components/responses/NoRadioHere"
+
+  /radio/retry:
+    post:
+      tags: [radio]
+      operationId: retryMessage
+      summary: Queue a given-up or never-sent message again
+      description: |
+        The message goes to the end of the queue under its own `batchId`; its next `sent`
+        starts a new run (the strip reads from it). 409 `wrong_status` unless the derived
+        status is `pending` or `given_up`; 409 `already_queued` when the queue holds it.
+      parameters:
+        - $ref: "#/components/parameters/csrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MessageAction"
+      responses:
+        "200":
+          description: The queue as it now reads.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QueueState"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/NoRadioHere"
+
+  /radio/cancel:
+    post:
+      tags: [radio]
+      operationId: cancelMessage
+      summary: Take a waiting message out of the queue
+      description: |
+        P3-08's cancel: a message waiting its turn, or preparing, leaves the queue and nothing
+        is written — it stays `pending` (or `given_up`) in the journal. A message that is
+        transmitting (the companion has the payload, the receipt is awaited) cannot be taken
+        back: 409 `transmitting`. One the queue does not hold: 409 `not_queued`.
+      parameters:
+        - $ref: "#/components/parameters/csrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MessageAction"
+      responses:
+        "200":
+          description: The queue as it now reads.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QueueState"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/NoRadioHere"
+
+  /radio/give-up:
+    post:
+      tags: [radio]
+      operationId: giveUpMessage
+      summary: Give a message up by hand
+      description: |
+        The one manual status (text-protocol.md): the hub cancels the message in the queue if
+        it waits there, then writes `status_change` `given_up` with the operator's reason as
+        `text` — so there is one writer for mesh status changes. 409 `transmitting` while the
+        radio has it; 409 `delivered_is_final` once delivered; 409 `wrong_status` for a
+        message without a chain (not mesh).
+      parameters:
+        - $ref: "#/components/parameters/csrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GiveUpRequest"
+      responses:
+        "201":
+          description: The written `status_change`.
+          content:
+            application/json:
+              schema:
+                $ref: "./journal.schema.json#/$defs/journalEntry"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/NoRadioHere"
+
+  # ---- peers ----------------------------------------------------------------------------------
+  /peers:
+    get:
+      tags: [peers]
+      operationId: listPeers
+      summary: The hubs this hub is paired with
+      description: Url, `hubId`, name, role, last sync time and outcome. Staff and admin.
+      responses:
+        "200":
+          description: The peers.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Peer"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /peers/pair:
+    post:
+      tags: [peers]
+      operationId: pairPeer
+      summary: Pair this box with an internet hub
+      description: |
+        Run on the **box**, which initiates every connection. With the one-time pairing code the
+        internet hub's CLI printed (`bcentral box add <short>`: 16 base32 characters, 24 h,
+        single use), the box fetches `url + /.well-known/bcentral-hub.json`, enrols its own key
+        pair there as a device of role `hub` (`POST /auth/enroll` with the code), stores the
+        peer's `hubId`, name and published key, and answers with the peer row. The internet
+        hub, in the same enrolment, adds the box's name to its CORS allowlist and lists the box
+        in its `hubs`. Both hubs then announce each other in `/auth/me`. Admin role; the
+        wizard's setup session may call it in setup mode.
+      security:
+        - sessionCookie: []
+        - setupCookie: []
+      parameters:
+        - $ref: "#/components/parameters/csrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PairRequest"
+      responses:
+        "201":
+          description: Paired.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Peer"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: "`bad_code` (refused by the peer), `admin_role_required`, `csrf_header_missing`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "`already_paired` with that `hubId`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "410":
+          description: "`code_used` or `code_expired`, as the peer answered."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          description: "`peer_unreachable`: the url did not answer, or answered without a valid identity."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /peers/{peerId}:
+    parameters:
+      - name: peerId
+        in: path
+        required: true
+        schema:
+          $ref: "#/components/schemas/Ulid"
+    delete:
+      tags: [peers]
+      operationId: removePeer
+      summary: Forget a peer
+      description: |
+        Removes the peer row and stops syncing with it. It does not revoke anything on the
+        other side: a lost box is revoked on the internet hub with `DELETE /admin/devices/{id}`
+        of its hub device. Admin role.
+      parameters:
+        - $ref: "#/components/parameters/csrfHeader"
+      responses:
+        "204":
+          description: Removed.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /peers/{peerId}/sync-now:
+    parameters:
+      - name: peerId
+        in: path
+        required: true
+        schema:
+          $ref: "#/components/schemas/Ulid"
+    post:
+      tags: [peers]
+      operationId: syncPeerNow
+      summary: Run one sync round with this peer now
+      description: |
+        Starts the round (sync-protocol.md, "One round between hubs") and returns at once; the
+        outcome arrives as a `peer` event and in `GET /peers`. 409 `sync_running` while a round
+        with this peer is under way; 409 `uplink_down` on a box whose uplink is down.
+      parameters:
+        - $ref: "#/components/parameters/csrfHeader"
+      responses:
+        "202":
+          description: The round has started.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Peer"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  # ---- box ------------------------------------------------------------------------------------
+  /box/status:
+    get:
+      tags: [box]
+      operationId: getBoxStatus
+      summary: The box's state
+      description: |
+        Facts the box agent writes to `/data/status.json` every 10 s (mode, uplink,
+        certificate, disk, clients, power, time, versions), the presence window, and the hub's
+        own facts (radio, peers) merged in. Each block is omitted when the hardware is not
+        fitted, never faked. Served only when `hubRole` is `box` (501 `not_a_box` elsewhere).
+        Staff and setup sessions may read it (the wizard polls `presence`).
+      security:
+        - sessionCookie: []
+        - setupCookie: []
+      responses:
+        "200":
+          description: The status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BoxStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "501":
+          $ref: "#/components/responses/NotABox"
+
+  /box/config:
+    get:
+      tags: [box]
+      operationId: getBoxConfig
+      summary: The desired configuration
+      description: |
+        `/data/box.json` as the portal edits it, with every write-only field absent. Admin or
+        setup session.
+      security:
+        - sessionCookie: []
+        - setupCookie: []
+      responses:
+        "200":
+          description: The configuration.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BoxConfig"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "501":
+          $ref: "#/components/responses/NotABox"
+    put:
+      tags: [box]
+      operationId: putBoxConfig
+      summary: Replace the desired configuration
+      description: |
+        Validated field by field against the patterns below **before** anything is written —
+        the agent renders these values into root-owned config files, so a value that would
+        need escaping is a value that fails validation (400 `invalid_field` naming the JSON
+        pointer). Write-only fields (`staffPassword`, `adminPassword`, `certificate.token`) are
+        applied when present and never read back; passwords are hashed by the hub and never
+        reach the agent. Peers are not in it (`POST /peers/pair`). Nothing is applied until
+        `POST /box/apply`. Admin or setup session.
+      security:
+        - sessionCookie: []
+        - setupCookie: []
+      parameters:
+        - $ref: "#/components/parameters/csrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BoxConfig"
+            examples:
+              wizard:
+                $ref: "#/components/examples/boxConfig"
+      responses:
+        "200":
+          description: Stored (write-only fields absent).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BoxConfig"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "501":
+          $ref: "#/components/responses/NotABox"
+
+  /box/apply:
+    post:
+      tags: [box]
+      operationId: applyBoxConfig
+      summary: Apply the desired configuration
+      description: |
+        The hub asks the agent to apply `/data/box.json` and waits up to 30 s for its per-item
+        result: applied, failed (with the agent's reason) or needs reboot. The agent validates
+        every value again itself and rejects the whole file on the first failing field. Admin
+        or setup session.
+      security:
+        - sessionCookie: []
+        - setupCookie: []
+      parameters:
+        - $ref: "#/components/parameters/csrfHeader"
+      responses:
+        "200":
+          description: The per-item outcome.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApplyResult"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "`apply_running`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "501":
+          $ref: "#/components/responses/NotABox"
+        "504":
+          description: "`agent_timeout`: the agent gave no result within 30 s."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /box/reboot:
+    post:
+      tags: [box]
+      operationId: rebootBox
+      summary: Reboot the box
+      description: Admin role. The hub writes the flag; the agent reboots within seconds.
+      parameters:
+        - $ref: "#/components/parameters/csrfHeader"
+      responses:
+        "202":
+          description: Rebooting.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "501":
+          $ref: "#/components/responses/NotABox"
+
+  /box/factory-reset:
+    post:
+      tags: [box]
+      operationId: factoryResetBox
+      summary: Wipe the box and return to setup mode
+      description: |
+        Admin role, the typed confirmation **and** physical presence: accepted only while the
+        box's presence window is open (a press on the box's button within the last 10
+        minutes), else 403 `presence_required`. Wipes `/data` (journal, certificate, keys,
+        configuration) and reboots into setup mode.
+      parameters:
+        - $ref: "#/components/parameters/csrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FactoryResetRequest"
+      responses:
+        "202":
+          description: Resetting.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: "`presence_required`, `admin_role_required`, `csrf_header_missing`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "501":
+          $ref: "#/components/responses/NotABox"
+
+# ===============================================================================================
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: __Host-bcentral
+      description: |
+        The staff / admin / hub session of this hub origin: server-side, keyed by device, 30
+        days sliding; HttpOnly, Secure, SameSite=Strict, Path=/ (the `__Host-` prefix makes the
+        browser enforce it). Set by `POST /auth/login` and by a staff `POST /auth/enroll`.
+    setupCookie:
+      type: apiKey
+      in: cookie
+      name: bcentral_setup
+      description: |
+        The setup wizard's session on a box in setup mode (plain HTTP on `192.168.4.1`, where a
+        `Secure` cookie is impossible): HttpOnly, SameSite=Strict, accepted only while the hub
+        is in setup mode and only on `/auth/*`, `/box/*` and `POST /peers/pair`; every setup
+        session is dropped when the mode switches to operational.
+
+  parameters:
+    csrfHeader:
+      name: X-BCentral-Request
+      in: header
+      required: true
+      description: Must be `1` on every state-changing route (CSRF); missing → 403 `csrf_header_missing`.
+      schema:
+        type: string
+        const: "1"
+    deviceIdPath:
+      name: deviceId
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/Ulid"
+    limit:
+      name: limit
+      in: query
+      required: false
+      description: Page size; the hub caps it at 1000.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 1000
+        default: 500
+    since:
+      name: since
+      in: query
+      required: false
+      description: Return objects with `updatedAt` strictly after this time; absent = all.
+      schema:
+        type: string
+        format: date-time
+    next:
+      name: next
+      in: query
+      required: false
+      description: The previous page's `next` cursor (opaque; encodes `updatedAt` and id).
+      schema:
+        type: string
+        maxLength: 200
+
+  headers:
+    SetSessionCookie:
+      description: "`__Host-bcentral=…; Path=/; Secure; HttpOnly; SameSite=Strict` (operational mode) or `bcentral_setup=…; Path=/; HttpOnly; SameSite=Strict` (setup mode)."
+      schema:
+        type: string
+    RetryAfter:
+      description: Seconds until the caller may try again.
+      schema:
+        type: integer
+        minimum: 1
+
+  responses:
+    BadRequest:
+      description: "`invalid_body` (schema validation failed; `details.pointer` names the field) or `invalid_field` (a box pattern)."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: "`session_required`, `session_expired`, `device_revoked`."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: "`csrf_header_missing`, `admin_role_required`, `hub_role_required`, `staff_role_required`."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: "`not_found`: no such id in this tenant (another tenant's id reads the same)."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Conflict:
+      description: The route's own conflict codes (see its description).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    TooLarge:
+      description: "`body_too_large`: 1 MiB on `/sync/entries`, 16 KiB elsewhere."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    TooManyRequests:
+      description: "`rate_limited`, `locked_out` or `invitations_paused`, with `Retry-After`."
+      headers:
+        Retry-After:
+          $ref: "#/components/headers/RetryAfter"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            paused:
+              $ref: "#/components/examples/invitationsPaused"
+    Unavailable:
+      description: "`setup_mode` (the route is not served in setup mode) or `store_unavailable`."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NoRadioHere:
+      description: "`no_radio_here`: this hub has no radio; `details.radioHubUrl` is the hub that has one (relaying is phase 5)."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            internetHub:
+              $ref: "#/components/examples/noRadioHere"
+    NotABox:
+      description: "`not_a_box`: this hub's role is `internet`."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+  schemas:
+    # ---- primitives --------------------------------------------------------------------------
+    Ulid:
+      $ref: "./journal.schema.json#/$defs/ulid"
+
+    MeshPublicKey:
+      $ref: "./journal.schema.json#/$defs/publicKey"
+
+    DevicePublicKey:
+      type: object
+      description: An ECDSA P-256 public key as a JWK (RFC 7517); the only key format of the API.
+      properties:
+        kty:
+          const: EC
+        crv:
+          const: P-256
+        x:
+          type: string
+          pattern: "^[A-Za-z0-9_-]{43}$"
+        "y":
+          type: string
+          pattern: "^[A-Za-z0-9_-]{43}$"
+      required: [kty, crv, x, "y"]
+      additionalProperties: false
+
+    Role:
+      type: string
+      enum: [staff, admin, hub]
+      description: "`staff` uses the system, `admin` the portal; `hub` is a paired peer hub (no password, challenge-response only)."
+
+    HubRole:
+      type: string
+      enum: [box, internet]
+
+    HubMode:
+      type: string
+      enum: [setup, operational]
+
+    Error:
+      type: object
+      description: |
+        The one error body. `code` is machine-readable and stable (the route descriptions list
+        them); `message` is English for logs and support, never shown to the staff as is;
+        `details` carries the code's facts (`bytes` and `max` for `text_too_long`,
+        `radioHubUrl` for `no_radio_here`, `pointer` for `invalid_body`, `retryAfterSeconds`
+        for 429). Nothing in it says what exists in another tenant.
+      properties:
+        code:
+          type: string
+          pattern: "^[a-z][a-z0-9_]{2,40}$"
+        message:
+          type: string
+        details:
+          type: object
+          additionalProperties: true
+      required: [code, message]
+      additionalProperties: false
+
+    # ---- discovery ---------------------------------------------------------------------------
+    HubIdentity:
+      type: object
+      properties:
+        hubId:
+          $ref: "#/components/schemas/Ulid"
+          description: The hub's own `deviceId` (minted on first start); the `deviceId` on every entry it creates.
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        hubRole:
+          $ref: "#/components/schemas/HubRole"
+        publicKey:
+          $ref: "#/components/schemas/DevicePublicKey"
+        domain:
+          type: string
+          description: "`BCENTRAL_DOMAIN`."
+        appVersion:
+          type: string
+        hubVersion:
+          type: string
+      required: [hubId, name, hubRole, publicKey, appVersion, hubVersion]
+      additionalProperties: false
+
+    Health:
+      type: object
+      properties:
+        ok:
+          const: true
+      required: [ok]
+      additionalProperties: false
+
+    Version:
+      type: object
+      properties:
+        hubVersion:
+          type: string
+        appVersion:
+          type: string
+        imageVersion:
+          type: string
+          description: The box image's version; absent on the internet hub.
+        contractVersion:
+          type: string
+          description: The `info.version` of this document as the hub serves it.
+      required: [hubVersion, appVersion, contractVersion]
+      additionalProperties: false
+
+    # ---- auth --------------------------------------------------------------------------------
+    Challenge:
+      type: object
+      properties:
+        nonce:
+          type: string
+          pattern: "^[A-Za-z0-9_-]{43}$"
+          description: 32 random bytes, base64url without padding; single use; bound to this hub origin.
+        expiresAt:
+          type: string
+          format: date-time
+          description: 60 s after minting.
+      required: [nonce, expiresAt]
+      additionalProperties: false
+
+    EnrollRequest:
+      type: object
+      description: One of `code`, `adminPassword`, or neither with a setup session. Never a role.
+      properties:
+        code:
+          type: string
+          description: A 6-digit staff invitation or a 16-character base32 hub pairing code.
+          pattern: "^([0-9]{6}|[A-Z2-7]{16})$"
+        adminPassword:
+          type: string
+          minLength: 8
+          maxLength: 128
+          description: The bootstrap when every enrolled device is gone; write-only.
+        deviceName:
+          type: string
+          minLength: 1
+          maxLength: 64
+        publicKey:
+          $ref: "#/components/schemas/DevicePublicKey"
+      required: [deviceName, publicKey]
+      additionalProperties: false
+      not:
+        required: [code, adminPassword]
+
+    EnrollResponse:
+      type: object
+      properties:
+        deviceId:
+          $ref: "#/components/schemas/Ulid"
+        role:
+          $ref: "#/components/schemas/Role"
+        associationId:
+          $ref: "#/components/schemas/Ulid"
+      required: [deviceId, role, associationId]
+      additionalProperties: false
+
+    LoginRequest:
+      type: object
+      properties:
+        deviceId:
+          $ref: "#/components/schemas/Ulid"
+        unixTime:
+          type: integer
+          minimum: 0
+          description: The device's clock, seconds since the epoch, within ±120 s of the hub's.
+        signature:
+          type: string
+          pattern: "^[A-Za-z0-9_-]{86}$"
+          description: ECDSA P-256 / SHA-256 over `nonce + "|" + origin + "|" + unixTime`, `r||s`, base64url without padding.
+        nonce:
+          type: string
+          pattern: "^[A-Za-z0-9_-]{43}$"
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+          description: The staff password; required on first contact with this hub and after a session expired; never for role `hub`.
+      required: [deviceId, unixTime, signature, nonce]
+      additionalProperties: false
+
+    SetupLoginRequest:
+      type: object
+      description: Setup mode only, with the presence window open.
+      properties:
+        setupPassword:
+          type: string
+          minLength: 8
+          maxLength: 128
+      required: [setupPassword]
+      additionalProperties: false
+
+    Invitation:
+      type: object
+      properties:
+        code:
+          type: string
+          pattern: "^[0-9]{6}$"
+        expiresAt:
+          type: string
+          format: date-time
+          description: 5 minutes after minting.
+        role:
+          const: staff
+      required: [code, expiresAt, role]
+      additionalProperties: false
+
+    HubLink:
+      type: object
+      properties:
+        url:
+          type: string
+          format: uri
+          pattern: "^https://"
+        role:
+          $ref: "#/components/schemas/HubRole"
+        name:
+          type: string
+        hubId:
+          $ref: "#/components/schemas/Ulid"
+      required: [url, role, name, hubId]
+      additionalProperties: false
+
+    Me:
+      type: object
+      properties:
+        authenticated:
+          type: boolean
+        role:
+          $ref: "#/components/schemas/Role"
+        associationId:
+          $ref: "#/components/schemas/Ulid"
+        deviceId:
+          $ref: "#/components/schemas/Ulid"
+        deviceName:
+          type: string
+        hubId:
+          $ref: "#/components/schemas/Ulid"
+        hubRole:
+          $ref: "#/components/schemas/HubRole"
+        mode:
+          $ref: "#/components/schemas/HubMode"
+        appVersion:
+          type: string
+        hasRadio:
+          type: boolean
+          description: Whether this hub owns a companion radio (box role with the companion configured).
+        hubs:
+          type: array
+          description: This hub first, then its peers, in failover priority order.
+          items:
+            $ref: "#/components/schemas/HubLink"
+        sessionExpiresAt:
+          type: string
+          format: date-time
+      required: [authenticated, hubId, hubRole, mode, appVersion, hasRadio, hubs]
+      additionalProperties: false
+
+    # ---- admin -------------------------------------------------------------------------------
+    Device:
+      type: object
+      description: |
+        An enrolled device as tenant data: synced between the association's hubs by `updatedAt`
+        (`revoked: true` sticky). `lastSeenAt` is per hub and not synced.
+      properties:
+        deviceId:
+          $ref: "#/components/schemas/Ulid"
+        associationId:
+          $ref: "#/components/schemas/Ulid"
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        role:
+          $ref: "#/components/schemas/Role"
+        publicKey:
+          $ref: "#/components/schemas/DevicePublicKey"
+        previousKeys:
+          type: array
+          description: Keys replaced by a re-enrolment (P4-16); old entries still verify against them.
+          items:
+            $ref: "#/components/schemas/DevicePublicKey"
+        enrolledAt:
+          type: string
+          format: date-time
+        enrolledBy:
+          type: object
+          properties:
+            kind:
+              type: string
+              enum: [invitation, pairing, setup, admin]
+            deviceId:
+              $ref: "#/components/schemas/Ulid"
+              description: The voucher's device for `invitation`; absent otherwise.
+          required: [kind]
+          additionalProperties: false
+        enrolledOnHub:
+          $ref: "#/components/schemas/Ulid"
+        revoked:
+          type: boolean
+        revokedAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        lastSeenAt:
+          type: string
+          format: date-time
+      required: [deviceId, associationId, name, role, publicKey, enrolledAt, enrolledBy, enrolledOnHub, revoked, updatedAt]
+      additionalProperties: false
+
+    PasswordChange:
+      type: object
+      properties:
+        role:
+          type: string
+          enum: [staff, admin]
+        newPassword:
+          type: string
+          minLength: 12
+          maxLength: 128
+      required: [role, newPassword]
+      additionalProperties: false
+
+    AuditRow:
+      type: object
+      properties:
+        id:
+          $ref: "#/components/schemas/Ulid"
+        at:
+          type: string
+          format: date-time
+        event:
+          type: string
+          enum:
+            - login
+            - login_failed
+            - logout
+            - enrolled
+            - enrol_failed
+            - invitation_minted
+            - invitations_paused
+            - device_revoked
+            - password_changed
+            - peer_paired
+            - peer_removed
+            - peer_sync_failed
+            - entry_rejected
+            - factory_reset
+        deviceId:
+          $ref: "#/components/schemas/Ulid"
+        voucherDeviceId:
+          $ref: "#/components/schemas/Ulid"
+        role:
+          $ref: "#/components/schemas/Role"
+        ip:
+          type: string
+        detail:
+          type: string
+          description: The reason code of a failure, the peer's hubId, …; never a secret.
+      required: [id, at, event]
+      additionalProperties: false
+
+    AuditPage:
+      type: object
+      properties:
+        rows:
+          type: array
+          items:
+            $ref: "#/components/schemas/AuditRow"
+        next:
+          type: ["string", "null"]
+          description: The last row's id, for `before`; null at the end.
+      required: [rows, next]
+      additionalProperties: false
+
+    # ---- sync --------------------------------------------------------------------------------
+    DeviceWatermark:
+      type: object
+      properties:
+        deviceId:
+          $ref: "#/components/schemas/Ulid"
+        maxSeq:
+          type: integer
+          minimum: 0
+          description: The highest `deviceSeq` held for this device.
+      required: [deviceId, maxSeq]
+      additionalProperties: false
+
+    SyncSummary:
+      type: object
+      properties:
+        hubId:
+          $ref: "#/components/schemas/Ulid"
+        devices:
+          type: array
+          description: Every device the hub has entries from, including itself.
+          items:
+            $ref: "#/components/schemas/DeviceWatermark"
+        incidentsUpdatedAt:
+          type: ["string", "null"]
+          format: date-time
+          description: The newest `updatedAt` among the tenant's incidents; null when none.
+        registerUpdatedAt:
+          type: ["string", "null"]
+          format: date-time
+        devicesUpdatedAt:
+          type: ["string", "null"]
+          format: date-time
+        eventSeq:
+          type: integer
+          minimum: 0
+          description: The hub's current event sequence, so a client can open `/events` from here.
+      required: [hubId, devices, incidentsUpdatedAt, registerUpdatedAt, devicesUpdatedAt, eventSeq]
+      additionalProperties: false
+
+    EntriesPage:
+      type: object
+      description: One device's entries after a sequence number — the envelope's `entries` with paging.
+      properties:
+        hubId:
+          $ref: "#/components/schemas/Ulid"
+        deviceId:
+          $ref: "#/components/schemas/Ulid"
+        entries:
+          type: array
+          items:
+            $ref: "./journal.schema.json#/$defs/journalEntry"
+        nextSeq:
+          type: ["integer", "null"]
+          minimum: 1
+          description: The last `deviceSeq` of this page when more follow (pass it as `seq`); null at the end.
+      required: [hubId, deviceId, entries, nextSeq]
+      additionalProperties: false
+
+    IncidentsPage:
+      type: object
+      properties:
+        incidents:
+          type: array
+          items:
+            $ref: "./journal.schema.json#/$defs/incident"
+        next:
+          type: ["string", "null"]
+      required: [incidents, next]
+      additionalProperties: false
+
+    RegisterPage:
+      type: object
+      properties:
+        register:
+          type: array
+          items:
+            $ref: "./journal.schema.json#/$defs/registerEntry"
+        next:
+          type: ["string", "null"]
+      required: [register, next]
+      additionalProperties: false
+
+    DevicesPage:
+      type: object
+      properties:
+        devices:
+          type: array
+          items:
+            $ref: "#/components/schemas/Device"
+        next:
+          type: ["string", "null"]
+      required: [devices, next]
+      additionalProperties: false
+
+    DevicesPush:
+      type: object
+      properties:
+        hubId:
+          $ref: "#/components/schemas/Ulid"
+        devices:
+          type: array
+          items:
+            $ref: "#/components/schemas/Device"
+      required: [hubId, devices]
+      additionalProperties: false
+
+    RejectedObject:
+      type: object
+      properties:
+        id:
+          $ref: "#/components/schemas/Ulid"
+        kind:
+          type: string
+          enum: [entry, incident, register, device]
+        reason:
+          type: string
+          enum:
+            - invalid_schema
+            - not_your_device
+            - unknown_device
+            - hub_only
+            - unknown_incident
+            - device_seq_conflict
+            - device_revoked
+            - bad_signature
+            - signature_required
+        pointer:
+          type: string
+          description: The JSON pointer of the failing field for `invalid_schema`.
+      required: [id, kind, reason]
+      additionalProperties: false
+
+    PushResult:
+      type: object
+      properties:
+        accepted:
+          type: integer
+          minimum: 0
+        known:
+          type: integer
+          minimum: 0
+          description: Same id already held (or same `dedupeKey` for a mesh `message_in`); for incidents, register and devices, a version not newer than the one held.
+        rejected:
+          type: array
+          items:
+            $ref: "#/components/schemas/RejectedObject"
+      required: [accepted, known, rejected]
+      additionalProperties: false
+
+    # ---- events ------------------------------------------------------------------------------
+    EventStreamMessage:
+      type: object
+      description: |
+        One SSE message as the wire carries it: `id: <eventSeq>`, `event: <name>`,
+        `data: <JSON>`. Described here as an object for the equality test; the stream itself
+        is `text/event-stream`.
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        event:
+          type: string
+          enum: [entry, incident, register, device, radio, peer, box, heartbeat, reset]
+        data:
+          oneOf:
+            - $ref: "./journal.schema.json#/$defs/journalEntry"
+            - $ref: "./journal.schema.json#/$defs/incident"
+            - $ref: "./journal.schema.json#/$defs/registerEntry"
+            - $ref: "#/components/schemas/Device"
+            - $ref: "#/components/schemas/RadioState"
+            - $ref: "#/components/schemas/Peer"
+            - $ref: "#/components/schemas/BoxStatus"
+            - $ref: "#/components/schemas/Heartbeat"
+            - $ref: "#/components/schemas/Reset"
+      required: [id, event, data]
+      additionalProperties: false
+
+    Heartbeat:
+      type: object
+      properties:
+        at:
+          type: string
+          format: date-time
+      required: [at]
+      additionalProperties: false
+
+    Reset:
+      type: object
+      description: The caller's `Last-Event-ID` is older than the ring holds; do a full sync round.
+      properties:
+        oldestEventSeq:
+          type: integer
+          minimum: 0
+      required: [oldestEventSeq]
+      additionalProperties: false
+
+    # ---- radio -------------------------------------------------------------------------------
+    RadioConnection:
+      type: string
+      enum: [disconnected, connecting, connected, blind]
+      description: "`blind`: connected but nothing heard for the configured time."
+
+    SelfInfo:
+      type: object
+      description: The companion's own identity (RESP_CODE_SELF_INFO).
+      properties:
+        publicKey:
+          $ref: "#/components/schemas/MeshPublicKey"
+        name:
+          type: string
+        txPower:
+          type: integer
+        maxTxPower:
+          type: integer
+        radioFreqKhz:
+          type: integer
+        radioBwHz:
+          type: integer
+        radioSf:
+          type: integer
+        radioCr:
+          type: integer
+        firmwareVersion:
+          type: string
+        manufacturerModel:
+          type: string
+        maxContacts:
+          type: integer
+      required: [publicKey, name]
+      additionalProperties: false
+
+    CompanionContact:
+      type: object
+      description: One row of the companion's contact table.
+      properties:
+        publicKey:
+          $ref: "#/components/schemas/MeshPublicKey"
+        name:
+          type: string
+        type:
+          type: integer
+        flags:
+          type: integer
+        outPathLen:
+          type: integer
+          description: -1 is flood; otherwise the number of hops.
+        lastAdvertAt:
+          type: ["string", "null"]
+          format: date-time
+        lastModifiedAt:
+          type: ["string", "null"]
+          format: date-time
+        registerEntryId:
+          type: ["string", "null"]
+          description: The register entry bound to this key, when there is one.
+      required: [publicKey, name, type, flags, outPathLen, lastAdvertAt, lastModifiedAt, registerEntryId]
+      additionalProperties: false
+
+    ContactsLoaded:
+      type: object
+      description: How many of the register's radios the companion holds (P4-05).
+      properties:
+        known:
+          type: integer
+          minimum: 0
+        registered:
+          type: integer
+          minimum: 0
+        max:
+          type: integer
+          minimum: 0
+      required: [known, registered, max]
+      additionalProperties: false
+
+    ActiveSend:
+      type: object
+      description: The transmission under way (the outbox's ActiveSend).
+      properties:
+        messageId:
+          $ref: "#/components/schemas/Ulid"
+        attempt:
+          type: integer
+          minimum: 0
+          description: 0 for the first transmission, as on the wire.
+        maxAttempts:
+          type: integer
+          minimum: 1
+        phase:
+          type: string
+          enum: [preparing, sending, awaiting_ack]
+        deadlineAt:
+          type: ["string", "null"]
+          format: date-time
+          description: When the current receipt window closes; null before the companion accepted.
+      required: [messageId, attempt, maxAttempts, phase, deadlineAt]
+      additionalProperties: false
+
+    QueueBatch:
+      type: object
+      properties:
+        id:
+          $ref: "#/components/schemas/Ulid"
+          description: The messages' `batchId`; a single send is a batch of its own keyed by the message id.
+        createdAt:
+          type: string
+          format: date-time
+        restored:
+          type: boolean
+          description: Pending messages found in the store at start and queued again.
+        messageIds:
+          type: array
+          items:
+            $ref: "#/components/schemas/Ulid"
+      required: [id, createdAt, restored, messageIds]
+      additionalProperties: false
+
+    QueueState:
+      type: object
+      description: The send queue (sendQueue.svelte.ts before P4-06), now the hub's.
+      properties:
+        phase:
+          type: string
+          enum: [idle, paused, gap, sending]
+          description: "`paused`: messages waiting, no radio connected."
+        waiting:
+          type: array
+          description: Message ids not yet handed to the outbox, in transmission order.
+          items:
+            $ref: "#/components/schemas/Ulid"
+        sending:
+          type: ["string", "null"]
+          description: The message handed to the outbox and not yet back.
+        active:
+          oneOf:
+            - $ref: "#/components/schemas/ActiveSend"
+            - type: "null"
+        nextTransmissionAt:
+          type: ["string", "null"]
+          format: date-time
+          description: When the gap ends; null outside the gap.
+        gapSeconds:
+          type: integer
+          minimum: 0
+        batches:
+          type: array
+          description: Newest first.
+          items:
+            $ref: "#/components/schemas/QueueBatch"
+        errors:
+          type: object
+          description: What the outbox refused, by message id; cleared when queued again.
+          additionalProperties:
+            type: string
+      required: [phase, waiting, sending, active, nextTransmissionAt, gapSeconds, batches, errors]
+      additionalProperties: false
+
+    RadioState:
+      type: object
+      properties:
+        connected:
+          type: boolean
+        state:
+          $ref: "#/components/schemas/RadioConnection"
+        reason:
+          type: ["string", "null"]
+          enum: [unplugged, lost, silent, gaveUp, null]
+          description: Why disconnected; null while connected or never connected.
+        lastHeardAt:
+          type: ["string", "null"]
+          format: date-time
+        blindAfterSeconds:
+          type: integer
+          minimum: 1
+        selfInfo:
+          oneOf:
+            - $ref: "#/components/schemas/SelfInfo"
+            - type: "null"
+        clockDriftSeconds:
+          type: ["integer", "null"]
+          description: Companion clock minus hub clock at the last time check; null before one.
+        contacts:
+          oneOf:
+            - $ref: "#/components/schemas/ContactsLoaded"
+            - type: "null"
+        queue:
+          $ref: "#/components/schemas/QueueState"
+        at:
+          type: string
+          format: date-time
+      required: [connected, state, reason, lastHeardAt, blindAfterSeconds, selfInfo, clockDriftSeconds, contacts, queue, at]
+      additionalProperties: false
+
+    SendRequest:
+      type: object
+      properties:
+        incidentId:
+          $ref: "#/components/schemas/Ulid"
+        counterpartyId:
+          $ref: "#/components/schemas/Ulid"
+        text:
+          type: string
+          minLength: 1
+          description: As typed; the hub adds the drill prefix and counts the bytes.
+        refersTo:
+          $ref: "#/components/schemas/Ulid"
+          description: The `message_in` this answers (Reply from the row).
+        pointIds:
+          type: array
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/Ulid"
+        operator:
+          type: string
+          minLength: 1
+          description: Who at the staff is sending; copied onto the entries the hub writes.
+      required: [incidentId, counterpartyId, text, operator]
+      additionalProperties: false
+
+    SendAllRequest:
+      type: object
+      properties:
+        incidentId:
+          $ref: "#/components/schemas/Ulid"
+        counterpartyIds:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/Ulid"
+        text:
+          type: string
+          minLength: 1
+        pointIds:
+          type: array
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/Ulid"
+        operator:
+          type: string
+          minLength: 1
+      required: [incidentId, counterpartyIds, text, operator]
+      additionalProperties: false
+
+    SendAllResponse:
+      type: object
+      properties:
+        batchId:
+          $ref: "#/components/schemas/Ulid"
+        messages:
+          type: array
+          description: In transmission order.
+          items:
+            $ref: "./journal.schema.json#/$defs/journalEntry"
+      required: [batchId, messages]
+      additionalProperties: false
+
+    MessageAction:
+      type: object
+      properties:
+        messageId:
+          $ref: "#/components/schemas/Ulid"
+        operator:
+          type: string
+          minLength: 1
+      required: [messageId, operator]
+      additionalProperties: false
+
+    GiveUpRequest:
+      type: object
+      properties:
+        messageId:
+          $ref: "#/components/schemas/Ulid"
+        text:
+          type: string
+          minLength: 1
+          description: The operator's reason; required (P0-07).
+        operator:
+          type: string
+          minLength: 1
+      required: [messageId, text, operator]
+      additionalProperties: false
+
+    # ---- peers -------------------------------------------------------------------------------
+    SyncOutcome:
+      type: object
+      properties:
+        at:
+          type: string
+          format: date-time
+        ok:
+          type: boolean
+        pulled:
+          type: integer
+          minimum: 0
+        pushed:
+          type: integer
+          minimum: 0
+        error:
+          type: ["string", "null"]
+          description: The error code of the step that failed; null when ok.
+      required: [at, ok, pulled, pushed, error]
+      additionalProperties: false
+
+    Peer:
+      type: object
+      properties:
+        id:
+          $ref: "#/components/schemas/Ulid"
+        url:
+          type: string
+          format: uri
+          pattern: "^https://"
+        hubId:
+          $ref: "#/components/schemas/Ulid"
+        name:
+          type: string
+        role:
+          $ref: "#/components/schemas/HubRole"
+        publicKey:
+          $ref: "#/components/schemas/DevicePublicKey"
+        pairedAt:
+          type: string
+          format: date-time
+        lastAttempt:
+          oneOf:
+            - $ref: "#/components/schemas/SyncOutcome"
+            - type: "null"
+        lastSuccessAt:
+          type: ["string", "null"]
+          format: date-time
+        syncing:
+          type: boolean
+        updatedAt:
+          type: string
+          format: date-time
+      required: [id, url, hubId, name, role, publicKey, pairedAt, lastAttempt, lastSuccessAt, syncing, updatedAt]
+      additionalProperties: false
+
+    PairRequest:
+      type: object
+      properties:
+        url:
+          type: string
+          format: uri
+          pattern: "^https://[A-Za-z0-9.-]+(:[0-9]{2,5})?$"
+          description: The internet hub's origin; `https://` only.
+        code:
+          type: string
+          pattern: "^[A-Z2-7]{16}$"
+          description: The pairing code `bcentral box add` printed (16 base32 characters, 24 h, single use).
+      required: [url, code]
+      additionalProperties: false
+
+    # ---- box ---------------------------------------------------------------------------------
+    BoxName:
+      type: string
+      pattern: "^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$"
+      description: The `<short>` of `<short>.box.<domain>`; also the hostname.
+
+    Ssid:
+      type: string
+      minLength: 1
+      maxLength: 32
+      pattern: "^[^\\x00-\\x1F\\x7F]{1,32}$"
+      description: 1–32 bytes of UTF-8 (the hub counts bytes), no control characters.
+
+    Passphrase:
+      type: string
+      minLength: 8
+      maxLength: 63
+      pattern: "^[\\x20-\\x7E]{8,63}$"
+      description: WPA2-PSK, 8–63 printable ASCII.
+
+    Apn:
+      type: string
+      pattern: "^[A-Za-z0-9.-]{1,63}$"
+
+    Timezone:
+      type: string
+      pattern: "^[A-Za-z_]+(/[A-Za-z0-9_+-]+)+$"
+      description: An IANA zone name, e.g. `Europe/Copenhagen`.
+
+    BoxConfig:
+      type: object
+      description: |
+        The desired state (`/data/box.json`). **Every string has a pattern**: the agent renders
+        these values into root-owned config files. Write-only fields are never read back.
+      properties:
+        association:
+          type: object
+          properties:
+            name:
+              type: string
+              minLength: 1
+              maxLength: 64
+              pattern: "^[^\\x00-\\x1F\\x7F]{1,64}$"
+            boxName:
+              $ref: "#/components/schemas/BoxName"
+          required: [name, boxName]
+          additionalProperties: false
+        wifi:
+          type: object
+          description: The staff wifi (the AP).
+          properties:
+            ssid:
+              $ref: "#/components/schemas/Ssid"
+            passphrase:
+              $ref: "#/components/schemas/Passphrase"
+          required: [ssid, passphrase]
+          additionalProperties: false
+        uplink:
+          type: object
+          properties:
+            kind:
+              type: string
+              enum: [none, wifi, ethernet, tether, lte]
+            wifi:
+              type: object
+              properties:
+                ssid:
+                  $ref: "#/components/schemas/Ssid"
+                passphrase:
+                  $ref: "#/components/schemas/Passphrase"
+              required: [ssid, passphrase]
+              additionalProperties: false
+            lte:
+              type: object
+              properties:
+                apn:
+                  $ref: "#/components/schemas/Apn"
+              required: [apn]
+              additionalProperties: false
+          required: [kind]
+          additionalProperties: false
+          allOf:
+            - if:
+                properties:
+                  kind:
+                    const: wifi
+              then:
+                required: [wifi]
+            - if:
+                properties:
+                  kind:
+                    const: lte
+              then:
+                required: [lte]
+        staffPassword:
+          type: string
+          minLength: 12
+          maxLength: 128
+          writeOnly: true
+        adminPassword:
+          type: string
+          minLength: 12
+          maxLength: 128
+          writeOnly: true
+        certificate:
+          type: object
+          properties:
+            provider:
+              type: string
+              enum: [desec, cloudflare, manual]
+            token:
+              type: string
+              minLength: 8
+              maxLength: 256
+              pattern: "^[A-Za-z0-9._-]{8,256}$"
+              writeOnly: true
+              description: The DNS token that may write exactly one TXT record; absent for `manual`.
+          required: [provider]
+          additionalProperties: false
+        timezone:
+          $ref: "#/components/schemas/Timezone"
+        ssh:
+          type: object
+          properties:
+            enabled:
+              type: boolean
+            authorizedKey:
+              type: string
+              pattern: "^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/]+={0,3}( [^\\x00-\\x1F\\x7F ]{1,64})?$"
+          required: [enabled]
+          additionalProperties: false
+      required: [association, wifi, uplink, certificate, timezone]
+      additionalProperties: false
+
+    Presence:
+      type: object
+      properties:
+        open:
+          type: boolean
+        until:
+          type: ["string", "null"]
+          format: date-time
+          description: When the window closes (10 minutes after the press); null while closed.
+      required: [open, until]
+      additionalProperties: false
+
+    BoxStatus:
+      type: object
+      description: |
+        Facts from the agent's `status.json` plus the hub's own. A block is absent when the
+        hardware is not fitted or the agent has not reported it yet; `at` is the time of the
+        agent's last write. The blocks' inner shapes are the agent's (P4-09) and may grow;
+        the fields named here are the ones the portal and the chips depend on.
+      properties:
+        mode:
+          $ref: "#/components/schemas/HubMode"
+        at:
+          type: string
+          format: date-time
+        presence:
+          $ref: "#/components/schemas/Presence"
+        uplink:
+          type: object
+          properties:
+            kind:
+              type: string
+              enum: [none, wifi, ethernet, tether, lte]
+            up:
+              type: boolean
+            interface:
+              type: string
+            ip:
+              type: ["string", "null"]
+            ssid:
+              type: ["string", "null"]
+            signal:
+              type: ["integer", "null"]
+            since:
+              type: ["string", "null"]
+              format: date-time
+          required: [kind, up]
+          additionalProperties: true
+        cert:
+          type: object
+          properties:
+            name:
+              type: string
+            daysLeft:
+              type: ["integer", "null"]
+            notAfter:
+              type: ["string", "null"]
+              format: date-time
+            lastRenewalAt:
+              type: ["string", "null"]
+              format: date-time
+            lastRenewalResult:
+              type: ["string", "null"]
+          required: [name, daysLeft]
+          additionalProperties: true
+        disk:
+          type: object
+          properties:
+            dataUsedBytes:
+              type: integer
+            dataFreeBytes:
+              type: integer
+          required: [dataUsedBytes, dataFreeBytes]
+          additionalProperties: true
+        ap:
+          type: object
+          properties:
+            ssid:
+              type: string
+            clients:
+              type: array
+              items:
+                type: object
+                properties:
+                  mac:
+                    type: string
+                  ip:
+                    type: ["string", "null"]
+                  hostname:
+                    type: ["string", "null"]
+                  signal:
+                    type: ["integer", "null"]
+                  since:
+                    type: ["string", "null"]
+                    format: date-time
+                required: [mac]
+                additionalProperties: true
+          required: [ssid, clients]
+          additionalProperties: true
+        power:
+          type: object
+          properties:
+            source:
+              type: string
+              enum: [mains, battery]
+            percent:
+              type: ["integer", "null"]
+            voltage:
+              type: ["number", "null"]
+            minutesLeft:
+              type: ["integer", "null"]
+          required: [source]
+          additionalProperties: true
+        time:
+          type: object
+          properties:
+            source:
+              type: string
+              enum: [gnss, ntp, rtc, none]
+            stratum:
+              type: ["integer", "null"]
+            offsetMs:
+              type: ["number", "null"]
+            gnssFix:
+              type: ["boolean", "null"]
+          required: [source]
+          additionalProperties: true
+        radio:
+          type: object
+          properties:
+            devicePresent:
+              type: boolean
+            state:
+              $ref: "#/components/schemas/RadioConnection"
+          required: [devicePresent, state]
+          additionalProperties: true
+        system:
+          type: object
+          properties:
+            imageVersion:
+              type: string
+            hubVersion:
+              type: string
+            uptimeSeconds:
+              type: integer
+          required: [imageVersion, hubVersion]
+          additionalProperties: true
+        peers:
+          type: array
+          items:
+            $ref: "#/components/schemas/Peer"
+      required: [mode, at, presence]
+      additionalProperties: false
+
+    ApplyItem:
+      type: object
+      properties:
+        item:
+          type: string
+          enum: [association, wifi, uplink, passwords, certificate, timezone, ssh, mode]
+        result:
+          type: string
+          enum: [applied, failed, needs_reboot, unchanged]
+        reason:
+          type: ["string", "null"]
+          description: The agent's reason on `failed`; null otherwise.
+      required: [item, result, reason]
+      additionalProperties: false
+
+    ApplyResult:
+      type: object
+      properties:
+        at:
+          type: string
+          format: date-time
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ApplyItem"
+        needsReboot:
+          type: boolean
+      required: [at, items, needsReboot]
+      additionalProperties: false
+
+    FactoryResetRequest:
+      type: object
+      properties:
+        confirm:
+          type: string
+          const: "factory reset"
+          description: Typed by the admin, exactly.
+      required: [confirm]
+      additionalProperties: false
+
+  examples:
+    hubIdentityBox:
+      summary: A box's identity
+      value:
+        hubId: "01JEJ00000000000000000B0X1"
+        name: "gvf"
+        hubRole: box
+        publicKey:
+          kty: EC
+          crv: P-256
+          x: "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU"
+          y: "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"
+        domain: bcentral.dk
+        appVersion: "0.4.0"
+        hubVersion: "0.4.0"
+    meStaffOnBox:
+      summary: A staff device logged in on the box
+      value:
+        authenticated: true
+        role: staff
+        associationId: "01JEJ00000000000000000GVF1"
+        deviceId: "01JB8ZK3QX9V2M4N6P8R0T2W4Y"
+        deviceName: "Thomas' iPad"
+        hubId: "01JEJ00000000000000000B0X1"
+        hubRole: box
+        mode: operational
+        appVersion: "0.4.0"
+        hasRadio: true
+        hubs:
+          - url: "https://gvf.box.bcentral.dk"
+            role: box
+            name: "gvf"
+            hubId: "01JEJ00000000000000000B0X1"
+          - url: "https://hub.bcentral.dk"
+            role: internet
+            name: "hub"
+            hubId: "01JEJ00000000000000000N3T1"
+        sessionExpiresAt: "2027-01-04T19:00:00Z"
+    syncSummary:
+      summary: A box holding the walkthrough device's 11 entries and 2 of its own
+      value:
+        hubId: "01JEJ00000000000000000B0X1"
+        devices:
+          - deviceId: "01JB8ZK3QX9V2M4N6P8R0T2W4Y"
+            maxSeq: 11
+          - deviceId: "01JEJ00000000000000000B0X1"
+            maxSeq: 2
+        incidentsUpdatedAt: "2026-10-28T18:00:00Z"
+        registerUpdatedAt: "2026-10-28T18:05:00Z"
+        devicesUpdatedAt: "2026-10-28T17:55:00Z"
+        eventSeq: 1042
+    pushResult:
+      summary: 13 objects pushed, one rejected
+      value:
+        accepted: 11
+        known: 1
+        rejected:
+          - id: "01JB8ZK3QX9V2M4N6P8R0T2W57"
+            kind: entry
+            reason: hub_only
+    textTooLong:
+      value:
+        code: text_too_long
+        message: "The text is 171 bytes of UTF-8 with the drill prefix; a MeshCore message holds 160."
+        details:
+          bytes: 171
+          max: 160
+    noRadioHere:
+      value:
+        code: no_radio_here
+        message: "This hub has no radio; the box has it."
+        details:
+          radioHubUrl: "https://gvf.box.bcentral.dk"
+    invitationsPaused:
+      value:
+        code: invitations_paused
+        message: "Ten wrong codes in fifteen minutes; invitations are paused."
+        details:
+          retryAfterSeconds: 840
+    radioState:
+      summary: Connected, one message on the air, two waiting
+      value:
+        connected: true
+        state: connected
+        reason: null
+        lastHeardAt: "2026-10-28T19:00:02Z"
+        blindAfterSeconds: 900
+        selfInfo:
+          publicKey: "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+          name: "stab"
+          firmwareVersion: "v1.7.1"
+          maxContacts: 100
+        clockDriftSeconds: 1
+        contacts:
+          known: 27
+          registered: 27
+          max: 100
+        queue:
+          phase: sending
+          waiting: ["01JB8ZK3QX9V2M4N6P8R0T3002", "01JB8ZK3QX9V2M4N6P8R0T3003"]
+          sending: "01JB8ZK3QX9V2M4N6P8R0T3001"
+          active:
+            messageId: "01JB8ZK3QX9V2M4N6P8R0T3001"
+            attempt: 0
+            maxAttempts: 3
+            phase: awaiting_ack
+            deadlineAt: "2026-10-28T19:00:14Z"
+          nextTransmissionAt: null
+          gapSeconds: 8
+          batches:
+            - id: "01JB8ZK3QX9V2M4N6P8R0T3000"
+              createdAt: "2026-10-28T19:00:00Z"
+              restored: false
+              messageIds:
+                - "01JB8ZK3QX9V2M4N6P8R0T3001"
+                - "01JB8ZK3QX9V2M4N6P8R0T3002"
+                - "01JB8ZK3QX9V2M4N6P8R0T3003"
+          errors: {}
+        at: "2026-10-28T19:00:03Z"
+    boxConfig:
+      summary: What the wizard saves
+      value:
+        association:
+          name: "Grundejerforeningen Vestre Fælled"
+          boxName: gvf
+        wifi:
+          ssid: "BCentral-GVF"
+          passphrase: "korrekt-hest-batteri-7"
+        uplink:
+          kind: wifi
+          wifi:
+            ssid: "Hjemmenet"
+            passphrase: "sommerhus2026"
+        staffPassword: "stab-kaffe-lygte-9-nord"
+        adminPassword: "admin-regn-kort-4-vest"
+        certificate:
+          provider: desec
+          token: "pQ7xJ3mK9vL2nR8tW4yB6cD1fG5h"
+        timezone: "Europe/Copenhagen"
+        ssh:
+          enabled: false

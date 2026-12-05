@@ -243,10 +243,16 @@ export class JournalStore {
 
   // --- incidents -----------------------------------------------------------------------
 
+  // An edit of an incident: stamped with this write's time (`updatedAt`, P4-01 — a peer keeps
+  // the newest version), then written.
+  async putIncident(incident: Incident): Promise<Incident> {
+    return await this.writeIncident({ ...incident, updatedAt: this.clock().timestamp });
+  }
+
   // The single write path for incidents: validate, then put (insert or replace by id). The
   // drill flag of a stored incident never changes (P1-05): a put that would flip it is
   // refused inside the transaction, so a concurrent create cannot slip past the check.
-  async putIncident(incident: Incident): Promise<Incident> {
+  private async writeIncident(incident: Incident): Promise<Incident> {
     const value = withoutUndefined(incident);
     assertValid(validateIncident, value, "incident");
     const tx = this.db.transaction("incidents", "readwrite");
@@ -268,13 +274,14 @@ export class JournalStore {
   // schema's "absent means real"), so real incidents look the same before and after P1-05.
   async createIncident(input: NewIncident): Promise<Incident> {
     const reading = this.clock();
-    return await this.putIncident({
+    return await this.writeIncident({
       ...input,
       drill: input.drill === true ? true : undefined,
       id: ulid(),
       createdAt: reading.timestamp,
       clockTrust: reading.clockTrust,
       createdOnDevice: this.deviceId,
+      updatedAt: reading.timestamp,
     });
   }
 
@@ -299,11 +306,17 @@ export class JournalStore {
 
   // --- register ------------------------------------------------------------------------
 
+  // An edit of a register entry: stamped with this write's time (`updatedAt`, P4-01), then
+  // written.
+  async putRegisterEntry(entry: RegisterEntry): Promise<RegisterEntry> {
+    return await this.writeRegisterEntry({ ...entry, updatedAt: this.clock().timestamp });
+  }
+
   // The single write path for register entries: validate (the schema refuses a key without
   // an origin and an origin without a key, P3-06), check that no other entry holds the
   // public key, then put (insert or replace by id). Register entries are mutable; the
   // journal note about an edit is the caller's business (register.ts).
-  async putRegisterEntry(entry: RegisterEntry): Promise<RegisterEntry> {
+  private async writeRegisterEntry(entry: RegisterEntry): Promise<RegisterEntry> {
     const value = withoutUndefined(entry);
     assertValid(validateRegisterEntry, value, "registerEntry");
     const tx = this.db.transaction(["register"], "readwrite");
@@ -321,11 +334,12 @@ export class JournalStore {
 
   async createRegisterEntry(input: NewRegisterEntry): Promise<RegisterEntry> {
     const reading = this.clock();
-    return await this.putRegisterEntry({
+    return await this.writeRegisterEntry({
       ...input,
       id: ulid(),
       createdAt: reading.timestamp,
       createdOnDevice: this.deviceId,
+      updatedAt: reading.timestamp,
     });
   }
 
@@ -343,6 +357,7 @@ export class JournalStore {
         id: ulid(),
         createdAt: reading.timestamp,
         createdOnDevice: this.deviceId,
+        updatedAt: reading.timestamp,
       });
       assertValid(validateRegisterEntry, value, "registerEntry");
       values.push(value);

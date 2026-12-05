@@ -1,0 +1,14 @@
+# Redocly CLI configuration for `npm run lint` (P4-01). The recommended ruleset, with two
+# rules turned off on purpose:
+#
+# - no-required-schema-properties-undefined: it reads `required` inside `not`, `if` and `then`
+#   subschemas as if they had to declare the property themselves. journal.schema.json's
+#   "this type must not carry that field" rules and BoxConfig's "kind: wifi needs wifi" are
+#   exactly such subschemas; the properties are declared on the parent object.
+# - operation-4xx-response: the four public routes (/.well-known/bcentral-hub.json, /healthz,
+#   /version, /auth/me) answer 200 to everyone by design and have no 4xx to declare.
+extends:
+  - recommended
+rules:
+  no-required-schema-properties-undefined: off
+  operation-4xx-response: off
