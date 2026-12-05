@@ -48,7 +48,7 @@ function timestampsOfMessage(view: MessageView): string[] {
 
 // The newest timestamp among everything the row folds in: the entry, its corrections, a
 // message's transitions and their corrections, a batch's recipients. A message sent before
-// the last print whose roger came after it is new again: the printed strip has changed.
+// the last print whose receipt came after it is new again: the printed strip has changed.
 export function latestTimestampOf(row: TimelineRow): string {
   switch (row.kind) {
     case "entry":

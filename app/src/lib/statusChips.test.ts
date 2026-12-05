@@ -24,13 +24,7 @@ const radioFine: RadioInput = {
   blindAfterMinutes: 15,
 };
 
-const storageFine: StorageInput = {
-  persisted: true,
-  mirrorState: "ready",
-  folderName: "USB",
-  folderError: null,
-  folderSupported: true,
-};
+const storageFine: StorageInput = { persisted: true };
 
 const allFine: ChipInputs = {
   radio: radioFine,
@@ -120,11 +114,11 @@ describe("the radio chip", () => {
 });
 
 describe("the clock chip", () => {
-  it("unconfirmed: warn with the clock icon; the popover shows the time and the trust", () => {
+  it("not confirmed: warn with the clock icon; the popover shows the time and the trust", () => {
     const chip = clockChip({ trust: "unknown", timeText: "12:00:00" });
     expect(chip.tint).toBe("warn");
     expect(chip.icon).toBe("clock");
-    expect(chip.label).toEqual({ key: "chip.clock.unconfirmed" });
+    expect(chip.label).toEqual({ key: "chip.clock.notConfirmed" });
     expect(chip.title).toEqual({ key: "settings.clock" });
     expect(chip.sentences).toEqual([
       { key: "settings.clockNow", params: { time: "12:00:00" } },
@@ -146,82 +140,28 @@ describe("the clock chip", () => {
 });
 
 describe("the storage chip", () => {
-  it("is hidden while the storage is persistent and a folder is writing", () => {
+  it("is hidden while the browser keeps the storage", () => {
     expect(storageChip(storageFine).visible).toBe(false);
   });
 
-  it("folder needs permission: warn, Reconnect", () => {
-    const chip = storageChip({ ...storageFine, mirrorState: "needsPermission" });
+  it("the browser refused persistence: warn — this browser may clear its copy, the box keeps the journal — the settings as the action", () => {
+    const chip = storageChip({ persisted: false });
     expect(chip.visible).toBe(true);
     expect(chip.tint).toBe("warn");
-    expect(chip.label).toEqual({ key: "chip.storage.needsPermission" });
-    expect(chip.sentences).toEqual([{ key: "settings.journalFolder.needsPermission" }]);
-    expect(chip.action?.kind).toBe("reconnectFolder");
-  });
-
-  it("a folder write failed: danger with the error, Try again", () => {
-    const chip = storageChip({ ...storageFine, mirrorState: "error", folderError: "disk full" });
-    expect(chip.tint).toBe("danger");
-    expect(chip.label).toEqual({ key: "chip.storage.error" });
-    expect(chip.sentences).toEqual([
-      { key: "settings.journalFolder.error", params: { error: "disk full" } },
-    ]);
-    expect(chip.action?.kind).toBe("retryFolder");
-  });
-
-  it("no folder and the browser refused persistence: warn, Choose folder", () => {
-    const chip = storageChip({
-      ...storageFine,
-      persisted: false,
-      mirrorState: "off",
-      folderName: null,
-    });
-    expect(chip.visible).toBe(true);
-    expect(chip.tint).toBe("warn");
+    expect(chip.icon).toBe("storage");
     expect(chip.label).toEqual({ key: "chip.storage.notPersisted" });
+    expect(chip.title).toEqual({ key: "settings.storage" });
     expect(chip.sentences).toEqual([{ key: "settings.storage.notPersisted" }]);
-    expect(chip.action).toEqual({
-      kind: "chooseFolder",
-      label: { key: "settings.journalFolder.choose" },
-    });
+    expect(chip.action).toEqual({ kind: "openSettings", label: { key: "nav.settings" } });
   });
 
-  it("no folder but persistent: grey, says a folder is missing, Choose folder", () => {
-    const chip = storageChip({ ...storageFine, mirrorState: "off", folderName: null });
+  it("before the browser has answered: grey and short, 'not checked yet'", () => {
+    const chip = storageChip({ persisted: null });
     expect(chip.visible).toBe(true);
     expect(chip.tint).toBe("neutral");
-    expect(chip.label).toEqual({ key: "chip.storage.noFolder" });
-    expect(chip.sentences).toEqual([{ key: "popover.storage.noFolder" }]);
-    expect(chip.action?.kind).toBe("chooseFolder");
-  });
-
-  it("a browser that cannot pick a folder is sent to the settings instead", () => {
-    const chip = storageChip({
-      ...storageFine,
-      persisted: false,
-      mirrorState: "off",
-      folderName: null,
-      folderSupported: false,
-    });
+    expect(chip.label).toEqual({ key: "settings.storage" });
+    expect(chip.sentences).toEqual([{ key: "settings.storage.unknown" }]);
     expect(chip.action?.kind).toBe("openSettings");
-  });
-
-  it("a folder is set but persistence was refused: grey with the folder's name", () => {
-    const chip = storageChip({ ...storageFine, persisted: false });
-    expect(chip.visible).toBe(true);
-    expect(chip.tint).toBe("neutral");
-    expect(chip.label).toEqual({ key: "settings.journalFolder.current", params: { name: "USB" } });
-    expect(chip.sentences).toEqual([
-      { key: "popover.storage.folderNotPersisted", params: { name: "USB" } },
-    ]);
-    expect(chip.action?.kind).toBe("openSettings");
-  });
-
-  it("before the browser has answered, a set folder shows grey with 'not checked yet'", () => {
-    const chip = storageChip({ ...storageFine, persisted: null });
-    expect(chip.visible).toBe(true);
-    expect(chip.tint).toBe("neutral");
-    expect(chip.sentences[1]).toEqual({ key: "settings.storage.unknown" });
   });
 });
 

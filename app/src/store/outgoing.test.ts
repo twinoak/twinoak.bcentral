@@ -3,8 +3,6 @@ import { openTestStore, uniqueDatabaseName } from "../test-support/testStore.ts"
 import { MAX_TEXT_LEN } from "../radio/serial.ts";
 import {
   BatchComposeError,
-  CLOSABLE_STATUSES,
-  CloseError,
   DRILL_PREFIX,
   EmptyMessageError,
   MANUAL_STATUSES,
@@ -16,20 +14,16 @@ import {
   ReplyTargetError,
   StatusChainError,
   appendStatusChange,
-  batchPreview,
   byteLength,
-  closeByHand,
   composeBatch,
   composeMeshMessage,
   composeMessage,
   composeText,
-  isClosable,
   messagePrefix,
   plainText,
   previewText,
   recordManualStatus,
   replySnippet,
-  seqNoPrefix,
 } from "./outgoing.ts";
 import { ValidationError } from "./schema.ts";
 import type { JournalStore } from "./journalStore.ts";
@@ -42,12 +36,12 @@ function compose(store: JournalStore, body: string, counterpartyId = HANS, trans
   return composeMessage(store, { incidentId: INCIDENT, operator: "Thomas", counterpartyId, transport, body });
 }
 
-// A body that makes "#<seqNo> <body>" exactly `total` bytes.
-function bodyOfBytes(seqNo: number, total: number): string {
-  return "x".repeat(total - seqNoPrefix(seqNo).length);
+// A body of exactly `total` bytes of ASCII.
+function bodyOfBytes(total: number): string {
+  return "x".repeat(total);
 }
 
-describe("the #n prefix and the byte limit", () => {
+describe("the text as typed and the byte limit (text protocol v2)", () => {
   it("agrees with the radio layer on 160 bytes", () => {
     expect(MAX_MESSAGE_BYTES).toBe(160);
     expect(MAX_MESSAGE_BYTES).toBe(MAX_TEXT_LEN);
@@ -56,27 +50,21 @@ describe("the #n prefix and the byte limit", () => {
   it("counts bytes of UTF-8, not characters", () => {
     expect(byteLength("abc")).toBe(3);
     expect(byteLength("æøå")).toBe(6);
-    expect(byteLength("#12 ")).toBe(4);
     expect(byteLength("")).toBe(0);
   });
 
-  it("builds the prefix as '#n ' with no leading zeros and one space", () => {
-    expect(seqNoPrefix(1)).toBe("#1 ");
-    expect(seqNoPrefix(12)).toBe("#12 ");
-    expect(seqNoPrefix(1000)).toBe("#1000 ");
-    expect(() => seqNoPrefix(0)).toThrow(RangeError);
-    expect(() => seqNoPrefix(1.5)).toThrow(RangeError);
-    expect(() => seqNoPrefix(-3)).toThrow(RangeError);
-  });
-
-  it("composes the text as transmitted, trimming the body", () => {
-    expect(composeText(1, "Meld status for Nørregade")).toBe("#1 Meld status for Nørregade");
-    expect(composeText(7, "  kør til nr 4 \n")).toBe("#7 kør til nr 4");
+  it("puts nothing in front of the text in a real incident: no number, no marker", () => {
+    expect(messagePrefix(false)).toBe("");
+    expect(composeText("Meld status for Nørregade")).toBe("Meld status for Nørregade");
+    expect(composeText("  kør til nr 4 \n")).toBe("kør til nr 4");
+    // A text that starts with what used to be a number is just the text.
+    expect(composeText("#12 er på plads")).toBe("#12 er på plads");
+    expect(composeText("R1")).toBe("R1");
   });
 
   it("refuses an empty body", () => {
-    expect(() => composeText(1, "")).toThrow(EmptyMessageError);
-    expect(() => composeText(1, "   \n")).toThrow(EmptyMessageError);
+    expect(() => composeText("")).toThrow(EmptyMessageError);
+    expect(() => composeText("   \n")).toThrow(EmptyMessageError);
   });
 
   it("a plain record's text is the body trimmed, with no prefix and no limit (P3-07)", () => {
@@ -85,35 +73,26 @@ describe("the #n prefix and the byte limit", () => {
     expect(() => plainText("   ")).toThrow(EmptyMessageError);
   });
 
-  it("sends exactly 160 bytes including the prefix and refuses 161", () => {
-    expect(byteLength(composeText(1, bodyOfBytes(1, 160)))).toBe(160);
-    expect(() => composeText(1, bodyOfBytes(1, 161))).toThrow(MessageTooLongError);
-    // Danish letters count double: 78 "æ" = 156 bytes + "#1 " = 159; 79 is 161.
-    expect(byteLength(composeText(1, "æ".repeat(78)))).toBe(159);
-    expect(() => composeText(1, "æ".repeat(79))).toThrow(MessageTooLongError);
+  it("sends exactly 160 bytes and refuses 161", () => {
+    expect(byteLength(composeText(bodyOfBytes(160)))).toBe(160);
+    expect(() => composeText(bodyOfBytes(161))).toThrow(MessageTooLongError);
+    try {
+      composeText(bodyOfBytes(161));
+    } catch (error) {
+      expect((error as MessageTooLongError).bytes).toBe(161);
+    }
+    // Danish letters count double: 80 "æ" = 160 bytes; 81 is 162.
+    expect(byteLength(composeText("æ".repeat(80)))).toBe(160);
+    expect(() => composeText("æ".repeat(81))).toThrow(MessageTooLongError);
   });
 
-  it("the prefix's own bytes count: a longer n leaves less room", () => {
-    const body = bodyOfBytes(9, 160); // fits with "#9 "
-    expect(byteLength(composeText(9, body))).toBe(160);
-    expect(() => composeText(10, body)).toThrow(MessageTooLongError);
-  });
-
-  it("previews the predicted prefix, bytes and whether it may be sent", () => {
-    expect(previewText(0, "hej")).toEqual({ seqNo: 1, prefix: "#1 ", bytes: 6, empty: false, tooLong: false });
-    expect(previewText(11, "")).toEqual({ seqNo: 12, prefix: "#12 ", bytes: 4, empty: true, tooLong: false });
-    expect(previewText(0, bodyOfBytes(1, 160)).tooLong).toBe(false);
-    expect(previewText(0, bodyOfBytes(1, 161)).tooLong).toBe(true);
-    expect(previewText(0, bodyOfBytes(1, 161)).bytes).toBe(161);
-  });
-
-  it("a batch previews with the longest prefix among the chosen recipients (P0-08)", () => {
-    expect(batchPreview([0, 11, 3], "hej")).toEqual(previewText(11, "hej"));
-    expect(batchPreview([], "hej")).toEqual(previewText(0, "hej"));
-    // Fits every recipient at #9 or below, not one at #10.
-    const body = bodyOfBytes(9, 160);
-    expect(batchPreview([2, 8], body).tooLong).toBe(false);
-    expect(batchPreview([2, 9], body).tooLong).toBe(true);
+  it("previews the bytes and whether it may be sent; the same for every recipient", () => {
+    expect(previewText("hej")).toEqual({ prefix: "", bytes: 3, empty: false, tooLong: false });
+    expect(previewText("")).toEqual({ prefix: "", bytes: 0, empty: true, tooLong: false });
+    expect(previewText("  ")).toEqual({ prefix: "", bytes: 0, empty: true, tooLong: false });
+    expect(previewText(bodyOfBytes(160)).tooLong).toBe(false);
+    expect(previewText(bodyOfBytes(161)).tooLong).toBe(true);
+    expect(previewText(bodyOfBytes(161)).bytes).toBe(161);
   });
 });
 
@@ -121,49 +100,45 @@ describe("drill mode: the ØVELSE prefix (P1-05)", () => {
   // "ØVELSE " is 8 bytes of UTF-8 (Ø is two), so a drill leaves 8 bytes less for the text.
   const DRILL_BYTES = 8;
 
-  it("the on-air prefix is the Danish word, untranslated, before '#n '", () => {
+  it("the on-air prefix is the Danish word, untranslated, the one thing put in front of the text", () => {
     expect(DRILL_PREFIX).toBe("ØVELSE ");
     expect(byteLength(DRILL_PREFIX)).toBe(DRILL_BYTES);
-    expect(messagePrefix(12, true)).toBe("ØVELSE #12 ");
-    expect(messagePrefix(12, false)).toBe("#12 ");
-    expect(composeText(12, "Kør til Nørregade 4", true)).toBe("ØVELSE #12 Kør til Nørregade 4");
-    expect(composeText(12, "Kør til Nørregade 4")).toBe("#12 Kør til Nørregade 4");
-    expect(composeText(3, "  Meld status \n", true)).toBe("ØVELSE #3 Meld status");
+    expect(messagePrefix(true)).toBe("ØVELSE ");
+    expect(composeText("Kør til Nørregade 4", true)).toBe("ØVELSE Kør til Nørregade 4");
+    expect(composeText("Kør til Nørregade 4")).toBe("Kør til Nørregade 4");
+    expect(composeText("  Meld status \n", true)).toBe("ØVELSE Meld status");
   });
 
   it("the counter includes the prefix: 160 bytes in all, 161 refused", () => {
-    const body = "x".repeat(160 - DRILL_BYTES - seqNoPrefix(3).length);
-    expect(byteLength(composeText(3, body, true))).toBe(160);
-    expect(() => composeText(3, `${body}x`, true)).toThrow(MessageTooLongError);
+    const body = bodyOfBytes(160 - DRILL_BYTES);
+    expect(byteLength(composeText(body, true))).toBe(160);
+    expect(() => composeText(`${body}x`, true)).toThrow(MessageTooLongError);
     // The same body is fine in a real incident, with room to spare.
-    expect(byteLength(composeText(3, `${body}x`))).toBe(153);
-    // A body that fills 160 with "#1 " is 8 bytes over once the drill prefix is in front.
-    expect(() => composeText(1, bodyOfBytes(1, 160), true)).toThrow(MessageTooLongError);
+    expect(byteLength(composeText(`${body}x`))).toBe(153);
+    // A body that fills 160 on its own is 8 bytes over once the drill prefix is in front.
+    expect(() => composeText(bodyOfBytes(160), true)).toThrow(MessageTooLongError);
     try {
-      composeText(1, bodyOfBytes(1, 160), true);
+      composeText(bodyOfBytes(160), true);
     } catch (error) {
       expect((error as MessageTooLongError).bytes).toBe(168);
     }
   });
 
-  it("the preview shows the prefix and counts it, for one recipient and for a batch", () => {
-    // 8 (ØVELSE ) + 3 (#3 ) + 3 (hej).
-    expect(previewText(2, "hej", true)).toEqual({
-      seqNo: 3,
-      prefix: "ØVELSE #3 ",
-      bytes: 14,
+  it("the preview shows the prefix and counts it", () => {
+    // 8 (ØVELSE ) + 3 (hej).
+    expect(previewText("hej", true)).toEqual({
+      prefix: "ØVELSE ",
+      bytes: 11,
       empty: false,
       tooLong: false,
     });
-    expect(previewText(2, "hej")).toEqual({ seqNo: 3, prefix: "#3 ", bytes: 6, empty: false, tooLong: false });
-    expect(previewText(0, bodyOfBytes(1, 160), true).tooLong).toBe(true);
-    expect(previewText(0, bodyOfBytes(1, 160)).tooLong).toBe(false);
-    expect(batchPreview([0, 11, 3], "hej", true)).toEqual(previewText(11, "hej", true));
-    expect(batchPreview([2, 8], bodyOfBytes(9, 160), true).tooLong).toBe(true);
-    expect(batchPreview([2, 8], bodyOfBytes(9, 160 - DRILL_BYTES), true).tooLong).toBe(false);
+    expect(previewText("hej")).toEqual({ prefix: "", bytes: 3, empty: false, tooLong: false });
+    expect(previewText(bodyOfBytes(160), true).tooLong).toBe(true);
+    expect(previewText(bodyOfBytes(160)).tooLong).toBe(false);
+    expect(previewText(bodyOfBytes(160 - DRILL_BYTES), true).tooLong).toBe(false);
   });
 
-  it("a radio message in a drill incident is stored as 'ØVELSE #n …'; a real incident's has no prefix; a record by hand never has one (P3-07)", async () => {
+  it("a radio message in a drill incident is stored as 'ØVELSE …'; a real incident's as typed; a record by hand never has the prefix (P3-07)", async () => {
     const store = await openTestStore();
     const drill = await store.createIncident({ name: "Øvelse 2. november", createdBy: "Thomas", drill: true });
     const real = await store.createIncident({ name: "Strømsvigt", createdBy: "Thomas" });
@@ -174,7 +149,7 @@ describe("drill mode: the ØVELSE prefix (P1-05)", () => {
       transport: "mesh",
       body: "Meld status",
     });
-    expect(first.message.text).toBe("ØVELSE #1 Meld status");
+    expect(first.message.text).toBe("ØVELSE Meld status");
     const second = await composeMessage(store, {
       incidentId: drill.id,
       operator: "Thomas",
@@ -182,9 +157,9 @@ describe("drill mode: the ØVELSE prefix (P1-05)", () => {
       transport: "mesh",
       body: "Kør til nr 4",
     });
-    expect(second.message.text).toBe("ØVELSE #2 Kør til nr 4");
+    expect(second.message.text).toBe("ØVELSE Kør til nr 4");
     // A message by phone, courier or verbal is a plain record in a drill too: the prefix is
-    // for the phones that read the air, and there is no #n to put it before.
+    // for the phones that read the air.
     for (const transport of ["courier", "phone", "verbal"] as const) {
       const { message } = await composeMessage(store, {
         incidentId: drill.id,
@@ -195,9 +170,7 @@ describe("drill mode: the ØVELSE prefix (P1-05)", () => {
       });
       expect(message.text).toBe("Meld status");
       expect(message.transport).toBe(transport);
-      expect(message.seqNo).toBeUndefined();
     }
-    expect(await store.lastSeqNo(HANS)).toBe(2);
     const { message: plain } = await composeMessage(store, {
       incidentId: real.id,
       operator: "Thomas",
@@ -205,22 +178,20 @@ describe("drill mode: the ØVELSE prefix (P1-05)", () => {
       transport: "mesh",
       body: "Meld status",
     });
-    // The counter is per recipient, shared across incidents (text-protocol.md: never reset).
-    expect(plain.text).toBe("#3 Meld status");
+    expect(plain.text).toBe("Meld status");
     // An incident the store does not know is not a drill.
     const { message: unknown } = await compose(store, "Meld status", PETER);
-    expect(unknown.text).toBe("#1 Meld status");
+    expect(unknown.text).toBe("Meld status");
     store.close();
   });
 
-  it("the store path refuses 161 bytes with the prefix and leaves the counter untouched", async () => {
+  it("the store path refuses 161 bytes with the prefix and stores nothing", async () => {
     const store = await openTestStore();
     const drill = await store.createIncident({ name: "Øvelse", createdBy: "Thomas", drill: true });
-    const body = bodyOfBytes(1, 160);
+    const body = bodyOfBytes(160);
     await expect(
       composeMessage(store, { incidentId: drill.id, operator: "Thomas", counterpartyId: HANS, transport: "mesh", body }),
     ).rejects.toBeInstanceOf(MessageTooLongError);
-    expect(await store.lastSeqNo(HANS)).toBe(0);
     expect(await store.allEntries()).toEqual([]);
     const { message } = await composeMessage(store, {
       incidentId: drill.id,
@@ -230,7 +201,7 @@ describe("drill mode: the ØVELSE prefix (P1-05)", () => {
       body: body.slice(DRILL_BYTES),
     });
     expect(byteLength(message.text ?? "")).toBe(160);
-    expect(message.text?.startsWith("ØVELSE #1 ")).toBe(true);
+    expect(message.text?.startsWith("ØVELSE ")).toBe(true);
     store.close();
   });
 
@@ -243,7 +214,7 @@ describe("drill mode: the ØVELSE prefix (P1-05)", () => {
       counterpartyIds: [HANS, PETER],
       body: "Meld status",
     });
-    expect(batch.map((c) => c.message.text)).toEqual(["ØVELSE #1 Meld status", "ØVELSE #1 Meld status"]);
+    expect(batch.map((c) => c.message.text)).toEqual(["ØVELSE Meld status", "ØVELSE Meld status"]);
     expect(new Set(batch.map((c) => c.message.batchId)).size).toBe(1);
     store.close();
   });
@@ -253,7 +224,7 @@ describe("composeBatch (send to all, P0-08)", () => {
   const ANNE = "01JB8ZK3QX9V2M4N6P8R0T2W90";
   const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 
-  it("stores one mesh message_out per recipient with that recipient's own next #n, all pending, all with one batchId", async () => {
+  it("stores one mesh message_out per recipient with the same text, all pending, all with one batchId", async () => {
     const store = await openTestStore();
     await compose(store, "earlier", HANS);
     await compose(store, "earlier", HANS);
@@ -263,10 +234,10 @@ describe("composeBatch (send to all, P0-08)", () => {
       counterpartyIds: [HANS, PETER, ANNE],
       body: " Meld status ",
     });
-    expect(batch.map((c) => [c.message.counterpartyId, c.message.seqNo, c.message.text])).toEqual([
-      [HANS, 3, "#3 Meld status"],
-      [PETER, 1, "#1 Meld status"],
-      [ANNE, 1, "#1 Meld status"],
+    expect(batch.map((c) => [c.message.counterpartyId, c.message.text])).toEqual([
+      [HANS, "Meld status"],
+      [PETER, "Meld status"],
+      [ANNE, "Meld status"],
     ]);
     const batchId = batch[0]?.message.batchId ?? "";
     expect(batchId).toMatch(ULID);
@@ -307,58 +278,71 @@ describe("composeBatch (send to all, P0-08)", () => {
 
   it("a failure in the middle keeps what was stored and says where it stopped", async () => {
     const store = await openTestStore();
-    for (let i = 0; i < 9; i++) {
-      await compose(store, "x", PETER);
-    }
-    // Fits "#1 " (Hans) and "#9 " but not Peter's "#10 ".
-    const body = bodyOfBytes(9, 160);
+    // A recipient id that is not a ULID: the schema refuses the second message.
     let failure: unknown;
     try {
-      await composeBatch(store, { incidentId: INCIDENT, operator: "Thomas", counterpartyIds: [HANS, PETER, ANNE], body });
+      await composeBatch(store, {
+        incidentId: INCIDENT,
+        operator: "Thomas",
+        counterpartyIds: [HANS, "not-a-ulid", ANNE],
+        body: "Meld status",
+      });
     } catch (error) {
       failure = error;
     }
     expect(failure).toBeInstanceOf(BatchComposeError);
     const batchError = failure as BatchComposeError;
-    expect(batchError.counterpartyId).toBe(PETER);
-    expect(batchError.cause).toBeInstanceOf(MessageTooLongError);
+    expect(batchError.counterpartyId).toBe("not-a-ulid");
+    expect(batchError.cause).toBeInstanceOf(ValidationError);
     expect(batchError.stored.map((c) => c.message.counterpartyId)).toEqual([HANS]);
     expect(await store.statusOf(batchError.stored[0]?.message.id ?? "")).toBe("pending");
-    // Nothing for Anne, and Peter's counter did not move.
+    // Nothing for Anne.
     const outs = (await store.allEntries()).filter((e) => e.type === "message_out");
     expect(outs.filter((e) => e.counterpartyId === ANNE)).toHaveLength(0);
-    expect(await store.lastSeqNo(PETER)).toBe(9);
+    expect(outs).toHaveLength(1);
     store.close();
   });
 });
 
 describe("composeMessage", () => {
-  it("stores the message_out with #1 and nothing else; its status is pending (P1-01)", async () => {
+  it("stores the message_out with the text as typed and nothing else; its status is pending (P1-01)", async () => {
     const store = await openTestStore();
     const { message } = await compose(store, "Meld status for Nørregade");
     expect(message.type).toBe("message_out");
     expect(message.transport).toBe("mesh");
     expect(message.counterpartyId).toBe(HANS);
-    expect(message.seqNo).toBe(1);
     expect(message.batchId).toBeUndefined();
-    expect(message.text).toBe("#1 Meld status for Nørregade");
+    expect(message.text).toBe("Meld status for Nørregade");
     expect(await store.statusOf(message.id)).toBe("pending");
-    expect(await store.lastSeqNo(HANS)).toBe(1);
     expect(await store.allEntries()).toEqual([message]);
     expect(await store.entriesReferringTo(message.id)).toEqual([]);
     store.close();
   });
 
-  it("increments #n per recipient, independently", async () => {
+  it("two messages to the same recipient are two entries with the same text, nothing numbered", async () => {
     const store = await openTestStore();
-    const a = await compose(store, "one");
-    const b = await compose(store, "two");
-    const p = await compose(store, "to Peter", PETER);
-    const c = await compose(store, "three");
-    expect([a.message.seqNo, b.message.seqNo, c.message.seqNo]).toEqual([1, 2, 3]);
-    expect(p.message.seqNo).toBe(1);
-    expect(c.message.text).toBe("#3 three");
-    expect(p.message.text).toBe("#1 to Peter");
+    const a = await compose(store, "Meld status");
+    const b = await compose(store, "Meld status");
+    const p = await compose(store, "Meld status", PETER);
+    expect(a.message.id).not.toBe(b.message.id);
+    expect([a.message.text, b.message.text, p.message.text]).toEqual([
+      "Meld status",
+      "Meld status",
+      "Meld status",
+    ]);
+    expect(Object.keys(a.message).sort()).toEqual([
+      "clockTrust",
+      "counterpartyId",
+      "deviceId",
+      "deviceSeq",
+      "id",
+      "incidentId",
+      "operator",
+      "text",
+      "timestamp",
+      "transport",
+      "type",
+    ]);
     store.close();
   });
 
@@ -371,49 +355,31 @@ describe("composeMessage", () => {
 
     const second = await openTestStore({ name });
     const { message } = await compose(second, "three");
-    expect(message.seqNo).toBe(3);
-    expect(message.text).toBe("#3 three");
-    expect(await second.lastSeqNo(HANS)).toBe(3);
+    expect(message.text).toBe("three");
+    expect(message.deviceSeq).toBe(3);
     second.close();
   });
 
-  it("the store path refuses 161 bytes and leaves the counter and the journal untouched", async () => {
+  it("the store path refuses 161 bytes and leaves the journal untouched", async () => {
     const store = await openTestStore();
-    await expect(compose(store, bodyOfBytes(1, 161))).rejects.toBeInstanceOf(MessageTooLongError);
-    expect(await store.lastSeqNo(HANS)).toBe(0);
+    await expect(compose(store, bodyOfBytes(161))).rejects.toBeInstanceOf(MessageTooLongError);
     expect(await store.allEntries()).toEqual([]);
     expect(await store.lastDeviceSeq()).toBe(0);
 
-    // The next send still gets #1: no gap from the refusal.
-    const { message } = await compose(store, bodyOfBytes(1, 160));
-    expect(message.seqNo).toBe(1);
+    const { message } = await compose(store, bodyOfBytes(160));
     expect(byteLength(message.text ?? "")).toBe(160);
+    expect(message.deviceSeq).toBe(1);
     store.close();
   });
 
-  it("refuses an empty body before anything is reserved", async () => {
+  it("refuses an empty body before anything is stored", async () => {
     const store = await openTestStore();
     await expect(compose(store, "  ")).rejects.toBeInstanceOf(EmptyMessageError);
-    expect(await store.lastSeqNo(HANS)).toBe(0);
     expect(await store.allEntries()).toEqual([]);
     store.close();
   });
 
-  it("the limit is checked against the number actually reserved", async () => {
-    const store = await openTestStore();
-    for (let i = 0; i < 9; i++) {
-      await compose(store, "x");
-    }
-    expect(await store.lastSeqNo(HANS)).toBe(9);
-    // "#10 " is one byte longer than "#9 ", so a body that fits #9 does not fit #10.
-    await expect(compose(store, bodyOfBytes(9, 160))).rejects.toBeInstanceOf(MessageTooLongError);
-    expect(await store.lastSeqNo(HANS)).toBe(9);
-    const { message } = await compose(store, bodyOfBytes(10, 160));
-    expect(message.seqNo).toBe(10);
-    store.close();
-  });
-
-  it("a message by phone, courier or verbal is a plain record: no seqNo, no prefix, no status, the counter untouched (P3-07)", async () => {
+  it("a message by phone, courier or verbal is a plain record: no prefix, no status (P3-07)", async () => {
     const store = await openTestStore();
     const { message } = await compose(store, "  Pumpe på vej med Peter på cykel ", HANS, "courier");
     expect(message).toMatchObject({
@@ -422,30 +388,24 @@ describe("composeMessage", () => {
       counterpartyId: HANS,
       text: "Pumpe på vej med Peter på cykel",
     });
-    expect("seqNo" in message).toBe(false);
     expect("batchId" in message).toBe(false);
     expect(await store.statusOf(message.id)).toBeNull();
     expect(await store.entriesReferringTo(message.id)).toEqual([]);
-    expect(await store.lastSeqNo(HANS)).toBe(0);
     expect(await store.allEntries()).toHaveLength(1);
-    // The next radio message to Hans is #1: the record took no number.
-    const { message: radio } = await compose(store, "Meld status");
-    expect(radio.text).toBe("#1 Meld status");
     // Over the radio's limit is fine by hand: a courier note can be long.
     const { message: long } = await compose(store, "x".repeat(400), HANS, "phone");
     expect(long.text).toBe("x".repeat(400));
     // Empty is refused like a radio message, and nothing is written.
     await expect(compose(store, "  \n", HANS, "verbal")).rejects.toBeInstanceOf(EmptyMessageError);
-    expect(await store.allEntries()).toHaveLength(3);
+    expect(await store.allEntries()).toHaveLength(2);
     store.close();
   });
 
-  it("an invalid input is rejected by the schema and reserves nothing", async () => {
+  it("an invalid input is rejected by the schema and stores nothing", async () => {
     const store = await openTestStore();
     await expect(
       composeMessage(store, { incidentId: "not-a-ulid", operator: "Thomas", counterpartyId: HANS, transport: "mesh", body: "x" }),
     ).rejects.toBeInstanceOf(ValidationError);
-    expect(await store.lastSeqNo(HANS)).toBe(0);
     expect(await store.allEntries()).toEqual([]);
     store.close();
   });
@@ -459,17 +419,17 @@ describe("composeMeshMessage (the MeshCore tab, P3-01)", () => {
   }
   const hansId = async (store: JournalStore) => (await store.allRegisterEntries())[0]!.id;
 
-  it("always stores transport mesh, with the recipient's next #n", async () => {
+  it("always stores transport mesh, with the text as typed", async () => {
     const store = await storeWithHans();
     const id = await hansId(store);
     const { message } = await composeMeshMessage(store, { incidentId: INCIDENT, operator: "Thomas", counterpartyId: id, body: "Meld status" });
-    expect(message).toMatchObject({ type: "message_out", transport: "mesh", counterpartyId: id, seqNo: 1, text: "#1 Meld status" });
+    expect(message).toMatchObject({ type: "message_out", transport: "mesh", counterpartyId: id, text: "Meld status" });
     expect(message.refersTo).toBeUndefined();
     expect(await store.statusOf(message.id)).toBe("pending");
     store.close();
   });
 
-  it("refuses a contact without a radio (P3-06) and an unknown id, and reserves nothing", async () => {
+  it("refuses a contact without a radio (P3-06) and an unknown id, and stores nothing", async () => {
     const store = await storeWithHans();
     const grethe = await store.createRegisterEntry({ label: "Grethe", phone: "12 34 56 78" });
     await expect(
@@ -478,13 +438,12 @@ describe("composeMeshMessage (the MeshCore tab, P3-01)", () => {
     await expect(
       composeMeshMessage(store, { incidentId: INCIDENT, operator: "Thomas", counterpartyId: PETER, body: "x" }),
     ).rejects.toBeInstanceOf(RecipientError);
-    expect(await store.lastSeqNo(grethe.id)).toBe(0);
     expect(await store.allEntries()).toEqual([]);
     // Given a radio later (edit: key and origin), the same contact is a recipient like any other.
     const withRadio = await store.putRegisterEntry({ ...grethe, publicKey: "7b".repeat(32), origin: "issued" });
     const { message } = await composeMeshMessage(store, { incidentId: INCIDENT, operator: "Thomas", counterpartyId: withRadio.id, body: "x" });
     expect(message.counterpartyId).toBe(grethe.id);
-    expect(message.text).toBe("#1 x");
+    expect(message.text).toBe("x");
     store.close();
   });
 
@@ -514,10 +473,10 @@ describe("reply from the row (P1-02)", () => {
     });
   }
 
-  it("a reply is a message_out with refersTo = the incoming entry's id and the recipient's next #n", async () => {
+  it("a reply is a message_out with refersTo = the incoming entry's id", async () => {
     const store = await openTestStore();
     await compose(store, "Meld status for Nørregade");
-    const question = await incoming(store, "vedr. #1 alle ok, kælder i nr 4 har vand");
+    const question = await incoming(store, "alle ok, kælder i nr 4 har vand");
     const { message } = await composeMessage(store, {
       incidentId: INCIDENT,
       operator: "Thomas",
@@ -528,8 +487,7 @@ describe("reply from the row (P1-02)", () => {
     });
     expect(message.type).toBe("message_out");
     expect(message.refersTo).toBe(question.id);
-    expect(message.seqNo).toBe(2);
-    expect(message.text).toBe("#2 Pumpe på vej");
+    expect(message.text).toBe("Pumpe på vej");
     expect(message.counterpartyId).toBe(HANS);
     expect(await store.statusOf(message.id)).toBe("pending");
     // The link is on the reply only; the incoming entry is untouched (entries are immutable).
@@ -552,8 +510,6 @@ describe("reply from the row (P1-02)", () => {
     expect(message.transport).toBe("courier");
     expect(message.refersTo).toBe(note.id);
     expect(message.text).toBe("Tak, kom tilbage til staben");
-    expect(message.seqNo).toBeUndefined();
-    expect(await store.lastSeqNo(HANS)).toBe(0);
     store.close();
   });
 
@@ -566,7 +522,7 @@ describe("reply from the row (P1-02)", () => {
     store.close();
   });
 
-  it("refuses a reply to an entry that is not a stored message_in, and reserves nothing", async () => {
+  it("refuses a reply to an entry that is not a stored message_in, and stores nothing", async () => {
     const store = await openTestStore();
     const { message: order } = await compose(store, "x");
     for (const refersTo of ["01JB8ZK3QX9V2M4N6P8R0T2X00", order.id]) {
@@ -581,14 +537,13 @@ describe("reply from the row (P1-02)", () => {
         }),
       ).rejects.toBeInstanceOf(ReplyTargetError);
     }
-    expect(await store.lastSeqNo(HANS)).toBe(1);
     expect(await store.allEntries()).toEqual([order]);
     store.close();
   });
 
   it("the snippet is the first 60 characters with an ellipsis when cut, counted in characters", () => {
     expect(REPLY_SNIPPET_LENGTH).toBe(60);
-    expect(replySnippet("vedr. #1 alle ok")).toBe("vedr. #1 alle ok");
+    expect(replySnippet("alle ok")).toBe("alle ok");
     expect(replySnippet("x".repeat(60))).toBe("x".repeat(60));
     expect(replySnippet("x".repeat(61))).toBe(`${"x".repeat(60)}…`);
     // Danish letters and an emoji are one character each, never split.
@@ -617,7 +572,7 @@ describe("status changes", () => {
     for (const transport of ["courier", "phone", "verbal"] as const) {
       const { message } = await compose(store, "Pumpe på vej", HANS, transport);
       const before = await store.lastDeviceSeq();
-      for (const status of ["pending", "sent", "delivered", "roger", "given_up", "closed"] as const) {
+      for (const status of ["pending", "sent", "delivered", "given_up"] as const) {
         await expect(appendStatusChange(store, message, status, "r")).rejects.toBeInstanceOf(
           StatusChainError,
         );
@@ -632,11 +587,11 @@ describe("status changes", () => {
     store.close();
   });
 
-  it("the operator cannot mark a message by hand on a non-radio transport: there is nothing to mark (P3-07)", async () => {
+  it("the operator cannot give up a message by hand on a non-radio transport: there is nothing to mark (P3-07)", async () => {
     const store = await openTestStore();
     const { message } = await compose(store, "Pumpe på vej", HANS, "courier");
     const before = await store.lastDeviceSeq();
-    for (const status of ["sent", "delivered", "roger", "given_up"] as const) {
+    for (const status of ["sent", "delivered", "given_up"] as const) {
       await expect(
         recordManualStatus(store, message, status, { operator: "Anne", text: "Peter cyklede 19:10" }),
       ).rejects.toBeInstanceOf(ManualStatusError);
@@ -646,35 +601,37 @@ describe("status changes", () => {
     store.close();
   });
 
-  it("a manual status change needs a reason (P0-07)", async () => {
+  it("a manual status change needs a reason (P0-07), and the reason is the status change's text", async () => {
     const store = await openTestStore();
     const { message } = await compose(store, "x");
     await appendStatusChange(store, message, "sent");
-    await expect(recordManualStatus(store, message, "roger", { operator: "Anne", text: "" })).rejects.toBeInstanceOf(
+    const seqBefore = await store.lastDeviceSeq();
+    await expect(recordManualStatus(store, message, "given_up", { operator: "Anne", text: "" })).rejects.toBeInstanceOf(
       ManualStatusError,
     );
-    await expect(recordManualStatus(store, message, "roger", { operator: "Anne", text: " \n " })).rejects.toBeInstanceOf(
+    await expect(recordManualStatus(store, message, "given_up", { operator: "Anne", text: " \n " })).rejects.toBeInstanceOf(
       ManualStatusError,
     );
+    // Nothing was written by the refusals.
     expect(await store.statusOf(message.id)).toBe("sent");
-    expect(await store.lastDeviceSeq()).toBe(2);
+    expect(await store.lastDeviceSeq()).toBe(seqBefore);
+
+    const givenUp = await recordManualStatus(store, message, "given_up", {
+      operator: "Anne",
+      text: "  browser reloaded mid-send, no receipt  ",
+    });
+    expect(givenUp.type).toBe("status_change");
+    expect(givenUp.refersTo).toBe(message.id);
+    expect(givenUp.newStatus).toBe("given_up");
+    expect(givenUp.text).toBe("browser reloaded mid-send, no receipt");
+    expect(givenUp.operator).toBe("Anne");
+    expect(await store.statusOf(message.id)).toBe("given_up");
     store.close();
   });
 
-  it("roger is final for a manual status too", async () => {
+  it("given up is the one status the operator sets by hand; sent and delivered are the radio's", async () => {
     const store = await openTestStore();
-    const { message } = await compose(store, "x");
-    await recordManualStatus(store, message, "roger", { operator: "Anne", text: "ok" });
-    await expect(
-      recordManualStatus(store, message, "given_up", { operator: "Anne", text: "ok" }),
-    ).rejects.toBeInstanceOf(ManualStatusError);
-    expect(await store.statusOf(message.id)).toBe("roger");
-    store.close();
-  });
-
-  it("on a mesh message the operator may give up or record a roger, but sent and delivered are the radio's", async () => {
-    const store = await openTestStore();
-    expect(MANUAL_STATUSES).toEqual(["roger", "given_up"]);
+    expect(MANUAL_STATUSES).toEqual(["given_up"]);
 
     const stuck = await compose(store, "x");
     await appendStatusChange(store, stuck.message, "sent");
@@ -689,40 +646,30 @@ describe("status changes", () => {
       text: "browser reloaded mid-send, no receipt",
     });
     expect(givenUp.newStatus).toBe("given_up");
-    expect(givenUp.text).toBe("browser reloaded mid-send, no receipt");
     expect(await store.statusOf(stuck.message.id)).toBe("given_up");
 
-    const byPhone = await compose(store, "y");
-    await appendStatusChange(store, byPhone.message, "sent");
-    await recordManualStatus(store, byPhone.message, "roger", { operator: "Anne", text: "Hans rang: modtaget" });
-    expect(await store.statusOf(byPhone.message.id)).toBe("roger");
+    // A pending message can be given up too (waiting in the paused queue, P3-08), and a
+    // given-up one again, with a new reason ("send by courier" writes one, store/handover.ts).
+    const waiting = await compose(store, "y");
+    await recordManualStatus(store, waiting.message, "given_up", { operator: "Anne", text: "ingen radio" });
+    expect(await store.statusOf(waiting.message.id)).toBe("given_up");
+    const again = await recordManualStatus(store, waiting.message, "given_up", { operator: "Anne", text: "sent via Courier" });
+    expect(again.text).toBe("sent via Courier");
+    expect(await store.statusOf(waiting.message.id)).toBe("given_up");
     store.close();
   });
 
-  it("a manual given_up or roger on a mesh message needs a reason too, and the reason is the status change's text (P1-03)", async () => {
+  it("delivered is final (text protocol v2): nothing is set by hand after it", async () => {
     const store = await openTestStore();
     const { message } = await compose(store, "x");
     await appendStatusChange(store, message, "sent");
-    const seqBefore = await store.lastDeviceSeq();
-    for (const status of ["given_up", "roger"] as const) {
-      await expect(recordManualStatus(store, message, status, { operator: "Anne", text: "" })).rejects.toBeInstanceOf(
-        ManualStatusError,
-      );
-      await expect(
-        recordManualStatus(store, message, status, { operator: "Anne", text: " \t " }),
-      ).rejects.toBeInstanceOf(ManualStatusError);
-    }
-    // Nothing was written by the refusals.
-    expect(await store.statusOf(message.id)).toBe("sent");
-    expect(await store.lastDeviceSeq()).toBe(seqBefore);
-
-    const roger = await recordManualStatus(store, message, "roger", { operator: "Anne", text: "  sagde ok på vej forbi  " });
-    expect(roger.type).toBe("status_change");
-    expect(roger.refersTo).toBe(message.id);
-    expect(roger.newStatus).toBe("roger");
-    expect(roger.text).toBe("sagde ok på vej forbi");
-    expect(roger.operator).toBe("Anne");
-    expect(await store.statusOf(message.id)).toBe("roger");
+    await appendStatusChange(store, message, "delivered");
+    const before = await store.lastDeviceSeq();
+    await expect(
+      recordManualStatus(store, message, "given_up", { operator: "Anne", text: "ok" }),
+    ).rejects.toBeInstanceOf(ManualStatusError);
+    expect(await store.lastDeviceSeq()).toBe(before);
+    expect(await store.statusOf(message.id)).toBe("delivered");
     store.close();
   });
 
@@ -739,116 +686,6 @@ describe("status changes", () => {
       ManualStatusError,
     );
     expect(await store.statusOf(radio.message.id)).toBe("pending");
-    store.close();
-  });
-});
-
-describe("close an unconfirmed radio message (P3-09)", () => {
-  it("closes a delivered message with a note: one status_change closed, the note as its text, the operator", async () => {
-    const store = await openTestStore();
-    const { message } = await compose(store, "Kør til nr 4");
-    await appendStatusChange(store, message, "sent");
-    await appendStatusChange(store, message, "delivered");
-    const closed = await closeByHand(store, message, { operator: "Anne", note: "  Hans er kørt, ingen R  " });
-    expect(closed).toMatchObject({
-      type: "status_change",
-      refersTo: message.id,
-      newStatus: "closed",
-      text: "Hans er kørt, ingen R",
-      operator: "Anne",
-      incidentId: INCIDENT,
-    });
-    expect(closed.counterpartyId).toBeUndefined();
-    expect(await store.statusOf(message.id)).toBe("closed");
-    // The one write, after sent and delivered.
-    const chain = (await store.entriesReferringTo(message.id)).map((e) => e.newStatus);
-    expect(chain).toEqual(["sent", "delivered", "closed"]);
-    store.close();
-  });
-
-  it("closes without a note: the text is empty, stored as such", async () => {
-    const store = await openTestStore();
-    const { message } = await compose(store, "x");
-    await appendStatusChange(store, message, "sent");
-    const closed = await closeByHand(store, message, { operator: "Anne", note: "" });
-    expect(closed.text).toBe("");
-    expect(await store.statusOf(message.id)).toBe("closed");
-    const blank = await compose(store, "y");
-    await appendStatusChange(store, blank.message, "sent");
-    expect((await closeByHand(store, blank.message, { operator: "Anne", note: " \n " })).text).toBe("");
-    store.close();
-  });
-
-  it("closes a given-up message too, and a sent one whose receipt is still out", async () => {
-    const store = await openTestStore();
-    expect(CLOSABLE_STATUSES).toEqual(["sent", "delivered", "given_up"]);
-    const givenUp = await compose(store, "x");
-    await appendStatusChange(store, givenUp.message, "sent");
-    await appendStatusChange(store, givenUp.message, "given_up", "no ack after 3 attempts");
-    await closeByHand(store, givenUp.message, { operator: "Anne", note: "" });
-    expect(await store.statusOf(givenUp.message.id)).toBe("closed");
-    const sent = await compose(store, "y");
-    await appendStatusChange(store, sent.message, "sent");
-    await closeByHand(store, sent.message, { operator: "Anne", note: "" });
-    expect(await store.statusOf(sent.message.id)).toBe("closed");
-    for (const status of ["sent", "delivered", "given_up"] as const) {
-      expect(isClosable(status)).toBe(true);
-    }
-    for (const status of ["pending", "roger", "closed", "reopened", null] as const) {
-      expect(isClosable(status)).toBe(false);
-    }
-    store.close();
-  });
-
-  it("refuses a pending message (nothing was sent: send it, mark it or leave it), nothing written", async () => {
-    const store = await openTestStore();
-    const { message } = await compose(store, "x");
-    const before = await store.lastDeviceSeq();
-    await expect(closeByHand(store, message, { operator: "Anne", note: "n" })).rejects.toBeInstanceOf(
-      CloseError,
-    );
-    expect(await store.statusOf(message.id)).toBe("pending");
-    expect(await store.lastDeviceSeq()).toBe(before);
-    store.close();
-  });
-
-  it("closed is final: no close, no mark after it; roger is final for a close too", async () => {
-    const store = await openTestStore();
-    const { message } = await compose(store, "x");
-    await appendStatusChange(store, message, "sent");
-    await closeByHand(store, message, { operator: "Anne", note: "" });
-    const before = await store.lastDeviceSeq();
-    await expect(closeByHand(store, message, { operator: "Anne", note: "again" })).rejects.toBeInstanceOf(
-      CloseError,
-    );
-    for (const status of ["roger", "given_up"] as const) {
-      await expect(
-        recordManualStatus(store, message, status, { operator: "Anne", text: "r" }),
-      ).rejects.toBeInstanceOf(ManualStatusError);
-    }
-    expect(await store.lastDeviceSeq()).toBe(before);
-    expect(await store.statusOf(message.id)).toBe("closed");
-
-    const confirmed = await compose(store, "y");
-    await appendStatusChange(store, confirmed.message, "sent");
-    await appendStatusChange(store, confirmed.message, "roger", "r");
-    await expect(closeByHand(store, confirmed.message, { operator: "Anne", note: "" })).rejects.toBeInstanceOf(
-      CloseError,
-    );
-    expect(await store.statusOf(confirmed.message.id)).toBe("roger");
-    store.close();
-  });
-
-  it("refuses a message by phone, courier or verbal (no status to close) and anything that is not a message_out", async () => {
-    const store = await openTestStore();
-    const byCourier = await compose(store, "Pumpe på vej", HANS, "courier");
-    await expect(closeByHand(store, byCourier.message, { operator: "Anne", note: "" })).rejects.toBeInstanceOf(
-      CloseError,
-    );
-    expect(await store.statusOf(byCourier.message.id)).toBeNull();
-    const note = await store.appendEntry({ incidentId: INCIDENT, operator: "Anne", type: "note", text: "n" });
-    await expect(closeByHand(store, note, { operator: "Anne", note: "" })).rejects.toBeInstanceOf(CloseError);
-    expect(await store.entriesReferringTo(note.id)).toEqual([]);
     store.close();
   });
 });

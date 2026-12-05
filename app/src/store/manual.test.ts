@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { openTestStore } from "../test-support/testStore.ts";
 import { ManualEntryError, appendCorrection, appendMessageIn, appendNote } from "./manual.ts";
 import { appendStatusChange, composeMessage } from "./outgoing.ts";
-import { applyIncoming } from "./incoming.ts";
 import type { JournalStore } from "./journalStore.ts";
 
 const INCIDENT = "01JB8ZK3QX9V2M4N6P8R0T2W4Z";
@@ -122,7 +121,7 @@ describe("incoming message on a non-mesh transport", () => {
     store.close();
   });
 
-  it("is not parsed for roger: 'R1' by phone stays a message; a phone message_out has no status to move (P3-07)", async () => {
+  it("nothing in its text is read: 'R1' by phone stays a message; a phone message_out has no status to move (P3-07)", async () => {
     const store = await openTestStore();
     const entry = await hans(store);
     const { message } = await composeMessage(store, {
@@ -140,11 +139,10 @@ describe("incoming message on a non-mesh transport", () => {
       text: "R1",
     });
     expect(phoned.text).toBe("R1");
-    expect(message.seqNo).toBeUndefined();
+    expect(phoned.refersTo).toBeUndefined();
     expect(await store.statusOf(message.id)).toBeNull();
-    // Were the roger rules applied to it, they would find no numbered message to close.
-    expect(await applyIncoming(store, phoned)).toBeNull();
     expect(await store.entriesReferringTo(message.id)).toEqual([]);
+    expect(await store.lastDeviceSeq()).toBe(2);
     store.close();
   });
 

@@ -1,9 +1,10 @@
 // The journal screen's derivations against contract/examples/walkthrough.json and a
 // send-to-all fixture: the phase-0 walkthrough as a stack of slips, newest on top, with the
 // status strip on each radio message and its transitions folded into a history (P1-01), the
-// courier record a plain row with none (P3-07); the batch row with its counters; the open
-// items per register entry; "last heard from". Everything is a pure function of the entries,
-// so "derived live" is shown by appending an entry to the array and deriving again.
+// courier record a plain row with none (P3-07); the batch row with its counters; the
+// undelivered messages per register entry (P4-00); "last heard from". Everything is a pure
+// function of the entries, so "derived live" is shown by appending an entry to the array and
+// deriving again.
 
 import { describe, expect, it } from "vitest";
 import { loadWalkthrough } from "../test-support/walkthrough.ts";
@@ -20,9 +21,6 @@ import {
   findRow,
   isDrillText,
   lastHeardFrom,
-  lateRogerIds,
-  lateRogersOf,
-  openItems,
   openPoints,
   pointOf,
   pointsFor,
@@ -33,6 +31,9 @@ import {
   splitPrefix,
   statusStrip,
   textVersions,
+  undeliveredItems,
+  UNDELIVERED_STATUSES,
+  WAITING_STATUSES,
   type MessageView,
   type TimelineRow,
 } from "./journalView.ts";
@@ -50,8 +51,6 @@ const W = {
   order1Pending: "01JB8ZK3QX9V2M4N6P8R0T2W52",
   order1Sent: "01JB8ZK3QX9V2M4N6P8R0T2W53",
   order1Delivered: "01JB8ZK3QX9V2M4N6P8R0T2W54",
-  rogerIn: "01JB8ZK3QX9V2M4N6P8R0T2W55",
-  order1Roger: "01JB8ZK3QX9V2M4N6P8R0T2W56",
   freeTextIn: "01JB8ZK3QX9V2M4N6P8R0T2W57",
   note: "01JB8ZK3QX9V2M4N6P8R0T2W58",
   courier2: "01JB8ZK3QX9V2M4N6P8R0T2W59",
@@ -105,10 +104,10 @@ function statusChange(options: {
   };
 }
 
+// A radio message: the text as typed (text protocol v2), with the drill prefix in a drill.
 function messageOut(options: {
   counterpartyId: string;
-  seqNo: number;
-  body: string;
+  text: string;
   at: string;
   batchId?: string;
   refersTo?: string;
@@ -125,14 +124,13 @@ function messageOut(options: {
     type: "message_out",
     transport: "mesh",
     counterpartyId: options.counterpartyId,
-    seqNo: options.seqNo,
     batchId: options.batchId,
     refersTo: options.refersTo,
-    text: `#${options.seqNo} ${options.body}`,
+    text: options.text,
   };
 }
 
-// A message by phone, courier or verbal: a plain record, no number, no prefix (P3-07).
+// A message by phone, courier or verbal: a plain record, no prefix (P3-07).
 function plainOut(options: {
   counterpartyId: string;
   text: string;
@@ -246,26 +244,18 @@ describe("ordering", () => {
   });
 });
 
-describe("timeline of the phase-0 walkthrough (P1-01)", () => {
+describe("timeline of the walkthrough (P1-01; text protocol v2 since P4-00)", () => {
   const rows = buildTimeline([...walkthrough.entries].reverse());
 
-  it("is one row per slip, newest on top: incident close, courier #2, note, free text in, R1 in, #1", () => {
+  it("is one row per slip, newest on top: incident close, the courier record, the note, the reply in, the order", () => {
     expect(rows.map((row) => row.id)).toEqual([
       W.incidentClosed,
       W.courier2,
       W.note,
       W.freeTextIn,
-      W.rogerIn,
       W.order1,
     ]);
-    expect(rows.map((row) => row.kind)).toEqual([
-      "entry",
-      "message",
-      "entry",
-      "entry",
-      "entry",
-      "message",
-    ]);
+    expect(rows.map((row) => row.kind)).toEqual(["entry", "message", "entry", "entry", "message"]);
   });
 
   it("no status change of a message is a row; the incident's close is, since it refers to the incident", () => {
@@ -280,17 +270,13 @@ describe("timeline of the phase-0 walkthrough (P1-01)", () => {
     }
   });
 
-  it("a radio message carries its strip: #1 sent · delivered · roger; the courier record has no status, no strip (P3-07)", () => {
+  it("a radio message carries its strip: the order sent · delivered, and delivered is the end; the courier record has no status, no strip (P3-07)", () => {
     const order1 = messageRow(rows, W.order1);
-    expect(order1.status).toBe("roger");
-    expect(strip(order1)).toEqual([
-      "sent 2026-10-28T19:00:02Z",
-      "delivered 2026-10-28T19:00:09Z",
-      "roger 2026-10-28T19:03:40Z",
-    ]);
+    expect(order1.status).toBe("delivered");
+    expect(order1.entry.text).toBe("Meld status for Nørregade");
+    expect(strip(order1)).toEqual(["sent 2026-10-28T19:00:02Z", "delivered 2026-10-28T19:00:09Z"]);
     const courier2 = messageRow(rows, W.courier2);
     expect(courier2.entry.transport).toBe("courier");
-    expect(courier2.entry.seqNo).toBeUndefined();
     expect(courier2.entry.text).toBe("Pumpe på vej til nr 4 med Peter på cykel");
     expect(courier2.status).toBeNull();
     expect(courier2.strip).toEqual([]);
@@ -298,17 +284,28 @@ describe("timeline of the phase-0 walkthrough (P1-01)", () => {
 
   it("the transitions are the row's history, oldest first, with operator and reason; a stored pending is not among them; a plain record has none", () => {
     const order1 = messageRow(rows, W.order1);
-    expect(order1.history.map((item) => item.entry.id)).toEqual([
-      W.order1Sent,
-      W.order1Delivered,
-      W.order1Roger,
-    ]);
+    expect(order1.history.map((item) => item.entry.id)).toEqual([W.order1Sent, W.order1Delivered]);
     expect(order1.history.every((item) => item.corrections.length === 0)).toBe(true);
     const courier2 = messageRow(rows, W.courier2);
     expect(courier2.history).toEqual([]);
     // Its follow-up is the walkthrough's point, which is no row and no history.
     expect(entry(W.courier2Point).type).toBe("point");
     expect(entry(W.courier2PointClosed).refersTo).toBe(W.courier2Point);
+  });
+
+  it("the reply from the field is an ordinary incoming row: nothing in its text is read, no status moved because of it", () => {
+    const reply = rowFor(rows, W.freeTextIn);
+    expect(reply.kind).toBe("entry");
+    expect(reply.entry.text).toBe("Alle ok, kælder i nr 4 har vand");
+    expect(messageRow(rows, W.order1).status).toBe("delivered");
+    // The same for a text that looks like anything: a bare letter, a word with a number.
+    for (const text of ["R", "R1", "ok", "vedr. #1 alle ok"]) {
+      const incoming = messageIn({ counterpartyId: HANS, text, at: at(1) });
+      const withIncoming = buildTimeline([...walkthrough.entries, incoming]);
+      expect(rowFor(withIncoming, incoming.id).kind).toBe("entry");
+      expect(messageRow(withIncoming, W.order1).history).toHaveLength(2);
+      expect(messageRow(withIncoming, W.order1).status).toBe("delivered");
+    }
   });
 
   it("a correction never changes the original entry; the row reads the correction's text as its current one (P3-02)", () => {
@@ -329,23 +326,21 @@ describe("timeline of the phase-0 walkthrough (P1-01)", () => {
   });
 
   it("incoming rows carry nothing: no corrections, no answers yet", () => {
-    for (const incoming of [W.rogerIn, W.freeTextIn]) {
-      const row = rowFor(rows, incoming);
-      expect(row.kind).toBe("entry");
-      if (row.kind === "entry") {
-        expect(row.corrections).toEqual([]);
-        expect(row.answeredBy).toEqual([]);
-      }
+    const row = rowFor(rows, W.freeTextIn);
+    expect(row.kind).toBe("entry");
+    if (row.kind === "entry") {
+      expect(row.corrections).toEqual([]);
+      expect(row.answeredBy).toEqual([]);
     }
     expect(messageRow(rows, W.order1).answers).toBeNull();
     expect(messageRow(rows, W.courier2).answers).toBeNull();
   });
 
-  it("an old journal with pending status changes renders identically to one without them", () => {
+  it("a journal with a stored pending status change renders identically to one without it", () => {
     const withoutPending = walkthrough.entries.filter((e) => e.newStatus !== "pending");
     expect(withoutPending).toHaveLength(walkthrough.entries.length - 1);
     expect(buildTimeline(walkthrough.entries)).toEqual(buildTimeline(withoutPending));
-    expect(openItems(walkthrough.entries)).toEqual(openItems(withoutPending));
+    expect(undeliveredItems(walkthrough.entries)).toEqual(undeliveredItems(withoutPending));
   });
 
   it("a status change whose message is not in the list is not a row", () => {
@@ -392,15 +387,15 @@ describe("a message by phone, courier or verbal is a plain record (P3-07)", () =
     transport: "phone",
   });
 
-  it("is a message row with null status, no strip, no history, and never an open item", () => {
+  it("is a message row with null status, no strip, no history, and never an undelivered item", () => {
     const rows = buildTimeline([...walkthrough.entries, byPhone]);
     const view = messageRow(rows, byPhone.id);
     expect(view).toMatchObject({ status: null, strip: [], history: [], answers: null });
     expect(bodyOf(byPhone)).toBe("Ringede: kør til nr 4");
     expect(isDrillText(byPhone)).toBe(false);
-    expect(openItems([...walkthrough.entries, byPhone]).get(HANS)).toBeUndefined();
-    // The walkthrough's courier record likewise: no open item for Hans at all.
-    expect(openItems(walkthrough.entries)).toEqual(new Map());
+    expect(undeliveredItems([...walkthrough.entries, byPhone]).get(HANS)).toBeUndefined();
+    // The walkthrough's courier record likewise: no undelivered item for Hans at all.
+    expect(undeliveredItems(walkthrough.entries)).toEqual(new Map());
   });
 
   it("a status change referring to it is not its history and not a row; a note referring to it is a plain row", () => {
@@ -412,7 +407,7 @@ describe("a message by phone, courier or verbal is a plain record (P3-07)", () =
     expect(messageRow(rows, byPhone.id)).toMatchObject({ status: null, strip: [], history: [] });
     expect(findRow(rows, stray.id)).toBeUndefined();
     expect(rowFor(rows, resend.id).kind).toBe("entry");
-    expect(openItems([...walkthrough.entries, byPhone, stray])).toEqual(new Map());
+    expect(undeliveredItems([...walkthrough.entries, byPhone, stray])).toEqual(new Map());
   });
 
   it("a reply by phone links to the incoming message like a radio reply", () => {
@@ -477,15 +472,22 @@ describe("the current text of a corrected entry (P3-02)", () => {
     expect(correctionsByTarget([noteEntry])).toEqual(new Map());
   });
 
-  it("splits a message's text into its fixed prefix and the body, on any text", () => {
+  it("splits a radio message's text into the fixed drill prefix and the body; nothing else is a prefix", () => {
     const order = entry(W.order1);
-    expect(splitPrefix(order, "#1 Meld status")).toEqual({ prefix: "#1 ", body: "Meld status" });
-    expect(splitPrefix(order, "ØVELSE #1 Meld status")).toEqual({
-      prefix: "ØVELSE #1 ",
+    expect(splitPrefix(order, "Meld status")).toEqual({ prefix: "", body: "Meld status" });
+    expect(splitPrefix(order, "ØVELSE Meld status")).toEqual({
+      prefix: "ØVELSE ",
       body: "Meld status",
     });
+    // A text that happens to start with a number or a word is the text: nothing is fixed.
     expect(splitPrefix(order, "#2 Meld status")).toEqual({ prefix: "", body: "#2 Meld status" });
-    expect(splitPrefix(noteEntry, "#1 x")).toEqual({ prefix: "", body: "#1 x" });
+    expect(splitPrefix(order, "ØVELSE: Meld status")).toEqual({
+      prefix: "",
+      body: "ØVELSE: Meld status",
+    });
+    // Only a radio message has the prefix: a note or a record by hand keeps its text whole.
+    expect(splitPrefix(noteEntry, "ØVELSE x")).toEqual({ prefix: "", body: "ØVELSE x" });
+    expect(splitPrefix(entry(W.courier2), "ØVELSE x")).toEqual({ prefix: "", body: "ØVELSE x" });
   });
 
   it("a timeline built live after a correction reads the new text and keeps the row where it was", () => {
@@ -500,11 +502,10 @@ describe("the current text of a corrected entry (P3-02)", () => {
     expect(findRow(corrected, second.id)?.id).toBe(W.note);
   });
 
-  it("an open item carries the message's corrected text", () => {
+  it("an undelivered item carries the message's corrected text", () => {
     const order = messageOut({
       counterpartyId: HANS,
-      seqNo: 2,
-      body: "Pumpe til Nørregade 4",
+      text: "Pumpe til Nørregade 4",
       at: "2026-10-28T19:50:00Z",
     });
     const correction: JournalEntry = {
@@ -512,27 +513,27 @@ describe("the current text of a corrected entry (P3-02)", () => {
       id: "01JB8ZK3QX9V2M4N6P8R0T2W97",
       deviceSeq: 15,
       refersTo: order.id,
-      text: "#2 Pumpe til Nørregade 4, afleveres til Hans",
+      text: "Pumpe til Nørregade 4, afleveres til Hans",
     };
     expect(
-      openItems([...walkthrough.entries, order])
+      undeliveredItems([...walkthrough.entries, order])
         .get(HANS)
         ?.map((item) => item.text),
     ).toEqual([order.text]);
     expect(
-      openItems([...walkthrough.entries, order, correction])
+      undeliveredItems([...walkthrough.entries, order, correction])
         .get(HANS)
         ?.map((item) => item.text),
-    ).toEqual(["#2 Pumpe til Nørregade 4, afleveres til Hans"]);
+    ).toEqual(["Pumpe til Nørregade 4, afleveres til Hans"]);
   });
 });
 
 describe("reply from the row (P1-02): the link both ways", () => {
-  // The walkthrough's free-text reply, answered from its row: #3 to Hans with refersTo = it.
+  // The walkthrough's free-text reply, answered from its row: a message to Hans with
+  // refersTo = it.
   const reply = messageOut({
     counterpartyId: HANS,
-    seqNo: 3,
-    body: "Pumpe på vej til nr 4",
+    text: "Pumpe på vej til nr 4",
     at: "2026-10-28T19:07:00Z",
     refersTo: W.freeTextIn,
   });
@@ -545,13 +546,13 @@ describe("reply from the row (P1-02): the link both ways", () => {
       reply.id,
       W.note,
       W.freeTextIn,
-      W.rogerIn,
       W.order1,
     ]);
     const view = messageRow(rows, reply.id);
     expect(view.answers?.id).toBe(W.freeTextIn);
-    expect(view.answers?.text).toBe("vedr. #1 alle ok, kælder i nr 4 har vand");
-    // The reply is an ordinary message otherwise: pending, no history, its own open item.
+    expect(view.answers?.text).toBe("Alle ok, kælder i nr 4 har vand");
+    // The reply is an ordinary message otherwise: pending, no history, its own undelivered
+    // item.
     expect(view.status).toBe("pending");
     expect(view.history).toEqual([]);
     const incoming = rowFor(rows, W.freeTextIn);
@@ -562,9 +563,7 @@ describe("reply from the row (P1-02): the link both ways", () => {
     // Both ends are found by findRow, so each mark can scroll to the other.
     expect(findRow(rows, W.freeTextIn)?.id).toBe(W.freeTextIn);
     expect(findRow(rows, reply.id)?.id).toBe(reply.id);
-    // The other incoming row and the other messages are unaffected.
-    const r1 = rowFor(rows, W.rogerIn);
-    expect(r1.kind === "entry" && r1.answeredBy).toEqual([]);
+    // The other message is unaffected.
     expect(messageRow(rows, W.order1).answers).toBeNull();
   });
 
@@ -589,15 +588,13 @@ describe("reply from the row (P1-02): the link both ways", () => {
     // Refers to a note: not an answer. Refers to an entry outside the list: nothing to show.
     const toNote = messageOut({
       counterpartyId: HANS,
-      seqNo: 5,
-      body: "x",
+      text: "x",
       at: at(1),
       refersTo: W.note,
     });
     const toNowhere = messageOut({
       counterpartyId: HANS,
-      seqNo: 6,
-      body: "y",
+      text: "y",
       at: at(2),
       refersTo: "01JB8ZK3QX9V2M4N6P8R0T2X00",
     });
@@ -616,16 +613,14 @@ describe("reply from the row (P1-02): the link both ways", () => {
     const BATCH = "01JB8ZK3QX9V2M4N6P8R0T2X11";
     const inBatch = messageOut({
       counterpartyId: HANS,
-      seqNo: 3,
-      body: "Meld status",
+      text: "Meld status",
       at: at(1),
       batchId: BATCH,
       refersTo: W.freeTextIn,
     });
     const other = messageOut({
       counterpartyId: "01JB8ZK3QX9V2M4N6P8R0T2W70",
-      seqNo: 1,
-      body: "Meld status",
+      text: "Meld status",
       at: at(1, 1),
       batchId: BATCH,
     });
@@ -642,7 +637,7 @@ describe("reply from the row (P1-02): the link both ways", () => {
 });
 
 describe("the status strip", () => {
-  const message = messageOut({ counterpartyId: HANS, seqNo: 3, body: "Meld status", at: at(1) });
+  const message = messageOut({ counterpartyId: HANS, text: "Meld status", at: at(1) });
 
   it("shows the latest resend attempt on waiting, and every attempt in the history", () => {
     const chain = [
@@ -669,6 +664,22 @@ describe("the status strip", () => {
       ["sent", null],
       ["given_up", "no ack"],
     ]);
+  });
+
+  it("delivered ends the strip: sent · delivered, nothing waited for", () => {
+    const chain = [
+      statusChange({ refersTo: message.id, to: "sent", at: at(1, 2) }),
+      statusChange({
+        refersTo: message.id,
+        to: "delivered",
+        at: at(1, 9),
+        text: "round trip 800 ms",
+      }),
+    ];
+    const view = messageRow(buildTimeline([message, ...chain]), message.id);
+    expect(view.status).toBe("delivered");
+    expect(strip(view)).toEqual([`sent ${at(1, 2)}`, `delivered ${at(1, 9)}`]);
+    expect(view.strip.some((item) => item.kind === "waiting")).toBe(false);
   });
 
   it("given up after the attempts: sent · given up", () => {
@@ -706,7 +717,7 @@ describe("the status strip", () => {
   });
 
   it("a resend note from before P1-01 is history, not a row", () => {
-    const resend = note({ text: "resend #3, attempt 2/3", at: at(1, 20), refersTo: message.id });
+    const resend = note({ text: "resend, attempt 2/3", at: at(1, 20), refersTo: message.id });
     const plain = note({ text: "Ringede til Hans", at: at(2) });
     const rows = buildTimeline([message, resend, plain]);
     expect(rows.map((row) => row.id)).toEqual([plain.id, message.id]);
@@ -716,41 +727,38 @@ describe("the status strip", () => {
     expect(view.strip).toEqual([{ kind: "pending", at: null, attempt: null, text: null }]);
   });
 
-  it("the body is the text without its #n prefix", () => {
+  it("the body is the text as typed; only the drill prefix is taken off", () => {
     expect(bodyOf(message)).toBe("Meld status");
-    expect(bodyOf({ ...message, text: "no prefix" })).toBe("no prefix");
-    expect(bodyOf({ ...message, seqNo: undefined })).toBe("#3 Meld status");
+    expect(bodyOf({ ...message, text: "#3 Meld status" })).toBe("#3 Meld status");
+    expect(bodyOf({ ...message, text: "ØVELSE Meld status" })).toBe("Meld status");
   });
 
-  it("a drill's text is read as such: the body is without 'ØVELSE #n ' and the batch row says drill (P1-05)", () => {
-    const drilled = { ...message, text: "ØVELSE #3 Meld status" };
+  it("a drill's text is read as such: the body is without 'ØVELSE ' and the batch row says drill (P1-05)", () => {
+    const drilled = { ...message, text: "ØVELSE Meld status" };
     expect(bodyOf(drilled)).toBe("Meld status");
     expect(isDrillText(drilled)).toBe(true);
     expect(isDrillText(message)).toBe(false);
-    // The prefix has to be exact: a different number or a word after it is not the prefix.
-    expect(isDrillText({ ...message, text: "ØVELSE #4 Meld status" })).toBe(false);
-    expect(bodyOf({ ...message, text: "ØVELSE #4 Meld status" })).toBe("ØVELSE #4 Meld status");
-    expect(isDrillText({ ...message, text: "ØVELSE: #3 Meld status" })).toBe(false);
-    expect(isDrillText({ ...message, seqNo: undefined, text: "ØVELSE #3 Meld status" })).toBe(
+    // The prefix has to be exact: a word after it is not the prefix.
+    expect(isDrillText({ ...message, text: "ØVELSE: Meld status" })).toBe(false);
+    expect(bodyOf({ ...message, text: "ØVELSE: Meld status" })).toBe("ØVELSE: Meld status");
+    // Only a radio message carries it: a record by hand that starts with the word is a text.
+    expect(isDrillText({ ...message, transport: "courier", text: "ØVELSE Meld status" })).toBe(
       false,
     );
 
     const BATCH = "01JB8ZK3QX9V2M4N6P8R0T2X11";
-    const drillBatch = [HANS, id(950)].map((counterpartyId, i) => {
-      const out = messageOut({
+    const drillBatch = [HANS, id(950)].map((counterpartyId, i) =>
+      messageOut({
         counterpartyId,
-        seqNo: 1,
-        body: "Meld status",
+        text: "ØVELSE Meld status",
         at: at(20, i),
         batchId: BATCH,
-      });
-      return { ...out, text: `ØVELSE ${out.text}` };
-    });
+      }),
+    );
     const realBatch = [HANS, id(951)].map((counterpartyId, i) =>
       messageOut({
         counterpartyId,
-        seqNo: 2,
-        body: "Meld status",
+        text: "Meld status",
         at: at(21, i),
         batchId: id(960),
       }),
@@ -773,17 +781,14 @@ describe("send-to-all as one row (P1-01)", () => {
   const BATCH = "01JB8ZK3QX9V2M4N6P8R0T2X10";
   const recipients = Array.from({ length: 25 }, (_, i) => id(900 + i));
   const messages = recipients.map((counterpartyId, i) =>
-    messageOut({ counterpartyId, seqNo: 1, body: "Meld status", at: at(10, i), batchId: BATCH }),
+    messageOut({ counterpartyId, text: "Meld status", at: at(10, i), batchId: BATCH }),
   );
-  // 25 sent; 23 delivered of which 18 roger; 1 given up after sent; 1 still waiting.
+  // 25 sent; 23 delivered; 1 given up after sent; 1 still waiting.
   const chain: JournalEntry[] = [];
   messages.forEach((message, i) => {
     chain.push(statusChange({ refersTo: message.id, to: "sent", at: at(11, i) }));
     if (i < 23) {
       chain.push(statusChange({ refersTo: message.id, to: "delivered", at: at(12, i) }));
-    }
-    if (i < 18) {
-      chain.push(statusChange({ refersTo: message.id, to: "roger", at: at(13, i) }));
     }
     if (i === 23) {
       chain.push(
@@ -791,7 +796,7 @@ describe("send-to-all as one row (P1-01)", () => {
       );
     }
   });
-  const single = messageOut({ counterpartyId: HANS, seqNo: 7, body: "alene", at: at(20) });
+  const single = messageOut({ counterpartyId: HANS, text: "alene", at: at(20) });
   const entries = [...messages, ...chain, single];
 
   it("renders the 25 messages as one row with the counters and the slowest state", () => {
@@ -804,22 +809,13 @@ describe("send-to-all as one row (P1-01)", () => {
     expect(batch.id).toBe(BATCH);
     expect(batch.entry.id).toBe(messages[0]?.id);
     expect(batch.body).toBe("Meld status");
-    expect(batch.counters).toEqual({
-      total: 25,
-      pending: 0,
-      sent: 25,
-      delivered: 23,
-      roger: 18,
-      givenUp: 1,
-      closed: 0,
-    });
+    expect(batch.counters).toEqual({ total: 25, pending: 0, sent: 25, delivered: 23, givenUp: 1 });
     expect(batch.status).toBe("given_up");
     // Expanding lists every recipient's own row with its own strip, in storage order.
     expect(batch.messages.map((view) => view.entry.counterpartyId)).toEqual(recipients);
     expect(strip(batch.messages[0] as MessageView)).toEqual([
       `sent ${at(11, 0)}`,
       `delivered ${at(12, 0)}`,
-      `roger ${at(13, 0)}`,
     ]);
     expect(strip(batch.messages[23] as MessageView)).toEqual([
       `sent ${at(11, 23)}`,
@@ -847,7 +843,7 @@ describe("send-to-all as one row (P1-01)", () => {
     ]);
   });
 
-  it("the slowest state is given up when any has given up, else the least advanced status", () => {
+  it("the slowest state is given up when any has given up, else the least advanced status; delivered when every recipient is there", () => {
     const views = (statuses: Status[]): MessageView[] =>
       statuses.map((status) => ({
         entry: single,
@@ -856,18 +852,16 @@ describe("send-to-all as one row (P1-01)", () => {
         history: [],
         corrections: [],
         answers: null,
-        lateRogers: [],
       }));
-    expect(slowestStatus(views(["roger", "roger"]))).toBe("roger");
-    expect(slowestStatus(views(["roger", "delivered"]))).toBe("delivered");
-    expect(slowestStatus(views(["roger", "sent", "delivered"]))).toBe("sent");
-    expect(slowestStatus(views(["roger", "pending"]))).toBe("pending");
-    expect(slowestStatus(views(["pending", "given_up", "roger"]))).toBe("given_up");
-    expect(slowestStatus([])).toBe("roger");
+    expect(slowestStatus(views(["delivered", "delivered"]))).toBe("delivered");
+    expect(slowestStatus(views(["delivered", "sent", "delivered"]))).toBe("sent");
+    expect(slowestStatus(views(["delivered", "pending"]))).toBe("pending");
+    expect(slowestStatus(views(["pending", "given_up", "delivered"]))).toBe("given_up");
+    expect(slowestStatus([])).toBe("delivered");
   });
 
   it("counts what each recipient reached in its current run", () => {
-    const fresh = messageOut({ counterpartyId: HANS, seqNo: 8, body: "x", at: at(1) });
+    const fresh = messageOut({ counterpartyId: HANS, text: "x", at: at(1) });
     const views = buildTimeline([
       fresh,
       ...messages.slice(0, 2),
@@ -888,37 +882,8 @@ describe("send-to-all as one row (P1-01)", () => {
       pending: 1,
       sent: 0,
       delivered: 0,
-      roger: 0,
       givenUp: 1,
-      closed: 0,
     });
-  });
-
-  it("counts the recipients the staff closed under closed (P3-09); they stay in the batch's row", () => {
-    const [first, second] = messages as [JournalEntry, JournalEntry];
-    const views = buildTimeline([
-      first,
-      second,
-      statusChange({ refersTo: first.id, to: "sent", at: at(2) }),
-      statusChange({ refersTo: first.id, to: "closed", at: at(3), text: "" }),
-      statusChange({ refersTo: second.id, to: "sent", at: at(2) }),
-      statusChange({ refersTo: second.id, to: "given_up", at: at(3), text: "no ack" }),
-    ]);
-    const batch = views.find((row) => row.kind === "batch");
-    if (batch?.kind !== "batch") {
-      throw new Error("expected a batch row");
-    }
-    expect(batch.counters).toEqual({
-      total: 2,
-      pending: 0,
-      sent: 2,
-      delivered: 0,
-      roger: 0,
-      givenUp: 1,
-      closed: 1,
-    });
-    expect(batch.messages.map((view) => view.status)).toEqual(["closed", "given_up"]);
-    expect(batch.status).toBe("given_up");
   });
 
   it("the batch row is positioned by its first message, newest first among the rows", () => {
@@ -947,184 +912,102 @@ describe("send-to-all as one row (P1-01)", () => {
   });
 });
 
-describe("open items per register entry", () => {
-  // The walkthrough plus one radio message to Hans, sent and delivered: the one open item.
-  const order2 = messageOut({ counterpartyId: HANS, seqNo: 2, body: "Kør til nr 4", at: at(10) });
-  const order2Chain = [
-    statusChange({ refersTo: order2.id, to: "sent", at: at(10, 2) }),
-    statusChange({
-      refersTo: order2.id,
-      to: "delivered",
-      at: at(10, 9),
-      text: "round trip 800 ms",
-    }),
-  ];
-  const withOrder2 = [...walkthrough.entries, order2, ...order2Chain];
+describe("undelivered messages per register entry (P4-00)", () => {
+  // The walkthrough plus one radio message to Hans, sent, the receipt still out: the one
+  // undelivered item.
+  const order2 = messageOut({ counterpartyId: HANS, text: "Kør til nr 4", at: at(10) });
+  const order2Sent = statusChange({ refersTo: order2.id, to: "sent", at: at(10, 2) });
+  const withOrder2 = [...walkthrough.entries, order2, order2Sent];
 
-  it("lists pending, sent and delivered radio messages; flags given up; hides roger; never a message by hand (P3-07)", () => {
-    // The walkthrough alone: #1 is roger (closed) and the courier record has no status.
-    expect(openItems(walkthrough.entries)).toEqual(new Map());
-    const hans = openItems(withOrder2).get(HANS) ?? [];
-    expect(hans.map((item) => item.message.id)).toEqual([order2.id]);
-    expect(hans[0]).toMatchObject({ status: "delivered", givenUp: false });
+  it("the statuses: pending, sent and given up are undelivered; the handover's waiting list is pending and sent", () => {
+    expect([...UNDELIVERED_STATUSES]).toEqual(["pending", "sent", "given_up"]);
+    expect([...WAITING_STATUSES]).toEqual(["pending", "sent"]);
   });
 
-  it("an open item carries the message's strip, the one the timeline shows (P3-03)", () => {
-    const item = openItems(withOrder2).get(HANS)?.[0];
+  it("lists pending and sent radio messages; flags given up; hides delivered; never a message by hand (P3-07)", () => {
+    // The walkthrough alone: the order is delivered (the end of the chain) and the courier
+    // record has no status.
+    expect(undeliveredItems(walkthrough.entries)).toEqual(new Map());
+    const hans = undeliveredItems(withOrder2).get(HANS) ?? [];
+    expect(hans.map((item) => item.message.id)).toEqual([order2.id]);
+    expect(hans[0]).toMatchObject({ status: "sent", givenUp: false });
+  });
+
+  it("an undelivered item carries the message's strip, the one the timeline shows (P3-03)", () => {
+    const item = undeliveredItems(withOrder2).get(HANS)?.[0];
     expect(item?.strip).toEqual(messageRow(buildTimeline(withOrder2), order2.id).strip);
     expect(item?.strip.map((entry) => [entry.kind, entry.text])).toEqual([
       ["sent", null],
-      ["delivered", "round trip 800 ms"],
+      ["waiting", null],
     ]);
-    const fresh = messageOut({ counterpartyId: HANS, seqNo: 9, body: "x", at: at(50) });
-    expect(openItems([...walkthrough.entries, fresh]).get(HANS)?.[0]?.strip).toEqual([
+    const fresh = messageOut({ counterpartyId: HANS, text: "x", at: at(50) });
+    expect(undeliveredItems([...walkthrough.entries, fresh]).get(HANS)?.[0]?.strip).toEqual([
       { kind: "pending", at: null, attempt: null, text: null },
     ]);
   });
 
-  it("is derived live: a status_change -> roger removes the item without anything else changing", () => {
-    const roger = statusChange({
+  it("is derived live: the delivery receipt removes the item without anything else changing", () => {
+    const delivered = statusChange({
       refersTo: order2.id,
-      to: "roger",
-      at: "2026-10-28T21:30:00Z",
-      text: "Hans rang",
+      to: "delivered",
+      at: "2026-10-28T20:10:09Z",
+      text: "round trip 800 ms",
     });
-    expect(openItems(withOrder2).get(HANS)).toHaveLength(1);
-    expect(openItems([...withOrder2, roger]).get(HANS)).toBeUndefined();
-    const timeline = buildTimeline([...withOrder2, roger]);
-    expect(messageRow(timeline, order2.id).status).toBe("roger");
+    expect(undeliveredItems(withOrder2).get(HANS)).toHaveLength(1);
+    expect(undeliveredItems([...withOrder2, delivered]).get(HANS)).toBeUndefined();
+    expect(undeliveredItems([...withOrder2, delivered])).toEqual(new Map());
+    const timeline = buildTimeline([...withOrder2, delivered]);
+    expect(messageRow(timeline, order2.id).status).toBe("delivered");
+    // An incoming message from Hans, whatever it says, changes nothing here.
+    const incoming = messageIn({ counterpartyId: HANS, text: "R2", at: at(11) });
+    expect(undeliveredItems([...withOrder2, incoming]).get(HANS)).toHaveLength(1);
   });
 
-  it("flags a given-up message instead of hiding it, and a retry puts it back among the open", () => {
+  it("flags a given-up message instead of hiding it, and a retry puts it back among the waiting", () => {
     const givenUp = statusChange({
       refersTo: order2.id,
       to: "given_up",
       at: "2026-10-28T21:30:00Z",
       text: "no ack after 3 attempts",
     });
-    const flagged = openItems([...withOrder2, givenUp]).get(HANS) ?? [];
+    const flagged = undeliveredItems([...withOrder2, givenUp]).get(HANS) ?? [];
     expect(flagged).toHaveLength(1);
     expect(flagged[0]).toMatchObject({ status: "given_up", givenUp: true });
 
     const retried = statusChange({ refersTo: order2.id, to: "sent", at: "2026-10-28T21:35:00Z" });
-    const open = openItems([...withOrder2, givenUp, retried]).get(HANS) ?? [];
-    expect(open[0]).toMatchObject({ status: "sent", givenUp: false });
+    const waiting = undeliveredItems([...withOrder2, givenUp, retried]).get(HANS) ?? [];
+    expect(waiting[0]).toMatchObject({ status: "sent", givenUp: false });
   });
 
-  it("groups by recipient, newest first within a group, the groups by their newest item (P1-01)", () => {
+  it("groups by recipient, oldest first within a group, the groups by their oldest item: the one that has waited longest on top", () => {
     const peter = "01JB8ZK3QX9V2M4N6P8R0T2W70";
     const toPeter = messageOut({
       counterpartyId: peter,
-      seqNo: 1,
-      body: "Meld status",
+      text: "Meld status",
       at: "2026-10-28T19:20:00Z",
     });
     const toHansLater = messageOut({
       counterpartyId: HANS,
-      seqNo: 3,
-      body: "Nyt",
-      at: "2026-10-28T19:50:00Z",
+      text: "Nyt",
+      at: "2026-10-28T20:50:00Z",
     });
-    const groups = openItems([...withOrder2, toPeter, toHansLater]);
-    // Hans has the newest open item (#2 at 20:10), so his group comes first; within it the
-    // newest first.
-    expect([...groups.keys()]).toEqual([HANS, peter]);
+    const groups = undeliveredItems([...withOrder2, toPeter, toHansLater]);
+    // Peter's message (19:20) has waited longest, so his group comes first; within Hans's
+    // group the older message first.
+    expect([...groups.keys()]).toEqual([peter, HANS]);
     expect(groups.get(HANS)?.map((item) => item.message.id)).toEqual([order2.id, toHansLater.id]);
     expect(groups.get(peter)?.[0]?.status).toBe("pending");
-  });
-});
-
-describe("a radio message the staff closed (P3-09)", () => {
-  // #2 to Hans, sent and delivered, no R; the staff close it at 20:40 with a note.
-  const order2 = messageOut({ counterpartyId: HANS, seqNo: 2, body: "Kør til nr 4", at: at(10) });
-  const chain = [
-    statusChange({ refersTo: order2.id, to: "sent", at: at(10, 2) }),
-    statusChange({ refersTo: order2.id, to: "delivered", at: at(10, 9) }),
-  ];
-  const closed = statusChange({
-    refersTo: order2.id,
-    to: "closed",
-    at: at(40),
-    text: "Hans er kørt, ingen R",
-    operator: "Anne",
-  });
-  const entries = [...walkthrough.entries, order2, ...chain, closed];
-
-  it("has status closed, the close as the last strip item with its note, the close in its history", () => {
-    const view = messageRow(buildTimeline(entries), order2.id);
-    expect(view.status).toBe("closed");
-    expect(strip(view)).toEqual([
-      `sent ${at(10, 2)}`,
-      `delivered ${at(10, 9)}`,
-      `closed ${at(40)}`,
+    // The group's position follows its oldest item, not its newest: an older message to Hans
+    // puts his group first.
+    const toHansEarlier = messageOut({
+      counterpartyId: HANS,
+      text: "Ældst",
+      at: "2026-10-28T19:10:00Z",
+    });
+    expect([...undeliveredItems([...withOrder2, toPeter, toHansEarlier]).keys()]).toEqual([
+      HANS,
+      peter,
     ]);
-    expect(view.strip.at(-1)).toMatchObject({ kind: "closed", text: "Hans er kørt, ingen R" });
-    expect(view.history.map((item) => item.entry.newStatus)).toEqual([
-      "sent",
-      "delivered",
-      "closed",
-    ]);
-    expect(view.history.at(-1)?.entry.operator).toBe("Anne");
-    expect(view.lateRogers).toEqual([]);
-  });
-
-  it("a close without a note stores an empty text, which the strip reads as none", () => {
-    const bare = statusChange({ refersTo: order2.id, to: "closed", at: at(40), text: "" });
-    const view = messageRow(
-      buildTimeline([...walkthrough.entries, order2, ...chain, bare]),
-      order2.id,
-    );
-    expect(view.status).toBe("closed");
-    expect(view.strip.at(-1)).toEqual({ kind: "closed", at: at(40), attempt: null, text: null });
-  });
-
-  it("leaves the open items: closed is final, like roger; derived live", () => {
-    expect(openItems([...walkthrough.entries, order2, ...chain]).get(HANS)).toHaveLength(1);
-    expect(openItems(entries).get(HANS)).toBeUndefined();
-    expect(openItems(entries)).toEqual(new Map());
-  });
-
-  it("a late Rn for it is an ordinary incoming row, listed on the closed message as a late roger by the exact match", () => {
-    const lateR2 = messageIn({ counterpartyId: HANS, text: "R2", at: at(45) });
-    const rows = buildTimeline([...entries, lateR2]);
-    // Its own row, like any incoming message; no status change refers to it.
-    expect(rowFor(rows, lateR2.id).kind).toBe("entry");
-    const view = messageRow(rows, order2.id);
-    expect(view.status).toBe("closed");
-    expect(view.lateRogers.map((entry) => entry.id)).toEqual([lateR2.id]);
-    expect(findRow(rows, lateR2.id)?.id).toBe(lateR2.id);
-    expect(lateRogerIds([...entries, lateR2])).toEqual(new Set([lateR2.id]));
-  });
-
-  it("the match is exact: the right number, the same counterparty, after the close — a bare R, another number, a text with R2 in it, an earlier R2 or another radio's R2 are not late rogers", () => {
-    const peter = "01JB8ZK3QX9V2M4N6P8R0T2W70";
-    const candidates = [
-      messageIn({ counterpartyId: HANS, text: " r2 \n", at: at(45) }),
-      messageIn({ counterpartyId: HANS, text: "R", at: at(46) }),
-      messageIn({ counterpartyId: HANS, text: "R3", at: at(47) }),
-      messageIn({ counterpartyId: HANS, text: "R2 tak", at: at(48) }),
-      messageIn({ counterpartyId: HANS, text: "R2", at: at(39) }),
-      messageIn({ counterpartyId: peter, text: "R2", at: at(49) }),
-    ];
-    const incoming = [...walkthrough.entries, ...candidates].filter((e) => e.type === "message_in");
-    const late = lateRogersOf(order2, [...chain, closed], incoming);
-    expect(late.map((entry) => entry.text)).toEqual([" r2 \n"]);
-    // Not closed: nothing is a late roger, whatever came in.
-    expect(lateRogersOf(order2, chain, incoming)).toEqual([]);
-    // Two late R2s, oldest first.
-    const again = messageIn({ counterpartyId: HANS, text: "R2", at: at(50) });
-    expect(
-      lateRogersOf(order2, [...chain, closed], [...incoming, again]).map((entry) => entry.text),
-    ).toEqual([" r2 \n", "R2"]);
-  });
-
-  it("a closed message is never a row of the open or the given-up lists, and a stray status change after the close does not reopen it", () => {
-    // The store refuses anything after closed (closeByHand, recordManualStatus); were a
-    // later `sent` in the data, status.ts reads the latest, as always — this is not a
-    // rule about reopening, just the derivation.
-    const view = messageRow(buildTimeline(entries), order2.id);
-    expect(view.status).toBe("closed");
-    expect(slowestStatus([view])).toBe("closed");
   });
 });
 
@@ -1197,7 +1080,7 @@ describe("points (P3-05)", () => {
   });
 
   it("open points oldest first, closed points newest closed first", () => {
-    const another = point({ refersTo: W.order1, text: "Følg op på #1", at: at(5) });
+    const another = point({ refersTo: W.order1, text: "Følg op på ordren", at: at(5) });
     const anotherClosed = statusChange({
       refersTo: another.id,
       to: "closed",
@@ -1207,7 +1090,7 @@ describe("points (P3-05)", () => {
     const views = pointsFor([...entries, another, anotherClosed]);
     expect(openPoints(views).map((view) => view.title)).toEqual(["Kælder i nr 4: pumpe"]);
     expect(closedPoints(views).map((view) => view.title)).toEqual([
-      "Følg op på #1",
+      "Følg op på ordren",
       "Ring til forsyningen igen",
       COURIER_POINT,
     ]);
@@ -1268,7 +1151,7 @@ describe("points (P3-05)", () => {
     expect(noteRow.kind === "entry" && noteRow.corrections.map((c) => c.id)).toEqual([
       W.noteCorrection,
     ]);
-    expect(openItems(entries)).toEqual(openItems(walkthrough.entries));
+    expect(undeliveredItems(entries)).toEqual(undeliveredItems(walkthrough.entries));
   });
 
   it("the walkthrough's one point is the courier record's, closed; an empty journal has none", () => {

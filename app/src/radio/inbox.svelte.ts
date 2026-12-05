@@ -3,10 +3,10 @@
 // drain() loops companionNextMessage() until the companion's queue is empty. For each
 // direct message: the 6-byte sender prefix is matched against the companion's contact list
 // (refreshed once if it is not there) to get the full public key, the key to a register
-// entry (created as "unknown <prefix>" when there is none, one per key), the message_in is
-// stored with its dedupe key (a second delivery of the same message stores nothing), and
-// then the roger rules run over it (src/store/incoming.ts). Channel messages go to the log
-// only; channels are out of the model.
+// entry (created as "unknown <prefix>" when there is none, one per key), and the message_in
+// is stored with its dedupe key (a second delivery of the same message stores nothing).
+// Nothing in the text is read (contract/text-protocol.md v2): no status changes because of
+// an incoming message. Channel messages go to the log only; channels are out of the model.
 //
 // A message_in needs an incident (the schema requires incidentId). While no incident is
 // selected nothing is synced: the companion keeps its queue until the app asks, so the
@@ -14,7 +14,6 @@
 
 import { t } from "../i18n/index.svelte.ts";
 import { dedupeKey } from "../store/dedupeKey.ts";
-import { applyIncoming } from "../store/incoming.ts";
 import { DuplicatePublicKeyError, type JournalStore } from "../store/journalStore.ts";
 import { radioContacts } from "../store/register.ts";
 import type { JournalEntry, RegisterEntry } from "../store/types.ts";
@@ -47,8 +46,6 @@ export interface InboxDeps {
 export interface DrainResult {
   // message_in entries stored by this drain.
   stored: JournalEntry[];
-  // status_change → roger entries written by this drain.
-  rogers: JournalEntry[];
   // Messages the companion handed out that were already in the journal (same dedupe key).
   duplicates: number;
   // Direct messages whose sender could not be resolved to a public key, and channel
@@ -69,7 +66,7 @@ export interface Inbox {
 }
 
 function emptyResult(completed: boolean): DrainResult {
-  return { stored: [], rogers: [], duplicates: 0, skipped: 0, completed };
+  return { stored: [], duplicates: 0, skipped: 0, completed };
 }
 
 // Exact, case-sensitive prefix match over the lowercase hex keys. One hit is the sender;
@@ -190,13 +187,6 @@ export function createInbox(deps: InboxDeps): Inbox {
       `message_in ${stored.id} from "${counterparty.label}": ${JSON.stringify(message.text)}` +
         (message.snr === null ? "" : ` (SNR ${message.snr} dB)`),
     );
-
-    const roger = await applyIncoming(store, stored);
-    if (roger !== null) {
-      revision += 1;
-      result.rogers.push(roger);
-      log(`roger for ${roger.refersTo} from ${stored.id}`);
-    }
   }
 
   async function drainOnce(): Promise<DrainResult> {
@@ -250,7 +240,6 @@ export function createInbox(deps: InboxDeps): Inbox {
       const pass = await drainOnce();
       total = {
         stored: [...total.stored, ...pass.stored],
-        rogers: [...total.rogers, ...pass.rogers],
         duplicates: total.duplicates + pass.duplicates,
         skipped: total.skipped + pass.skipped,
         completed: pass.completed,

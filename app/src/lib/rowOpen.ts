@@ -56,9 +56,9 @@ export function openRowId(state: OpenState): string | null {
   return state.row ?? state.batch;
 }
 
-// A jump to an entry (a side card, a reply mark, a roger's source): the row that shows it
-// opens — a batch opens on the recipient row that holds the entry, or on its recipients
-// alone when the entry is the batch itself.
+// A jump to an entry (a side card, a reply mark): the row that shows it opens — a batch
+// opens on the recipient row that holds the entry, or on its recipients alone when the
+// entry is the batch itself.
 export function revealRow(row: TimelineRow, entryId: string): OpenState {
   if (row.kind !== "batch") {
     return { row: row.id, batch: null };

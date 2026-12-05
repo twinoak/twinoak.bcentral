@@ -25,7 +25,12 @@ export type EntryType =
   // text the title. Open until a status_change closed refers to it, reopened by reopened.
   | "point";
 
-export type Status = "pending" | "sent" | "delivered" | "roger" | "given_up" | "closed" | "reopened";
+// A radio message is pending → sent → delivered, or given_up (text-protocol.md v2); closed and
+// reopened are the incident's and a point's. Text protocol v1's roger — the `R` / `Rn` parsing,
+// the human-confirmation status, the `#n ` numbering on the air and the staff's "close" of an
+// unconfirmed message — was removed 2026-12-05 (P4-00, docs/decisions.md): nothing in a message
+// is parsed, and delivered is the end of the chain.
+export type Status = "pending" | "sent" | "delivered" | "given_up" | "closed" | "reopened";
 
 export type RegisterOrigin = "issued" | "adhoc" | "private";
 
@@ -71,8 +76,6 @@ export interface JournalEntry {
   type: EntryType;
   transport?: Transport;
   counterpartyId?: string;
-  // The #n of a mesh message_out (text-protocol.md); never on any other transport (P3-07).
-  seqNo?: number;
   // Set on every message_out one send-to-all created (P1-01); absent on a single send.
   batchId?: string;
   text?: string;
@@ -86,21 +89,6 @@ export type NewJournalEntry = Omit<
   JournalEntry,
   "id" | "deviceId" | "deviceSeq" | "timestamp" | "clockTrust"
 >;
-
-// A mesh message_out before its #n exists: what appendMessageOut takes (P0-05). The store
-// assigns seqNo from the recipient's counter and the caller's compose() turns it into the
-// text. Only a radio message is numbered (P3-07): a message_out by phone, courier or verbal
-// is a plain record appended like any other entry, with neither seqNo nor batchId.
-export interface NewMessageOut {
-  incidentId: string;
-  operator: string;
-  transport: "mesh";
-  counterpartyId: string;
-  // The batch this message belongs to (send-to-all); omitted for a single send.
-  batchId?: string;
-  // The message_in this message answers (a reply from the row, P1-02); omitted otherwise.
-  refersTo?: string;
-}
 
 export type NewIncident = Omit<Incident, "id" | "createdAt" | "clockTrust" | "createdOnDevice">;
 

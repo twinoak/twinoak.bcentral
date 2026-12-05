@@ -12,8 +12,8 @@ the field carry MeshCore radios, and every message in both directions is logged.
 
 ## What it is
 
-- 1:1 messages from staff to field and back, with delivery receipts from the radio and a
-  human "roger" on top
+- 1:1 messages from staff to field and back, with delivery receipts from the radio; what
+  needs following up is a point in the journal
 - "send to all" as a visible queue, one receipt per recipient
 - a register of radios, people and streets
 - an append-only journal that survives browser restarts and exports with one click

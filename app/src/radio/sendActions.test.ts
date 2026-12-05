@@ -1,7 +1,7 @@
-// The screens' send, mark and close over the outbox, the queue and the store (P3-08), on a
-// fake link: with the radio disconnected a sent message waits in the paused queue and can be
-// marked by hand, which takes it out so a reconnect does not send it; a live transmission
-// refuses the mark until its ack is in. The staff's Close (P3-09) takes the same path.
+// The screens' send and give-up over the outbox, the queue and the store (P3-08), on a fake
+// link: with the radio disconnected a sent message waits in the paused queue and can be given
+// up by hand, which takes it out so a reconnect does not send it; a live transmission refuses
+// the give-up until its ack is in; delivered is final (text protocol v2, P4-00).
 
 import { describe, expect, it, vi } from "vitest";
 import { setLanguage } from "../i18n/index.svelte.ts";
@@ -138,16 +138,22 @@ describe("send actions (P3-08)", () => {
     await radio.disconnect();
   });
 
-  it("the same, marking it confirmed (roger) with a reason", async () => {
+  it("given up is the one status set by hand: anything else is the store's refusal, and nothing is written", async () => {
     const { store, radio, companion, queue, actions, compose } = await setUp();
     const message = await compose("Meld status");
     expect(await actions.send(message)).toBe("queued");
     expect(queue.phase()).toBe("paused");
 
-    const roger = await actions.markByHand(message, "roger", "Hans ringede: modtaget");
-    expect(roger.newStatus).toBe("roger");
+    for (const status of ["sent", "delivered", "closed"] as const) {
+      await expect(actions.markByHand(message, status, "r")).rejects.toBeInstanceOf(
+        ManualStatusError,
+      );
+    }
+    expect(await chain(store, message)).toEqual([]);
+    expect(await store.statusOf(message.id)).toBe("pending");
+    // The cancel ran before the refusals: the message is out of the queue, pending, with Send
+    // on its row (P3-08's follow-up stands).
     expect(queue.waiting()).toEqual([]);
-    expect(await store.statusOf(message.id)).toBe("roger");
 
     await radio.connect("usb");
     await realWait(60);
@@ -155,7 +161,7 @@ describe("send actions (P3-08)", () => {
     await radio.disconnect();
   });
 
-  it("a mark without a reason is refused by the store, and the message stays in the queue", async () => {
+  it("a give-up without a reason is refused by the store, and the message leaves the queue", async () => {
     const { store, queue, actions, compose } = await setUp();
     const message = await compose("x");
     await actions.send(message);
@@ -181,7 +187,7 @@ describe("send actions (P3-08)", () => {
     await radio.disconnect();
   });
 
-  it("during a live transmission (the ack awaited): the mark is refused and nothing written; after the ack, roger by hand is recorded", async () => {
+  it("during a live transmission (the ack awaited): the give-up is refused and nothing written; after the ack the message is delivered and final", async () => {
     const { store, radio, transport, outbox, actions, compose } = await setUp({
       onSendText: sentOnlyReply,
       ackWindowMs: 2000,
@@ -191,9 +197,6 @@ describe("send actions (P3-08)", () => {
 
     const sending = actions.send(message);
     await vi.waitFor(() => expect(outbox.active()?.phase).toBe("awaiting_ack"), { interval: 1 });
-    await expect(actions.markByHand(message, "roger", "ringede")).rejects.toBeInstanceOf(
-      OutboxError,
-    );
     await expect(actions.markByHand(message, "given_up", "opgiv")).rejects.toBeInstanceOf(
       OutboxError,
     );
@@ -202,10 +205,41 @@ describe("send actions (P3-08)", () => {
     transport.push(ackFrame(FIRST_ACK, 700));
     expect(await sending).toBe("delivered");
     expect(outbox.transmitting(message.id)).toBe(false);
-    const roger = await actions.markByHand(message, "roger", "Hans ringede");
-    expect(roger.newStatus).toBe("roger");
-    expect(await chain(store, message)).toEqual(["sent", "delivered", "roger"]);
+    // Delivered is the end of the chain: the store refuses a give-up after it.
+    await expect(actions.markByHand(message, "given_up", "opgiv")).rejects.toBeInstanceOf(
+      ManualStatusError,
+    );
+    expect(await chain(store, message)).toEqual(["sent", "delivered"]);
+    expect(await store.statusOf(message.id)).toBe("delivered");
     await radio.disconnect();
+  });
+
+  it("a sent message whose receipt never came (a reload mid-send): given up by hand, with the reason", async () => {
+    const { store, radio, transport, outbox, actions, compose } = await setUp({
+      onSendText: sentOnlyReply,
+      ackWindowMs: 2000,
+    });
+    await radio.connect("usb");
+    const message = await compose("x");
+    const sending = actions.send(message);
+    await vi.waitFor(() => expect(outbox.active()?.phase).toBe("awaiting_ack"), { interval: 1 });
+    transport.push(ackFrame(FIRST_ACK, 700));
+    await sending;
+    await radio.disconnect();
+
+    // Another message, sent and stuck: the outbox does not hold it any more (as after a
+    // reload), so the row offers Give up and the store takes it.
+    const stuck = await compose("y");
+    await store.appendEntry({
+      incidentId: INCIDENT,
+      operator: "Thomas",
+      type: "status_change",
+      refersTo: stuck.id,
+      newStatus: "sent",
+    });
+    const givenUp = await actions.markByHand(stuck, "given_up", "ingen kvittering efter genstart");
+    expect(givenUp.newStatus).toBe("given_up");
+    expect(await chain(store, stuck)).toEqual(["sent", "given_up"]);
   });
 
   it("send by courier on a given-up message retried into the paused queue takes it out first", async () => {
@@ -222,69 +256,23 @@ describe("send actions (P3-08)", () => {
     expect(queue.phase()).toBe("paused");
     expect(queue.isWaiting(message.id)).toBe(true);
 
-    const { copy, point, closed } = await actions.resendByHand(message, {
+    const { copy, point, givenUp } = await actions.resendByHand(message, {
       transport: "courier",
       body: "Kør til nr 4",
     });
     expect(copy.transport).toBe("courier");
     expect(point.refersTo).toBe(copy.id);
-    expect(closed.newStatus).toBe("roger");
-    expect(closed.text).toBe("sent via Courier");
+    expect(givenUp.newStatus).toBe("given_up");
+    expect(givenUp.text).toBe("sent via Courier");
+    expect(givenUp.operator).toBe("Anne");
     expect(queue.waiting()).toEqual([]);
-    expect(await store.statusOf(message.id)).toBe("roger");
+    // Still given up — no confirmation is claimed — and out of the queue for good.
+    expect(await store.statusOf(message.id)).toBe("given_up");
+    expect(await chain(store, message)).toEqual(["sent", "given_up", "given_up"]);
 
     await radio.connect("usb");
     await realWait(60);
     expect(companion.sends).toHaveLength(1);
-    await radio.disconnect();
-  });
-
-  it("close by hand (P3-09): a given-up message retried into the paused queue leaves it, closed with the note, and a reconnect does not send it", async () => {
-    const { store, radio, companion, queue, actions, compose } = await setUp({
-      onSendText: sentOnlyReply,
-    });
-    await radio.connect("usb");
-    const message = await compose("Kør til nr 4");
-    expect(await actions.send(message)).toBe("given_up");
-    await radio.disconnect();
-    queue.enqueue([message]);
-    expect(queue.phase()).toBe("paused");
-    expect(queue.isWaiting(message.id)).toBe(true);
-
-    const closed = await actions.closeByHand(message, "Hans er kørt");
-    expect(closed).toMatchObject({ newStatus: "closed", text: "Hans er kørt", operator: "Anne" });
-    expect(queue.waiting()).toEqual([]);
-    expect(await store.statusOf(message.id)).toBe("closed");
-    expect(await chain(store, message)).toEqual(["sent", "given_up", "closed"]);
-
-    await radio.connect("usb");
-    await realWait(60);
-    expect(companion.sends).toHaveLength(1);
-    await radio.disconnect();
-  });
-
-  it("close by hand without a note on a delivered message, at once; refused while the message is transmitting", async () => {
-    const { store, radio, transport, outbox, actions, compose } = await setUp({
-      onSendText: sentOnlyReply,
-      ackWindowMs: 2000,
-    });
-    await radio.connect("usb");
-    const message = await compose("x");
-    const sending = actions.send(message);
-    await vi.waitFor(() => expect(outbox.active()?.phase).toBe("awaiting_ack"), { interval: 1 });
-    await expect(actions.closeByHand(message, "")).rejects.toBeInstanceOf(OutboxError);
-    expect(await chain(store, message)).toEqual(["sent"]);
-
-    transport.push(ackFrame(FIRST_ACK, 700));
-    expect(await sending).toBe("delivered");
-    const closed = await actions.closeByHand(message, "");
-    expect(closed.newStatus).toBe("closed");
-    expect(closed.text).toBe("");
-    expect(await chain(store, message)).toEqual(["sent", "delivered", "closed"]);
-    // Final: a mark after it is the store's refusal.
-    await expect(actions.markByHand(message, "roger", "r")).rejects.toBeInstanceOf(
-      ManualStatusError,
-    );
     await radio.disconnect();
   });
 

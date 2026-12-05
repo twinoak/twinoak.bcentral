@@ -62,9 +62,9 @@
     return contrastRatio(a, b).toFixed(2);
   }
 
-  // The status column (P3-03) in every state it has: one sample strip per state, as
-  // store/journalView.ts's statusStrip would derive it for a radio message, and a batch's
-  // counters. A message by phone, courier or verbal has no column (P3-07).
+  // The status column (P3-03; two slots since P4-00) in every state it has: one sample strip
+  // per state, as store/journalView.ts's statusStrip would derive it for a radio message, and
+  // a batch's counters. A message by phone, courier or verbal has no column (P3-07).
   const SAMPLE_AT = "2026-10-28T19:00:00Z";
   function item(kind: StripKind, text: string | null = null): StripItem {
     return {
@@ -81,18 +81,13 @@
       strip: [item("sent"), { ...item("waiting"), attempt: "attempt 2/3" }],
     },
     { key: "delivered", strip: [item("sent"), item("delivered")] },
-    { key: "roger", strip: [item("sent"), item("delivered"), item("roger")] },
     {
       key: "given_up",
       strip: [item("sent"), item("given_up", "no ack after 3 attempts")],
     },
     {
-      key: "manual_roger",
-      strip: [item("sent"), item("delivered"), item("roger", "Hans rang: modtaget")],
-    },
-    {
-      key: "closed",
-      strip: [item("sent"), item("delivered"), item("closed", "Ole er kørt, ingen R")],
+      key: "given_up_by_hand",
+      strip: [item("given_up", "radioen er slukket, sendt med bud")],
     },
   ];
   const SAMPLE_COUNTERS: BatchCounters = {
@@ -100,9 +95,7 @@
     pending: 0,
     sent: 25,
     delivered: 23,
-    roger: 18,
     givenUp: 1,
-    closed: 2,
   };
 
   let activeTab = $state(0);
@@ -175,7 +168,7 @@
     <div class="type-row">
       <code>tnum</code>
       <span>08:04:17 · 11:58:03 · 0123456789</span>
-      <span>#7 #12 #99 · 160 / 160</span>
+      <span>12/25 · 23/25 · 160 / 160</span>
     </div>
   </div>
 </section>
@@ -273,7 +266,7 @@
     <div class="field">
       <label for="sg-textarea">{t("send.text")}</label>
       <textarea id="sg-textarea" rows="3"></textarea>
-      <span class="field-help">{t("send.textHelp", { prefix: "#12 " })}</span>
+      <span class="field-help">{t("send.textHelpPrefix", { prefix: "ØVELSE " })}</span>
     </div>
     <div class="field">
       <label for="sg-readonly">{t("settings.deviceId")}</label>
@@ -302,10 +295,10 @@
   <h2 class="card-title"><code>.chip</code></h2>
   <div class="samples">
     <span class="chip"><span class="chip-dot"></span>{t("journal.status.sent")}</span>
-    <span class="chip chip-ok"
-      ><span class="chip-dot chip-dot-outline"></span>{t("journal.status.delivered")}</span
+    <span class="chip chip-ok"><span class="chip-dot"></span>{t("journal.status.delivered")}</span>
+    <span class="chip chip-warn"
+      ><span class="chip-dot chip-dot-outline"></span>{t("journal.strip.waiting")}</span
     >
-    <span class="chip chip-ok"><span class="chip-dot"></span>{t("journal.status.roger")}</span>
     <span class="chip chip-warn"><span class="chip-dot"></span>{t("journal.status.pending")}</span>
     <span class="chip chip-danger"
       ><span class="chip-dot"></span>{t("journal.status.given_up")}</span
@@ -323,14 +316,13 @@
       ><Icon name="storage" />{t("settings.storage")}</button
     >
     <button type="button" class="chip chip-warn"><Icon name="update" />{t("update.reload")}</button>
-    <span class="chip">{t("handover.open.title", { count: 3 })}</span>
+    <span class="chip">{t("handover.undelivered.title")}</span>
   </div>
 </section>
 
-<!-- The status column: the three slots of a radio message's row under the header's labels,
-     in every state — pending, sent and waiting, delivered, confirmed, given up, a roger
-     recorded by hand, closed by the staff (P3-09) — and a batch's counts. Hover a slot for
-     its sentence. -->
+<!-- The status column: the two slots of a radio message's row under the header's labels, in
+     every state — pending, sent and waiting, delivered, given up by the radio, given up by
+     hand before anything was sent — and a batch's counts. Hover a slot for its sentence. -->
 <section class="card">
   <h2 class="card-title"><code>.slots</code></h2>
   <div class="rows-box">
@@ -340,14 +332,14 @@
         <li data-sample={sample.key}>
           <span class="row-time">19.00.00</span>
           <span class="row-who">→ {t("register.field.person")}</span>
-          <span class="row-body">#3 {t("handover.quiet.requestHelp")}</span>
+          <span class="row-body">{t("handover.quiet.requestHelp")}</span>
           <StatusSlots strip={sample.strip} />
         </li>
       {/each}
       <li data-sample="batch">
         <span class="row-time">19.40.00</span>
         <span class="row-who">→ {t("journal.batch.toAll", { count: SAMPLE_COUNTERS.total })}</span>
-        <span class="row-body">#n {t("handover.quiet.requestHelp")}</span>
+        <span class="row-body">{t("handover.quiet.requestHelp")}</span>
         <StatusSlots counters={SAMPLE_COUNTERS} />
       </li>
     </ol>
@@ -359,8 +351,8 @@
   <h2 class="card-title"><code>.card</code></h2>
   <div class="samples cards">
     <div class="card">
-      <h3 class="card-title">{t("journal.open.title")} <span class="count">3</span></h3>
-      <p>{t("handover.open.help")}</p>
+      <h3 class="card-title">{t("journal.undelivered.title")} <span class="count">3</span></h3>
+      <p>{t("handover.undelivered.help")}</p>
     </div>
     <div class="card">
       <h3 class="card-title">
@@ -391,7 +383,7 @@
       onclick={() => (activeTab = 1)}>{t("journal.compose.title")}</button
     >
   </div>
-  <p>{activeTab === 0 ? t("journal.add.kind.note") : t("send.textHelp", { prefix: "#12 " })}</p>
+  <p>{activeTab === 0 ? t("journal.add.kind.note") : t("send.textHelp")}</p>
 </section>
 
 <!-- Table: header, numbers right, a selected row. -->
@@ -415,7 +407,7 @@
           <td>{t("register.field.street")} 1</td>
           <td
             ><span class="chip chip-ok"
-              ><span class="chip-dot"></span>{t("journal.status.roger")}</span
+              ><span class="chip-dot"></span>{t("journal.status.delivered")}</span
             ></td
           >
           <td class="num">3 min</td>
@@ -457,7 +449,7 @@
       <div class="row-line" role="button" tabindex="0" aria-expanded="false">
         <span class="row-time">08:30:12</span>
         <span class="row-who">{t("register.field.person")} C</span>
-        <span class="row-body">#3 {t("handover.quiet.requestHelp")}</span>
+        <span class="row-body">{t("handover.quiet.requestHelp")}</span>
         <StatusSlots strip={[item("sent"), item("waiting")]} />
       </div>
     </li>
@@ -486,8 +478,8 @@
       >
         <span class="row-time">08:04:05</span>
         <span class="row-who">{t("register.field.person")} A</span>
-        <span class="row-body">#1 {t("handover.quiet.requestHelp")}</span>
-        <StatusSlots strip={[item("sent"), item("delivered"), item("roger")]} />
+        <span class="row-body">{t("handover.quiet.requestHelp")}</span>
+        <StatusSlots strip={[item("sent"), item("delivered")]} />
       </div>
       <div class="row-area" id="sg-row-area">
         <div class="row-detail">
@@ -500,16 +492,10 @@
               <span class="row-time">08:04:09</span><span>{t("journal.status.delivered")}</span>
               <span class="row-meta">Thomas</span>
             </li>
-            <li>
-              <span class="row-time">08:06:51</span><span>{t("journal.status.roger")}</span>
-              <span class="row-meta">Thomas</span>
-            </li>
           </ul>
         </div>
         <div class="row-actions">
-          <button type="button" class="btn btn-quiet"
-            ><Icon name="check" />{t("journal.action.status")}</button
-          >
+          <button type="button" class="btn btn-quiet">{t("journal.point.open")}</button>
           <button type="button" class="btn btn-quiet">{t("journal.action.correct")}</button>
         </div>
       </div>

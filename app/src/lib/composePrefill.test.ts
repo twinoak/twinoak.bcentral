@@ -1,7 +1,7 @@
 // Which tab an action opens, and with what (P3-01): Reply on a mesh incoming → MeshCore with
 // the sender; Reply on a courier (phone, verbal) incoming → New record as an outgoing
 // message on the same transport to the sender; "send by courier" on a given-up message →
-// New record as a courier message with the original's body, closing it.
+// New record as a courier message with the original's body, the original to get the reason.
 
 import { describe, expect, it } from "vitest";
 import { loadWalkthrough } from "../test-support/walkthrough.ts";
@@ -37,7 +37,7 @@ describe("Reply from the row", () => {
     });
   });
 
-  it("a courier incoming opens New record as an outgoing courier message to the sender, nothing closed", () => {
+  it("a courier incoming opens New record as an outgoing courier message to the sender, replacing nothing", () => {
     const incoming = entry({
       type: "message_in",
       transport: "courier",
@@ -51,7 +51,7 @@ describe("Reply from the row", () => {
       counterpartyId: HANS,
       text: "",
       replyTo: incoming,
-      closes: null,
+      replaces: null,
     });
   });
 
@@ -70,8 +70,7 @@ describe("Reply from the row", () => {
           type: "message_out",
           transport: "mesh",
           counterpartyId: HANS,
-          seqNo: 1,
-          text: "#1 x",
+          text: "x",
         }),
       ),
     ).toThrow(PrefillError);
@@ -79,13 +78,12 @@ describe("Reply from the row", () => {
 });
 
 describe("send by courier", () => {
-  it("opens New record as a courier message to the recipient with the original's body, closing it", () => {
+  it("opens New record as a courier message to the recipient with the original's text, the original to get the reason", () => {
     const original = entry({
       type: "message_out",
       transport: "mesh",
       counterpartyId: HANS,
-      seqNo: 3,
-      text: "#3 Kør til nr 4",
+      text: "Kør til nr 4",
     });
     expect(courierPrefill(original)).toEqual({
       tab: "record",
@@ -94,19 +92,23 @@ describe("send by courier", () => {
       counterpartyId: HANS,
       text: "Kør til nr 4",
       replyTo: null,
-      closes: original,
+      replaces: original,
     });
   });
 
-  it("strips the ØVELSE prefix with the number in a drill", () => {
+  it("strips the ØVELSE prefix in a drill; the text itself is kept whole", () => {
     const original = entry({
       type: "message_out",
       transport: "mesh",
       counterpartyId: HANS,
-      seqNo: 12,
-      text: "ØVELSE #12 Meld status",
+      text: "ØVELSE Meld status",
     });
     expect(courierPrefill(original).text).toBe("Meld status");
+    expect(
+      courierPrefill(
+        entry({ type: "message_out", transport: "mesh", counterpartyId: HANS, text: "#3 x" }),
+      ).text,
+    ).toBe("#3 x");
   });
 
   it("refuses anything but an outgoing message", () => {

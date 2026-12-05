@@ -4,7 +4,7 @@
   // progress line — the counts as counter chips (lib/queueRows.ts), the phase (the next
   // transmission's countdown, who is being sent to, the paused chip while no radio is
   // connected) and the time to drain — and Retry all; every given-up row has its own Retry.
-  // Per recipient the label, #n, the text, the state chip (derived from the journal on every
+  // Per recipient the label, the text, the state chip (derived from the journal on every
   // change, with the journal's status symbol — the clock while the queue or the outbox holds
   // the message, P3-03), the attempt and the earliest time of its transmission. Once a
   // batch is queued the compose
@@ -315,7 +315,6 @@
             <thead>
               <tr>
                 <th scope="col">{t("queue.item.label")}</th>
-                <th scope="col" class="num">{t("queue.item.seqNo")}</th>
                 <th scope="col">{t("journal.entries.text")}</th>
                 <th scope="col">{t("journal.timeline.status")}</th>
                 <th scope="col" class="num">{t("queue.item.attempt")}</th>
@@ -328,7 +327,7 @@
             {#each batches as batch (batch.id)}
               <tbody data-batch-id={batch.id}>
                 <tr>
-                  <th scope="rowgroup" colspan="7">{batchTitle(batch)}</th>
+                  <th scope="rowgroup" colspan="6">{batchTitle(batch)}</th>
                 </tr>
                 {#each batch.items as item (item.messageId)}
                   {@const row = rowState(item)}
@@ -336,7 +335,6 @@
                   {@const refusal = errors.get(item.messageId)}
                   <tr data-message-id={item.messageId} data-status={row.status ?? "inflight"}>
                     <td class="label">{labels.get(item.counterpartyId) ?? ""}</td>
-                    <td class="num">#{item.seqNo}</td>
                     <td class="text">{item.text}</td>
                     <td class="state">
                       <span

@@ -6,7 +6,7 @@
 // MeshCore second, one job each (P3-01) — the setup card is shown while no operator name
 // is set and the gate sends every route there.
 
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -80,6 +80,43 @@ describe("the journal screen", () => {
     expect(read("components/RowHistory.svelte")).toContain('class="row-detail"');
     expect(timeline).toContain("DIRECTION_GLYPH[direction]");
     expect(read("components/StatusColumnHead.svelte")).toContain('class="rows-top"');
+  });
+
+  // The words text protocol v1 left behind: none in any source under src/ but the one archived
+  // comment in store/types.ts that says they were removed (the task's grep).
+  it("roger, the numbering, the unconfirmed list, the message close and the journal folder are gone from the sources (P4-00)", () => {
+    const gone =
+      /roger|seqNo|#n |unconfirmed|mirror|journal folder|closeByHand|isClosable|lateRoger|closeMessage|journalFolder|showDirectoryPicker|FileSystemDirectoryHandle|applyIncoming|parseRoger|chooseFolder/i;
+    for (const file of sourceFiles(srcDir)) {
+      if (file.endsWith("journal.test.ts")) {
+        continue;
+      }
+      const lines = readFileSync(file, "utf8").split("\n");
+      for (const [index, line] of lines.entries()) {
+        if (file.endsWith("types.ts") && index < 33 && line.startsWith("//")) {
+          continue;
+        }
+        expect(line, `${file}:${index + 1}`).not.toMatch(gone);
+      }
+    }
+    for (const missing of [
+      "store/incoming.ts",
+      "store/incoming.test.ts",
+      "store/mirror.svelte.ts",
+      "store/mirrorFile.ts",
+      "lib/file-system-access.d.ts",
+      "test-support/fakeDirectory.ts",
+    ]) {
+      expect(existsSync(join(srcDir, missing)), missing).toBe(false);
+    }
+    // The archived comment is there, once.
+    const types = read("store/types.ts");
+    expect(types).toMatch(/Text protocol v1's roger/);
+    expect(types.match(/roger/g)).toHaveLength(1);
+    // The status type is the chain and the incident's and the points' two states.
+    expect(types).toContain(
+      'export type Status = "pending" | "sent" | "delivered" | "given_up" | "closed" | "reopened";',
+    );
   });
 
   // Every rule of components.css as [selector, declarations]; the rules inside a @media
@@ -178,10 +215,11 @@ describe("the journal screen", () => {
     // Three areas: a message (history, the answered message, the form or the actions), a
     // batch (Retry all given up), an entry (the versions, the answers, Reply / Correct).
     expect(timeline.match(/\{#snippet area\(\)\}/g)).toHaveLength(3);
-    expect(timeline.match(/<RowHistory\n/g)).toHaveLength(1);
+    expect(timeline.match(/<RowHistory /g)).toHaveLength(2);
     expect(timeline).toContain(
-      "<RowHistory {entry} corrections={row.corrections} {byId} onjump={scrollToEntry} />",
+      "<RowHistory {entry} history={view.history} corrections={view.corrections} />",
     );
+    expect(timeline).toContain("<RowHistory {entry} corrections={row.corrections} />");
     expect(timeline).toContain("messageActions({");
     expect(timeline).toContain("entryActions(entry.type)");
     expect(timeline).toContain("batchActions(canRetryAll.length)");
@@ -191,23 +229,25 @@ describe("the journal screen", () => {
     expect(timeline).toContain('{#if actions.includes("correct")}');
     expect(timeline).toContain('t("queue.retryAll", { count: canRetryAll.length })');
     // The forms replace the action row while they are open (the two point forms of P3-05
-    // after the Mark and Correct forms).
+    // after the Give up and Correct forms).
     expect(timeline).toMatch(
-      /\{#if closing === entry\.id\}\s*\{@render closeForm\(entry\)\}\s*\{:else if changingStatus === entry\.id\}\s*\{@render statusForm\(entry\)\}\s*\{:else if correcting === entry\.id\}\s*\{@render correctionForm\(\)\}\s*\{:else if pointing === entry\.id\}\s*\{@render pointForm\(entry\)\}\s*\{:else if closingPoint === entry\.id && point !== undefined\}\s*\{@render closePointForm\(point\)\}\s*\{:else\}\s*<div class="row-actions">/,
+      /\{#if changingStatus === entry\.id\}\s*\{@render statusForm\(entry\)\}\s*\{:else if correcting === entry\.id\}\s*\{@render correctionForm\(\)\}\s*\{:else if pointing === entry\.id\}\s*\{@render pointForm\(entry\)\}\s*\{:else if closingPoint === entry\.id && point !== undefined\}\s*\{@render closePointForm\(point\)\}\s*\{:else\}\s*<div class="row-actions">/,
     );
     // The reply links sit in the area, not on the line.
     expect(timeline.match(/<p class="row-links">/g)).toHaveLength(2);
     expect(timeline).not.toMatch(/<div class="row-body">[^]*?btn-link[^]*?<\/div>\s*<StatusSlots/);
-    // The history with times and operators, the roger's source as a jump.
+    // The history with times and operators; nothing in it is a jump (P4-00: no incoming
+    // message is tied to a status).
     const history = read("components/RowHistory.svelte");
     expect(history).toContain("{formatTime(item.entry.timestamp)}");
-    expect(history).toContain("{historyDetail(item.entry, byId)}");
+    expect(history).toContain("{historyDetail(item.entry)}");
     expect(history).toContain('<span class="row-meta">{item.entry.operator}</span>');
     expect(history).toContain("{#each versions as version, index (version.id)}");
-    expect(history).toContain("onclick={() => onjump(source.id)}");
-    // The handover's three entry lists and the open-items card share the behaviour: the
-    // same Row with its history, one row open at a time on the page; an open item jumps to
-    // its row, which opens.
+    expect(history).not.toContain("onjump");
+    expect(history).not.toContain("byId");
+    // The handover's three entry lists and the undelivered card share the behaviour: the
+    // same Row with its history, one row open at a time on the page; an undelivered item
+    // jumps to its row, which opens.
     const handover = read("pages/HandoverPage.svelte");
     // The three entry lists and the points list (P3-05); a point has no history.
     expect(handover.match(/<Row\n/g)).toHaveLength(4);
@@ -277,7 +317,7 @@ describe("the journal screen", () => {
     // points block.
     const handover = read("pages/HandoverPage.svelte");
     expect(handover.indexOf('data-list="points"')).toBeLessThan(
-      handover.indexOf('data-list="open"'),
+      handover.indexOf('data-list="undelivered"'),
     );
     expect(handover).toContain("lists.points");
     expect(handover).toContain("closePointRow(view, event)");
@@ -304,7 +344,7 @@ describe("the journal screen", () => {
     expect(da["journal.points.openCount"]).toBe("{n} åbne");
   });
 
-  it("the status is a fixed column of three symbol slots, no time in the list (P3-03)", () => {
+  it("the status is a fixed column of two symbol slots, no time in the list (P3-03; two since P4-00)", () => {
     const timeline = read("components/Timeline.svelte");
     // A radio message row and a batch row carry the column; the strip of chips is gone. A
     // message by phone, courier or verbal has no status and leaves the column empty (P3-07).
@@ -333,8 +373,9 @@ describe("the journal screen", () => {
     const css = read("styles/components.css");
     expect(css).toMatch(/^\.rows-head \{\s*position: sticky;\s*top: 0;/m);
     expect(css).toMatch(
-      /grid-template-columns: max-content max-content minmax\(0, 1fr\) calc\(3 \* var\(--slot-w\)\);/,
+      /grid-template-columns: max-content max-content minmax\(0, 1fr\) calc\(2 \* var\(--slot-w\)\);/,
     );
+    expect(css).toMatch(/grid-template-columns: repeat\(2, var\(--slot-w, 4rem\)\);/);
     expect(css).toMatch(/^\.rows \{\s*--slot-w: 4rem;/m);
     expect(css).toMatch(/^\.rows-3 \{\s*--slot-w: 1\.5rem;/m);
     expect(css).not.toContain(".strip {");
@@ -351,14 +392,22 @@ describe("the journal screen", () => {
     for (const use of slots.matchAll(/\b(slotText|countSlotText)\(/g)) {
       expect(slots.slice(Math.max(0, use.index - 24), use.index)).toMatch(/\{@const text = $/);
     }
-    expect(slots.match(/title=\{text\}\s*aria-label=\{text\}/g)).toHaveLength(4);
+    expect(slots.match(/title=\{text\}\s*aria-label=\{text\}/g)).toHaveLength(3);
     expect(slots).not.toContain("tabindex");
-    // Six shapes, drawn, not tinted apart: a hollow and a filled circle, the check, the
-    // clock, the cross, the dash (P3-09).
+    // Four shapes, drawn, not tinted apart: a hollow and a filled circle, the clock, the
+    // cross (P4-00: no check and no dash, nothing is confirmed or closed).
     const symbol = read("components/SlotSymbol.svelte");
-    for (const shape of ["hollow", "filled", "check", "clock", "cross", "dash"]) {
+    for (const shape of ["hollow", "filled", "clock", "cross"]) {
       expect(symbol).toContain(`"${shape}"`);
     }
+    expect(symbol).not.toMatch(/"check"|"dash"|slot-cutout/);
+    expect(read("lib/statusSlots.ts")).toContain(
+      'export const SLOT_NAMES = ["sent", "delivered"] as const;',
+    );
+    expect(read("lib/statusSlots.ts")).toContain(
+      'export type SlotShape = "hollow" | "filled" | "clock" | "cross";',
+    );
+    expect(css).not.toMatch(/data-tint="muted"|slot-cutout|slot-closed/);
     expect(symbol).toContain('aria-hidden="true"');
     expect(css).toMatch(/^:root\[data-contrast="high"\] \.slot,[\s\S]*?color: var\(--ink\);/m);
     // High contrast keeps the shapes and drops the tints; the print block does the same.
@@ -491,29 +540,26 @@ describe("the journal screen", () => {
       'kind === "message_in" ? t("journal.add.counterparty") : t("journal.add.recipient")',
     );
     expect(record).toContain("{#if isMessage}");
-    expect(record).toContain("resendByHand(closes, { transport, body: text })");
+    expect(record).toMatch(/resendByHand\(replaces, \{\s*transport,\s*body: text,?\s*\}\)/);
   });
 
-  it("#n and the status chain are the radio's: a message by hand has an empty column, no Mark, no history, no number (P3-07)", () => {
+  it("the status chain is the radio's: a message by hand has an empty column, no Give up, no history (P3-07)", () => {
     const timeline = read("components/Timeline.svelte");
-    // The Mark form offers the radio's two manual statuses and nothing per transport.
+    // The Give up form offers the radio's one manual status and nothing per transport.
     expect(timeline).toContain("{#each MANUAL_STATUSES as next (next)}");
     expect(timeline).not.toContain("manualStatusesFor");
-    // Mark comes from the pure rule, which offers it on a radio message only.
+    // Give up comes from the pure rule, which offers it on a radio message only.
     const actions = read("lib/rowActions.ts");
     expect(actions).toContain('const radio = input.transport === "mesh" && input.status !== null;');
-    expect(actions).toContain("if (radio && !isFinal(input.status)");
-    // The New record tab: one button, "Add to journal", no #n preview and no byte counter.
+    expect(actions).toContain('(input.status === "pending" || input.status === "sent")');
+    // The New record tab: one button, "Add to journal", no preview and no byte counter.
     const record = read("components/ManualEntryForm.svelte");
     expect(record).toContain('{t("journal.add.save")}');
-    expect(record).not.toMatch(/previewText|seqNoPrefix|messagePrefix|send\.bytes|send\.textHelp/);
+    expect(record).not.toMatch(/previewText|messagePrefix|send\.bytes|send\.textHelp/);
     // The print page writes the strip sentence and the status word for a radio message only.
     const print = read("pages/PrintPage.svelte");
     expect(print).toMatch(/view\.status === null\s*\?\s*null\s*:\s*view\.strip\.map/);
     expect(print).toContain('{view.status === null ? "" : t(`journal.status.${view.status}`)}');
-    // The handover's courier copy carries no number in its toast or its reason.
-    expect(read("pages/HandoverPage.svelte")).not.toContain("recorded.entry.seqNo");
-    expect(read("store/index.ts")).not.toContain("copy.seqNo");
     for (const catalog of ["i18n/en.json", "i18n/da.json"]) {
       const text = read(catalog);
       expect(text, catalog).toMatch(/"handover\.givenUp\.resentReason": "[^"]*\{via\}"/);
@@ -540,7 +586,7 @@ describe("the journal screen", () => {
     }
   });
 
-  it("a queued message can be marked; only a live transmission hides Mark (P3-08)", () => {
+  it("a queued message can be given up; only a live transmission hides Give up (P3-08)", () => {
     // The row rule reads two facts, transmitting and waiting, never one "inflight".
     const actions = read("lib/rowActions.ts");
     expect(actions).toContain("sendState: SendState;");
@@ -563,15 +609,16 @@ describe("the journal screen", () => {
     for (const page of ["pages/JournalPage.svelte", "pages/HandoverPage.svelte"]) {
       const text = read(page);
       expect(text, page).toContain("sendStateOf(messageId, {");
-      // Every manual status, every close and every send goes through the send actions,
-      // which take the message out of the queue first (or put a send without a radio into
-      // it). The handover's one manual write is the Close (P3-09); the journal's Mark stays.
-      expect(text, page).toMatch(/sendActions\.(markByHand|closeByHand)\(/);
+      // Every send goes through the send actions, which put a send without a radio into the
+      // queue; the journal's Give up goes through them too, taking the message out of the
+      // queue first. The handover has no manual write of its own (P4-00: send by courier is
+      // the New record tab's).
       expect(text, page).toContain("await sendActions.send(message)");
       expect(text, page).not.toContain("recordManualStatus");
       expect(text, page).not.toContain("outbox.send(");
     }
     expect(read("pages/JournalPage.svelte")).toContain("sendActions.markByHand(");
+    expect(read("pages/HandoverPage.svelte")).not.toContain("markByHand");
     expect(read("components/ManualEntryForm.svelte")).toContain("sendActions.resendByHand(");
     expect(read("store/index.ts")).not.toMatch(
       /export async function (recordManualStatus|resendByHand)/,
@@ -580,141 +627,162 @@ describe("the journal screen", () => {
     expect(sendActions).toContain("const fromQueue = deps.sendQueue.cancel(messageId);");
     expect(sendActions).toContain("const fromOutbox = deps.outbox.cancel(messageId);");
     expect(sendActions).toContain("deps.sendQueue.enqueue([message]);");
-    // The handover hides Close and Send by courier while the radio is transmitting.
+    // The handover hides Send by courier while the radio is transmitting.
     expect(read("pages/HandoverPage.svelte")).toContain("{#if canMark(view)}");
     // The MeshCore tab sends without a radio and says the message will wait.
     const compose = read("components/ComposeForm.svelte");
     expect(compose).not.toMatch(/radioReady &&\s*!busy/);
     expect(compose).toContain('{t("send.noRadioQueue")}');
     expect(compose).not.toContain('{t("send.noRadio")}');
-    // The help line on the "Unconfirmed messages" card while the queue is paused.
+    // The help line on the "Undelivered messages" card while the queue is paused.
     const open = read("components/OpenItemsPanel.svelte");
     expect(open).toContain("{#if pausedCount > 0}");
-    expect(open).toContain('{t("journal.open.paused", { n: pausedCount })}');
+    expect(open).toContain('{t("journal.undelivered.paused", { n: pausedCount })}');
     expect(read("pages/JournalPage.svelte")).toContain('sendQueue.phase() === "paused"');
     expect(read("pages/JournalPage.svelte")).toContain("{pausedCount}");
     const en = JSON.parse(read("i18n/en.json")) as Record<string, string>;
     const da = JSON.parse(read("i18n/da.json")) as Record<string, string>;
-    expect(en["journal.open.paused"]).toBe(
-      "{n} waiting — no radio connected. Open a message to confirm or give it up by hand.",
+    expect(en["journal.undelivered.paused"]).toBe(
+      "{n} waiting — no radio connected. Open a message to give it up by hand.",
     );
-    expect(da["journal.open.paused"]).toContain("{n} venter");
+    expect(da["journal.undelivered.paused"]).toContain("{n} venter");
     expect(en["send.error.transmitting"]).toBeDefined();
     expect(da["send.error.transmitting"]).toBeDefined();
   });
 
-  it("an unconfirmed radio message is closed with one click and an optional note; closed is final and honest (P3-09)", () => {
+  it("text protocol v2 (P4-00): the text as typed, two slots, delivered is final, undelivered messages replace the unconfirmed list, no close", () => {
     const en = JSON.parse(read("i18n/en.json")) as Record<string, string>;
     const da = JSON.parse(read("i18n/da.json")) as Record<string, string>;
-    // The row rule: Close first on a closable status, never while transmitting; closed is
-    // final like roger (no Retry, no Mark, no Close).
+    // The row rule: Retry or Send, Give up on pending or sent, Correct; delivered is final.
     const actions = read("lib/rowActions.ts");
-    expect(actions).toContain('export type RowAction = "close" | "retry"');
-    expect(actions).toContain('actions.push("close");');
     expect(actions).toContain(
-      'if (radio && isClosable(input.status) && input.sendState !== "transmitting")',
+      'export type RowAction = "retry" | "send" | "mark" | "correct" | "reply" | "retryAll";',
     );
-    expect(actions).toContain("if (radio && !isFinal(input.status)");
-    expect(actions).toContain('return status === "roger" || status === "closed";');
+    expect(actions).toContain('return status === "delivered";');
+    expect(actions).not.toMatch(/"close"|CloseError|closable/i);
+    // The store: no numbering, the one manual status, delivered final.
     const outgoing = read("store/outgoing.ts");
+    expect(outgoing).toContain('export const MANUAL_STATUSES: readonly Status[] = ["given_up"];');
+    expect(outgoing).toContain('if (current === "delivered") {');
+    expect(outgoing).toContain("export function messagePrefix(drill: boolean): string {");
     expect(outgoing).toContain(
-      'export const CLOSABLE_STATUSES: readonly Status[] = ["sent", "delivered", "given_up"];',
+      "export function composeText(body: string, drill = false): string {",
     );
-    expect(outgoing).toContain(
-      'await appendStatusChange(store, message, "closed", options.note.trim(), options.operator)',
+    expect(outgoing).not.toMatch(/nextSeq|lastSeq|appendMessageOut|metaSeq/);
+    const store = read("store/journalStore.ts");
+    expect(store).not.toMatch(/appendMessageOut|onWrite|notify\(|Written/);
+    expect(read("store/db.ts")).toContain("export type MetaValue = number | string;");
+    // The compose forms: the text as typed, the drill prefix the one thing in front.
+    const compose = read("components/ComposeForm.svelte");
+    expect(compose).toContain("previewText(body, drill)");
+    expect(compose).not.toMatch(/lastSeq|loadLast/);
+    expect(compose).toMatch(
+      /preview\.prefix === ""\s*\?\s*t\("send\.textHelp"\)\s*:\s*t\("send\.textHelpPrefix", \{ prefix: preview\.prefix \}\)/,
     );
-    expect(outgoing).toContain('if (current === "roger" || current === "closed") {');
-    // The timeline: the Close button first after the point action, the form with the one
-    // optional field whose Close is never disabled on an empty note, L on the current row.
-    const timeline = read("components/Timeline.svelte");
-    expect(timeline).toMatch(
-      /\{#if !nested\}\s*\{@render pointButton\(entry\)\}\s*\{\/if\}\s*\{#if actions\.includes\("close"\)\}/,
+    const batch = read("components/BatchComposeForm.svelte");
+    expect(batch).toContain("previewText(body, drill)");
+    expect(batch).not.toMatch(/lastSeq|loadLast|batchPreview/);
+    expect(batch).toContain('<th scope="rowgroup" colspan="2">');
+    // The correction form keeps the drill prefix fixed and nothing else.
+    expect(read("lib/correctionForm.ts")).toContain(
+      "splitPrefix(entry, currentText(entry, corrections))",
     );
-    expect(timeline).toContain(
-      '<form class="row-form" data-close-form onsubmit={(event) => saveClose(entry, event)}>',
-    );
-    expect(timeline).toContain(
-      '<label class="row-meta" for="close-note">{t("journal.close.note")}</label>',
-    );
-    expect(timeline).toMatch(
-      /<button type="submit" class="btn btn-primary" disabled=\{busy\} title=\{t\("journal\.close\.help"\)\}>\s*\{t\("journal\.action\.close"\)\}/,
-    );
-    expect(timeline).toContain('onShortcut("closeMessage", closeMessageCurrent)');
-    expect(timeline).toContain('if (!actionsOf(view).includes("close")) {');
-    expect(timeline).toContain("lateRogers={view.lateRogers}");
-    expect(timeline).toContain("await onclose(message, note);");
-    expect(read("lib/shortcuts.ts")).toContain(
-      '{ action: "closeMessage", keys: ["L"], inTextField: false }',
-    );
-    // The side card: Close directly on each closable row, on a line under the jump button
-    // (a button cannot sit inside a button), the form in its place.
-    const open = read("components/OpenItemsPanel.svelte");
-    expect(open).toContain("{:else if canClose(item)}");
-    expect(open).toContain(
-      '<form class="row-form" data-close-form onsubmit={(event) => close(item, event)}>',
-    );
-    expect(open).toContain('placeholder={t("journal.close.note")}');
-    expect(open).toContain('<button type="submit" class="btn btn-primary" disabled={busy}>');
-    expect(open).toContain("await onclose(item.message, note);");
-    const journal = read("pages/JournalPage.svelte");
-    expect(journal).toContain("await sendActions.closeByHand(message, note);");
-    expect(journal).toContain(
-      'return isClosable(item.status) && sendState(item.message.id) !== "transmitting";',
-    );
-    expect(journal).toContain("canClose={canCloseItem}");
-    // The handover: Close on the open list's rows and the given-up list's rows, writing
-    // closed with the optional note, never roger.
-    const handover = read("pages/HandoverPage.svelte");
-    expect(handover).toContain("await sendActions.closeByHand(view.entry, note);");
-    expect(handover).not.toContain('markByHand(view.entry, "roger"');
-    expect(handover).toContain("openable={historyLines(view) > 0 || canClose(view)}");
-    expect(handover).toContain("return isClosable(view.status) && canMark(view);");
-    expect(handover.match(/\{@render closeButton\(view\)\}/g)).toHaveLength(2);
-    expect(handover.match(/\{@render closeForm\(view\)\}/g)).toHaveLength(2);
-    // The message's Close is never disabled on an empty note; the point's Close keeps its
-    // required reason.
-    expect(handover).not.toMatch(/reason\.trim\(\) === ""[\s\S]{0,160}handover\.givenUp\.close/);
-    expect(handover).toMatch(/reason\.trim\(\) === ""[\s\S]{0,160}journal\.point\.close/);
-    expect(en["handover.givenUp.closeHelp"]).not.toMatch(/roger/i);
-    // The column: the dash in the confirmed slot, ink-2, and a batch's "— n" beside "✕ n"
-    // only when not zero; the history says "closed by the staff" and lists a late Rn.
-    const slots = read("lib/statusSlots.ts");
-    expect(slots).toContain('if (name === "roger" && closed !== undefined) {');
-    expect(slots).toContain('shape: "dash",');
-    expect(slots).toContain('tint: "muted",');
-    expect(read("styles/components.css")).toMatch(
-      /^\.slot\[data-tint="muted"\] \{\s*color: var\(--ink-2\);/m,
-    );
-    const slotsComponent = read("components/StatusSlots.svelte");
-    expect(slotsComponent).toContain("{#if counters.closed > 0}");
-    expect(slotsComponent).toContain('<SlotSymbol shape="dash" />{counters.closed}');
-    const text = read("lib/journalText.ts");
-    expect(text).toContain('if (slot.shape === "dash") {');
-    expect(text).toContain('? t("journal.history.closed")');
-    const history = read("components/RowHistory.svelte");
-    expect(history).toContain("{#each lateRogers as late (late.id)}");
-    expect(history).toContain("{lateRogerText(late)}");
     expect(read("store/journalView.ts")).toContain(
-      'lateRogers: status === "closed" ? lateRogersOf(message, changes, incoming) : []',
+      "if (!hasStatusChain(message) || !text.startsWith(DRILL_PREFIX)) {",
     );
-    expect(read("store/handoverView.ts")).toContain("!late.has(entry.id)");
-    // The words, in both catalogs.
-    expect(en["journal.action.close"]).toBe("Close");
-    expect(da["journal.action.close"]).toBe("Luk");
-    expect(en["journal.close.note"]).toBe("Note (optional)");
-    expect(da["journal.close.note"]).toBe("Bemærkning (valgfri)");
-    expect(en["journal.slot.closed"]).toBe("Closed by the staff {time}");
-    expect(da["journal.slot.closed"]).toBe("Lukket af staben {time}");
-    expect(en["journal.history.afterClose"]).toBe("{text} received {time}, after close");
-    expect(en["journal.batch.counter.closed"]).toBe("{n} closed");
-    for (const key of [
-      "journal.history.closed",
-      "journal.close.failed",
-      "journal.close.help",
-      "shortcuts.closeMessage",
-    ]) {
-      expect(en[key], key).toBeDefined();
+    // The timeline: no Close button, no Close form, no L; Give up with the close icon.
+    const timeline = read("components/Timeline.svelte");
+    expect(timeline).not.toMatch(
+      /closeForm\(|startClose\(|saveClose\(|data-close-form|closeMessage/,
+    );
+    expect(timeline).toContain('<Icon name="close" />{t("journal.action.status")}');
+    expect(read("lib/shortcuts.ts")).not.toMatch(/closeMessage|"l":|\bL\b/);
+    // The side card: undelivered messages, a jump button per row and nothing else on it.
+    const open = read("components/OpenItemsPanel.svelte");
+    expect(open).toContain('{t("journal.undelivered.title")}');
+    expect(open).toContain("UndeliveredItem");
+    expect(open).not.toMatch(/canClose|onclose|data-close-form|row-actions/);
+    const journal = read("pages/JournalPage.svelte");
+    expect(journal).toContain("undeliveredItems(entries)");
+    expect(journal).toContain(
+      "<OpenItemsPanel groups={undelivered} {labels} {pausedCount} onselect={showEntry} />",
+    );
+    expect(journal).not.toMatch(/closeByHand|canClose/);
+    // The journal view: the list is pending, sent and given up, oldest first; the handover's
+    // waiting list pending and sent.
+    const view = read("store/journalView.ts");
+    expect(view).toContain(
+      'export const UNDELIVERED_STATUSES: readonly Status[] = ["pending", "sent", "given_up"];',
+    );
+    expect(view).toContain(
+      'export const WAITING_STATUSES: readonly Status[] = ["pending", "sent"];',
+    );
+    expect(view).toContain(
+      'for (const entry of sortedOldestFirst(entries)) {\n    if (entry.type !== "message_out"',
+    );
+    expect(view).toContain('const CHAIN: readonly Status[] = ["sent", "delivered", "given_up"];');
+    expect(view).toContain(
+      'export type StripKind = "pending" | "sent" | "delivered" | "given_up" | "waiting";',
+    );
+    // The handover: an undelivered list of plain rows, a given-up list with Retry and Send
+    // by courier, no Close anywhere, nothing read out of an incoming text.
+    const handover = read("pages/HandoverPage.svelte");
+    expect(handover).toContain('data-list="undelivered"');
+    expect(handover).toContain("lists.undelivered");
+    expect(handover).toContain("openable={historyLines(view) > 0}");
+    expect(handover).not.toMatch(/closeByHand|closeButton|closeForm\(view\)|data-close-form/);
+    expect(handover).toContain('t("handover.givenUp.courier")');
+    expect(handover).toContain('t("send.retry")');
+    expect(handover).toMatch(/reason\.trim\(\) === ""[\s\S]{0,160}journal\.point\.close/);
+    const handoverView = read("store/handoverView.ts");
+    expect(handoverView).toContain("export function undeliveredOrders(");
+    expect(handoverView).not.toMatch(/rogerSources|lateRoger|RogerIds/);
+    // Send by courier writes the reason on the original as a given-up by hand.
+    expect(read("store/handover.ts")).toContain(
+      'const givenUp = await recordManualStatus(store, original, "given_up", {',
+    );
+    expect(read("components/ManualEntryForm.svelte")).toContain("replaced: givenUp");
+    // The inbox stores and nothing more.
+    const inbox = read("radio/inbox.svelte.ts");
+    expect(inbox).not.toMatch(/applyIncoming|incoming\.ts/);
+    expect(inbox).toContain("stored: JournalEntry[];");
+    // The queue page has no number column.
+    const queue = read("pages/QueuePage.svelte");
+    expect(queue).toContain('<th scope="rowgroup" colspan="6">');
+    expect(queue).not.toContain("queue.item.seqNo");
+    // The folder is gone: no Settings card, no chip action, no store meta key.
+    expect(read("pages/SettingsPage.svelte")).not.toMatch(/folder|Folder/);
+    expect(read("lib/statusChips.ts")).toContain(
+      'export type ChipActionKind = "reconnectRadio" | "openRadio" | "openSettings" | "reload";',
+    );
+    expect(read("components/StatusChips.svelte")).not.toMatch(/folder|Folder/);
+    expect(read("main.ts")).not.toMatch(/folder|Folder/);
+    // The words, in both catalogs: the new lists, the storage warning, nothing confirmed.
+    expect(en["journal.undelivered.title"]).toBe("Undelivered messages");
+    expect(da["journal.undelivered.title"]).toBe("Ikke leverede beskeder");
+    expect(en["handover.undelivered.title"]).toBe("Undelivered messages");
+    expect(da["handover.undelivered.title"]).toBe("Ikke leverede beskeder");
+    expect(en["journal.action.status"]).toBe("Give up");
+    expect(da["journal.action.status"]).toBe("Opgiv");
+    expect(en["send.textHelp"]).toBe("Sent as typed. Danish letters count two bytes each.");
+    expect(en["settings.storage.notPersisted"]).toBe(
+      "This browser may clear its local copy of the journal; the box keeps the journal.",
+    );
+    expect(en["chip.clock.notConfirmed"]).toBe("Clock not confirmed");
+    for (const key of Object.keys(en)) {
+      expect(key, key).not.toMatch(
+        /journal\.open\.|handover\.open\.|journalFolder|journal\.close\.|handover\.givenUp\.close|journal\.action\.close|closeMessage|slot\.(at\.|not\.|count\.)?roger|counter\.(roger|closed)|history\.(closed|afterClose)|slot\.closed|journal\.batch\.text$|queue\.compose\.textHelp|item\.seqNo|exportedToFolder|storage\.(needsPermission|error|noFolder)|unconfirmed|rogerFrom|manual\.roger|status\.roger/,
+      );
       expect(da[key], key).toBeDefined();
+    }
+    for (const key of Object.keys(da)) {
+      expect(en[key], key).toBeDefined();
+    }
+    for (const [key, value] of Object.entries(en)) {
+      if (!key.startsWith("chip.clock") && !key.startsWith("settings.clock")) {
+        expect(value, key).not.toMatch(/\bconfirm/i);
+        expect(da[key], key).not.toMatch(/bekræft/i);
+      }
     }
   });
 

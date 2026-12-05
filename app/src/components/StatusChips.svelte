@@ -4,8 +4,8 @@
   // one action. What each says is lib/statusChips.ts's rule over the stores' states; this
   // file only reads the stores, formats the times and runs the actions. The clock popover
   // carries the confirm checkbox itself (no trip to settings); storage is hidden while the
-  // storage is kept and a folder is writing; update is hidden until a new build waits. This
-  // replaces the P1-09 notices under the bar and the update banner.
+  // browser keeps the storage; update is hidden until a new build waits. This replaces the
+  // P1-09 notices under the bar and the update banner.
   import { language, t } from "../i18n/index.svelte.ts";
   import { clockTrust, setClockConfirmed } from "../lib/clock.svelte.ts";
   import { formatElapsed } from "../lib/elapsed.ts";
@@ -21,7 +21,6 @@
   import { statusChips, type ChipAction, type ChipId, type Text } from "../lib/statusChips.ts";
   import { updater } from "../lib/updates.svelte.ts";
   import { capability, radio } from "../radio/index.ts";
-  import { mirror } from "../store/index.ts";
   import Icon from "./Icon.svelte";
   import Popover from "./Popover.svelte";
 
@@ -60,13 +59,7 @@
         blindAfterMinutes: settings.blindAfterMinutes,
       },
       clock: { trust: clockTrust(), timeText: clockNow },
-      storage: {
-        persisted: persistence.persisted(),
-        mirrorState: mirror.state(),
-        folderName: mirror.folderName(),
-        folderError: mirror.error(),
-        folderSupported: mirror.supported(),
-      },
+      storage: { persisted: persistence.persisted() },
       update: { available: updater.updateAvailable() },
     }),
   );
@@ -78,10 +71,8 @@
   // The chip buttons, so a closed popover hands the focus back to its chip.
   const buttons: Partial<Record<ChipId, HTMLButtonElement>> = $state({});
   let busy = $state(false);
-  let actionError: string | null = $state(null);
 
   function toggle(id: ChipId) {
-    actionError = null;
     togglePopover(id);
   }
 
@@ -90,13 +81,8 @@
     buttons[id]?.focus();
   }
 
-  function describe(failure: unknown): string {
-    return failure instanceof Error ? failure.message : String(failure);
-  }
-
-  // The one action of a popover. The folder actions are user gestures the browser needs
-  // (the picker, the permission); the popover stays open until they are done, and an error
-  // is shown in it. The others close the popover first.
+  // The one action of a popover: the navigations and the radio's reconnect close the popover
+  // first; the update's reload swaps the page (lib/updates.svelte.ts).
   async function act(id: ChipId, action: ChipAction) {
     if (action.kind === "openRadio" || action.kind === "openSettings") {
       close(id);
@@ -109,20 +95,9 @@
       return;
     }
     busy = true;
-    actionError = null;
     try {
-      if (action.kind === "chooseFolder") {
-        await mirror.chooseFolder();
-      } else if (action.kind === "reconnectFolder") {
-        await mirror.reconnect();
-      } else if (action.kind === "retryFolder") {
-        await mirror.retry();
-      } else {
-        await updater.reload();
-      }
+      await updater.reload();
       close(id);
-    } catch (failure) {
-      actionError = t("settings.journalFolder.chooseFailed", { error: describe(failure) });
     } finally {
       busy = false;
     }
@@ -175,9 +150,6 @@
                 />
                 {t("settings.clockConfirm")}
               </label>
-            {/if}
-            {#if actionError !== null}
-              <p class="msg msg-danger" role="alert"><Icon name="warning" />{actionError}</p>
             {/if}
           </Popover>
         {/if}

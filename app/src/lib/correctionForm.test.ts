@@ -1,7 +1,7 @@
 // The correction form's rules (P3-02) over the contract walkthrough: the box opens with the
 // entry's current text — the latest correction's when it has one — and targets the original;
-// an unchanged or empty text cannot be saved; the "#n " of a message is a fixed prefix that
-// survives into the stored text.
+// an unchanged or empty text cannot be saved; the "ØVELSE " of a drill's radio message is a
+// fixed prefix that survives into the stored text.
 
 import { describe, expect, it } from "vitest";
 import { loadWalkthrough } from "../test-support/walkthrough.ts";
@@ -73,39 +73,47 @@ describe("Save", () => {
   });
 });
 
-describe("a message_out keeps its #n", () => {
-  it("shows '#1 ' as a fixed prefix before the box and puts it back into the stored text", () => {
+describe("a radio message's text", () => {
+  it("is the box whole in a real incident: nothing is fixed in front of it (text protocol v2)", () => {
     const order = entry(W.order1);
-    expect(order.text).toBe("#1 Meld status for Nørregade");
+    expect(order.text).toBe("Meld status for Nørregade");
     const form = correctionForm(order, []);
-    expect(form).toEqual({ target: order, prefix: "#1 ", body: "Meld status for Nørregade" });
+    expect(form).toEqual({ target: order, prefix: "", body: "Meld status for Nørregade" });
     expect(canSaveCorrection(form, "Meld status for Nørregade")).toBe(false);
-    expect(correctedText(form, "Meld status for Søndergade ")).toBe(
-      "#1 Meld status for Søndergade",
-    );
+    expect(correctedText(form, "Meld status for Søndergade ")).toBe("Meld status for Søndergade");
+    // A text that starts with a number is just the text.
+    expect(correctionForm({ ...order, text: "#2 Meld status" }, [])).toMatchObject({
+      prefix: "",
+      body: "#2 Meld status",
+    });
   });
 
-  it("keeps the drill prefix too, and the prefix of the latest correction on a second one", () => {
+  it("keeps the drill prefix fixed in front of the box and in the stored text, also on a second correction", () => {
     const order = entry(W.order1);
-    const drilled = { ...order, text: "ØVELSE #1 Meld status" };
+    const drilled = { ...order, text: "ØVELSE Meld status" };
     const form = correctionForm(drilled, []);
-    expect(form.prefix).toBe("ØVELSE #1 ");
+    expect(form.prefix).toBe("ØVELSE ");
     expect(form.body).toBe("Meld status");
-    expect(correctedText(form, "Meld status for alle")).toBe("ØVELSE #1 Meld status for alle");
+    expect(correctedText(form, "Meld status for alle")).toBe("ØVELSE Meld status for alle");
 
     const correction: JournalEntry = {
       ...entry(W.noteCorrection),
       id: "01JB8ZK3QX9V2M4N6P8R0T2W98",
       refersTo: order.id,
-      text: "#1 Meld status for Søndergade",
+      text: "ØVELSE Meld status for Søndergade",
     };
-    const again = correctionForm(order, [correction]);
-    expect(again).toEqual({ target: order, prefix: "#1 ", body: "Meld status for Søndergade" });
+    const again = correctionForm(drilled, [correction]);
+    expect(again).toEqual({
+      target: drilled,
+      prefix: "ØVELSE ",
+      body: "Meld status for Søndergade",
+    });
   });
 
-  it("has no prefix when the text does not start with the message's own one", () => {
-    const order = entry(W.order1);
-    expect(correctionForm({ ...order, text: "Meld status" }, []).prefix).toBe("");
-    expect(correctionForm({ ...order, text: "#2 Meld status" }, []).prefix).toBe("");
+  it("the prefix is the radio's: a note or a record by hand that starts with the word keeps it in the box", () => {
+    const note = entry(W.note);
+    expect(correctionForm({ ...note, text: "ØVELSE x" }, []).prefix).toBe("");
+    const courier = entry("01JB8ZK3QX9V2M4N6P8R0T2W59");
+    expect(correctionForm({ ...courier, text: "ØVELSE x" }, []).prefix).toBe("");
   });
 });

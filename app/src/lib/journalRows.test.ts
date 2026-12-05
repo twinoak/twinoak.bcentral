@@ -17,8 +17,7 @@ import {
 describe("status and strip chips", () => {
   it("map every status of the chain to the pair docs/design.md names", () => {
     expect(statusChip("sent")).toEqual({ tint: "neutral", dot: "filled" });
-    expect(statusChip("delivered")).toEqual({ tint: "ok", dot: "outline" });
-    expect(statusChip("roger")).toEqual({ tint: "ok", dot: "filled" });
+    expect(statusChip("delivered")).toEqual({ tint: "ok", dot: "filled" });
     expect(statusChip("given_up")).toEqual({ tint: "danger", dot: "filled" });
     expect(statusChip("pending")).toEqual({ tint: "warn", dot: "filled" });
   });
@@ -28,14 +27,17 @@ describe("status and strip chips", () => {
     expect(statusChip("reopened").tint).toBe("neutral");
   });
 
-  it("delivered and roger are told apart by the dot, not the colour alone", () => {
-    expect(statusChip("delivered").tint).toBe(statusChip("roger").tint);
-    expect(statusChip("delivered").dot).not.toBe(statusChip("roger").dot);
+  it("delivered is the one ok state, filled: the end of the chain (text protocol v2)", () => {
+    const ok = (["pending", "sent", "delivered", "given_up"] as const).filter(
+      (status) => statusChip(status).tint === "ok",
+    );
+    expect(ok).toEqual(["delivered"]);
+    expect(statusChip("delivered").dot).toBe("filled");
   });
 
   it("waiting is warn with an outline dot; every other strip state is its status's chip", () => {
     expect(stripChip("waiting")).toEqual({ tint: "warn", dot: "outline" });
-    for (const kind of ["pending", "sent", "delivered", "roger", "given_up"] as const) {
+    for (const kind of ["pending", "sent", "delivered", "given_up"] as const) {
       expect(stripChip(kind)).toEqual(statusChip(kind));
     }
   });
@@ -49,46 +51,26 @@ describe("status and strip chips", () => {
 });
 
 describe("batch counters as chips", () => {
-  const counters: BatchCounters = {
-    total: 25,
-    pending: 0,
-    sent: 25,
-    delivered: 23,
-    roger: 18,
-    givenUp: 1,
-    closed: 0,
-  };
+  const counters: BatchCounters = { total: 25, pending: 0, sent: 25, delivered: 23, givenUp: 1 };
 
   it("one chip per non-zero counter, in chain order, each with its status's look", () => {
     expect(counterChips(counters)).toEqual([
       { key: "sent", n: 25, look: statusChip("sent") },
       { key: "delivered", n: 23, look: statusChip("delivered") },
-      { key: "roger", n: 18, look: statusChip("roger") },
       { key: "given_up", n: 1, look: statusChip("given_up") },
     ]);
   });
 
   it("a batch nobody has sent yet is one pending chip", () => {
-    expect(
-      counterChips({
-        total: 3,
-        pending: 3,
-        sent: 0,
-        delivered: 0,
-        roger: 0,
-        givenUp: 0,
-        closed: 0,
-      }),
-    ).toEqual([{ key: "pending", n: 3, look: statusChip("pending") }]);
+    expect(counterChips({ total: 3, pending: 3, sent: 0, delivered: 0, givenUp: 0 })).toEqual([
+      { key: "pending", n: 3, look: statusChip("pending") },
+    ]);
   });
 
-  it("recipients the staff closed are a grey chip last (P3-09), only when any", () => {
-    expect(counterChips({ ...counters, closed: 2 }).at(-1)).toEqual({
-      key: "closed",
-      n: 2,
-      look: { tint: "neutral", dot: "filled" },
-    });
-    expect(counterChips(counters).some((chip) => chip.key === "closed")).toBe(false);
+  it("a batch every recipient has: two chips, sent and delivered, no given up", () => {
+    expect(
+      counterChips({ total: 3, pending: 0, sent: 3, delivered: 3, givenUp: 0 }).map((c) => c.key),
+    ).toEqual(["sent", "delivered"]);
   });
 });
 

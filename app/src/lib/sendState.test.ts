@@ -11,7 +11,6 @@ const B = "01JB8ZK3QX9V2M4N6P8R0T2W4B";
 function active(messageId: string, phase: ActiveSend["phase"]): ActiveSend {
   return {
     messageId,
-    seqNo: 1,
     attempt: 0,
     maxAttempts: 3,
     phase,

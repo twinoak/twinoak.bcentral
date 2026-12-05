@@ -6,18 +6,18 @@
   // Via with phone, courier and verbal only: the radio is the MeshCore tab (ComposeForm).
   // The other end is any contact in the register, with a radio or without (P3-06): a caller
   // without a radio is recorded here, and only here.
-  // An outgoing record is a plain record (P3-07): the text as typed, no number, no status —
-  // the call was the delivery; what needs following up gets a point from the row. No byte
-  // counter and no #n preview: nothing of the radio's applies here, and the one button says
-  // "Add to journal" for all three kinds.
+  // An outgoing record is a plain record (P3-07): the text as typed, no status — the call
+  // was the delivery; what needs following up gets a point from the row. No byte counter:
+  // nothing of the radio's applies here, and the one button says "Add to journal" for all
+  // three kinds.
   //
   // Prefilled by the parent (lib/composePrefill.ts): Reply on an incoming message by phone,
   // courier or verbal opens this tab as an outgoing message on the same transport to the
   // sender, with "Replying to: …" as an inline message and a ✕ that drops the link (the
   // record is stored with refersTo = the incoming entry's id); "Send by courier" on a
   // given-up radio message (P1-08) opens it as an outgoing courier message with the
-  // original's text, and adding it opens a point on the record and closes the original
-  // (store/handover.ts). Keys (P1-09): A from anywhere puts the cursor in the text
+  // original's text, and adding it opens a point on the record and writes the reason on the
+  // original (store/handover.ts). Keys (P1-09): A from anywhere puts the cursor in the text
   // (`onreveal` lets the parent show the form first — it sits under a tab in the journal's
   // compose card, P2-03); Esc drops the reply link; Ctrl+Enter inside the form adds the
   // entry. One line of fields and a 14 px meta line, like the MeshCore form; the look is
@@ -35,12 +35,12 @@
   import type { JournalEntry, RegisterEntry, Transport } from "../store/types.ts";
   import Icon from "./Icon.svelte";
 
-  // What one Add to journal stored: the entry, and the status_change that closed a given-up
-  // radio message when the record replaced it ("send by courier"; the point opened on the
+  // What one Add to journal stored: the entry, and the status_change with the reason on the
+  // given-up radio message the record replaced ("send by courier"; the point opened on the
   // record then is the journal's to show), else null.
   export interface Recorded {
     entry: JournalEntry;
-    closed: JournalEntry | null;
+    replaced: JournalEntry | null;
   }
 
   interface Props {
@@ -61,8 +61,9 @@
   let error: string | null = $state(null);
   // The incoming message an outgoing record answers, or null when it answers nothing.
   let replying: JournalEntry | null = $state(null);
-  // The given-up message an outgoing record replaces, closed once it is recorded; or null.
-  let closes: JournalEntry | null = $state(null);
+  // The given-up message an outgoing record replaces, which gets the reason once the record
+  // is added; or null.
+  let replaces: JournalEntry | null = $state(null);
 
   let form: HTMLFormElement | undefined = $state(undefined);
   let textField: HTMLTextAreaElement | undefined = $state(undefined);
@@ -96,7 +97,7 @@
     transport = intent.transport;
     text = intent.text;
     replying = intent.replyTo;
-    closes = intent.closes;
+    replaces = intent.replaces;
     await focusText();
   }
 
@@ -108,7 +109,7 @@
   $effect(() => {
     if (kind !== "message_out") {
       replying = null;
-      closes = null;
+      replaces = null;
     }
   });
 
@@ -120,9 +121,12 @@
     error = null;
     try {
       let recorded: Recorded;
-      if (kind === "message_out" && closes !== null) {
-        const { copy, closed } = await sendActions.resendByHand(closes, { transport, body: text });
-        recorded = { entry: copy, closed };
+      if (kind === "message_out" && replaces !== null) {
+        const { copy, givenUp } = await sendActions.resendByHand(replaces, {
+          transport,
+          body: text,
+        });
+        recorded = { entry: copy, replaced: givenUp };
       } else {
         const entry = await recordByHand({
           incidentId,
@@ -132,11 +136,11 @@
           text,
           refersTo: kind === "message_out" ? replying?.id : undefined,
         });
-        recorded = { entry, closed: null };
+        recorded = { entry, replaced: null };
       }
       text = "";
       replying = null;
-      closes = null;
+      replaces = null;
       await onadded(recorded);
     } catch (failure) {
       error = t("journal.add.failed", {
@@ -189,9 +193,9 @@
     </p>
   {/if}
 
-  {#if closes !== null}
-    <p class="msg" role="status" data-closes={closes.id}>
-      <Icon name="send" />{t("journal.add.resend", { n: closes.seqNo ?? 0 })}
+  {#if replaces !== null}
+    <p class="msg" role="status" data-replaces={replaces.id}>
+      <Icon name="send" />{t("journal.add.resend")}
     </p>
   {/if}
 

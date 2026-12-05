@@ -159,7 +159,7 @@ describe("send queue (send to all, P0-08)", () => {
 
     const messages = await batch();
     expect(messages).toHaveLength(25);
-    expect(messages.map((m) => m.seqNo)).toEqual(new Array<number>(25).fill(1));
+    expect(messages.every((m) => m.text === "Meld status")).toBe(true);
     // All stored, none transmitted, before the queue sees them.
     expect(await messageOuts(store)).toHaveLength(25);
     expect(await statuses(store, messages)).toEqual(new Array<string>(25).fill("pending"));
@@ -181,7 +181,7 @@ describe("send queue (send to all, P0-08)", () => {
     expect(companion.sends.map((s) => s.keyPrefix)).toEqual(
       register.map((entry) => (entry.publicKey ?? "").slice(0, 12)),
     );
-    expect(companion.sends.every((s) => s.text === "#1 Meld status")).toBe(true);
+    expect(companion.sends.every((s) => s.text === "Meld status")).toBe(true);
     const expected = messages.map((_, i) => (i === 7 ? "given_up" : "delivered"));
     expect(await statuses(store, messages)).toEqual(expected);
     for (let i = 1; i < sendTimes.length; i++) {
@@ -265,10 +265,10 @@ describe("send queue (send to all, P0-08)", () => {
     expect(companion.sends).toHaveLength(25);
     expect(new Set(companion.sends.map((s) => s.keyPrefix)).size).toBe(25);
     expect(await statuses(store, messages)).toEqual(new Array<string>(25).fill("delivered"));
-    // One message_out per recipient per batch, #1 for every one of them.
+    // One message_out per recipient per batch, the same text for every one of them.
     const outs = await messageOuts(store);
     expect(outs).toHaveLength(25);
-    expect(outs.every((entry) => entry.seqNo === 1)).toBe(true);
+    expect(outs.every((entry) => entry.text === "Meld status")).toBe(true);
     expect(new Set(outs.map((entry) => entry.counterpartyId)).size).toBe(25);
     // Nothing left to restore.
     expect(await restoredQueue.requeuePending(INCIDENT)).toEqual([]);
@@ -328,15 +328,15 @@ describe("send queue (send to all, P0-08)", () => {
         body: "øvelse",
       })
     ).map((c) => c.message);
-    expect(realBatch.map((m) => m.text)).toEqual(["#1 rigtig", "#1 rigtig"]);
-    expect(drillBatch.map((m) => m.text)).toEqual(["ØVELSE #2 øvelse", "ØVELSE #2 øvelse"]);
+    expect(realBatch.map((m) => m.text)).toEqual(["rigtig", "rigtig"]);
+    expect(drillBatch.map((m) => m.text)).toEqual(["ØVELSE øvelse", "ØVELSE øvelse"]);
 
     // The real incident is current after a reload: only its messages come back.
     const restoredReal = await queue.requeuePending(real.id);
     expect(restoredReal.map((b) => b.id)).toEqual([realBatch[0]?.batchId]);
     expect(restoredReal.flatMap((b) => b.items.map((item) => item.text))).toEqual([
-      "#1 rigtig",
-      "#1 rigtig",
+      "rigtig",
+      "rigtig",
     ]);
     expect(queue.waiting()).toEqual(realBatch.map((m) => m.id));
 
@@ -348,8 +348,8 @@ describe("send queue (send to all, P0-08)", () => {
       drill.id,
     ]);
     expect(restoredDrill.flatMap((b) => b.items.map((item) => item.text))).toEqual([
-      "ØVELSE #2 øvelse",
-      "ØVELSE #2 øvelse",
+      "ØVELSE øvelse",
+      "ØVELSE øvelse",
     ]);
     expect(queue.waiting()).toEqual([...realBatch, ...drillBatch].map((m) => m.id));
     queue.stop();
@@ -388,7 +388,6 @@ describe("send queue (send to all, P0-08)", () => {
       transport: "courier",
       body: "med bud",
     });
-    expect(courier.message.seqNo).toBeUndefined();
     expect(await store.statusOf(courier.message.id)).toBeNull();
     // Already held (paused: no radio), so not restored a second time; the straggler of the
     // same batch joins its batch instead of making a new one.
@@ -511,20 +510,20 @@ describe("send queue (send to all, P0-08)", () => {
     await connectedRadio(radio);
     const messages = await batch();
     queue.enqueue(messages);
-    // The operator records a roger by hand on the second one before its turn.
+    // The second one was delivered meanwhile (another device's receipt, say) before its turn.
     await store.appendEntry({
       incidentId: INCIDENT,
       operator: "Thomas",
       type: "status_change",
       refersTo: messages[1]?.id ?? "",
-      newStatus: "roger",
-      text: "rang",
+      newStatus: "delivered",
+      text: "round trip 900 ms",
     });
     await untilIdle(queue);
 
     expect(companion.sends).toHaveLength(2);
-    expect(await statuses(store, messages)).toEqual(["delivered", "roger", "delivered"]);
-    expect(queue.errors().get(messages[1]?.id ?? "")).toMatch(/^The message is roger/);
+    expect(await statuses(store, messages)).toEqual(["delivered", "delivered", "delivered"]);
+    expect(queue.errors().get(messages[1]?.id ?? "")).toMatch(/^The message is delivered/);
     expect(queue.errors().size).toBe(1);
     await radio.disconnect();
   });
@@ -582,13 +581,13 @@ describe("send queue (send to all, P0-08)", () => {
     expect(queue.cancel(message.id)).toBe(true);
     await untilIdle(queue);
     expect(queue.waiting()).toEqual([]);
-    await recordManualStatus(store, message, "roger", { operator: "Thomas", text: "ringede" });
+    await recordManualStatus(store, message, "given_up", { operator: "Thomas", text: "ringede" });
 
     await connectedRadio(radio);
     await realWait(60);
     expect(companion.sends).toHaveLength(0);
     expect(queue.phase()).toBe("idle");
-    expect(await store.statusOf(message.id)).toBe("roger");
+    expect(await store.statusOf(message.id)).toBe("given_up");
     // Nothing pending to restore either.
     expect(await queue.requeuePending(INCIDENT)).toEqual([]);
     await radio.disconnect();

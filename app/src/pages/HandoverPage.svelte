@@ -6,31 +6,29 @@
   // radio's state, Print — then five cards, each a row list with its count in the title,
   // oldest first, derived from the entries on every reload (store/handoverView.ts): the open
   // points (P3-05, first of the five and across the width: the to-do list, each with its
-  // title, age, origin and Close with a reason), then in a 2 × 2 grid open orders and
+  // title, age, origin and Close with a reason), then in a 2 × 2 grid undelivered and
   // given-up messages — radio messages only (P3-07): a message by phone, courier or verbal
-  // has no status chain, and its follow-up is a point — the open ones with Close on the
-  // open row once the radio has handed them over (P3-09: one field "Note (optional)", Close
-  // and Cancel; the message is recorded as closed by the staff, not as confirmed, and leaves
-  // both lists), the given-up ones with the three decisions (retry, send by courier, the
-  // same Close; the last two take the message out of the send queue first and are hidden
-  // while the radio is transmitting it, P3-08), unanswered incoming messages
-  // with Reply, and quiet radios with "Send status request" ("#n Meld status"). An outgoing
-  // row carries the
-  // journal's status column (P3-03, StatusSlots.svelte) under the same header labels, and
-  // its age after the time. The entry rows are the journal's rows (components/Row.svelte,
-  // P3-04): one line at rest, nothing on hover; a click opens the row with its history
-  // (RowHistory.svelte) and its actions under the line, one row open at a time across the
-  // page, Esc closes. Reply and "send
-  // by courier" open a compose card between the head and the lists holding the journal's
-  // tab the action belongs to (P3-01, lib/composePrefill.ts): MeshCore (ComposeForm) for a
-  // reply to an incoming mesh message, New record (ManualEntryForm) for a reply to one by
-  // phone, courier or verbal and for the courier copy of a given-up message, prefilled; it
-  // closes on send or record, or with its ✕. The page reloads on every entry the inbox, the
-  // outbox or the queue writes, and after every write from here. The handover done, a
-  // courier copy and a status request are toasts; errors stay inline. Print handover prints
-  // this page: the lists as they are under a header with the handover time and both names
-  // (the bar and the controls are no-print). Every text shown is the entry's current one —
-  // its latest correction's when it was corrected (store/journalView.ts currentText, P3-02).
+  // has no status chain, and its follow-up is a point — the undelivered ones still waiting
+  // on the radio (pending or sent; a delivered message is done, text-protocol.md v2) as
+  // plain rows with their history, the given-up ones with the two decisions (retry, or send
+  // by courier, which takes the message out of the send queue first and is hidden while the
+  // radio is transmitting it, P3-08; leaving it is the third), unanswered incoming messages
+  // with Reply, and quiet radios with "Send status request" ("Meld status"). An outgoing row
+  // carries the journal's status column (P3-03, StatusSlots.svelte) under the same header
+  // labels, and its age after the time. The entry rows are the journal's rows
+  // (components/Row.svelte, P3-04): one line at rest, nothing on hover; a click opens the
+  // row with its history (RowHistory.svelte) and its actions under the line, one row open at
+  // a time across the page, Esc closes. Reply and "send by courier" open a compose card
+  // between the head and the lists holding the journal's tab the action belongs to (P3-01,
+  // lib/composePrefill.ts): MeshCore (ComposeForm) for a reply to an incoming mesh message,
+  // New record (ManualEntryForm) for a reply to one by phone, courier or verbal and for the
+  // courier copy of a given-up message, prefilled; it closes on send or record, or with its
+  // ✕. The page reloads on every entry the inbox, the outbox or the queue writes, and after
+  // every write from here. The handover done, a courier copy and a status request are
+  // toasts; errors stay inline. Print handover prints this page: the lists as they are under
+  // a header with the handover time and both names (the bar and the controls are no-print).
+  // Every text shown is the entry's current one — its latest correction's when it was
+  // corrected (store/journalView.ts currentText, P3-02).
   import { tick } from "svelte";
   import { t, language } from "../i18n/index.svelte.ts";
   import { clockTrust, now, setClockConfirmed } from "../lib/clock.svelte.ts";
@@ -61,12 +59,10 @@
   import {
     correctionsByTarget,
     currentText,
-    entriesById,
     textVersions,
     type MessageView,
     type PointView,
   } from "../store/journalView.ts";
-  import { isClosable } from "../store/outgoing.ts";
   import { sortedByLabel } from "../store/register.ts";
   import type { Incident, JournalEntry, RegisterEntry } from "../store/types.ts";
   import ComposeForm from "../components/ComposeForm.svelte";
@@ -107,11 +103,9 @@
   let printedAt = $state("");
   // The one open row across the five lists (P3-04), or null.
   let openRow: string | null = $state(null);
-  // The radio message (P3-09), or the point (P3-05), whose close form is open; the reason
-  // typed for a point (required), the note typed for a message (optional).
+  // The point (P3-05) whose Close form is open, and the reason typed for it (required).
   let closing: string | null = $state(null);
   let reason = $state("");
-  let note = $state("");
 
   const incidentId = $derived(currentIncidentId());
   const current = $derived(incidents.find((incident) => incident.id === incidentId) ?? null);
@@ -122,8 +116,6 @@
   const lists = $derived(buildHandover(entries));
   // Every correction by the entry it corrects: a row's text is its current one (P3-02).
   const corrections = $derived(correctionsByTarget(entries));
-  // Every entry by id, for a roger's text in a row's history.
-  const byId = $derived(entriesById(entries));
   const blindAfterMs = $derived(settings.blindAfterMinutes * 60_000);
   const quiet = $derived(quietRadios(register, heard, { nowMs, blindAfterMs }));
   const radioState = $derived(radio.state());
@@ -209,7 +201,6 @@
     openRow = openRow === id ? null : id;
     closing = null;
     reason = "";
-    note = "";
   }
 
   // Esc: the close form first, then the open row.
@@ -303,18 +294,11 @@
     return view.entry.transport === "mesh" && sendState(view.entry.id) === null && radioReady;
   }
 
-  // Close and "send by courier" write a status by hand, which a live transmission refuses
-  // (P3-08): both are hidden while the radio is transmitting the message; a message waiting
-  // in a queue (a retry from the queue screen) offers them and leaves the queue.
+  // "Send by courier" writes a status by hand, which a live transmission refuses (P3-08): it
+  // is hidden while the radio is transmitting the message; a message waiting in a queue (a
+  // retry from the queue screen) offers it and leaves the queue.
   function canMark(view: MessageView): boolean {
     return sendState(view.entry.id) !== "transmitting";
-  }
-
-  // Close (P3-09) on an open order: once the radio has handed the message over (sent or
-  // delivered; a pending one is not closed but sent, marked or left), and not while it is
-  // transmitting — the journal's row rule (lib/rowActions.ts).
-  function canClose(view: MessageView): boolean {
-    return isClosable(view.status) && canMark(view);
   }
 
   async function retry(view: MessageView) {
@@ -324,43 +308,14 @@
 
   // "Send by courier" (P3-01): the New record tab opens as an outgoing courier message to
   // the same recipient with the original's text; adding it writes the copy with a point on
-  // it (P3-07) and closes the original (store/handover.ts).
+  // it (P3-07) and the reason on the original (store/handover.ts).
   async function courier(view: MessageView) {
     await open(courierPrefill(view.entry));
-  }
-
-  function startClose(view: MessageView) {
-    actionError = null;
-    closing = view.entry.id;
-    note = "";
   }
 
   function cancelClose() {
     closing = null;
     reason = "";
-    note = "";
-  }
-
-  // Close with the note, empty allowed (P3-09): out of the send queue first, then the
-  // status_change `closed` — the message leaves the open and the given-up list; it is not a
-  // confirmation and is not recorded as one.
-  async function close(view: MessageView, event: SubmitEvent) {
-    event.preventDefault();
-    if (busy) {
-      return;
-    }
-    busy = true;
-    actionError = null;
-    try {
-      await sendActions.closeByHand(view.entry, note);
-      closing = null;
-      note = "";
-      await changed();
-    } catch (failure) {
-      actionError = t("journal.close.failed", { error: describe(failure) });
-    } finally {
-      busy = false;
-    }
   }
 
   // --- points (P3-05) --------------------------------------------------------------------
@@ -439,11 +394,11 @@
   }
 
   // A record from the card: a reply by hand, or the courier copy (with its point) that
-  // closed a given-up message, which is a toast.
+  // replaced a given-up message, which is a toast.
   async function onadded(recorded: Recorded) {
     actionError = null;
     composeOpen = null;
-    if (recorded.closed !== null) {
+    if (recorded.replaced !== null) {
       showToast(
         t("handover.givenUp.resentDone", {
           via: t(`send.transport.${recorded.entry.transport ?? "courier"}`),
@@ -461,7 +416,7 @@
     actionError = null;
     try {
       const { message } = await sendStatusRequest(current.id, entry.id);
-      showToast(t("send.result", { n: message.seqNo ?? 0, label: entry.label }));
+      showToast(t("send.result", { label: entry.label }));
       await changed();
       void transmit(message);
     } catch (failure) {
@@ -523,45 +478,10 @@
   </span>
 {/snippet}
 
-<!-- A radio message's status column: the three slots, with the in-flight words in the
-     tooltip while the outbox or the queue holds it. -->
+<!-- A radio message's status column: the two slots, with the in-flight words in the tooltip
+     while the outbox or the queue holds it. -->
 {#snippet stripCell(view: MessageView)}
   <StatusSlots strip={view.strip} inflightText={inflight(view.entry.id)} />
-{/snippet}
-
-<!-- The Close form of a radio message (P3-09), in place of the row's actions: the note,
-     optional, Close (one click with the field empty), Cancel. -->
-{#snippet closeForm(view: MessageView)}
-  <form class="row-form no-print" data-close-form onsubmit={(event) => close(view, event)}>
-    <div class="field">
-      <input
-        type="text"
-        placeholder={t("journal.close.note")}
-        aria-label={t("journal.close.note")}
-        bind:value={note}
-      />
-    </div>
-    <button type="submit" class="btn btn-primary" disabled={busy}>
-      {t("handover.givenUp.close")}
-    </button>
-    <button type="button" class="btn" onclick={cancelClose}>
-      {t("journal.action.cancel")}
-    </button>
-  </form>
-{/snippet}
-
-<!-- The Close button of a radio message's action row. -->
-{#snippet closeButton(view: MessageView)}
-  <button
-    type="button"
-    class="btn btn-quiet"
-    data-action="close"
-    title={t("handover.givenUp.closeHelp")}
-    disabled={busy}
-    onclick={() => startClose(view)}
-  >
-    {t("handover.givenUp.close")}
-  </button>
 {/snippet}
 
 <!-- The page heading is for assistive technology; the bar's navigation names the screen. -->
@@ -638,7 +558,7 @@
         </span>
       </form>
 
-      <!-- The settings' clock box, repeated: an unconfirmed clock is the first thing to fix. -->
+      <!-- The settings' clock box, repeated: a clock not confirmed is the first thing to fix. -->
       <div class="field">
         <span class="field-label">{t("settings.clock")}</span>
         <label class="check">
@@ -814,21 +734,34 @@
         {/if}
       </section>
 
-      <section class="card list-card" aria-labelledby="handover-open-heading" data-list="open">
-        <h2 id="handover-open-heading" class="card-title" title={t("handover.open.help")}>
-          <span>{t("handover.open.title")} <span class="count">{lists.open.length}</span></span>
+      <!-- Undelivered: still waiting on the radio. Plain rows with their history; the
+           given-up ones are the next card's. -->
+      <section
+        class="card list-card"
+        aria-labelledby="handover-undelivered-heading"
+        data-list="undelivered"
+      >
+        <h2
+          id="handover-undelivered-heading"
+          class="card-title"
+          title={t("handover.undelivered.help")}
+        >
+          <span
+            >{t("handover.undelivered.title")}
+            <span class="count">{lists.undelivered.length}</span></span
+          >
         </h2>
-        {#if lists.open.length === 0}
-          <p class="msg">{t("handover.open.empty")}</p>
+        {#if lists.undelivered.length === 0}
+          <p class="msg">{t("handover.undelivered.empty")}</p>
         {:else}
           <div class="rows-box list-box">
             <StatusColumnHead />
             <ol class="rows">
-              {#each lists.open as view (view.entry.id)}
+              {#each lists.undelivered as view (view.entry.id)}
                 <Row
                   id={view.entry.id}
                   type="message_out"
-                  openable={historyLines(view) > 0 || canClose(view)}
+                  openable={historyLines(view) > 0}
                   open={openRow === view.entry.id}
                   ontoggle={() => toggleRow(view.entry.id)}
                 >
@@ -843,15 +776,7 @@
                       entry={view.entry}
                       history={view.history}
                       corrections={view.corrections}
-                      {byId}
                     />
-                    {#if closing === view.entry.id}
-                      {@render closeForm(view)}
-                    {:else if canClose(view)}
-                      <span class="row-actions no-print">
-                        {@render closeButton(view)}
-                      </span>
-                    {/if}
                   {/snippet}
                 </Row>
               {/each}
@@ -895,38 +820,30 @@
                       entry={view.entry}
                       history={view.history}
                       corrections={view.corrections}
-                      {byId}
                     />
-                    {#if closing === view.entry.id}
-                      {@render closeForm(view)}
-                    {:else}
-                      <span class="row-actions no-print">
-                        {#if canMark(view)}
-                          {@render closeButton(view)}
-                        {/if}
-                        {#if canRetry(view)}
-                          <button
-                            type="button"
-                            class="btn btn-quiet"
-                            disabled={busy}
-                            onclick={() => retry(view)}
-                          >
-                            <Icon name="retry" />{t("send.retry")}
-                          </button>
-                        {/if}
-                        {#if canMark(view)}
-                          <button
-                            type="button"
-                            class="btn btn-quiet"
-                            title={t("handover.givenUp.courierHelp")}
-                            disabled={busy}
-                            onclick={() => courier(view)}
-                          >
-                            <Icon name="send" />{t("handover.givenUp.courier")}
-                          </button>
-                        {/if}
-                      </span>
-                    {/if}
+                    <span class="row-actions no-print">
+                      {#if canRetry(view)}
+                        <button
+                          type="button"
+                          class="btn btn-quiet"
+                          disabled={busy}
+                          onclick={() => retry(view)}
+                        >
+                          <Icon name="retry" />{t("send.retry")}
+                        </button>
+                      {/if}
+                      {#if canMark(view)}
+                        <button
+                          type="button"
+                          class="btn btn-quiet"
+                          title={t("handover.givenUp.courierHelp")}
+                          disabled={busy}
+                          onclick={() => courier(view)}
+                        >
+                          <Icon name="send" />{t("handover.givenUp.courier")}
+                        </button>
+                      {/if}
+                    </span>
                   {/snippet}
                 </Row>
               {/each}
@@ -968,7 +885,7 @@
                     <span class="row-body">{text(entry)}</span>
                   {/snippet}
                   {#snippet area()}
-                    <RowHistory {entry} corrections={corrections.get(entry.id) ?? []} {byId} />
+                    <RowHistory {entry} corrections={corrections.get(entry.id) ?? []} />
                     <span class="row-actions no-print">
                       <button type="button" class="btn btn-quiet" onclick={() => reply(entry)}>
                         <Icon name="reply" />{t("journal.action.reply")}

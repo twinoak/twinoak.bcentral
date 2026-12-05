@@ -11,7 +11,7 @@ import {
   SEMICOLON_BOM_CRLF,
 } from "../test-support/registerCsvFixtures.ts";
 import { openTestStore, TEST_DEVICE_ID, uniqueDatabaseName } from "../test-support/testStore.ts";
-import { DuplicatePublicKeyError, type JournalStore, type Written } from "./journalStore.ts";
+import { DuplicatePublicKeyError, type JournalStore } from "./journalStore.ts";
 import { previewRegisterImport, registerCsv } from "./registerCsv.ts";
 import {
   importNoteText,
@@ -108,7 +108,7 @@ describe("importRegister: the store write", () => {
     store.close();
   });
 
-  it("contacts without a radio are kept across a restart and are not the journal folder", async () => {
+  it("contacts without a radio are kept across a restart", async () => {
     const name = uniqueDatabaseName();
     const first = await openTestStore({ name });
     await importFile(first, MISSING_KEYS);
@@ -122,7 +122,6 @@ describe("importRegister: the store write", () => {
       "Ole",
       "Peter",
     ]);
-    expect(await second.journalFolder()).toBeUndefined();
     expect(await second.lastDeviceSeq()).toBe(0);
     second.close();
   });
@@ -174,24 +173,6 @@ describe("importRegister: the store write", () => {
       ]),
     ).rejects.toThrow(ValidationError);
     expect(await store.allRegisterEntries()).toStrictEqual([]);
-    store.close();
-  });
-
-  it("notifies onWrite for every contact, with a radio or without", async () => {
-    const store = await openTestStore();
-    const written: Written[] = [];
-    store.onWrite((w) => written.push(w));
-    await importFile(store, MIXED);
-    expect(written.map((w) => w.kind)).toStrictEqual([
-      "registerEntry",
-      "registerEntry",
-      "registerEntry",
-    ]);
-    expect(written.map((w) => (w.kind === "registerEntry" ? w.value.label : ""))).toStrictEqual([
-      "Hans",
-      "Grethe",
-      "Ole",
-    ]);
     store.close();
   });
 });

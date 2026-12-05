@@ -44,7 +44,7 @@ describe("contract schema validators", () => {
     expect(validateJournalEntry({ ...byType("correction"), batchId })).toBe(false);
   });
 
-  it("number a message_out on transport mesh only: no seqNo and no batchId on any other (P3-07)", () => {
+  it("a message_out is the text as typed on every transport; a batch is the radio's only (P3-07, text protocol v2)", () => {
     const walkthrough = loadWalkthrough();
     const mesh = walkthrough.entries.find(
       (e) => e.type === "message_out" && e.transport === "mesh",
@@ -52,14 +52,13 @@ describe("contract schema validators", () => {
     const courier = walkthrough.entries.find(
       (e) => e.type === "message_out" && e.transport === "courier",
     );
-    expect(mesh?.seqNo).toBe(1);
-    expect(courier?.seqNo).toBeUndefined();
+    expect(mesh?.text).toBe("Meld status for Nørregade");
+    expect(validateJournalEntry(mesh)).toBe(true);
     expect(validateJournalEntry(courier)).toBe(true);
-    // A radio message needs its number; a plain record may not have one, nor a batch.
-    expect(validateJournalEntry({ ...mesh, seqNo: undefined })).toBe(false);
+    // Nothing is numbered: a property the schema does not know is refused on any entry.
+    expect(validateJournalEntry({ ...mesh, number: 1 })).toBe(false);
     for (const transport of ["phone", "courier", "verbal"]) {
       expect(validateJournalEntry({ ...courier, transport })).toBe(true);
-      expect(validateJournalEntry({ ...courier, transport, seqNo: 2 }), transport).toBe(false);
       expect(
         validateJournalEntry({ ...courier, transport, batchId: "01JB8ZK3QX9V2M4N6P8R0T2X10" }),
         transport,
@@ -68,6 +67,20 @@ describe("contract schema validators", () => {
     // The walkthrough's courier record has no status change referring to it, only a point.
     const referring = walkthrough.entries.filter((e) => e.refersTo === courier?.id);
     expect(referring.map((e) => e.type)).toEqual(["point"]);
+  });
+
+  it("the status chain is sent, delivered, given_up (and the incident's and the points' closed / reopened): nothing else (text protocol v2)", () => {
+    const walkthrough = loadWalkthrough();
+    const sent = walkthrough.entries.find(
+      (e) => e.type === "status_change" && e.newStatus === "sent",
+    );
+    expect(validateJournalEntry(sent)).toBe(true);
+    for (const newStatus of ["pending", "sent", "delivered", "given_up", "closed", "reopened"]) {
+      expect(validateJournalEntry({ ...sent, newStatus }), newStatus).toBe(true);
+    }
+    for (const newStatus of ["confirmed", "acknowledged", "lost", ""]) {
+      expect(validateJournalEntry({ ...sent, newStatus }), newStatus).toBe(false);
+    }
   });
 
   it("allow drill: true on an incident and nothing but a boolean (P1-05)", () => {
@@ -106,7 +119,7 @@ describe("contract schema validators", () => {
     for (const extra of [
       { transport: "phone" },
       { counterpartyId: walkthrough.register[0]?.id },
-      { seqNo: 1 },
+      { assigned: true },
       { batchId: "01JB8ZK3QX9V2M4N6P8R0T2X10" },
       { newStatus: "closed" },
       { dedupeKey: "0".repeat(64) },

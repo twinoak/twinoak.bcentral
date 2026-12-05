@@ -8,9 +8,7 @@ import type { IDBPObjectStore } from "idb";
 import {
   counter,
   META_DEVICE_SEQ,
-  META_JOURNAL_FOLDER,
   META_LAST_PRINT_AT,
-  metaSeqNoKey,
   openDatabase,
   type JournalDatabase,
   type JournalDb,
@@ -32,7 +30,6 @@ import {
   type JournalEntry,
   type NewIncident,
   type NewJournalEntry,
-  type NewMessageOut,
   type NewRegisterEntry,
   type RegisterEntry,
   type Status,
@@ -101,19 +98,7 @@ export class DuplicatePublicKeyError extends Error {
   }
 }
 
-// What the store has just written, handed to onWrite listeners after the transaction is
-// done (P1-04: the journal folder mirror appends one line per write). The kinds are the
-// envelope's three arrays; `entry` is the store's own word for a journal entry.
-export type Written =
-  | { kind: "incident"; value: Incident }
-  | { kind: "registerEntry"; value: RegisterEntry }
-  | { kind: "entry"; value: JournalEntry };
-
-export type WriteListener = (written: Written) => void;
-
 type RegisterWriteStore = IDBPObjectStore<JournalDb, ("register" | "meta")[], "register", "readwrite">;
-type EntriesWriteStore = IDBPObjectStore<JournalDb, ("entries" | "meta")[], "entries", "readwrite">;
-type MetaWriteStore = IDBPObjectStore<JournalDb, ("entries" | "meta")[], "meta", "readwrite">;
 
 // Inside the write transaction, so a concurrent write cannot slip in between check and put.
 // Only among the entries that have a key: a contact without a radio is not in the index.
@@ -131,7 +116,6 @@ export class JournalStore {
   readonly deviceId: string;
   readonly clock: Clock;
   private readonly db: JournalDatabase;
-  private readonly listeners = new Set<WriteListener>();
 
   constructor(db: JournalDatabase, options: JournalStoreOptions) {
     this.db = db;
@@ -143,30 +127,10 @@ export class JournalStore {
     this.db.close();
   }
 
-  // Called after every successful write, once per object written, with the value as stored.
-  // Returns the unsubscribe. A listener runs after the transaction is done, so it can neither
-  // fail the write nor hold it up; what it does with the value is its own business.
-  onWrite(listener: WriteListener): () => void {
-    this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
-  }
-
-  // A listener's failure is its own: it is not the store's write, which has already happened.
-  private notify(written: Written): void {
-    for (const listener of [...this.listeners]) {
-      try {
-        listener(written);
-      } catch {
-        // The listener owns its errors (the mirror shows its own state).
-      }
-    }
-  }
-
   // --- entries -------------------------------------------------------------------------
 
-  // The single write path for journal entries. Assigns id (ULID), deviceId, deviceSeq
+  // The single write path for journal entries, a radio message_out included (its text is the
+  // caller's, as it goes on the air: outgoing.ts). Assigns id (ULID), deviceId, deviceSeq
   // (gap-free, from meta, in the same transaction as the write), timestamp and clockTrust;
   // validates; stores. A message_in whose dedupeKey is already stored is not stored again:
   // the existing entry is returned instead.
@@ -185,80 +149,25 @@ export class JournalStore {
         }
       }
 
-      const entry = await this.writeEntry(entries, meta, input, reading.timestamp, reading.clockTrust);
+      const deviceSeq = counter(await meta.get(META_DEVICE_SEQ)) + 1;
+      const entry = withoutUndefined({
+        ...input,
+        id: ulid(),
+        deviceId: this.deviceId,
+        deviceSeq,
+        timestamp: reading.timestamp,
+        clockTrust: reading.clockTrust,
+      });
+      assertValid(validateJournalEntry, entry, "journalEntry");
+
+      await entries.add(entry);
+      await meta.put(deviceSeq, META_DEVICE_SEQ);
       await tx.done;
-      this.notify({ kind: "entry", value: entry });
       return entry;
     } catch (error) {
       await abortQuietly(tx);
       throw error;
     }
-  }
-
-  // A mesh message_out with the recipient's next #n, reserved and stored in one transaction
-  // (P0-05): the counter is read, `compose(n)` builds the text ("#n <text>"), the entry is
-  // validated and stored, and the counter moves to n. If compose throws (the text would be
-  // over the 160-byte limit), the transaction is aborted and the counter is untouched, so a
-  // refused send never leaves a gap in n (text-protocol.md: increments by 1, never reused).
-  // Only the radio's messages are numbered (P3-07): a message_out on any other transport is
-  // appended through appendEntry as a plain record, and the schema refuses it with a seqNo.
-  async appendMessageOut(input: NewMessageOut, compose: (seqNo: number) => string): Promise<JournalEntry> {
-    const reading = this.clock();
-    const tx = this.db.transaction(["entries", "meta"], "readwrite");
-    try {
-      const meta = tx.objectStore("meta");
-      const seqNo = counter(await meta.get(metaSeqNoKey(input.counterpartyId))) + 1;
-      const text = compose(seqNo);
-      const entry = await this.writeEntry(
-        tx.objectStore("entries"),
-        meta,
-        { ...input, type: "message_out", seqNo, text },
-        reading.timestamp,
-        reading.clockTrust,
-      );
-      await tx.done;
-      this.notify({ kind: "entry", value: entry });
-      return entry;
-    } catch (error) {
-      await abortQuietly(tx);
-      throw error;
-    }
-  }
-
-  // The body shared by appendEntry and appendMessageOut, inside the caller's transaction:
-  // assigns id, deviceId, deviceSeq (gap-free, from meta), timestamp and clockTrust;
-  // validates; stores; moves the counters.
-  private async writeEntry(
-    entries: EntriesWriteStore,
-    meta: MetaWriteStore,
-    input: NewJournalEntry,
-    timestamp: string,
-    clockTrust: JournalEntry["clockTrust"],
-  ): Promise<JournalEntry> {
-    const deviceSeq = counter(await meta.get(META_DEVICE_SEQ)) + 1;
-    const entry = withoutUndefined({
-      ...input,
-      id: ulid(),
-      deviceId: this.deviceId,
-      deviceSeq,
-      timestamp,
-      clockTrust,
-    });
-    assertValid(validateJournalEntry, entry, "journalEntry");
-
-    await entries.add(entry);
-    await meta.put(deviceSeq, META_DEVICE_SEQ);
-
-    // The per-recipient #n counter never falls behind what was actually sent, whoever
-    // assigned the number (text-protocol.md: never reused, never reset).
-    if (entry.type === "message_out" && entry.counterpartyId !== undefined && entry.seqNo !== undefined) {
-      const key = metaSeqNoKey(entry.counterpartyId);
-      const current = counter(await meta.get(key));
-      if (entry.seqNo > current) {
-        await meta.put(entry.seqNo, key);
-      }
-    }
-    return entry;
   }
 
   async getEntry(id: string): Promise<JournalEntry | undefined> {
@@ -319,23 +228,7 @@ export class JournalStore {
     return counter(await this.db.get("meta", META_DEVICE_SEQ));
   }
 
-  // The highest #n used for this recipient from this device, 0 when none.
-  async lastSeqNo(counterpartyId: string): Promise<number> {
-    return counter(await this.db.get("meta", metaSeqNoKey(counterpartyId)));
-  }
-
-  // Reserves the next #n for this recipient. Atomic on the meta store: two callers never get
-  // the same number. The caller puts it in a message_out (P0-05 owns that flow).
-  async nextSeqNo(counterpartyId: string): Promise<number> {
-    const key = metaSeqNoKey(counterpartyId);
-    const tx = this.db.transaction("meta", "readwrite");
-    const next = counter(await tx.store.get(key)) + 1;
-    await tx.store.put(next, key);
-    await tx.done;
-    return next;
-  }
-
-  // --- print and journal folder (meta, P1-04) --------------------------------------------
+  // --- print (meta, P1-04) --------------------------------------------------------------
 
   // When the journal was last printed (ISO timestamp), or null when never. Moved only by
   // recordPrint, after a print.
@@ -346,22 +239,6 @@ export class JournalStore {
 
   async recordPrint(printedAt: string): Promise<void> {
     await this.db.put("meta", printedAt, META_LAST_PRINT_AT);
-  }
-
-  // The journal folder's directory handle, kept across restarts; undefined when no folder
-  // is set. The browser keeps the handle, not the permission (store/mirror.svelte.ts).
-  // Under this key only a handle is ever stored.
-  async journalFolder(): Promise<FileSystemDirectoryHandle | undefined> {
-    const value = await this.db.get("meta", META_JOURNAL_FOLDER);
-    return typeof value === "object" ? value : undefined;
-  }
-
-  async setJournalFolder(handle: FileSystemDirectoryHandle): Promise<void> {
-    await this.db.put("meta", handle, META_JOURNAL_FOLDER);
-  }
-
-  async clearJournalFolder(): Promise<void> {
-    await this.db.delete("meta", META_JOURNAL_FOLDER);
   }
 
   // --- incidents -----------------------------------------------------------------------
@@ -380,7 +257,6 @@ export class JournalStore {
       }
       await tx.store.put(value);
       await tx.done;
-      this.notify({ kind: "incident", value });
       return value;
     } catch (error) {
       await abortQuietly(tx);
@@ -436,7 +312,6 @@ export class JournalStore {
       await assertPublicKeyFree(register, value);
       await register.put(value);
       await tx.done;
-      this.notify({ kind: "registerEntry", value });
       return value;
     } catch (error) {
       await abortQuietly(tx);
@@ -483,9 +358,6 @@ export class JournalStore {
         await register.add(value);
       }
       await tx.done;
-      for (const value of values) {
-        this.notify({ kind: "registerEntry", value });
-      }
       return values;
     } catch (error) {
       await abortQuietly(tx);
@@ -510,8 +382,7 @@ export class JournalStore {
   // The export file's content: the schema's envelope around everything in the store, read
   // in one transaction, validated before it is handed out. With `scope`, only the incidents
   // of that kind (drills, or real ones) and their entries (P1-05: drill journals are kept
-  // apart in exports); the register is shared and always complete. Without it, everything:
-  // the full backup the journal folder starts from.
+  // apart in exports); the register is shared and always complete. Without it, everything.
   async exportEnvelope(scope?: { drill: boolean }): Promise<Envelope> {
     const tx = this.db.transaction(["incidents", "register", "entries"], "readonly");
     let incidents = await tx.objectStore("incidents").getAll();
@@ -542,7 +413,7 @@ export class JournalStore {
   // Used only by tests for now (round-trip of contract/examples/walkthrough.json); a later
   // phase may build restore/merge on it. All or nothing: the envelope is validated first and
   // written in one transaction, so a duplicate id or dedupeKey leaves the store untouched.
-  // The device's own counters catch up with the highest deviceSeq / seqNo among its entries.
+  // The device's own counter catches up with the highest deviceSeq among its entries.
   async importEnvelope(envelope: Envelope): Promise<void> {
     assertValid(validateEnvelope, envelope, "envelope");
     const tx = this.db.transaction(["incidents", "register", "entries", "meta"], "readwrite");
@@ -559,37 +430,14 @@ export class JournalStore {
 
       const meta = tx.objectStore("meta");
       let deviceSeq = counter(await meta.get(META_DEVICE_SEQ));
-      const seqNos = new Map<string, number>();
       for (const entry of envelope.entries) {
-        if (entry.deviceId !== this.deviceId) {
-          continue;
-        }
-        deviceSeq = Math.max(deviceSeq, entry.deviceSeq);
-        if (entry.type === "message_out" && entry.counterpartyId !== undefined && entry.seqNo !== undefined) {
-          const seen = seqNos.get(entry.counterpartyId) ?? 0;
-          seqNos.set(entry.counterpartyId, Math.max(seen, entry.seqNo));
+        if (entry.deviceId === this.deviceId) {
+          deviceSeq = Math.max(deviceSeq, entry.deviceSeq);
         }
       }
       await meta.put(deviceSeq, META_DEVICE_SEQ);
-      for (const [counterpartyId, seqNo] of seqNos) {
-        const key = metaSeqNoKey(counterpartyId);
-        const current = counter(await meta.get(key));
-        if (seqNo > current) {
-          await meta.put(seqNo, key);
-        }
-      }
 
       await tx.done;
-      // An import is a write like any other: the mirror gets every object in file order.
-      for (const incident of envelope.incidents) {
-        this.notify({ kind: "incident", value: incident });
-      }
-      for (const entry of envelope.register) {
-        this.notify({ kind: "registerEntry", value: entry });
-      }
-      for (const entry of envelope.entries) {
-        this.notify({ kind: "entry", value: entry });
-      }
     } catch (error) {
       await abortQuietly(tx);
       throw error;

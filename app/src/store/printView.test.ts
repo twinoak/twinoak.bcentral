@@ -15,7 +15,6 @@ const HANS = "01JB8ZK3QX9V2M4N6P8R0T2W50";
 
 const W = {
   order1: "01JB8ZK3QX9V2M4N6P8R0T2W51",
-  rogerIn: "01JB8ZK3QX9V2M4N6P8R0T2W55",
   freeTextIn: "01JB8ZK3QX9V2M4N6P8R0T2W57",
   note: "01JB8ZK3QX9V2M4N6P8R0T2W58",
   courier2: "01JB8ZK3QX9V2M4N6P8R0T2W59",
@@ -45,11 +44,10 @@ function entry(
 }
 
 describe("printRows on the walkthrough", () => {
-  it("prints the walkthrough oldest first in the screen's folding: six rows, the radio message with its strip, the courier record with none (P3-07)", () => {
+  it("prints the walkthrough oldest first in the screen's folding: five rows, the radio message with its two-state strip, the courier record with none (P3-07)", () => {
     const rows = printRows(walkthrough.entries, { since: null, oldestFirst: true });
     expect(rows.map((row) => [row.kind, row.id])).toEqual([
       ["message", W.order1],
-      ["entry", W.rogerIn],
       ["entry", W.freeTextIn],
       ["entry", W.note],
       ["message", W.courier2],
@@ -59,11 +57,10 @@ describe("printRows on the walkthrough", () => {
     expect(order1?.kind === "message" && order1.message.strip.map((s) => s.kind)).toEqual([
       "sent",
       "delivered",
-      "roger",
     ]);
-    const note = rows[3];
+    const note = rows[2];
     expect(note?.kind === "entry" && note.corrections.map((c) => c.id)).toEqual([W.noteCorrection]);
-    const courier = rows[4];
+    const courier = rows[3];
     expect(courier?.kind === "message" && courier.message.status).toBeNull();
     expect(courier?.kind === "message" && courier.message.strip).toEqual([]);
     expect(courier?.kind === "message" && courier.message.history).toEqual([]);
@@ -87,30 +84,33 @@ describe("printRows on the walkthrough", () => {
   it("a row stamped exactly at the stored time is printed; one a second older is not", () => {
     const at = printRows(walkthrough.entries, { since: "2026-10-28T19:06:00Z", oldestFirst: true });
     expect(at.map((row) => row.id)).toContain(W.note);
-    const rogerAt = printRows(walkthrough.entries, {
-      since: "2026-10-28T19:03:41Z",
+    const deliveredAt = printRows(walkthrough.entries, {
+      since: "2026-10-28T19:00:09Z",
       oldestFirst: true,
     });
-    expect(rogerAt.map((row) => row.id)).not.toContain(W.order1);
-    expect(rogerAt.map((row) => row.id)).not.toContain(W.rogerIn);
+    expect(deliveredAt.map((row) => row.id)).toContain(W.order1);
+    const after = printRows(walkthrough.entries, {
+      since: "2026-10-28T19:00:10Z",
+      oldestFirst: true,
+    });
+    expect(after.map((row) => row.id)).not.toContain(W.order1);
   });
 
-  it("a message sent before the last print whose roger came after it is printed again (its strip changed)", () => {
-    // #1 was sent 19:00:02 and acknowledged 19:03:40.
+  it("a message sent before the last print whose receipt came after it is printed again (its strip changed)", () => {
+    // The order was sent 19:00:02 and delivered 19:00:09.
     const rows = printRows(walkthrough.entries, {
-      since: "2026-10-28T19:03:00Z",
+      since: "2026-10-28T19:00:05Z",
       oldestFirst: true,
     });
     expect(rows.map((row) => row.id)).toEqual([
       W.order1,
-      W.rogerIn,
       W.freeTextIn,
       W.note,
       W.courier2,
       W.incidentClosed,
     ]);
     const order1 = rows[0];
-    expect(order1?.kind === "message" && latestTimestampOf(order1)).toBe("2026-10-28T19:03:40Z");
+    expect(order1?.kind === "message" && latestTimestampOf(order1)).toBe("2026-10-28T19:00:09Z");
   });
 
   it("a note corrected after the last print is printed again, with its correction", () => {
@@ -154,18 +154,16 @@ describe("printRows on a send-to-all", () => {
     type: "message_out",
     transport: "mesh",
     counterpartyId: HANS,
-    seqNo: 3,
     batchId,
-    text: "#3 Meld status",
+    text: "Meld status",
     timestamp: "2026-10-28T20:00:00Z",
   });
   const toPeter = entry({
     type: "message_out",
     transport: "mesh",
     counterpartyId: peter,
-    seqNo: 1,
     batchId,
-    text: "#1 Meld status",
+    text: "Meld status",
     timestamp: "2026-10-28T20:00:00Z",
   });
   const hansSent = entry({
@@ -195,15 +193,7 @@ describe("printRows on a send-to-all", () => {
     if (batch?.kind !== "batch") {
       return;
     }
-    expect(batch.counters).toEqual({
-      total: 2,
-      pending: 0,
-      sent: 2,
-      delivered: 1,
-      roger: 0,
-      givenUp: 0,
-      closed: 0,
-    });
+    expect(batch.counters).toEqual({ total: 2, pending: 0, sent: 2, delivered: 1, givenUp: 0 });
     expect(batch.messages.map((view) => view.entry.id)).toEqual([toHans.id, toPeter.id]);
     expect(rows[rows.length - 1]?.id).toBe(W.incidentClosed);
   });

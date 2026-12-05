@@ -41,7 +41,6 @@ describe("single keys outside a text field, silent inside one", () => {
     ["n", "newMessage"],
     ["r", "reply"],
     ["p", "point"],
-    ["l", "closeMessage"],
     ["a", "addNote"],
     ["j", "nextRow"],
     ["k", "previousRow"],
@@ -75,8 +74,10 @@ describe("single keys outside a text field, silent inside one", () => {
     expect(resolve(press("n", { isComposing: true })).action).toBeNull();
   });
 
-  it("an unassigned key is nothing", () => {
+  it("an unassigned key is nothing (L among them since P4-00)", () => {
     expect(resolve(press("x")).action).toBeNull();
+    expect(resolve(press("l")).action).toBeNull();
+    expect(resolve(press("L")).action).toBeNull();
     expect(resolve(press("ArrowDown")).action).toBeNull();
     expect(resolve(press("Tab")).action).toBeNull();
   });
@@ -171,7 +172,6 @@ describe("the documented set", () => {
       "newMessage",
       "reply",
       "point",
-      "closeMessage",
       "addNote",
       "nextRow",
       "previousRow",
@@ -209,12 +209,11 @@ describe("the documented set", () => {
     expect(da["shortcuts.point"]).toMatch(/punkt/i);
   });
 
-  it("L closes the current unconfirmed radio message (P3-09)", () => {
-    const close = SHORTCUTS.find((shortcut) => shortcut.action === "closeMessage");
-    expect(close).toEqual({ action: "closeMessage", keys: ["L"], inTextField: false });
-    expect(en["shortcuts.closeMessage"]).toMatch(/close/i);
-    expect(da["shortcuts.closeMessage"]).toMatch(/luk/i);
-    expect(resolve(press("L")).action).toBe("closeMessage");
+  it("no shortcut speaks of a confirmation: nothing waits for one (text protocol v2)", () => {
+    for (const shortcut of SHORTCUTS) {
+      expect(en[`shortcuts.${shortcut.action}`]).not.toMatch(/confirm/i);
+      expect(da[`shortcuts.${shortcut.action}`]).not.toMatch(/bekræft/i);
+    }
   });
 });
 

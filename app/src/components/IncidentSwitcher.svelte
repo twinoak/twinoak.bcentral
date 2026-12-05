@@ -157,12 +157,8 @@
     busy = true;
     error = null;
     try {
-      const result = await exportJournal(current === null ? undefined : { drill });
-      showToast(
-        result.inFolder === null
-          ? t("journal.exported", { filename: result.filename })
-          : t("journal.exportedToFolder", { filename: result.filename }),
-      );
+      const filename = await exportJournal(current === null ? undefined : { drill });
+      showToast(t("journal.exported", { filename }));
       close();
     } catch (failure) {
       error = t("journal.exportFailed", { error: describe(failure) });

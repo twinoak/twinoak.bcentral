@@ -37,7 +37,13 @@ itself — one journal or one per incident — stays open for the users.
 
 ## 2. Open items: newest first, or most overdue first? (raised 2026-10-29 — closed 2026-12-05: with roger gone the list is "undelivered messages", oldest first by definition)
 
-**Today:** the open-items panel (messages not yet roger'd) is newest first, like every other
+**Resolved by P4-00 (2026-12-05):** the journal's side card and the handover's list are
+"Undelivered messages" — radio messages not yet at the recipient's radio — oldest first in
+both: the groups of the side card in the order of their oldest message, the messages within a
+group oldest first. A delivered message leaves the list; nothing waits for a human answer.
+The question is moot.
+
+**As it was:** the open-items panel (messages not yet roger'd) is newest first, like every other
 list. With 25 open, the one that has waited longest is at the bottom.
 
 **Question for the staff:** when you glance at the open items, do you want to see what you

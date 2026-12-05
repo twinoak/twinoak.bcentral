@@ -12,8 +12,8 @@ export type ChipTint = "neutral" | "ok" | "warn" | "danger";
 
 export interface ChipLook {
   tint: ChipTint;
-  // A filled dot is a state reached for good (roger, sent); an outline dot is a state the
-  // next one may follow (delivered before roger, waiting for the receipt).
+  // A filled dot is a state reached for good (delivered, sent); an outline dot is a state
+  // the next one may follow (waiting for the receipt).
   dot: "filled" | "outline";
 }
 
@@ -22,9 +22,9 @@ export function chipClass(tint: ChipTint): string {
   return tint === "neutral" ? "" : `chip-${tint}`;
 }
 
-// A message's derived status as a chip: sent neutral, delivered ok (outline), roger ok
-// (filled), pending and the incident's own states grey, given up danger. Pending is warn:
-// a message nobody has handed to the radio or the courier still needs a hand.
+// A message's derived status as a chip: sent neutral, delivered ok (filled: the end of the
+// chain), the incident's own states grey, given up danger. Pending is warn: a message nobody
+// has handed to the radio still needs a hand.
 export function statusChip(status: Status): ChipLook {
   switch (status) {
     case "pending":
@@ -32,8 +32,6 @@ export function statusChip(status: Status): ChipLook {
     case "sent":
       return { tint: "neutral", dot: "filled" };
     case "delivered":
-      return { tint: "ok", dot: "outline" };
-    case "roger":
       return { tint: "ok", dot: "filled" };
     case "given_up":
       return { tint: "danger", dot: "filled" };
@@ -52,17 +50,16 @@ export function stripChip(kind: StripKind): ChipLook {
 }
 
 export interface CounterChip {
-  key: "pending" | "sent" | "delivered" | "roger" | "given_up" | "closed";
+  key: "pending" | "sent" | "delivered" | "given_up";
   n: number;
   look: ChipLook;
 }
 
 // The counters of a batch row as chips, in the order of the chain, zero counters omitted —
-// the same selection lib/journalText.ts's countersText() makes for the print view. Closed
-// (P3-09) last, grey like the incident's own states: neither reached nor failed.
+// the same selection lib/journalText.ts's countersText() makes for the print view.
 export function counterChips(counters: BatchCounters): CounterChip[] {
   const chips: CounterChip[] = [];
-  for (const key of ["pending", "sent", "delivered", "roger", "given_up", "closed"] as const) {
+  for (const key of ["pending", "sent", "delivered", "given_up"] as const) {
     const n = key === "given_up" ? counters.givenUp : counters[key];
     if (n > 0) {
       chips.push({ key, n, look: statusChip(key) });

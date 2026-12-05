@@ -76,7 +76,6 @@ export function isTransmitting(active: ActiveSend | null, messageId: string): bo
 
 export interface ActiveSend {
   messageId: string;
-  seqNo: number;
   // 0 for the first transmission, as on the wire.
   attempt: number;
   maxAttempts: number;
@@ -173,7 +172,7 @@ export function createOutbox(deps: OutboxDeps): Outbox {
   ): Promise<void> {
     await appendStatusChange(store, message, newStatus, text, deps.operator());
     revision += 1;
-    log(`#${message.seqNo} -> ${newStatus}${text === undefined ? "" : ` (${text})`}`);
+    log(`${message.id} -> ${newStatus}${text === undefined ? "" : ` (${text})`}`);
   }
 
   // The sender timestamp: PC seconds plus the companion's offset, and at least one more than
@@ -225,7 +224,6 @@ export function createOutbox(deps: OutboxDeps): Outbox {
   }
 
   async function transmit(store: JournalStore, message: JournalEntry, recipientKey: string): Promise<Status | null> {
-    const seqNo = message.seqNo ?? 0;
     const maxAttempts = Math.max(1, deps.maxAttempts());
     const link = deps.link();
     if (link === null) {
@@ -251,7 +249,7 @@ export function createOutbox(deps: OutboxDeps): Outbox {
     });
 
     try {
-      active = { messageId: message.id, seqNo, attempt: 0, maxAttempts, phase: "preparing", expectedAck: null, deadlineMs: null };
+      active = { messageId: message.id, attempt: 0, maxAttempts, phase: "preparing", expectedAck: null, deadlineMs: null };
       let timestamp: number;
       try {
         timestamp = await nextTimestamp(link);
@@ -264,13 +262,13 @@ export function createOutbox(deps: OutboxDeps): Outbox {
       }
       // Cancelled while preparing: nothing has gone to the radio, nothing is written.
       if (cancelled.has(message.id)) {
-        log(`#${seqNo} cancelled while preparing`);
+        log(`${message.id} cancelled while preparing`);
         return null;
       }
       const text = message.text ?? "";
 
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        active = { messageId: message.id, seqNo, attempt, maxAttempts, phase: "sending", expectedAck: null, deadlineMs: null };
+        active = { messageId: message.id, attempt, maxAttempts, phase: "sending", expectedAck: null, deadlineMs: null };
 
         const payload = textMessagePayload(recipientKey, text, { txtType: TXT_TYPE_PLAIN, attempt, timestamp });
         let frame: Uint8Array;
@@ -288,7 +286,7 @@ export function createOutbox(deps: OutboxDeps): Outbox {
         }
         const sent = parseSent(frame);
         log(
-          `#${seqNo} attempt ${attempt + 1}/${maxAttempts} timestamp ${timestamp} accepted: ` +
+          `${message.id} attempt ${attempt + 1}/${maxAttempts} timestamp ${timestamp} accepted: ` +
             `ack ${sent.expectedAck.toString(16)}, est ${sent.estTimeoutMs} ms${sent.isFlood ? ", flood" : ""}`,
         );
         // The first acceptance is `sent`; each resend is `sent` again with the attempt as its
@@ -303,7 +301,6 @@ export function createOutbox(deps: OutboxDeps): Outbox {
         const windowMs = ackWindow(sent.estTimeoutMs);
         active = {
           messageId: message.id,
-          seqNo,
           attempt,
           maxAttempts,
           phase: "awaiting_ack",
@@ -315,7 +312,7 @@ export function createOutbox(deps: OutboxDeps): Outbox {
           await record(store, message, "delivered", t("send.text.roundTrip", { ms: ack.roundTripMs }));
           return "delivered";
         }
-        log(`#${seqNo} attempt ${attempt + 1}/${maxAttempts}: no ack within ${windowMs} ms`);
+        log(`${message.id} attempt ${attempt + 1}/${maxAttempts}: no ack within ${windowMs} ms`);
       }
 
       await record(store, message, "given_up", t("send.text.noAck", { attempts: maxAttempts }));
