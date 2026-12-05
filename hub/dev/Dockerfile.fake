@@ -1,0 +1,30 @@
+# The fake companion (hub/BCentral.Hub.FakeCompanion) as a container for hub/dev/docker-compose.yml
+# and P4-07's harness. Build from the repository root:
+#
+#   docker build -t bcentral-fake-companion:dev -f hub/dev/Dockerfile.fake .
+#
+# The bases are the hub image's (hub/Dockerfile), pinned by the same digests.
+
+# mcr.microsoft.com/dotnet/sdk:10.0
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0@sha256:cf3f65c82e25016f002204a1940137934f5a368b4fa7084b6b744b08a4832eff AS build
+ARG TARGETARCH
+WORKDIR /src/hub
+COPY hub/global.json hub/Directory.Build.props hub/.editorconfig hub/BCentral.Hub.sln ./
+COPY hub/BCentral.Hub.Core/BCentral.Hub.Core.csproj BCentral.Hub.Core/
+COPY hub/BCentral.Hub.FakeCompanion/BCentral.Hub.FakeCompanion.csproj BCentral.Hub.FakeCompanion/
+RUN dotnet restore BCentral.Hub.FakeCompanion/BCentral.Hub.FakeCompanion.csproj -a $TARGETARCH
+COPY hub/BCentral.Hub.Core/ BCentral.Hub.Core/
+COPY hub/BCentral.Hub.FakeCompanion/ BCentral.Hub.FakeCompanion/
+RUN dotnet publish BCentral.Hub.FakeCompanion/BCentral.Hub.FakeCompanion.csproj -a $TARGETARCH -c Release --no-restore \
+      -p:UseAppHost=false -o /out
+
+# mcr.microsoft.com/dotnet/aspnet:10.0 — the hub's runtime image, so one base serves both
+FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:446dbac5f41166b69462c29c109999b5bfc893993c4fe112cfe4a25e953272c5 AS runtime
+RUN groupadd --system --gid 10002 fake \
+ && useradd --system --uid 10002 --gid fake --home /nonexistent --shell /usr/sbin/nologin fake
+COPY --from=build /out /fake
+WORKDIR /fake
+USER fake
+EXPOSE 5000
+ENTRYPOINT ["dotnet", "BCentral.Hub.FakeCompanion.dll"]
+CMD ["--bind", "0.0.0.0", "--port", "5000"]

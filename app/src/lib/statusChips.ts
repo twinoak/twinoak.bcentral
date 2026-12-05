@@ -1,30 +1,36 @@
-// The status cluster (P2-02, docs/design.md §The shell): what each of the four chips — radio,
-// clock, storage, update — says and in which tint, and what its popover says and offers, as
-// one pure rule over the stores' states. No new logic: every state here is the one the
-// stores already report (radio/radioStore, lib/clock, lib/persistence, lib/updates); this is
-// only the surface. Texts are i18n keys with their params so components/StatusChips.svelte
-// renders them through t() and a test needs no catalog.
+// The status cluster (P2-02, docs/design.md §The shell): what each chip — sync, radio, clock,
+// storage, update — says and in which tint, and what its popover says and offers, as one pure
+// rule over the stores' states. No new logic: every state here is one the stores already
+// report (sync/syncClient, sync/radio, lib/clock, lib/persistence, lib/updates); this is only
+// the surface. Texts are i18n keys with their params so components/StatusChips.svelte renders
+// them through t() and a test needs no catalog.
 //
 // A chip that is fine is grey and short; a chip that needs a decision is tinted: warn for
-// something to decide (clock not confirmed, storage not persistent, an update waiting),
-// danger for something broken (no radio, blind). Storage is hidden while the browser keeps
-// the storage; update is hidden until a new build waits.
+// something to decide (clock not confirmed, storage not persistent, an update waiting, the sync
+// stale), danger for something broken (not connected to the box, no radio, blind). Storage is
+// hidden while the browser keeps the storage; update is hidden until a new build waits.
+//
+// Since P4-06 the radio is the hub's: the chip shows the hub's RadioState, and on a hub
+// without a radio (the internet hub) or with no hub reachable it says why there is none. The
+// "Last synced" chip is new: ok while the stream is live, warn when stale, danger when no hub
+// is reachable — "Not connected to the box" — and its popover carries the numbers.
 
-import { BLE_RECONNECT_GIVE_UP_MS } from "../radio/radioStore.svelte.ts";
-import type { DisconnectReason, RadioState } from "../radio/radioStore.svelte.ts";
-import type { RadioCapability } from "../radio/capability.ts";
+import type { RadioAvailability } from "../sync/radio.svelte.ts";
+import type { DisconnectReason, RadioConnection } from "../sync/radioTypes.ts";
+import type { HubRole } from "../sync/hubs.ts";
+import type { SyncPhase, SyncStats } from "../sync/syncClient.svelte.ts";
 import type { ClockTrust } from "../store/types.ts";
 import type { IconName } from "./icons.ts";
 
-export type ChipId = "radio" | "clock" | "storage" | "update";
-export type ChipTint = "neutral" | "warn" | "danger";
+export type ChipId = "sync" | "radio" | "clock" | "storage" | "update";
+export type ChipTint = "neutral" | "ok" | "warn" | "danger";
 
 export interface Text {
   key: string;
   params?: Record<string, string | number>;
 }
 
-export type ChipActionKind = "reconnectRadio" | "openRadio" | "openSettings" | "reload";
+export type ChipActionKind = "openRadio" | "openSettings" | "reload" | "syncNow" | "login";
 
 export interface ChipAction {
   kind: ChipActionKind;
@@ -37,7 +43,7 @@ export interface ChipModel {
   tint: ChipTint;
   // The glyph on the chip: an icon, or the radio's dot.
   icon: IconName | "dot";
-  // The chip's word, and a short detail after it ("heard 3 min").
+  // The chip's word, and a short detail after it ("heard 3 min", "via box").
   label: Text;
   detail: Text | null;
   // The popover: a title, the sentence(s), one action. The clock popover has no action
@@ -47,17 +53,27 @@ export interface ChipModel {
   action: ChipAction | null;
 }
 
+export interface SyncInput {
+  phase: SyncPhase;
+  // The active hub's role, or null while none; "via box" / "via internet hub".
+  hubRole: HubRole | null;
+  hubName: string | null;
+  // "3 min", formatted by the caller, since the last round or event; null before one.
+  sinceText: string | null;
+  // Seconds to the next attempt while retrying; null otherwise.
+  nextAttemptInSeconds: number | null;
+  stats: SyncStats;
+}
+
 export interface RadioInput {
-  capability: RadioCapability;
-  state: RadioState;
+  availability: RadioAvailability;
+  state: RadioConnection | null;
   // "3 min", formatted by the caller (lib/elapsed.ts), or null when nothing was heard yet.
   elapsedText: string | null;
   reason: DisconnectReason | null;
-  // The reconnect loop's attempt and the seconds to it; null while none runs.
-  reconnectAttempt: number | null;
-  reconnectInSeconds: number | null;
-  canReconnect: boolean;
-  blindAfterMinutes: number;
+  blindAfterMinutes: number | null;
+  // The hub that has the radio, when this one has none (503 no_radio_here).
+  radioHubUrl: string | null;
 }
 
 export interface ClockInput {
@@ -77,6 +93,7 @@ export interface UpdateInput {
 }
 
 export interface ChipInputs {
+  sync: SyncInput;
   radio: RadioInput;
   clock: ClockInput;
   storage: StorageInput;
@@ -89,92 +106,209 @@ function text(key: string, params?: Record<string, string | number>): Text {
 
 const OPEN_RADIO: ChipAction = { kind: "openRadio", label: text("popover.radio.open") };
 const OPEN_SETTINGS: ChipAction = { kind: "openSettings", label: text("nav.settings") };
+const SYNC_NOW: ChipAction = { kind: "syncNow", label: text("sync.now") };
+
+// "via box" / "via internet hub" — the hub the client talks to.
+export function viaText(role: HubRole | null): Text | null {
+  if (role === null) {
+    return null;
+  }
+  return text(role === "box" ? "sync.via.box" : "sync.via.internet");
+}
+
+export function syncChip(sync: SyncInput): ChipModel {
+  const title = text("sync.title");
+  const via = viaText(sync.hubRole);
+  const numbers: Text[] = [
+    text("sync.numbers", {
+      pulled: sync.stats.pulled,
+      pushed: sync.stats.pushed,
+      pending: sync.stats.pendingPush,
+    }),
+  ];
+  if (sync.stats.rejected > 0) {
+    numbers.push(text("sync.rejected", { n: sync.stats.rejected }));
+  }
+  switch (sync.phase) {
+    case "idle":
+    case "syncing":
+      return {
+        id: "sync",
+        visible: true,
+        tint: "neutral",
+        icon: "update",
+        label: text("sync.syncing"),
+        detail: via,
+        title,
+        sentences: [text("popover.sync.syncing"), ...numbers],
+        action: null,
+      };
+    case "live":
+      return {
+        id: "sync",
+        visible: true,
+        tint: "neutral",
+        icon: "check",
+        label:
+          sync.sinceText === null
+            ? text("sync.live")
+            : text("sync.synced", { elapsed: sync.sinceText }),
+        detail: via,
+        title,
+        sentences: [
+          via === null
+            ? text("popover.sync.live")
+            : text(`popover.sync.live.${sync.hubRole ?? "box"}`),
+          ...numbers,
+        ],
+        action: SYNC_NOW,
+      };
+    case "stale":
+      return {
+        id: "sync",
+        visible: true,
+        tint: "warn",
+        icon: "clock",
+        label:
+          sync.sinceText === null
+            ? text("sync.stale")
+            : text("sync.synced", { elapsed: sync.sinceText }),
+        detail: via,
+        title,
+        sentences: [
+          text("popover.sync.stale"),
+          ...(sync.nextAttemptInSeconds === null
+            ? []
+            : [text("popover.sync.retry", { seconds: sync.nextAttemptInSeconds })]),
+          ...numbers,
+        ],
+        action: SYNC_NOW,
+      };
+    case "loggedOut":
+      return {
+        id: "sync",
+        visible: true,
+        tint: "warn",
+        icon: "warning",
+        label: text("sync.loggedOut"),
+        detail: via,
+        title,
+        sentences: [text("popover.sync.loggedOut")],
+        action: { kind: "login", label: text("login.action") },
+      };
+    case "setup":
+      return {
+        id: "sync",
+        visible: true,
+        tint: "warn",
+        icon: "warning",
+        label: text("sync.setup"),
+        detail: null,
+        title,
+        sentences: [text("popover.sync.setup")],
+        action: null,
+      };
+    case "unreachable":
+    default:
+      return {
+        id: "sync",
+        visible: true,
+        tint: "danger",
+        icon: "warning",
+        label: text("sync.offline"),
+        detail: null,
+        title,
+        sentences: [
+          text("popover.sync.offline"),
+          ...(sync.nextAttemptInSeconds === null
+            ? []
+            : [text("popover.sync.retry", { seconds: sync.nextAttemptInSeconds })]),
+          ...numbers,
+        ],
+        action: SYNC_NOW,
+      };
+  }
+}
 
 export function radioChip(radio: RadioInput): ChipModel {
   const title = text("topbar.radio");
   const heard =
     radio.elapsedText === null ? null : text("chip.radio.heard", { elapsed: radio.elapsedText });
-  if (radio.capability === "none") {
+  const base = { id: "radio" as const, visible: true, icon: "dot" as const, title };
+  if (radio.availability === "offline" || radio.availability === "loggedOut") {
     return {
-      id: "radio",
-      visible: true,
+      ...base,
       tint: "danger",
-      icon: "dot",
       label: text("radio.status.disconnected"),
       detail: null,
-      title,
-      sentences: [text("radio.unsupported")],
+      sentences: [
+        text(
+          radio.availability === "offline" ? "popover.radio.offline" : "popover.radio.loggedOut",
+        ),
+      ],
+      action: null,
+    };
+  }
+  if (radio.availability === "noRadioHere") {
+    return {
+      ...base,
+      tint: "danger",
+      label: text("radio.status.elsewhere"),
+      detail: null,
+      sentences: [text("popover.radio.elsewhere")],
+      action: null,
+    };
+  }
+  if (radio.availability === "unknown" || radio.state === null) {
+    return {
+      ...base,
+      tint: "neutral",
+      label: text("radio.status.unknown"),
+      detail: null,
+      sentences: [text("popover.radio.unknown")],
       action: OPEN_RADIO,
     };
   }
   if (radio.state === "disconnected") {
-    const sentences: Text[] = [];
-    if (radio.reason !== null) {
-      sentences.push(
-        text(`radio.reason.${radio.reason}`, { minutes: BLE_RECONNECT_GIVE_UP_MS / 60_000 }),
-      );
-    }
-    if (radio.reconnectAttempt !== null) {
-      sentences.push(
-        radio.reconnectInSeconds === null
-          ? text("radio.reconnectingNow", { attempt: radio.reconnectAttempt })
-          : text("radio.reconnecting", {
-              attempt: radio.reconnectAttempt,
-              seconds: radio.reconnectInSeconds,
-            }),
-      );
-    }
-    if (sentences.length === 0) {
-      sentences.push(text("popover.radio.disconnected"));
-    }
     return {
-      id: "radio",
-      visible: true,
+      ...base,
       tint: "danger",
-      icon: "dot",
       label: text("radio.status.disconnected"),
       detail: null,
-      title,
-      sentences,
-      action: radio.canReconnect
-        ? { kind: "reconnectRadio", label: text("radio.reconnect") }
-        : OPEN_RADIO,
+      sentences: [
+        radio.reason === null
+          ? text("popover.radio.disconnected")
+          : text(`radio.reason.${radio.reason}`),
+        text("popover.radio.hubReconnects"),
+      ],
+      action: OPEN_RADIO,
     };
   }
   if (radio.state === "connecting") {
     return {
-      id: "radio",
-      visible: true,
+      ...base,
       tint: "warn",
-      icon: "dot",
       label: text("radio.status.connecting"),
       detail: null,
-      title,
       sentences: [text("popover.radio.connecting")],
       action: OPEN_RADIO,
     };
   }
   if (radio.state === "blind") {
     return {
-      id: "radio",
-      visible: true,
+      ...base,
       tint: "danger",
-      icon: "dot",
       label: text("radio.status.blind"),
       detail: heard,
-      title,
-      sentences: [text("radio.blindHelp", { minutes: radio.blindAfterMinutes })],
+      sentences: [text("radio.blindHelp", { minutes: radio.blindAfterMinutes ?? 15 })],
       action: OPEN_RADIO,
     };
   }
   return {
-    id: "radio",
-    visible: true,
+    ...base,
     tint: "neutral",
-    icon: "dot",
     label: text("radio.status.connected"),
     detail: heard,
-    title,
     sentences: [
       radio.elapsedText === null
         ? text("handover.radio.never")
@@ -246,9 +380,10 @@ export function updateChip(update: UpdateInput): ChipModel {
   };
 }
 
-// The four chips in the bar's order; a hidden chip is in the list with visible false.
+// The five chips in the bar's order; a hidden chip is in the list with visible false.
 export function statusChips(inputs: ChipInputs): ChipModel[] {
   return [
+    syncChip(inputs.sync),
     radioChip(inputs.radio),
     clockChip(inputs.clock),
     storageChip(inputs.storage),

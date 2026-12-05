@@ -88,7 +88,9 @@ describe("the journal screen", () => {
     const gone =
       /roger|seqNo|#n |unconfirmed|mirror|journal folder|closeByHand|isClosable|lateRoger|closeMessage|journalFolder|showDirectoryPicker|FileSystemDirectoryHandle|applyIncoming|parseRoger|chooseFolder/i;
     for (const file of sourceFiles(srcDir)) {
-      if (file.endsWith("journal.test.ts")) {
+      // This test carries the words; statusChips.test.ts names the clock chip's "unconfirmed"
+      // case (the operator's clock, not a message's roger).
+      if (file.endsWith("journal.test.ts") || file.endsWith("statusChips.test.ts")) {
         continue;
       }
       const lines = readFileSync(file, "utf8").split("\n");
@@ -524,7 +526,7 @@ describe("the journal screen", () => {
     const meshcore = read("components/ComposeForm.svelte");
     expect(meshcore).not.toContain("send.transport");
     expect(meshcore).not.toContain("TRANSPORTS");
-    expect(meshcore).toContain("composeMeshMessage({");
+    expect(meshcore).toContain("hubRadio.send({");
     expect(meshcore).toContain('{t("send.send")}');
     expect(meshcore).not.toContain("journal.add.save");
     expect(meshcore).toContain('t("send.bytes"');
@@ -541,6 +543,122 @@ describe("the journal screen", () => {
     );
     expect(record).toContain("{#if isMessage}");
     expect(record).toMatch(/resendByHand\(replaces, \{\s*transport,\s*body: text,?\s*\}\)/);
+  });
+
+  // P4-06: the browser owns no radio. The MeshCore tab and send to all post to the hub and
+  // are disabled with a one-line reason while no hub with a radio can be asked; the login
+  // gate shows the enrol card to a browser that is not a device and the password card when
+  // the hub asks; logged out, the journal is read-only; the device key is touched in one file.
+  it("the radio is the hub's: the forms post to it and say why they are disabled; the login gate and the read-only journal exist (P4-06)", () => {
+    for (const gone of [
+      "radio/index.ts",
+      "radio/serial.ts",
+      "radio/radioStore.svelte.ts",
+      "radio/outbox.svelte.ts",
+      "radio/sendQueue.svelte.ts",
+      "radio/sendActions.ts",
+      "radio/capability.ts",
+      "radio/contactSource.ts",
+      "test-support/fakeWebSerial.ts",
+      "test-support/fakeWebBluetooth.ts",
+    ]) {
+      expect(existsSync(join(srcDir, gone)), gone).toBe(false);
+    }
+    // No capability check, no Web Serial / Bluetooth, no outbox or send queue in the sources.
+    const words =
+      /navigator\.serial|navigator\.bluetooth|Web Serial|Web Bluetooth|capabilityOf|ContactSource|createOutbox|createSendQueue|sendActions\./;
+    for (const file of sourceFiles(srcDir)) {
+      if (file.endsWith("journal.test.ts")) {
+        continue;
+      }
+      expect(readFileSync(file, "utf8"), file).not.toMatch(words);
+    }
+    // The compose forms: the hub's radio, the one-line reason, the byte counter as feedback.
+    for (const file of ["components/ComposeForm.svelte", "components/BatchComposeForm.svelte"]) {
+      const text = read(file);
+      expect(text, file).toContain("hubRadio.availability()");
+      expect(text, file).toContain('t("send.offline")');
+      expect(text, file).toContain('t("send.radioElsewhere")');
+      expect(text, file).toContain("data-send-disabled={availability}");
+      expect(text, file).toContain("disabledReason === null");
+      expect(text, file).toContain("previewText(body, drill)");
+    }
+    expect(read("components/BatchComposeForm.svelte")).toContain("hubRadio.sendAll({");
+    // The pages: retry, give up and the status request go to the hub; the state is the hub's queue.
+    for (const page of ["pages/JournalPage.svelte", "pages/HandoverPage.svelte"]) {
+      const text = read(page);
+      expect(text, page).toContain("hubRadio.retry(message.id)");
+      expect(text, page).toContain("sendStateOf(messageId, queue)");
+      expect(text, page).toContain("inflightText(messageId, queue)");
+      expect(text, page).toContain("sync.revision();");
+      expect(text, page).toContain("hubRadio.revision();");
+    }
+    expect(read("pages/JournalPage.svelte")).toContain("hubRadio.giveUp(message.id, reason)");
+    expect(read("pages/HandoverPage.svelte")).toContain("text: STATUS_REQUEST_BODY");
+    expect(read("pages/QueuePage.svelte")).toContain("hubRadio.queue()");
+    expect(read("pages/QueuePage.svelte")).toContain("hubRadio.retry(id)");
+    // The login gate in App.svelte, the two cards, the read-only journal.
+    const app = read("App.svelte");
+    expect(app).toContain('{#if authPhase === "enrol"}');
+    expect(app).toContain("<EnrolCard />");
+    expect(app).toContain("<LoginCard />");
+    expect(app).toContain('authPhase === "setup"');
+    expect(read("components/EnrolCard.svelte")).toContain('class="code-boxes"');
+    expect(read("components/EnrolCard.svelte")).toContain("auth.enrol(code, deviceName.trim())");
+    expect(read("components/EnrolCard.svelte")).toContain(
+      "fillBoxes(boxes, index, event.clipboardData",
+    );
+    expect(read("components/LoginCard.svelte")).toContain("auth.loginWithPassword(password)");
+    expect(read("components/TopBar.svelte")).toContain("<InvitationPopover />");
+    expect(read("components/InvitationPopover.svelte")).toContain(
+      "countdown(invitation.expiresAt, nowMs)",
+    );
+    const journal = read("pages/JournalPage.svelte");
+    expect(journal).toContain("{#if readOnly}");
+    expect(journal).toContain('{t("journal.readOnly")}');
+    expect(journal).toContain("{readOnly}");
+    expect(read("components/Timeline.svelte")).toContain("readOnly = false,");
+    // The device key is touched in one place, and the store merges, never overwrites.
+    for (const file of sourceFiles(srcDir)) {
+      if (
+        file.endsWith("deviceKey.ts") ||
+        file.endsWith("deviceKey.test.ts") ||
+        file.endsWith("journal.test.ts")
+      ) {
+        continue;
+      }
+      expect(readFileSync(file, "utf8"), file).not.toMatch(/subtle\.generateKey|subtle\.sign\(/);
+    }
+    expect(read("lib/deviceKey.ts")).toContain("subtle.generateKey(ALGORITHM, false,");
+    const store = read("store/journalStore.ts");
+    expect(store).toContain("async mergeEntry(entry: JournalEntry): Promise<MergeOutcome>");
+    expect(store).toContain("async mergeIncident(incident: Incident): Promise<MergeOutcome>");
+    expect(store).toContain("newerWins(value, existing)");
+    // The catalogs carry the sync chip, the gate and the reasons, in both languages.
+    const en = JSON.parse(read("i18n/en.json")) as Record<string, string>;
+    const da = JSON.parse(read("i18n/da.json")) as Record<string, string>;
+    for (const key of [
+      "sync.offline",
+      "sync.via.box",
+      "sync.via.internet",
+      "send.offline",
+      "send.radioElsewhere",
+      "enrol.title",
+      "login.password",
+      "invite.action",
+      "journal.readOnly",
+      "radio.status.elsewhere",
+    ]) {
+      expect(en[key], key).toBeDefined();
+      expect(da[key], key).toBeDefined();
+    }
+    expect(en["sync.offline"]).toBe("Not connected to the box");
+    expect(en["enrol.title"]).toBe("Ask someone at the table for a code");
+    for (const key of Object.keys(en)) {
+      expect(key, key).not.toMatch(
+        /connectUsb|connectBle|noSerial|noBluetooth|noRadioApi|hubUrl$|maxSendAttempts|sendGap|radio\.log\.(title|clear|empty)/,
+      );
+    }
   });
 
   it("the status chain is the radio's: a message by hand has an empty column, no Give up, no history (P3-07)", () => {
@@ -597,8 +715,8 @@ describe("the journal screen", () => {
     expect(actions).not.toContain("inflight");
     const state = read("lib/sendState.ts");
     expect(state).toContain('export type SendState = "transmitting" | "waiting" | null;');
-    expect(state).toContain("isTransmitting(input.active, messageId)");
-    expect(read("radio/outbox.svelte.ts")).toContain(
+    expect(state).toContain("isTransmitting(queue.active, messageId)");
+    expect(state).toContain(
       'export const TRANSMITTING_PHASES: readonly SendPhase[] = ["sending", "awaiting_ack"];',
     );
     // The timeline feeds the rule from the page's sendState; the column keeps its words.
@@ -608,37 +726,30 @@ describe("the journal screen", () => {
     expect(timeline).toContain("sendState(view.entry.id) === null");
     for (const page of ["pages/JournalPage.svelte", "pages/HandoverPage.svelte"]) {
       const text = read(page);
-      expect(text, page).toContain("sendStateOf(messageId, {");
-      // Every send goes through the send actions, which put a send without a radio into the
-      // queue; the journal's Give up goes through them too, taking the message out of the
-      // queue first. The handover has no manual write of its own (P4-00: send by courier is
-      // the New record tab's).
-      expect(text, page).toContain("await sendActions.send(message)");
+      // The hub's queue is the one source (P4-06); nothing is written by hand here.
+      expect(text, page).toContain("sendStateOf(messageId, queue)");
       expect(text, page).not.toContain("recordManualStatus");
       expect(text, page).not.toContain("outbox.send(");
     }
-    expect(read("pages/JournalPage.svelte")).toContain("sendActions.markByHand(");
-    expect(read("pages/HandoverPage.svelte")).not.toContain("markByHand");
-    expect(read("components/ManualEntryForm.svelte")).toContain("sendActions.resendByHand(");
+    // Give up goes to the hub, which takes the message out of its queue first; the handover
+    // has no manual write of its own (P4-00: send by courier is the New record tab's).
+    expect(read("pages/JournalPage.svelte")).toContain("hubRadio.giveUp(");
+    expect(read("pages/HandoverPage.svelte")).not.toContain("giveUp(");
+    expect(read("components/ManualEntryForm.svelte")).toContain("resendByHand(replaces, {");
     expect(read("store/index.ts")).not.toMatch(
       /export async function (recordManualStatus|resendByHand)/,
     );
-    const sendActions = read("radio/sendActions.ts");
-    expect(sendActions).toContain("const fromQueue = deps.sendQueue.cancel(messageId);");
-    expect(sendActions).toContain("const fromOutbox = deps.outbox.cancel(messageId);");
-    expect(sendActions).toContain("deps.sendQueue.enqueue([message]);");
     // The handover hides Send by courier while the radio is transmitting.
     expect(read("pages/HandoverPage.svelte")).toContain("{#if canMark(view)}");
-    // The MeshCore tab sends without a radio and says the message will wait.
+    // The MeshCore tab is disabled with the reason while no hub with a radio answers (P4-06).
     const compose = read("components/ComposeForm.svelte");
     expect(compose).not.toMatch(/radioReady &&\s*!busy/);
-    expect(compose).toContain('{t("send.noRadioQueue")}');
-    expect(compose).not.toContain('{t("send.noRadio")}');
-    // The help line on the "Undelivered messages" card while the queue is paused.
+    expect(compose).toContain("disabled={disabledReason !== null}");
+    // The help line on the "Undelivered messages" card while the hub's queue is paused.
     const open = read("components/OpenItemsPanel.svelte");
     expect(open).toContain("{#if pausedCount > 0}");
     expect(open).toContain('{t("journal.undelivered.paused", { n: pausedCount })}');
-    expect(read("pages/JournalPage.svelte")).toContain('sendQueue.phase() === "paused"');
+    expect(read("pages/JournalPage.svelte")).toContain('queue.phase === "paused"');
     expect(read("pages/JournalPage.svelte")).toContain("{pausedCount}");
     const en = JSON.parse(read("i18n/en.json")) as Record<string, string>;
     const da = JSON.parse(read("i18n/da.json")) as Record<string, string>;
@@ -646,8 +757,8 @@ describe("the journal screen", () => {
       "{n} waiting — no radio connected. Open a message to give it up by hand.",
     );
     expect(da["journal.undelivered.paused"]).toContain("{n} venter");
-    expect(en["send.error.transmitting"]).toBeDefined();
-    expect(da["send.error.transmitting"]).toBeDefined();
+    expect(en["radio.error.transmitting"]).toBeDefined();
+    expect(da["radio.error.transmitting"]).toBeDefined();
   });
 
   it("text protocol v2 (P4-00): the text as typed, two slots, delivered is final, undelivered messages replace the unconfirmed list, no close", () => {
@@ -663,7 +774,8 @@ describe("the journal screen", () => {
     // The store: no numbering, the one manual status, delivered final.
     const outgoing = read("store/outgoing.ts");
     expect(outgoing).toContain('export const MANUAL_STATUSES: readonly Status[] = ["given_up"];');
-    expect(outgoing).toContain('if (current === "delivered") {');
+    // The write itself is the hub's since P4-06 (POST /radio/give-up): no local path is left.
+    expect(outgoing).not.toContain("recordManualStatus");
     expect(outgoing).toContain("export function messagePrefix(drill: boolean): string {");
     expect(outgoing).toContain(
       "export function composeText(body: string, drill = false): string {",
@@ -671,7 +783,9 @@ describe("the journal screen", () => {
     expect(outgoing).not.toMatch(/nextSeq|lastSeq|appendMessageOut|metaSeq/);
     const store = read("store/journalStore.ts");
     expect(store).not.toMatch(/appendMessageOut|onWrite|notify\(|Written/);
-    expect(read("store/db.ts")).toContain("export type MetaValue = number | string;");
+    expect(read("store/db.ts")).toContain(
+      "export type MetaValue = number | string | StoredDeviceKey;",
+    );
     // The compose forms: the text as typed, the drill prefix the one thing in front.
     const compose = read("components/ComposeForm.svelte");
     expect(compose).toContain("previewText(body, drill)");
@@ -738,14 +852,10 @@ describe("the journal screen", () => {
     expect(handoverView).toContain("export function undeliveredOrders(");
     expect(handoverView).not.toMatch(/rogerSources|lateRoger|RogerIds/);
     // Send by courier writes the reason on the original as a given-up by hand.
-    expect(read("store/handover.ts")).toContain(
-      'const givenUp = await recordManualStatus(store, original, "given_up", {',
-    );
+    // Since P4-06 the hub writes it (POST /radio/give-up, sync/index.ts resendByHand).
+    expect(read("store/handover.ts")).not.toContain("recordManualStatus");
+    expect(read("sync/index.ts")).toContain("hubRadio.giveUp(original.id, reason)");
     expect(read("components/ManualEntryForm.svelte")).toContain("replaced: givenUp");
-    // The inbox stores and nothing more.
-    const inbox = read("radio/inbox.svelte.ts");
-    expect(inbox).not.toMatch(/applyIncoming|incoming\.ts/);
-    expect(inbox).toContain("stored: JournalEntry[];");
     // The queue page has no number column.
     const queue = read("pages/QueuePage.svelte");
     expect(queue).toContain('<th scope="rowgroup" colspan="6">');
@@ -753,7 +863,7 @@ describe("the journal screen", () => {
     // The folder is gone: no Settings card, no chip action, no store meta key.
     expect(read("pages/SettingsPage.svelte")).not.toMatch(/folder|Folder/);
     expect(read("lib/statusChips.ts")).toContain(
-      'export type ChipActionKind = "reconnectRadio" | "openRadio" | "openSettings" | "reload";',
+      'export type ChipActionKind = "openRadio" | "openSettings" | "reload" | "syncNow" | "login";',
     );
     expect(read("components/StatusChips.svelte")).not.toMatch(/folder|Folder/);
     expect(read("main.ts")).not.toMatch(/folder|Folder/);
@@ -802,7 +912,8 @@ describe("the journal screen", () => {
     const setup = read("components/SetupCard.svelte");
     expect(setup).toContain("updateSettings({ operatorName: trimmed })");
     expect(setup).toContain("setClockConfirmed(");
-    expect(setup).toContain("radio.connect(kind)");
+    // The radio is the box's (P4-06): nothing to connect on first run.
+    expect(setup).not.toContain("connect(");
     const app = read("App.svelte");
     expect(app).toContain(': "journal",');
     expect(app).not.toContain(': "settings");');

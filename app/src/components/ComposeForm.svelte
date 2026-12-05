@@ -1,20 +1,19 @@
 <script lang="ts">
   // The MeshCore tab (P3-01; P0-05's compose form): one message over the radio, and nothing
   // else — recipient, text, Send. No transport choice: the transport is mesh, always; what
-  // the operator writes in by hand is the New record tab (ManualEntryForm). The text goes
-  // out as typed (text-protocol.md v2), with the ØVELSE prefix in front in a drill; the meta
-  // line says so and counts the bytes against the 160-byte limit, Send is disabled over it.
-  // On send the message is stored and handed to the parent, which sends it through the
-  // outbox and shows the progress — or, with no radio connected (P3-08), puts it in the send
-  // queue, where it waits for a radio and can be given up by hand from its row; the form says
-  // so under the fields. The recipient list is the register's contacts with a radio (P3-06)
-  // and nothing else; a contact reached by phone, courier or in person is not in it, and the
-  // store refuses it too.
+  // the operator writes in by hand is the New record tab (ManualEntryForm). Since P4-06 the
+  // radio is the hub's: Send posts `/radio/send` (sync/radio.svelte.ts) and the hub writes the
+  // message_out — the text as typed (text-protocol.md v2), the ØVELSE prefix in front in a
+  // drill, the 160-byte rule counted there; the meta line here counts the bytes too, for
+  // feedback, and Send is disabled over the limit. The hub's answer lands in the local store at
+  // once and the parent reloads. With no hub reachable, on a hub without a radio (the internet
+  // hub: "the radio is on the box") or without a session, the tab is disabled with the one-line
+  // reason: records, points and notes keep working on the New record tab meanwhile.
   //
   // Reply from the row (P1-02): the parent calls prefill() with the sender of an incoming
   // mesh message (lib/composePrefill.ts routes a reply by its transport); the form takes the
   // recipient, focuses the text, scrolls itself into view and shows "Replying to: …" as an
-  // inline message with a ✕ that drops the link. The message is then stored with refersTo =
+  // inline message with a ✕ that drops the link. The message is then sent with refersTo =
   // the incoming entry's id. Keys inside the form: Esc drops the link, Ctrl+Enter sends.
   // The N shortcut (P1-09) puts the cursor in the text from anywhere; `onreveal` lets the
   // parent show the form first (it sits under a tab in the journal's compose card, P2-03).
@@ -29,21 +28,20 @@
   import { hasOperatorName } from "../lib/settings.svelte.ts";
   import { onShortcut } from "../lib/shortcutDispatch.ts";
   import type { JournalEntry, RegisterEntry } from "../store/types.ts";
-  import { composeMeshMessage } from "../store/index.ts";
   import { MAX_MESSAGE_BYTES, previewText, replySnippet } from "../store/outgoing.ts";
   import { radioContacts } from "../store/register.ts";
-  import { radio } from "../radio/index.ts";
+  import { hubRadio, radioErrorText } from "../sync/index.ts";
   import Icon from "./Icon.svelte";
 
   interface Props {
     incidentId: string;
     // True in a drill incident (P1-05): the meta line and the byte counter carry the ØVELSE
-    // prefix the store will put in front of the text.
+    // prefix the hub will put in front of the text.
     drill?: boolean;
     // The register, sorted as the parent wants it shown; the form lists the contacts with a
     // radio.
     register: readonly RegisterEntry[];
-    // Called with the stored message_out; the parent sends it and reloads its list.
+    // Called with the message_out the hub wrote; the parent reloads its list.
     onsent: (message: JournalEntry) => void;
     // Called before the form takes the focus (N, a reply): the parent brings it into view —
     // the journal switches to its tab.
@@ -65,9 +63,24 @@
 
   // The text as it will go out: the drill prefix and the byte count (store/outgoing.ts).
   const preview = $derived(previewText(body, drill));
-  const radioReady = $derived(radio.state() === "connected" || radio.state() === "blind");
+  // Why the tab is disabled, or null while the hub with the radio answers (P4-06).
+  const availability = $derived(hubRadio.availability());
+  const disabledReason = $derived(
+    availability === "offline"
+      ? t("send.offline")
+      : availability === "noRadioHere"
+        ? t("send.radioElsewhere")
+        : availability === "loggedOut"
+          ? t("send.loggedOut")
+          : null,
+  );
   const canSend = $derived(
-    hasOperatorName() && counterpartyId !== "" && !preview.empty && !preview.tooLong && !busy,
+    hasOperatorName() &&
+      counterpartyId !== "" &&
+      !preview.empty &&
+      !preview.tooLong &&
+      disabledReason === null &&
+      !busy,
   );
 
   async function focusText() {
@@ -87,7 +100,7 @@
 
   // Answer an incoming mesh message: its sender becomes the recipient, the text field gets
   // the cursor and the form comes into view. The sender's register entry is in the register
-  // the form shows: the inbox creates one for every sender (P0-06).
+  // the form shows: the hub creates one for every sender.
   export async function prefill(intent: MeshCorePrefill): Promise<void> {
     counterpartyId = intent.counterpartyId;
     replying = intent.replyTo;
@@ -106,19 +119,17 @@
     busy = true;
     error = null;
     try {
-      const { message } = await composeMeshMessage({
+      const message = await hubRadio.send({
         incidentId,
         counterpartyId,
-        body,
-        refersTo: replying?.id,
+        text: body.trim(),
+        ...(replying === null ? {} : { refersTo: replying.id }),
       });
       body = "";
       replying = null;
       onsent(message);
     } catch (failure) {
-      error = t("send.composeFailed", {
-        error: failure instanceof Error ? failure.message : String(failure),
-      });
+      error = t("send.composeFailed", { error: radioErrorText(failure) });
     } finally {
       busy = false;
     }
@@ -148,7 +159,7 @@
 <!-- The keys are the form's, not one field's: Esc drops the reply link and Ctrl+Enter sends
      wherever in the form the focus is (the text, the recipient, the ✕). -->
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<form class="compose" bind:this={form} onsubmit={submit} {onkeydown}>
+<form class="compose" bind:this={form} onsubmit={submit} {onkeydown} data-radio={availability}>
   {#if !hasOperatorName()}
     <p class="msg msg-warn" role="alert"><Icon name="warning" />{t("send.noOperator")}</p>
   {/if}
@@ -172,7 +183,11 @@
   <div class="line">
     <div class="field recipient">
       <label for="send-recipient">{t("send.recipient")}</label>
-      <select id="send-recipient" bind:value={counterpartyId} disabled={recipients.length === 0}>
+      <select
+        id="send-recipient"
+        bind:value={counterpartyId}
+        disabled={recipients.length === 0 || disabledReason !== null}
+      >
         <option value="">{t("send.recipient.choose")}</option>
         {#each recipients as entry (entry.id)}
           <option value={entry.id}>{entry.label}</option>
@@ -187,6 +202,7 @@
         rows="1"
         bind:this={textField}
         bind:value={body}
+        disabled={disabledReason !== null}
         aria-invalid={preview.tooLong}
         aria-describedby="send-meta"
       ></textarea>
@@ -219,8 +235,12 @@
   {#if recipients.length === 0}
     <p class="msg msg-warn"><Icon name="warning" />{t("send.recipient.noRadio")}</p>
   {/if}
-  {#if !radioReady}
-    <p class="msg msg-warn" role="status"><Icon name="warning" />{t("send.noRadioQueue")}</p>
+  <!-- The one-line reason the tab is disabled (P4-06): not connected to the box, the radio is
+       on the box, or not logged in. -->
+  {#if disabledReason !== null}
+    <p class="msg msg-danger" role="status" data-send-disabled={availability}>
+      <Icon name="warning" />{disabledReason}
+    </p>
   {/if}
   {#if error}
     <p class="msg msg-danger" role="alert"><Icon name="warning" />{error}</p>

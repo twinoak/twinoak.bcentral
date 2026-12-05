@@ -5,6 +5,7 @@
 
 import { monotonicFactory } from "ulid";
 import type { IDBPObjectStore } from "idb";
+import { newerWins } from "../lib/canonical.ts";
 import {
   counter,
   META_DEVICE_SEQ,
@@ -12,6 +13,7 @@ import {
   openDatabase,
   type JournalDatabase,
   type JournalDb,
+  type MetaValue,
 } from "./db.ts";
 import {
   assertValid,
@@ -38,10 +40,26 @@ import {
 export interface JournalStoreOptions {
   // IndexedDB database name. The app uses one; tests use a fresh name per test.
   name: string;
-  // This device's id (settings); stamped on every entry as deviceId / createdOnDevice.
-  deviceId: string;
+  // This device's id, stamped on every entry as deviceId / createdOnDevice. A string, or a
+  // function read at every write: in the app the id is the one the hub minted at enrolment
+  // (settings, P4-06), which the store is opened before.
+  deviceId: string | (() => string);
   clock: Clock;
 }
+
+// What changed in the store, for the listeners (P4-06): the sync client pushes after a local
+// write and the screens reload after a remote one. `remote` is true for an object that came
+// from a hub (merge*), false for one written here.
+export interface StoreChange {
+  kind: "entry" | "incident" | "register";
+  remote: boolean;
+}
+
+export type StoreListener = (change: StoreChange) => void;
+
+// The outcome of a merge (P4-06, contract/sync-protocol.md "Idempotency"): stored, or already
+// held — the same id (or dedupe key), or a version no newer than the one held.
+export type MergeOutcome = "accepted" | "known";
 
 // Monotonic within one process: ids minted in the same millisecond still sort in creation
 // order, so "time-ordered" holds for this device's own ids. Exported for the one id that is
@@ -113,18 +131,58 @@ async function assertPublicKeyFree(register: RegisterWriteStore, entry: Register
 }
 
 export class JournalStore {
-  readonly deviceId: string;
   readonly clock: Clock;
   private readonly db: JournalDatabase;
+  private readonly readDeviceId: () => string;
+  private readonly listeners = new Set<StoreListener>();
 
   constructor(db: JournalDatabase, options: JournalStoreOptions) {
     this.db = db;
-    this.deviceId = options.deviceId;
+    const id = options.deviceId;
+    this.readDeviceId = typeof id === "string" ? () => id : id;
     this.clock = options.clock;
+  }
+
+  // This device's id as it is now (empty until the hub has enrolled the browser, P4-06).
+  get deviceId(): string {
+    return this.readDeviceId();
   }
 
   close(): void {
     this.db.close();
+  }
+
+  // Called after every write, local or merged. A listener that throws stops nothing. Returns
+  // the unsubscribe.
+  onChange(listener: StoreListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private changed(kind: StoreChange["kind"], remote: boolean): void {
+    for (const listener of [...this.listeners]) {
+      try {
+        listener({ kind, remote });
+      } catch {
+        // A listener's failure is its own; the write is done.
+      }
+    }
+  }
+
+  // --- meta (generic, P4-06) -------------------------------------------------------------
+
+  async getMeta(key: string): Promise<MetaValue | undefined> {
+    return await this.db.get("meta", key);
+  }
+
+  async putMeta(key: string, value: MetaValue): Promise<void> {
+    await this.db.put("meta", value, key);
+  }
+
+  async deleteMeta(key: string): Promise<void> {
+    await this.db.delete("meta", key);
   }
 
   // --- entries -------------------------------------------------------------------------
@@ -163,11 +221,51 @@ export class JournalStore {
       await entries.add(entry);
       await meta.put(deviceSeq, META_DEVICE_SEQ);
       await tx.done;
+      this.changed("entry", false);
       return entry;
     } catch (error) {
       await abortQuietly(tx);
       throw error;
     }
+  }
+
+  // An entry from a hub (P4-06: a pull, a push's answer, an SSE event), stored as it is after
+  // validation — union: an id already held is known, and so is a mesh message_in whose dedupe
+  // key is held under another id (the companion's retry and a replay look the same). This
+  // device's own counter catches up with an entry of its own (a store that was wiped and
+  // re-enrolled, the sync client's replays), so the next local write gets the next number.
+  async mergeEntry(entry: JournalEntry): Promise<MergeOutcome> {
+    const value = withoutUndefined(entry);
+    assertValid(validateJournalEntry, value, "journalEntry");
+    const tx = this.db.transaction(["entries", "meta"], "readwrite");
+    try {
+      const entries = tx.objectStore("entries");
+      if ((await entries.get(value.id)) !== undefined) {
+        await tx.done;
+        return "known";
+      }
+      if (
+        value.dedupeKey !== undefined &&
+        (await entries.index("by-dedupeKey").get(value.dedupeKey)) !== undefined
+      ) {
+        await tx.done;
+        return "known";
+      }
+      await entries.add(value);
+      if (value.deviceId === this.deviceId) {
+        const meta = tx.objectStore("meta");
+        const held = counter(await meta.get(META_DEVICE_SEQ));
+        if (value.deviceSeq > held) {
+          await meta.put(value.deviceSeq, META_DEVICE_SEQ);
+        }
+      }
+      await tx.done;
+    } catch (error) {
+      await abortQuietly(tx);
+      throw error;
+    }
+    this.changed("entry", true);
+    return "accepted";
   }
 
   async getEntry(id: string): Promise<JournalEntry | undefined> {
@@ -177,6 +275,24 @@ export class JournalStore {
   // All entries in id order (ULIDs, so time-ordered per device).
   async allEntries(): Promise<JournalEntry[]> {
     return await this.db.getAll("entries");
+  }
+
+  // One device's entries with deviceSeq above `seq`, in deviceSeq order: what a push sends
+  // (P4-06; the hub's summary says where it is).
+  async entriesOfDeviceAbove(deviceId: string, seq: number): Promise<JournalEntry[]> {
+    const all = await this.allEntries();
+    return all
+      .filter((entry) => entry.deviceId === deviceId && entry.deviceSeq > seq)
+      .sort((a, b) => a.deviceSeq - b.deviceSeq);
+  }
+
+  // The highest deviceSeq held for every device: this store's own summary (P4-06).
+  async deviceWatermarks(): Promise<Map<string, number>> {
+    const marks = new Map<string, number>();
+    for (const entry of await this.allEntries()) {
+      marks.set(entry.deviceId, Math.max(marks.get(entry.deviceId) ?? 0, entry.deviceSeq));
+    }
+    return marks;
   }
 
   async entriesForIncident(incidentId: string): Promise<JournalEntry[]> {
@@ -263,11 +379,49 @@ export class JournalStore {
       }
       await tx.store.put(value);
       await tx.done;
-      return value;
     } catch (error) {
       await abortQuietly(tx);
       throw error;
     }
+    this.changed("incident", false);
+    return value;
+  }
+
+  // An incident from a hub (P4-06): the newest-wins rule of contract/sync-protocol.md — a
+  // later updatedAt replaces the held version, an equal one replaces it only when its
+  // canonical form sorts higher; anything else is known. A drill flag that differs from the
+  // held incident's is refused as it is for a local write.
+  async mergeIncident(incident: Incident): Promise<MergeOutcome> {
+    const value = withoutUndefined(incident);
+    assertValid(validateIncident, value, "incident");
+    const tx = this.db.transaction("incidents", "readwrite");
+    try {
+      const existing = await tx.store.get(value.id);
+      if (existing !== undefined) {
+        if ((existing.drill === true) !== (value.drill === true)) {
+          throw new DrillChangeError(value.id);
+        }
+        if (!newerWins(value, existing)) {
+          await tx.done;
+          return "known";
+        }
+      }
+      await tx.store.put(value);
+      await tx.done;
+    } catch (error) {
+      await abortQuietly(tx);
+      throw error;
+    }
+    this.changed("incident", true);
+    return "accepted";
+  }
+
+  // The incidents written after `since` (updatedAt strictly later), for a push.
+  async incidentsUpdatedAfter(since: string | null): Promise<Incident[]> {
+    const all = await this.allIncidents();
+    return since === null
+      ? all
+      : all.filter((incident) => Date.parse(incident.updatedAt) > Date.parse(since));
   }
 
   // A drill is stored with `drill: true`; a real incident has no `drill` key at all (the
@@ -325,11 +479,53 @@ export class JournalStore {
       await assertPublicKeyFree(register, value);
       await register.put(value);
       await tx.done;
-      return value;
     } catch (error) {
       await abortQuietly(tx);
       throw error;
     }
+    this.changed("register", false);
+    return value;
+  }
+
+  // A register entry from a hub (P4-06): the newest-wins rule, as for an incident. A key
+  // already held by another entry is still refused (one radio is one entry): the hub holds
+  // the same rule, so the case is a forked register and is reported, never silently taken.
+  // Returns the outcome and the version it replaced, so the caller can tell the operator that
+  // their copy lost ("updated on another device").
+  async mergeRegisterEntry(
+    entry: RegisterEntry,
+  ): Promise<{ outcome: MergeOutcome; replaced: RegisterEntry | null }> {
+    const value = withoutUndefined(entry);
+    assertValid(validateRegisterEntry, value, "registerEntry");
+    const tx = this.db.transaction(["register"], "readwrite");
+    let replaced: RegisterEntry | null = null;
+    try {
+      const register = tx.objectStore("register");
+      const existing = await register.get(value.id);
+      if (existing !== undefined) {
+        if (!newerWins(value, existing)) {
+          await tx.done;
+          return { outcome: "known", replaced: null };
+        }
+        replaced = existing;
+      }
+      await assertPublicKeyFree(register, value);
+      await register.put(value);
+      await tx.done;
+    } catch (error) {
+      await abortQuietly(tx);
+      throw error;
+    }
+    this.changed("register", true);
+    return { outcome: "accepted", replaced };
+  }
+
+  // The register entries written after `since` (updatedAt strictly later), for a push.
+  async registerUpdatedAfter(since: string | null): Promise<RegisterEntry[]> {
+    const all = await this.allRegisterEntries();
+    return since === null
+      ? all
+      : all.filter((entry) => Date.parse(entry.updatedAt) > Date.parse(since));
   }
 
   async createRegisterEntry(input: NewRegisterEntry): Promise<RegisterEntry> {
@@ -373,11 +569,12 @@ export class JournalStore {
         await register.add(value);
       }
       await tx.done;
-      return values;
     } catch (error) {
       await abortQuietly(tx);
       throw error;
     }
+    this.changed("register", false);
+    return values;
   }
 
   async registerEntryByPublicKey(publicKey: string): Promise<RegisterEntry | undefined> {
@@ -457,6 +654,7 @@ export class JournalStore {
       await abortQuietly(tx);
       throw error;
     }
+    this.changed("entry", true);
   }
 }
 

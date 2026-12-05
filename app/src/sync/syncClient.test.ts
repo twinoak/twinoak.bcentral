@@ -1,0 +1,327 @@
+// The sync client against two mocked hubs (P4-06): the order of a round, the push watermark,
+// the pull from the client's watermark, events applied live, the backoff and the failover rule,
+// watermarks per hub, entries written on the fallback reaching the primary through the mocked
+// peer sync, the return to the primary, the login gate, the heartbeat watchdog.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { FakeHub, STAFF_PASSWORD } from "../test-support/fakeHub.ts";
+import {
+  BOX,
+  BOX_ID,
+  boxIncoming,
+  NET,
+  radioState,
+  syncRig,
+  type SyncRig,
+} from "../test-support/syncRig.ts";
+import { loadWatermarks } from "./watermarks.ts";
+
+const START = Date.parse("2026-10-28T19:00:00Z");
+const at = (seconds: number) => new Date(START + seconds * 1000).toISOString();
+
+describe("the sync client", () => {
+  let rig: SyncRig;
+
+  beforeEach(async () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+    });
+    vi.setSystemTime(START);
+    rig = await syncRig();
+    await rig.auth.start();
+    await rig.enrol();
+  });
+
+  afterEach(async () => {
+    rig.sync.stop();
+    await rig.settle();
+    rig.store.close();
+    vi.useRealTimers();
+  });
+
+  it("the first round: the register and the incidents before the entries, then the push, then the stream from eventSeq", async () => {
+    const incident = await rig.store.createIncident({ name: "Strømsvigt", createdBy: "Thomas" });
+    await rig.store.appendEntry({
+      incidentId: incident.id,
+      operator: "Thomas",
+      type: "note",
+      text: "første",
+    });
+    // The box holds a radio message of its own and a contact added at the table.
+    rig.box.holdRegister(
+      {
+        id: "01JB8ZK3QX9V2M4N6P8R0T2W50",
+        label: "Hans",
+        publicKey: "a".repeat(64),
+        origin: "issued",
+        createdAt: at(-3600),
+        createdOnDevice: BOX_ID,
+        updatedAt: at(-60),
+      },
+      false,
+    );
+    rig.box.hold(boxIncoming(incident.id, 1, "Nr 4 tørt nu", at(-30)), false);
+
+    rig.sync.start();
+    await rig.settle();
+
+    expect(rig.sync.phase()).toBe("live");
+    expect(rig.sync.activeHub()?.origin).toBe(BOX);
+    expect(rig.sync.activeHub()?.role).toBe("box");
+    const paths = rig.box
+      .paths()
+      .filter((p) => p.startsWith("GET /sync") || p.startsWith("POST /sync"));
+    expect(paths).toEqual([
+      "GET /sync/summary",
+      "GET /sync/register",
+      "GET /sync/since",
+      "POST /sync/entries",
+    ]);
+    // Pulled: Hans and the box's message; pushed: the note and the incident.
+    expect((await rig.store.getRegisterEntry("01JB8ZK3QX9V2M4N6P8R0T2W50"))?.label).toBe("Hans");
+    expect((await rig.store.allEntries()).map((e) => e.type).sort()).toEqual([
+      "message_in",
+      "note",
+    ]);
+    expect(rig.box.incidents.has(incident.id)).toBe(true);
+    expect(
+      [...rig.box.entries.values()].some((e) => e.type === "note" && e.deviceId === rig.deviceId()),
+    ).toBe(true);
+    expect(rig.sync.stats()).toMatchObject({ pulled: 1, pushed: 2, pendingPush: 0, rejected: 0 });
+    // From the summary's eventSeq (0: the box published nothing before this round), so the
+    // push's own events come back and are known.
+    expect(rig.browser.openedStreams).toEqual([`${BOX}/events?lastEventId=0`]);
+    expect(rig.box.streams.size).toBe(1);
+    const marks = await loadWatermarks(rig.store, BOX);
+    expect(marks.devices[BOX_ID]).toBe(1);
+    expect(marks.registerSince).toBe(at(-60));
+    expect(marks.pushedSince).toBe(incident.updatedAt);
+  });
+
+  it("the push watermark: a second round pushes only what is new, and a local write pushes by itself", async () => {
+    const incident = await rig.store.createIncident({ name: "Strømsvigt", createdBy: "Thomas" });
+    rig.sync.start();
+    await rig.settle();
+    const pushes = () => rig.box.requestsTo("/sync/entries");
+    expect(pushes()).toHaveLength(1);
+    await rig.sync.syncNow();
+    await rig.settle();
+    // Nothing new: no push at all.
+    expect(pushes()).toHaveLength(1);
+    await rig.store.appendEntry({
+      incidentId: incident.id,
+      operator: "Thomas",
+      type: "note",
+      text: "anden",
+    });
+    rig.sync.localWrite();
+    expect(rig.sync.stats().pendingPush).toBe(1);
+    await vi.advanceTimersByTimeAsync(300);
+    await rig.settle();
+    expect(pushes()).toHaveLength(2);
+    const envelope = pushes()[1]!.body as { entries: { text?: string }[]; incidents: unknown[] };
+    expect(envelope.entries.map((e) => e.text)).toEqual(["anden"]);
+    expect(envelope.incidents).toEqual([]);
+    expect(rig.sync.stats().pendingPush).toBe(0);
+  });
+
+  it("pull since: a device the hub has more of is pulled from the watermark, page by page", async () => {
+    const incident = await rig.store.createIncident({ name: "Strømsvigt", createdBy: "Thomas" });
+    rig.box.hold(boxIncoming(incident.id, 1, "en", at(1)), false);
+    rig.sync.start();
+    await rig.settle();
+    for (let seq = 2; seq <= 4; seq++) {
+      rig.box.hold(boxIncoming(incident.id, seq, `nr ${seq}`, at(seq)), false);
+    }
+    // The stream said nothing (the events were held back): the next round pulls from 1.
+    await rig.sync.syncNow();
+    await rig.settle();
+    const since = rig.box.requestsTo("/sync/since").map((r) => r.path);
+    expect(since).toEqual([
+      `/sync/since?device=${BOX_ID}&seq=0&limit=500`,
+      `/sync/since?device=${BOX_ID}&seq=1&limit=500`,
+    ]);
+    expect((await rig.store.allEntries()).filter((e) => e.type === "message_in")).toHaveLength(4);
+    expect((await loadWatermarks(rig.store, BOX)).devices[BOX_ID]).toBe(4);
+  });
+
+  it("SSE apply: an entry event lands in the store once, a register event replaces the local copy with a toast, a radio event reaches the radio", async () => {
+    const incident = await rig.store.createIncident({ name: "Strømsvigt", createdBy: "Thomas" });
+    const hans = await rig.store.createRegisterEntry({ label: "Hans" });
+    rig.sync.start();
+    await rig.settle();
+    const before = rig.sync.revision();
+    rig.box.hold(boxIncoming(incident.id, 1, "live", at(5)));
+    await rig.settle();
+    expect(rig.sync.revision()).toBeGreaterThan(before);
+    expect((await rig.store.allEntries()).filter((e) => e.text === "live")).toHaveLength(1);
+    // The same event again (a replay) stores nothing.
+    rig.box.publish(
+      "entry",
+      rig.box.entries.get([...rig.box.entries.keys()].find((k) => k.endsWith("00001"))!),
+    );
+    await rig.settle();
+    expect((await rig.store.allEntries()).filter((e) => e.text === "live")).toHaveLength(1);
+    // Another device edits Hans: the newer version wins here and the operator is told.
+    rig.box.holdRegister({ ...hans, label: "Hans Jensen", updatedAt: at(120) });
+    await rig.settle();
+    expect((await rig.store.getRegisterEntry(hans.id))?.label).toBe("Hans Jensen");
+    expect(rig.notices).toContainEqual({ kind: "registerReplaced", count: 1 });
+    // The radio state goes to the radio store, not the journal.
+    rig.box.publish("radio", radioState("connected", at(6)));
+    await rig.settle();
+    expect(rig.radioStates.map((r) => r.state.state)).toEqual(["connected"]);
+    expect(rig.radioStates[0]?.hub.origin).toBe(BOX);
+    // The last event id is remembered for the next stream.
+    expect((await loadWatermarks(rig.store, BOX)).lastEventId).toBe(rig.box.eventSeq);
+  });
+
+  it("backoff: a dead hub is retried after 1 s and 2 s, and after the third failure within 30 s the client moves to the next hub", async () => {
+    FakeHub.peerSync(rig.box, rig.net);
+    rig.net.knownDevices.add(rig.deviceId());
+    rig.box.reachable = false;
+    rig.sync.start();
+    await rig.settle();
+    expect(rig.sync.phase()).toBe("unreachable");
+    expect(rig.sync.attempt()).toBe(1);
+    expect(rig.sync.nextAttemptAt()).toBe(START + 1000);
+    await vi.advanceTimersByTimeAsync(1000);
+    await rig.settle();
+    expect(rig.sync.attempt()).toBe(2);
+    expect(rig.sync.nextAttemptAt()).toBe(START + 1000 + 2000);
+    expect(rig.net.requests).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(2000);
+    await rig.settle();
+    // The third failure: the box is unreachable by the rule, the internet hub takes over.
+    expect(rig.sync.phase()).toBe("live");
+    expect(rig.sync.activeHub()?.origin).toBe(NET);
+    expect(rig.sync.activeHub()?.role).toBe("internet");
+    expect(rig.sync.attempt()).toBe(0);
+    expect(rig.log.some((line) => line.includes(`${BOX}: unreachable (3 failures`))).toBe(true);
+  });
+
+  it("primary down → the fallback within the rule; watermarks per hub; a note written there reaches the primary through the peer sync; primary back → the client returns", async () => {
+    const incident = await rig.store.createIncident({ name: "Strømsvigt", createdBy: "Thomas" });
+    rig.box.hold(boxIncoming(incident.id, 1, "fra boksen", at(1)), false);
+    rig.sync.start();
+    await rig.settle();
+    expect(rig.sync.activeHub()?.origin).toBe(BOX);
+    // The laptop goes home: the box is gone; the internet hub knows the device from the last
+    // peer round and asks for the password once.
+    FakeHub.peerSync(rig.box, rig.net);
+    rig.box.reachable = false;
+    rig.box.dropStreams();
+    await rig.settle();
+    await vi.advanceTimersByTimeAsync(7_000);
+    await rig.settle();
+    expect(rig.sync.phase()).toBe("loggedOut");
+    expect(rig.sync.activeHub()?.origin).toBe(NET);
+    expect(rig.auth.phase()).toBe("password");
+    expect(rig.auth.hub()).toBe(NET);
+    expect(await rig.auth.loginWithPassword(STAFF_PASSWORD)).toBe(true);
+    await rig.sync.syncNow();
+    await rig.settle();
+    expect(rig.sync.phase()).toBe("live");
+    expect(rig.sync.activeHub()?.origin).toBe(NET);
+    expect(rig.notices.some((n) => n.kind === "switchedHub" && n.hub.origin === NET)).toBe(true);
+    // Watermarks per hub: the internet hub's say what it holds, the box's are untouched.
+    const netMarks = await loadWatermarks(rig.store, NET);
+    const boxMarks = await loadWatermarks(rig.store, BOX);
+    expect(netMarks.devices[BOX_ID]).toBe(1);
+    expect(netMarks.devices[rig.deviceId()]).toBeUndefined();
+    expect(boxMarks.devices[BOX_ID]).toBe(1);
+    expect(rig.browser.openedStreams.at(-1)?.startsWith(NET)).toBe(true);
+    // A note typed at home is pushed to the internet hub …
+    await rig.store.appendEntry({
+      incidentId: incident.id,
+      operator: "Thomas",
+      type: "note",
+      text: "hjemmefra",
+    });
+    rig.sync.localWrite();
+    await vi.advanceTimersByTimeAsync(300);
+    await rig.settle();
+    expect([...rig.net.entries.values()].some((e) => e.text === "hjemmefra")).toBe(true);
+    expect([...rig.box.entries.values()].some((e) => e.text === "hjemmefra")).toBe(false);
+    // … and reaches the box through the hubs' peer sync (P4-12, mocked here).
+    FakeHub.peerSync(rig.box, rig.net);
+    expect([...rig.box.entries.values()].some((e) => e.text === "hjemmefra")).toBe(true);
+    // The box answers again: the probe finds it within 30 s and the client returns.
+    rig.box.reachable = true;
+    await vi.advanceTimersByTimeAsync(30_000);
+    await rig.settle();
+    expect(rig.sync.activeHub()?.origin).toBe(BOX);
+    expect(rig.sync.phase()).toBe("live");
+    expect(rig.log.some((line) => line.includes(`${BOX} answers again`))).toBe(true);
+    // The box's round pulled nothing it had not: the note is known there.
+    expect((await rig.store.allEntries()).filter((e) => e.text === "hjemmefra")).toHaveLength(1);
+  });
+
+  it("the login gate: a hub that wants the password stops the round before the summary", async () => {
+    rig.box.sessions.clear();
+    rig.box.knownDevices.clear();
+    rig.sync.start();
+    await rig.settle();
+    expect(rig.sync.phase()).toBe("loggedOut");
+    expect(rig.auth.phase()).toBe("password");
+    expect(rig.box.requestsTo("/sync/summary")).toHaveLength(0);
+    expect(rig.sync.activeClient()).not.toBeNull();
+    await rig.auth.loginWithPassword(STAFF_PASSWORD);
+    await rig.sync.syncNow();
+    await rig.settle();
+    expect(rig.sync.phase()).toBe("live");
+    expect(rig.box.requestsTo("/sync/summary")).toHaveLength(1);
+  });
+
+  it("two missed heartbeats reopen the stream from the last event id; a stream that stays silent reads as stale", async () => {
+    rig.sync.start();
+    await rig.settle();
+    expect(rig.browser.openedStreams).toHaveLength(1);
+    rig.box.heartbeat();
+    await vi.advanceTimersByTimeAsync(20_000);
+    rig.box.heartbeat();
+    await vi.advanceTimersByTimeAsync(20_000);
+    // Heartbeats kept it open.
+    expect(rig.browser.openedStreams).toHaveLength(1);
+    expect(rig.sync.freshness(Date.now())).toBe("live");
+    // Silence: after 2 × 15 s + the slack the stream is reopened.
+    await vi.advanceTimersByTimeAsync(36_000);
+    await rig.settle();
+    expect(rig.browser.openedStreams).toHaveLength(2);
+    expect(rig.browser.openedStreams[1]).toBe(`${BOX}/events?lastEventId=${rig.box.eventSeq}`);
+    expect(rig.sync.phase()).toBe("live");
+    // Two minutes without a word, and the chip would say stale.
+    expect(rig.sync.freshness(Date.now() + 121_000)).toBe("stale");
+  });
+
+  it("every hub dead: unreachable, retried with a capped backoff, the hub radio has no client", async () => {
+    rig.box.reachable = false;
+    rig.net.reachable = false;
+    rig.sync.start();
+    await rig.settle();
+    for (let i = 0; i < 8; i++) {
+      await vi.advanceTimersByTimeAsync(30_000);
+      await rig.settle();
+    }
+    expect(rig.sync.phase()).toBe("unreachable");
+    expect(rig.sync.activeClient()).toBeNull();
+    expect(rig.sync.nextAttemptAt()).not.toBeNull();
+    // Both hubs were declared unreachable, and the dead list is walked whole on every retry.
+    expect(rig.log.filter((line) => line.includes(`${BOX}: unreachable`))).toHaveLength(1);
+    expect(rig.log.filter((line) => line.includes(`${NET}: unreachable`))).toHaveLength(1);
+    expect(
+      rig.log.filter((line) => line.includes(`${BOX}: still no answer`)).length,
+    ).toBeGreaterThan(3);
+    expect(
+      rig.log.filter((line) => line.includes(`${NET}: still no answer`)).length,
+    ).toBeGreaterThan(3);
+    // One hub comes back: the next retry finds it.
+    rig.net.reachable = true;
+    FakeHub.peerSync(rig.box, rig.net);
+    rig.net.knownDevices.add(rig.deviceId());
+    await vi.advanceTimersByTimeAsync(30_000);
+    await rig.settle();
+    expect(rig.sync.phase()).toBe("live");
+    expect(rig.sync.activeHub()?.origin).toBe(NET);
+  });
+});

@@ -1,0 +1,181 @@
+// The app's hub-side services (P4-06): the auth state the login gate reads, the sync client,
+// the hub's radio, and the actions the screens take on a radio message through the hub. The
+// origin the app was loaded from is the primary hub (in `npm run dev` the dev server proxies
+// the API to VITE_HUB_URL, so it is still the own origin); `/auth/me` announces the rest, the
+// settings may add more below them (contract/sync-protocol.md, "Client failover").
+
+import { showToast } from "../lib/toast.svelte.ts";
+import { t } from "../i18n/index.svelte.ts";
+import { isEnrolled, setEnrolled, settings } from "../lib/settings.svelte.ts";
+import { readStorage, writeStorage } from "../lib/storage.ts";
+import { journalStore } from "../store/index.ts";
+import { resendByHand as resendWithStore, type CourierHandoff } from "../store/handover.ts";
+import type { JournalEntry, Transport } from "../store/types.ts";
+import { createAuth } from "./auth.svelte.ts";
+import { createHubClient, type HubClient } from "./hubClient.ts";
+import { hubList } from "./hubs.ts";
+import { createHubRadio, RadioActionError } from "./radio.svelte.ts";
+import { createSyncClient, type StreamLike } from "./syncClient.svelte.ts";
+
+const inBrowser = typeof window !== "undefined" && typeof document !== "undefined";
+const HUBS_KEY = "bcentral.hubs";
+
+// The primary hub: the origin the app was loaded from.
+export const ownOrigin = inBrowser ? location.origin : "http://localhost";
+
+const clients = new Map<string, HubClient>();
+
+export function hubClient(origin: string): HubClient {
+  let client = clients.get(origin);
+  if (client === undefined) {
+    client = createHubClient(origin, { fetch: (input, init) => fetch(input, init) });
+    clients.set(origin, client);
+  }
+  return client;
+}
+
+export const auth = createAuth({
+  origin: ownOrigin,
+  client: hubClient,
+  store: journalStore,
+  deviceId: () => settings.deviceId,
+  setEnrolled,
+  now: () => Date.now(),
+  readHubs: () => readStorage(HUBS_KEY),
+  writeHubs: (json) => writeStorage(HUBS_KEY, json),
+});
+
+export const hubRadio = createHubRadio({
+  client: () => sync.activeClient(),
+  store: journalStore,
+  operator: () => settings.operatorName.trim(),
+  now: () => Date.now(),
+  log: (line) => console.log(line),
+});
+
+function openStream(url: string): StreamLike {
+  // The cookie goes with the stream, also to a paired hub's origin (CORS, the contract).
+  return new EventSource(url, { withCredentials: true });
+}
+
+export const sync = createSyncClient({
+  store: journalStore,
+  deviceId: () => settings.deviceId,
+  hubs: () => hubList(ownOrigin, auth.announcedHubs(), settings.additionalHubs),
+  client: hubClient,
+  ensureSession: auth.ensureSession,
+  openStream,
+  now: () => Date.now(),
+  onRadio: (hub, state) => {
+    if (hub.origin === sync.activeHub()?.origin) {
+      hubRadio.applyState(state);
+    }
+  },
+  onNotice: (notice) => {
+    if (notice.kind === "switchedHub") {
+      showToast(t(notice.hub.role === "internet" ? "sync.switched.internet" : "sync.switched.box"));
+      hubRadio.reset();
+      void hubRadio.refresh();
+    } else if (notice.kind === "registerReplaced") {
+      showToast(t("sync.registerReplaced", { n: notice.count }));
+    } else if (notice.kind === "rejected") {
+      showToast(t("sync.rejectedToast", { n: notice.count, reasons: notice.reasons.join(", ") }));
+    }
+  },
+  log: (line) => console.log(line),
+});
+
+// The radio state follows the active hub: asked once a round lands on a hub — a new one, or the
+// same one back after an outage — then kept by the `radio` events. While no hub answers the
+// radio reads as offline by itself (sync/radio.svelte.ts availability).
+let radioRefreshedOn: string | null = null;
+
+function followHub(): void {
+  const active = sync.activeHub();
+  const phase = sync.phase();
+  if (active === null || (phase !== "live" && phase !== "stale")) {
+    if (phase === "unreachable" || phase === "loggedOut") {
+      radioRefreshedOn = null;
+    }
+    return;
+  }
+  if (radioRefreshedOn !== active.origin) {
+    radioRefreshedOn = active.origin;
+    void hubRadio.refresh();
+  }
+}
+
+// The courier copy of a given-up radio message (P3-01, P3-07; the reason on the original is the
+// hub's to write since P4-06): the copy and its point are this device's records and are written
+// first; then the hub is asked to record the reason as a give-up. With no hub the copy stands
+// and the reason is not written — the toast says so.
+export interface CourierResult extends CourierHandoff {
+  givenUp: JournalEntry | null;
+  // Why the hub did not write the reason, or null.
+  hubError: string | null;
+}
+
+export async function resendByHand(
+  original: JournalEntry,
+  input: { transport: Transport; body: string },
+): Promise<CourierResult> {
+  const store = await journalStore();
+  const handoff = await resendWithStore(store, original, {
+    operator: settings.operatorName.trim(),
+    transport: input.transport,
+    body: input.body,
+  });
+  const reason = t("handover.givenUp.resentReason", {
+    via: t(`send.transport.${input.transport}`),
+  });
+  try {
+    const givenUp = await hubRadio.giveUp(original.id, reason);
+    return { ...handoff, givenUp, hubError: null };
+  } catch (error) {
+    const code = error instanceof RadioActionError ? error.code : "other";
+    return { ...handoff, givenUp: null, hubError: radioErrorText(error, code) };
+  }
+}
+
+// The sentence for a refused or failed radio action: the contract's code as a key, with its
+// details where they matter (text_too_long, no_radio_here).
+export function radioErrorText(
+  error: unknown,
+  code = error instanceof RadioActionError ? error.code : "other",
+): string {
+  const details = error instanceof RadioActionError ? error.details : {};
+  const key = `radio.error.${code}`;
+  const known = t(key, {
+    bytes: typeof details["bytes"] === "number" ? details["bytes"] : 0,
+    max: typeof details["max"] === "number" ? details["max"] : 160,
+  });
+  if (known !== key) {
+    return known;
+  }
+  return t("radio.error.other", { error: error instanceof Error ? error.message : String(error) });
+}
+
+// Starts everything, once the page is there: the login, then the sync; a local write pushes;
+// the browser's online event and a wake retry at once.
+export function startSync(): void {
+  if (!inBrowser) {
+    return;
+  }
+  void journalStore().then((store) => {
+    store.onChange((change) => {
+      if (!change.remote && isEnrolled()) {
+        sync.localWrite();
+      }
+    });
+  });
+  void auth.start().then(() => {
+    sync.start();
+  });
+  window.addEventListener("online", () => void sync.syncNow());
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      void sync.syncNow();
+    }
+  });
+  setInterval(followHub, 1000);
+}

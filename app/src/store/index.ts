@@ -15,15 +15,6 @@ import {
   registerCsvFilename,
   type ImportResult,
 } from "./registerImport.ts";
-import {
-  composeBatch as composeBatchWithStore,
-  composeMeshMessage as composeMeshWithStore,
-  composeMessage as composeWithStore,
-  type BatchComposeInput,
-  type ComposeInput,
-  type Composed,
-  type MeshComposeInput,
-} from "./outgoing.ts";
 import { recordByHand as recordWithStoreByHand, type RecordInput } from "./record.ts";
 import { closeIncident as closeWithStore, reopenIncident as reopenWithStore } from "./incidents.ts";
 import { appendCorrection, appendNote } from "./manual.ts";
@@ -33,7 +24,7 @@ import {
   openPoint as openPointWithStore,
   reopenPoint as reopenPointWithStore,
 } from "./points.ts";
-import { composeStatusRequest, recordHandover } from "./handover.ts";
+import { recordHandover } from "./handover.ts";
 import { language } from "../i18n/index.svelte.ts";
 import type { Incident, JournalEntry, NewRegisterEntry, RegisterEntry } from "./types.ts";
 
@@ -206,26 +197,12 @@ export async function lastHeardByCounterparty(): Promise<Map<string, string>> {
   return lastHeardFrom(await store.allEntries());
 }
 
-// --- outgoing messages (P0-05) ----------------------------------------------------------
+// --- outgoing messages ------------------------------------------------------------------
 
-// Stores the message_out: over the radio as it goes on the air (pending until the outbox
-// moves it), by hand as a plain record (P3-07). Sending is the outbox's job
-// (src/radio/index.ts).
-export async function composeMessage(input: Omit<ComposeInput, "operator">): Promise<Composed> {
-  const store = await journalStore();
-  return await composeWithStore(store, { ...input, operator: settings.operatorName.trim() });
-}
-
-// The MeshCore tab (P3-01): a message over the radio, transport mesh always, the recipient a
-// contact with a radio (P3-06). Sending is the outbox's job (src/radio/index.ts).
-export async function composeMeshMessage(input: Omit<MeshComposeInput, "operator">): Promise<Composed> {
-  const store = await journalStore();
-  return await composeMeshWithStore(store, { ...input, operator: settings.operatorName.trim() });
-}
-
-// The operator's given-up by hand on a radio message, and "send by courier" on a given-up
-// one, are src/radio/sendActions.ts's (P3-08): they take the message out of the send queue
-// first, which the store cannot see.
+// A radio message_out is the hub's to write (P4-06, contract/sync-protocol.md: the single
+// writer of radio facts): the MeshCore tab, send to all and the status request post to
+// `/radio/*` through sync/radio.svelte.ts, and the entries come back through the sync. What
+// this device writes by hand is recordByHand above.
 
 export async function entriesForIncident(incidentId: string): Promise<JournalEntry[]> {
   const store = await journalStore();
@@ -247,22 +224,5 @@ export async function handOver(incidentId: string, to: string): Promise<JournalE
   return note;
 }
 
-// "Meld status" to one radio, stored; sending it is the outbox's job (the page's).
-export async function sendStatusRequest(incidentId: string, counterpartyId: string): Promise<Composed> {
-  const store = await journalStore();
-  return await composeStatusRequest(store, {
-    incidentId,
-    operator: settings.operatorName.trim(),
-    counterpartyId,
-  });
-}
-
-// --- send to all (P0-08) ---------------------------------------------------------------
-
-// One message_out per recipient, all stored before any is sent. Sending is the send queue's
-// job (src/radio/index.ts). A BatchComposeError carries the messages stored before the
-// failure; the caller still hands those to the queue.
-export async function composeBatch(input: Omit<BatchComposeInput, "operator">): Promise<Composed[]> {
-  const store = await journalStore();
-  return await composeBatchWithStore(store, { ...input, operator: settings.operatorName.trim() });
-}
+// "Meld status" to one radio is a radio message: the handover page posts it to the hub
+// (sync/radio.svelte.ts send with STATUS_REQUEST_BODY).

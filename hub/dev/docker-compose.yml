@@ -1,0 +1,54 @@
+# The hub and the fake companion in Docker, for the acceptance of P4-06 and the e2e harness
+# of P4-07: a box-role hub on http://localhost:8080 serving the app, talking to the fake
+# companion over TCP. No TLS and no Caddy here (the box's own compose file is P4-08's):
+# BCENTRAL_PUBLIC_URL is the origin the browser opens, because the devices sign it at login.
+#
+#   STAFF=$(echo 'stab-kaffe-lygte-9-nord' | docker run --rm -i bcentral-hub:dev hash-password)
+#   ADMIN=$(echo 'admin-regn-kort-4-vest' | docker run --rm -i bcentral-hub:dev hash-password)
+#   BCENTRAL_STAFF_PASSWORD_HASH="$STAFF" BCENTRAL_ADMIN_PASSWORD_HASH="$ADMIN" \
+#     docker compose -f hub/dev/docker-compose.yml up --build
+#
+# The first device enrols with the admin password (`POST /auth/enroll {adminPassword, …}`) and
+# mints invitation codes for the rest; the fake companion knows three contacts (Hans, Peter,
+# Anne) with the keys 0x10…, 0x11…, 0x12… repeated 32 times, and takes `msg <text>` on its
+# stdin (`echo "msg Nr 4 tørt nu" | docker attach bcentral-dev-fake`) to inject an incoming
+# message; the attach closes the fake's stdin afterwards, so it is one line per container run.
+
+services:
+  hub:
+    build:
+      context: ../..
+      dockerfile: hub/Dockerfile
+    image: bcentral-hub:dev
+    container_name: bcentral-dev-hub
+    depends_on:
+      - fake
+    ports:
+      - "8080:8080"
+    environment:
+      BCENTRAL_ROLE: box
+      BCENTRAL_NAME: dev
+      BCENTRAL_PUBLIC_URL: ${BCENTRAL_PUBLIC_URL:-http://localhost:8080}
+      BCENTRAL_STAFF_PASSWORD_HASH: ${BCENTRAL_STAFF_PASSWORD_HASH:?run hash-password and export it}
+      BCENTRAL_ADMIN_PASSWORD_HASH: ${BCENTRAL_ADMIN_PASSWORD_HASH:?run hash-password and export it}
+      BCENTRAL_RADIO: tcp:fake:5000
+      BCENTRAL_RADIO_GAP_SECONDS: "1"
+      BCENTRAL_RADIO_ACK_MIN_SECONDS: "2"
+      BCENTRAL_RADIO_ACK_MAX_SECONDS: "5"
+    volumes:
+      - hub-dev-data:/data
+
+  fake:
+    build:
+      context: ../..
+      dockerfile: hub/dev/Dockerfile.fake
+    image: bcentral-fake-companion:dev
+    container_name: bcentral-dev-fake
+    # stdin stays open as a pipe (no tty), so `docker attach` forwards a typed line as it is.
+    stdin_open: true
+    command: ["--bind", "0.0.0.0", "--port", "5000", "--ack-delay-ms", "800"]
+    expose:
+      - "5000"
+
+volumes:
+  hub-dev-data:

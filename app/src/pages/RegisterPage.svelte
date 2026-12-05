@@ -7,7 +7,9 @@
   // and up, inline under the toolbar below that; the ad hoc batch and the CSV import open
   // as a card under the toolbar at every width, since they hold tables of their own. Saved,
   // created and imported are toasts (P2-02's rule for confirmations); the errors stay in
-  // the form.
+  // the form. The register is the hub's (P4-06): what is added or edited here is pushed at
+  // once and what another device changed arrives through the sync; the radio cell says
+  // whether the hub's companion currently holds the key (`/radio/contacts`).
   import { t, language } from "../i18n/index.svelte.ts";
   import { formatElapsed } from "../lib/elapsed.ts";
   import { formatDateTime } from "../lib/journalText.ts";
@@ -22,6 +24,7 @@
   import type { RegisterEntry } from "../store/types.ts";
   import { exportRegisterCsv, lastHeardByCounterparty, listRegister } from "../store/index.ts";
   import { sortedByLabel } from "../store/register.ts";
+  import { hubRadio, sync } from "../sync/index.ts";
   import AdhocBatchForm from "../components/AdhocBatchForm.svelte";
   import Icon from "../components/Icon.svelte";
   import RegisterForm from "../components/RegisterForm.svelte";
@@ -40,6 +43,8 @@
   let radioFilter: RadioFilter = $state("all");
   // Ticks every ten seconds: the "last heard" ages move without a reload.
   let nowMs = $state(Date.now());
+  // The keys the hub's companion holds right now (P4-06); empty when it cannot be asked.
+  let onRadio: Set<string> = $state.raw(new Set());
 
   const sorted = $derived(sortedByLabel(entries, language()));
   const shown = $derived(filterByRadio(filterRegister(sorted, query), radioFilter));
@@ -59,8 +64,21 @@
     } catch (failure) {
       loadError = t("register.loadFailed", { error: describe(failure) });
     }
+    if (hubRadio.availability() === "ok") {
+      try {
+        onRadio = new Set((await hubRadio.contacts()).map((contact) => contact.publicKey));
+      } catch {
+        onRadio = new Set();
+      }
+    }
   }
-  void reload();
+
+  // The sync brings in what other devices changed; the radio state says what the companion holds.
+  $effect(() => {
+    sync.revision();
+    hubRadio.revision();
+    void reload();
+  });
 
   $effect(() => {
     const timer = setInterval(() => {
@@ -242,8 +260,17 @@
                   {#if entry.publicKey === undefined}
                     <span class="row-meta" aria-label={t("register.radio.none")}>—</span>
                   {:else}
-                    <span class="radio-cell" title={radioTitle(entry)}>
+                    <span
+                      class="radio-cell"
+                      title={radioTitle(entry)}
+                      data-on-radio={onRadio.has(entry.publicKey) ? "true" : undefined}
+                    >
                       <Icon name="radio" /><code>{entry.publicKey.slice(0, 12)}…</code>
+                      {#if onRadio.has(entry.publicKey)}
+                        <span class="chip chip-ok" title={t("register.onRadioHelp")}
+                          >{t("register.onRadio")}</span
+                        >
+                      {/if}
                     </span>
                   {/if}
                 </td>

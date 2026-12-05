@@ -15,15 +15,17 @@
   // incident itself — picking, creating, closing, export, print — is the switcher in the
   // top bar (P2-02). Everything shown is derived from the incident's entries on every reload
   // (store/journalView.ts); a reload runs on an incident change, when the switcher closes or
-  // reopens the incident, on every entry the inbox or the outbox writes, and after every
-  // write from this screen.
+  // reopens the incident, on every entry the sync brings in or the hub's radio state changes
+  // (P4-06), and after every write from this screen. Logged out, the cached journal is shown
+  // read-only with a line saying so; with no hub reachable the MeshCore tab is disabled and
+  // records keep working on the cache.
   import { t, language } from "../i18n/index.svelte.ts";
   import { replyPrefill } from "../lib/composePrefill.ts";
   import { currentIncidentId, incidentRevision } from "../lib/currentIncident.svelte.ts";
   import { openPopover } from "../lib/popover.svelte.ts";
-  import { hasOperatorName } from "../lib/settings.svelte.ts";
-  import { sendStateOf, type SendState } from "../lib/sendState.ts";
-  import { inbox, outbox, sendActions, sendQueue } from "../radio/index.ts";
+  import { hasOperatorName, isEnrolled } from "../lib/settings.svelte.ts";
+  import { inflightText, sendStateOf, type SendState } from "../lib/sendState.ts";
+  import { auth, hubRadio, radioErrorText, sync } from "../sync/index.ts";
   import {
     addCorrection,
     closePoint,
@@ -86,19 +88,25 @@
     new Map<string, PointView>(points.map((view) => [view.point.refersTo ?? "", view])),
   );
   const heardRows = $derived(sortedByLastHeard(register, heard));
-  const active = $derived(outbox.active());
-  const queued = $derived(outbox.queued());
-  // Messages the send-to-all queue holds (P0-08) are on their way too: no Send / Retry on
-  // them; they can be given up by hand (P3-08) while nothing is on the air.
-  const waitingInQueue = $derived(sendQueue.waiting());
-  const handedToOutbox = $derived(sendQueue.sending());
+  // The hub's send queue (P4-06): what is on its way, read off /radio/state and the radio
+  // events; null while no hub with a radio answers.
+  const queue = $derived(hubRadio.queue());
+  const radioAvailable = $derived(hubRadio.availability() === "ok");
   // The "Undelivered messages" card's help line (P3-08): how many of its items wait in the
-  // queue while it is paused for lack of a radio.
+  // hub's queue while it is paused for lack of a radio.
   const pausedCount = $derived(
-    sendQueue.phase() === "paused"
-      ? [...undelivered.values()].flat().filter((item) => waitingInQueue.includes(item.message.id))
+    queue !== null && queue.phase === "paused"
+      ? [...undelivered.values()].flat().filter((item) => queue.waiting.includes(item.message.id))
           .length
       : 0,
+  );
+  // Logged out (P4-06): the journal as it last synced, read-only, with a line saying so. An
+  // enrolled browser with no hub in reach is not logged out: it works on its cache.
+  const authPhase = $derived(auth.phase());
+  const readOnly = $derived(
+    authPhase === "enrol" ||
+      authPhase === "password" ||
+      (authPhase === "starting" && !isEnrolled()),
   );
 
   function describe(failure: unknown): string {
@@ -125,9 +133,8 @@
   }
 
   $effect(() => {
-    inbox.revision();
-    outbox.revision();
-    sendQueue.revision();
+    sync.revision();
+    hubRadio.revision();
     incidentRevision();
     void ownRevision;
     void reload(incidentId);
@@ -138,63 +145,44 @@
     await reload(currentIncidentId());
   }
 
-  // --- outgoing messages (P0-05's path) --------------------------------------------------
+  // --- outgoing messages (P0-05's path; the hub's since P4-06) ------------------------------
 
-  // Through the outbox while a radio is connected; into the paused send queue without one
-  // (P3-08, radio/sendActions.ts).
+  // Retry / Send on a row: the hub queues the message again (POST /radio/retry); a refusal is
+  // shown under the compose card.
   async function transmit(message: JournalEntry) {
+    actionError = null;
     try {
-      await sendActions.send(message);
+      await hubRadio.retry(message.id);
     } catch (failure) {
-      actionError = t("send.failed", { error: describe(failure) });
+      actionError = t("send.failed", { error: radioErrorText(failure) });
     }
     await changed();
   }
 
-  // MeshCore's Send: the stored message is sent (its transport is mesh, always; the check is
-  // the outbox's own guard).
+  // MeshCore's Send: the hub wrote and queued the message; the list reloads.
   async function onsent(message: JournalEntry) {
     actionError = null;
+    void message;
     await changed();
-    if (message.transport === "mesh") {
-      void transmit(message);
-    }
   }
 
-  // The status column's words while the outbox or the queue holds the message: the outbox's
-  // phase, or "waiting for its turn" (also while the queue is paused).
+  // The status column's words while the hub holds the message: the outbox's phase, or
+  // "waiting for its turn" (also while the queue is paused).
   function inflight(messageId: string): string | null {
-    if (active?.messageId === messageId) {
-      return t(`send.inflight.${active.phase}`, {
-        attempt: active.attempt + 1,
-        max: active.maxAttempts,
-      });
-    }
-    if (
-      queued.includes(messageId) ||
-      waitingInQueue.includes(messageId) ||
-      handedToOutbox === messageId
-    ) {
-      return t("send.inflight.queued");
-    }
-    return null;
+    const text = inflightText(messageId, queue);
+    return text === null ? null : t(text.key, text.params);
   }
 
   // Transmitting, waiting or held by nobody (lib/sendState.ts): what decides Give up and
   // Retry.
   function sendState(messageId: string): SendState {
-    return sendStateOf(messageId, {
-      active,
-      outboxQueued: queued,
-      queueWaiting: waitingInQueue,
-      queueSending: handedToOutbox,
-    });
+    return sendStateOf(messageId, queue);
   }
 
-  // The status rule for Retry / Send: given up or never sent; the row rule adds "nobody
-  // holds it".
+  // The status rule for Retry / Send: given up or never sent, and a hub with a radio to ask;
+  // the row rule adds "nobody holds it".
   function canRetry(message: JournalEntry): boolean {
-    if (message.transport !== "mesh") {
+    if (message.transport !== "mesh" || !radioAvailable) {
       return false;
     }
     const status = statusOf(entries, message);
@@ -203,10 +191,18 @@
 
   // --- row actions -------------------------------------------------------------------------
 
-  // Give up by hand (P3-08): the message leaves the send queue first, then the status is
-  // written; refused while the radio is transmitting it (the row hides Give up then).
+  // Give up by hand (P3-08; the hub's since P4-06): POST /radio/give-up with the reason — the
+  // hub takes the message out of its queue and writes the status change; refused while the
+  // radio is transmitting it (the row hides Give up then). The one manual status is given up.
   async function manual(message: JournalEntry, status: Status, reason: string) {
-    await sendActions.markByHand(message, status, reason);
+    if (status !== "given_up") {
+      throw new Error(`${status} is not a status the operator sets by hand`);
+    }
+    try {
+      await hubRadio.giveUp(message.id, reason);
+    } catch (failure) {
+      throw new Error(radioErrorText(failure));
+    }
     await changed();
   }
 
@@ -277,63 +273,70 @@
     <div class="main">
       {@render setup()}
 
-      <!-- One card, two tabs with one job each: what is written by hand, and what goes over
-           the radio; above the list where their rows appear. -->
-      <section class="card compose-card">
-        <div class="tabs" role="tablist">
-          <button
-            type="button"
-            class="tab"
-            role="tab"
-            id="tab-record"
-            aria-selected={tab === "record"}
-            aria-controls="panel-record"
-            onclick={() => (tab = "record")}>{t("journal.add.title")}</button
+      {#if readOnly}
+        <!-- Logged out (P4-06): the journal as it last synced, nothing to be done in it. -->
+        <p class="msg msg-warn" role="status" data-read-only>
+          <Icon name="warning" />{t("journal.readOnly")}
+        </p>
+      {:else}
+        <!-- One card, two tabs with one job each: what is written by hand, and what goes over
+             the radio; above the list where their rows appear. -->
+        <section class="card compose-card">
+          <div class="tabs" role="tablist">
+            <button
+              type="button"
+              class="tab"
+              role="tab"
+              id="tab-record"
+              aria-selected={tab === "record"}
+              aria-controls="panel-record"
+              onclick={() => (tab = "record")}>{t("journal.add.title")}</button
+            >
+            <button
+              type="button"
+              class="tab"
+              role="tab"
+              id="tab-meshcore"
+              aria-selected={tab === "meshcore"}
+              aria-controls="panel-meshcore"
+              onclick={() => (tab = "meshcore")}>{t("journal.compose.title")}</button
+            >
+          </div>
+          <div
+            id="panel-record"
+            role="tabpanel"
+            aria-labelledby="tab-record"
+            hidden={tab !== "record"}
           >
-          <button
-            type="button"
-            class="tab"
-            role="tab"
-            id="tab-meshcore"
-            aria-selected={tab === "meshcore"}
-            aria-controls="panel-meshcore"
-            onclick={() => (tab = "meshcore")}>{t("journal.compose.title")}</button
+            {#key current.id}
+              <ManualEntryForm
+                bind:this={record}
+                incidentId={current.id}
+                register={sortedRegister}
+                onadded={changed}
+                onreveal={() => (tab = "record")}
+              />
+            {/key}
+          </div>
+          <div
+            id="panel-meshcore"
+            role="tabpanel"
+            aria-labelledby="tab-meshcore"
+            hidden={tab !== "meshcore"}
           >
-        </div>
-        <div
-          id="panel-record"
-          role="tabpanel"
-          aria-labelledby="tab-record"
-          hidden={tab !== "record"}
-        >
-          {#key current.id}
-            <ManualEntryForm
-              bind:this={record}
-              incidentId={current.id}
-              register={sortedRegister}
-              onadded={changed}
-              onreveal={() => (tab = "record")}
-            />
-          {/key}
-        </div>
-        <div
-          id="panel-meshcore"
-          role="tabpanel"
-          aria-labelledby="tab-meshcore"
-          hidden={tab !== "meshcore"}
-        >
-          {#key current.id}
-            <ComposeForm
-              bind:this={compose}
-              incidentId={current.id}
-              {drill}
-              register={sortedRegister}
-              {onsent}
-              onreveal={() => (tab = "meshcore")}
-            />
-          {/key}
-        </div>
-      </section>
+            {#key current.id}
+              <ComposeForm
+                bind:this={compose}
+                incidentId={current.id}
+                {drill}
+                register={sortedRegister}
+                {onsent}
+                onreveal={() => (tab = "meshcore")}
+              />
+            {/key}
+          </div>
+        </section>
+      {/if}
 
       {#if actionError}
         <p class="msg msg-danger" role="alert"><Icon name="warning" />{actionError}</p>
@@ -357,6 +360,7 @@
           onopenpoint={openPointFrom}
           onclosepoint={closePointWith}
           onreopenpoint={reopenPointAgain}
+          {readOnly}
         />
       </section>
     </div>

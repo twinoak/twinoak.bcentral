@@ -30,6 +30,34 @@ function appCommit(): string {
   }
 }
 
+// Every API prefix the hub serves (hub/BCentral.Hub/Http/StaticApp.cs ApiPrefixes), proxied to
+// the hub named by VITE_HUB_URL; nothing when the variable is not set.
+const HUB_API_PREFIXES = [
+  "/auth",
+  "/sync",
+  "/events",
+  "/radio",
+  "/peers",
+  "/box",
+  "/admin",
+  "/healthz",
+  "/version",
+  "/.well-known",
+  "/openapi.json",
+];
+
+function hubProxy(
+  hubUrl: string | undefined,
+): Record<string, { target: string; changeOrigin: boolean }> | undefined {
+  if (hubUrl === undefined || hubUrl === "") {
+    return undefined;
+  }
+  const target = hubUrl.replace(/\/+$/, "");
+  return Object.fromEntries(
+    HUB_API_PREFIXES.map((prefix) => [prefix, { target, changeOrigin: true }]),
+  );
+}
+
 export default defineConfig(({ command, isPreview }) => ({
   // The built files reference PAGES_BASE, so `vite preview` must serve them there too;
   // only the dev server runs at "/". Open http://localhost:4173/twinoak.bcentral/ after
@@ -76,6 +104,11 @@ export default defineConfig(({ command, isPreview }) => ({
     // src/store/schema.ts imports contract/journal.schema.json from the repo root, one level
     // above this project; the dev server only serves files inside the allow list.
     fs: { allow: [".."] },
+    // The hub for `npm run dev` (P4-06): the API is proxied to VITE_HUB_URL, so the app talks
+    // to it on its own origin — the session cookie, the login signature's origin and the
+    // event stream all work as in production. Start the hub with BCENTRAL_PUBLIC_URL set to
+    // the dev server's origin (http://localhost:5173), since that is what the devices sign.
+    proxy: hubProxy(process.env["VITE_HUB_URL"]),
   },
   test: {
     include: ["src/**/*.test.ts"],

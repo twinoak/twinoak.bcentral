@@ -4,19 +4,46 @@
   // it; the drill chip beside it while a drill is current), the status cluster, the
   // navigation, the operator and the language. The bar's tint is the drill pair while a
   // drill is current (`[data-drill="true"]` on the root, App.svelte); components.css has the
-  // `.shell*` rules. The ? button opens the keyboard-shortcuts card (P1-09).
+  // `.shell*` rules. The ? button opens the keyboard-shortcuts card (P1-09). The operator
+  // chip opens a popover (P4-06): the name, Settings, and "Let someone in" — the invitation
+  // code a logged-in staff device reads out to a newcomer (docs/security.md, vouching).
   import { t } from "../i18n/index.svelte.ts";
+  import { closePopover, popoverOpen, togglePopover } from "../lib/popover.svelte.ts";
   import { hashFor, navigate, route } from "../lib/router.svelte.ts";
   import { hasOperatorName, settings } from "../lib/settings.svelte.ts";
   import { openHelp } from "../lib/shortcutHelp.svelte.ts";
   import { versionLabel } from "../lib/version.ts";
+  import { auth, sync } from "../sync/index.ts";
   import IncidentSwitcher from "./IncidentSwitcher.svelte";
+  import InvitationPopover from "./InvitationPopover.svelte";
   import LanguageSelect from "./LanguageSelect.svelte";
+  import Popover from "./Popover.svelte";
   import StatusChips from "./StatusChips.svelte";
 
   // Handover and Send to all are hidden from the bar for now (2026-11-16, Thomas): the pages
   // and their routes stay and are reachable by URL; only the links and the G H chord are off.
   const NAV = ["journal", "register", "settings"] as const;
+  const POPOVER = "operator";
+
+  let operatorButton: HTMLButtonElement | undefined = $state(undefined);
+  // "Let someone in" needs a session on a hub that answers.
+  const canInvite = $derived(
+    auth.phase() === "loggedIn" &&
+      (sync.phase() === "live" || sync.phase() === "stale" || sync.phase() === "syncing"),
+  );
+
+  function toggleOperator() {
+    if (!hasOperatorName()) {
+      navigate("journal");
+      return;
+    }
+    togglePopover(POPOVER);
+  }
+
+  function closeOperator() {
+    closePopover(POPOVER);
+    operatorButton?.focus();
+  }
 </script>
 
 <!-- `no-print`: the print views print the page alone (styles/base.css). -->
@@ -43,21 +70,44 @@
     </nav>
 
     <div class="shell-end">
-      <!-- The operator: the name, and the settings page on click (the handover page is hidden
-         for now); without a name, the journal, where the setup card asks for it (P2-03). -->
-      <button
-        type="button"
-        class="chip"
-        class:chip-warn={!hasOperatorName()}
-        title={hasOperatorName()
-          ? t("topbar.operator", { name: settings.operatorName })
-          : t("topbar.noOperator")}
-        onclick={() => navigate(hasOperatorName() ? "settings" : "journal")}
-      >
-        <span class="chip-label">
-          {hasOperatorName() ? settings.operatorName : t("topbar.noOperator")}
-        </span>
-      </button>
+      <!-- The operator: the name, and its popover (the settings, Let someone in); without a
+         name, the journal, where the setup card asks for it (P2-03). -->
+      <div class="popover-host" data-operator>
+        <button
+          type="button"
+          class="chip"
+          class:chip-warn={!hasOperatorName()}
+          title={hasOperatorName()
+            ? t("topbar.operator", { name: settings.operatorName })
+            : t("topbar.noOperator")}
+          aria-expanded={popoverOpen() === POPOVER}
+          onclick={toggleOperator}
+          bind:this={operatorButton}
+        >
+          <span class="chip-label">
+            {hasOperatorName() ? settings.operatorName : t("topbar.noOperator")}
+          </span>
+        </button>
+        {#if popoverOpen() === POPOVER}
+          <Popover
+            id="popover-operator"
+            title={t("topbar.operator", { name: settings.operatorName })}
+            sentences={canInvite ? [] : [t("invite.needsHub")]}
+            action={{
+              label: t("nav.settings"),
+              onclick: () => {
+                closeOperator();
+                navigate("settings");
+              },
+            }}
+            onclose={closeOperator}
+          >
+            {#if canInvite}
+              <InvitationPopover />
+            {/if}
+          </Popover>
+        {/if}
+      </div>
       <LanguageSelect id="topbar-language" class="shell-select" />
       <button
         type="button"

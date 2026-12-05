@@ -8,6 +8,7 @@ import { persistence } from "./lib/persistence.svelte.ts";
 import { settings } from "./lib/settings.svelte.ts";
 import { drillMode, journalStore } from "./store/index.ts";
 import type { Envelope } from "./store/types.ts";
+import { startSync } from "./sync/index.ts";
 
 declare global {
   interface Window {
@@ -48,5 +49,9 @@ void persistence.start();
 
 // The drill band on every screen (P1-05) follows the current incident from here on.
 void drillMode.start();
+
+// The hub (P4-06): the login, then the sync both ways and the event stream; a local write
+// pushes; the radio is read off the hub.
+startSync();
 
 mount(App, { target });

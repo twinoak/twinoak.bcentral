@@ -231,25 +231,30 @@ describe("the other screens (P2-04)", () => {
     }
   });
 
-  it("the radio is a state card, a contacts table and a monospaced log list with Clear", () => {
+  it("the radio is the hub's: a state card and the companion's contacts table, no log (P4-06)", () => {
     const page = read("pages/RadioPage.svelte");
     expect(page).toContain('class="card state"');
     expect(page).toContain('<dl class="dl">');
     expect(page).toContain('class="msg msg-warn" role="alert"');
     expect(page).toContain('class="table-box contacts"');
-    expect(page).toContain('<ol class="rows rows-log">');
-    expect(page).toContain("[...radio.log()].reverse()");
-    expect(page).toContain("radio.clearLog()");
+    expect(page).toContain("hubRadio.contacts()");
+    expect(page).toContain('t("radio.log.onHub")');
+    expect(page).not.toContain("rows-log");
+    expect(page).not.toContain("connect(");
     expect(page).not.toContain("<pre");
   });
 
-  it("the settings are one column of cards, each with its own Save or an at-once switch (seven since P4-00: the folder card is gone)", () => {
+  it("the settings are one column of cards, each with its own Save or an at-once switch (seven since P4-00: the folder card is gone; the Hub card is the hubs and this device since P4-06)", () => {
     const page = read("pages/SettingsPage.svelte");
     const cards = page.match(/<(form|section) class="card"/g) ?? [];
     expect(cards).toHaveLength(7);
     expect(page.match(/onsubmit=\{save(Operator|Radio|Hub)\}/g)).toHaveLength(3);
     expect(page.match(/t\("settings\.save"\)/g)).toHaveLength(3);
     expect(page.match(/showToast\(t\("settings\.saved"\)\)/g)).toHaveLength(3);
+    expect(page).toContain("data-settings-hubs");
+    expect(page).toContain('t("settings.hub.additional")');
+    expect(page).toContain("auth.logout()");
+    expect(page).not.toMatch(/maxSendAttempts|sendGapSeconds/);
     expect(page).toContain("setClockConfirmed(");
     expect(page).toContain("updateSettings({ fontSize: size })");
     expect(page).toContain("<LanguageSelect");

@@ -120,6 +120,9 @@
     onopenpoint: (origin: JournalEntry, title: string) => Promise<void>;
     onclosepoint: (point: JournalEntry, reason: string) => Promise<void>;
     onreopenpoint: (point: JournalEntry) => Promise<void>;
+    // Logged out (P4-06): the cached journal is shown as it last synced, rows open on their
+    // history, and nothing can be done — no action row, no forms, no point glyph button.
+    readOnly?: boolean;
   }
   let {
     rows,
@@ -136,6 +139,7 @@
     onopenpoint,
     onclosepoint,
     onreopenpoint,
+    readOnly = false,
   }: Props = $props();
 
   // Undefined before the box is mounted, null once it is gone (a scroll event can still
@@ -306,6 +310,9 @@
   }
 
   function replyCurrent(): boolean {
+    if (readOnly) {
+      return false;
+    }
     const id = currentRowId();
     const entry = id === null ? undefined : byId.get(id);
     if (entry === undefined || entry.type !== "message_in") {
@@ -321,8 +328,11 @@
     return rows.find((row) => row.id === id)?.entry ?? byId.get(id);
   }
 
-  // The action set of a radio message's row, from the rule.
+  // The action set of a radio message's row, from the rule; nothing while logged out.
   function actionsOf(view: MessageView): RowAction[] {
+    if (readOnly) {
+      return [];
+    }
     return messageActions({
       transport: view.entry.transport,
       status: view.status,
@@ -335,6 +345,9 @@
   // when it is closed, so the form has a place; a row that cannot carry a point (the
   // incident's own status rows) is left alone.
   function pointCurrent(): boolean {
+    if (readOnly) {
+      return false;
+    }
     const id = currentRowId();
     const origin = id === null ? undefined : originOf(id);
     const place = id === null ? undefined : places.get(id);
@@ -693,21 +706,23 @@
      point, Close point while its point is open, Reopen point once it is closed. -->
 {#snippet pointButton(origin: JournalEntry)}
   {@const action = pointAction(points.get(origin.id)?.state)}
-  <button
-    type="button"
-    class="btn btn-quiet"
-    data-point-action={action}
-    disabled={busy}
-    onclick={() => runPointAction(origin)}
-  >
-    {#if action === "openPoint"}
-      {t("journal.point.open")}
-    {:else if action === "closePoint"}
-      <Icon name="check" />{t("journal.point.close")}
-    {:else}
-      <Icon name="retry" />{t("journal.point.reopen")}
-    {/if}
-  </button>
+  {#if !readOnly}
+    <button
+      type="button"
+      class="btn btn-quiet"
+      data-point-action={action}
+      disabled={busy}
+      onclick={() => runPointAction(origin)}
+    >
+      {#if action === "openPoint"}
+        {t("journal.point.open")}
+      {:else if action === "closePoint"}
+        <Icon name="check" />{t("journal.point.close")}
+      {:else}
+        <Icon name="retry" />{t("journal.point.reopen")}
+      {/if}
+    </button>
+  {/if}
 {/snippet}
 
 <!-- The Open point form, in place of the action row: the one box with the title, prefilled
@@ -909,7 +924,7 @@
           {@const open = isRowOpen(row.id)}
           {@const point = points.get(row.entry.id)}
           {@const canRetryAll = retryable(row.messages)}
-          {@const actions = batchActions(canRetryAll.length)}
+          {@const actions = readOnly ? [] : batchActions(canRetryAll.length)}
           <!-- A send-to-all: the line with a count per slot; open, its point line and action
                row — the point (its first message's) and "Retry all given up" when any can
                be — then one row per recipient with its own line and area. -->
@@ -966,7 +981,7 @@
           {@const incoming = entry.type === "message_in"}
           {@const pointable = canHavePoint(entry)}
           {@const point = pointable ? points.get(entry.id) : undefined}
-          {@const actions = entryActions(entry.type)}
+          {@const actions = readOnly ? [] : entryActions(entry.type)}
           {@const openable =
             pointable ||
             actions.length > 0 ||
@@ -1029,7 +1044,7 @@
                 {@render pointForm(entry)}
               {:else if closingPoint === entry.id && point !== undefined}
                 {@render closePointForm(point)}
-              {:else if pointable || actions.length > 0}
+              {:else if (pointable && !readOnly) || actions.length > 0}
                 <div class="row-actions">
                   {#if pointable}
                     {@render pointButton(entry)}

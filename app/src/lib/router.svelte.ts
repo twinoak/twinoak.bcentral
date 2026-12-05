@@ -1,7 +1,8 @@
-// Hash routing by hand: nine screens, no library. "#/settings", "#/journal", "#/queue",
+// Hash routing by hand: ten screens, no library. "#/settings", "#/journal", "#/queue",
 // "#/register", "#/register/print" (the register's print view, P1-06), "#/radio",
-// "#/print" (the journal's print view, P1-04), "#/handover" (the shift handover, P1-08) and
-// "#/styleguide" (the design language's style guide, P2-01; not in the navigation) are
+// "#/print" (the journal's print view, P1-04), "#/handover" (the shift handover, P1-08),
+// "#/styleguide" (the design language's style guide, P2-01; not in the navigation) and
+// "#/portal" (the box portal, P4-06's placeholder for P4-10; the only screen in setup mode) are
 // routes; anything else — "#/", no hash, an unknown one — is the journal (P2-02: there is no
 // home page; the journal is where the work is). "#/send" (P0-05's stand-in screen, absorbed
 // into the journal screen in P0-07) opens the journal too, so an old bookmark still lands
@@ -16,7 +17,8 @@ export type Route =
   | "radio"
   | "print"
   | "handover"
-  | "styleguide";
+  | "styleguide"
+  | "portal";
 
 const PRINT_REGISTER_HASH = "#/register/print";
 
@@ -44,6 +46,9 @@ export function parseHash(hash: string): Route {
   }
   if (hash === "#/styleguide") {
     return "styleguide";
+  }
+  if (hash === "#/portal") {
+    return "portal";
   }
   return "journal";
 }

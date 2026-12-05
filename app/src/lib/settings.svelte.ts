@@ -1,22 +1,26 @@
-// Device-local settings in localStorage. The device id is a ULID minted the first time the
-// app runs in a browser and never changes afterwards; it is what every journal entry made
-// here will carry as deviceId (contract/journal.schema.json).
+// Device-local settings in localStorage. Since P4-06 the device id is not minted here: a
+// browser becomes a device when a hub enrols it (`POST /auth/enroll` answers with the id,
+// lib/deviceKey.ts holds the key), and the id is kept here with the origin the key belongs
+// to. Every journal entry made here carries that id as deviceId (contract/journal.schema.json);
+// until the browser is enrolled nothing is recorded.
 
-import { ulid } from "ulid";
 import { readStorage, writeStorage } from "./storage.ts";
 
 export interface Settings {
   operatorName: string;
+  // The device id the hub minted at enrolment; "" until then.
   deviceId: string;
-  hubUrl: string;
+  // The origin the device key and id belong to (the hub the app was loaded from), or null.
+  enrolledOn: string | null;
+  // The name this device was enrolled under ("Thomas' iPad", "Chrome on Windows").
+  deviceName: string;
+  // Hubs the staff named by hand, below the announced list (contract/sync-protocol.md,
+  // "Client failover"), one origin each.
+  additionalHubs: string[];
+  // After how long without a word from a radio the handover's "quiet radios" list and the
+  // register's last-heard flag it. The hub's own blind time is the hub's (`/radio/state`).
   blindAfterMinutes: number;
-  // How many times a mesh message is transmitted before the app gives up (text-protocol.md:
-  // "default 3 attempts, configurable").
-  maxSendAttempts: number;
-  // The least time between two transmissions of the send-to-all queue (P0-08): the mesh
-  // tolerates a handful of messages a minute.
-  sendGapSeconds: number;
-  // The type size (P1-09): normal is the 18 px base, large and largest scale everything up
+  // The type size (P1-09): normal is the 16 px base, large and largest scale everything up
   // (app.css). Applied at once, kept across reloads.
   fontSize: FontSize;
   // High contrast (P1-09): black on white, no greys, no tinted rows (app.css).
@@ -29,10 +33,6 @@ export const DEFAULT_FONT_SIZE: FontSize = "normal";
 
 export const STORAGE_KEY = "bcentral.settings";
 export const DEFAULT_BLIND_AFTER_MINUTES = 15;
-export const DEFAULT_MAX_SEND_ATTEMPTS = 3;
-export const MAX_SEND_ATTEMPTS_LIMIT = 10;
-export const DEFAULT_SEND_GAP_SECONDS = 10;
-export const SEND_GAP_SECONDS_LIMIT = 600;
 
 function isFontSize(value: unknown): value is FontSize {
   return typeof value === "string" && (FONT_SIZES as readonly string[]).includes(value);
@@ -61,36 +61,33 @@ function parseStored(raw: string | null): Record<string, unknown> {
   }
 }
 
+function origins(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.filter((item): item is string => typeof item === "string" && item.trim() !== "");
+}
+
 function load(): Settings {
   const stored = parseStored(readStorage(STORAGE_KEY));
   const storedDeviceId = stored["deviceId"];
-  const settings: Settings = {
+  const enrolledOn = typeof stored["enrolledOn"] === "string" ? stored["enrolledOn"] : null;
+  // A device id without the origin it was enrolled on is one an earlier version minted by
+  // itself; it was never a device on any hub and is dropped.
+  const deviceId =
+    enrolledOn !== null && typeof storedDeviceId === "string" && ULID_PATTERN.test(storedDeviceId)
+      ? storedDeviceId
+      : "";
+  return {
     operatorName: typeof stored["operatorName"] === "string" ? stored["operatorName"] : "",
-    deviceId:
-      typeof storedDeviceId === "string" && ULID_PATTERN.test(storedDeviceId)
-        ? storedDeviceId
-        : ulid(),
-    hubUrl: typeof stored["hubUrl"] === "string" ? stored["hubUrl"] : "",
+    deviceId,
+    enrolledOn: deviceId === "" ? null : enrolledOn,
+    deviceName: typeof stored["deviceName"] === "string" ? stored["deviceName"] : "",
+    additionalHubs: origins(stored["additionalHubs"]),
     blindAfterMinutes: positiveInteger(stored["blindAfterMinutes"], DEFAULT_BLIND_AFTER_MINUTES),
-    maxSendAttempts: positiveInteger(
-      stored["maxSendAttempts"],
-      DEFAULT_MAX_SEND_ATTEMPTS,
-      MAX_SEND_ATTEMPTS_LIMIT,
-    ),
-    sendGapSeconds: positiveInteger(
-      stored["sendGapSeconds"],
-      DEFAULT_SEND_GAP_SECONDS,
-      SEND_GAP_SECONDS_LIMIT,
-    ),
     fontSize: isFontSize(stored["fontSize"]) ? stored["fontSize"] : DEFAULT_FONT_SIZE,
     highContrast: stored["highContrast"] === true,
   };
-  if (settings.deviceId !== storedDeviceId) {
-    // First run (or a damaged record): persist the freshly minted id at once, so a reload
-    // before the first save still sees the same device id.
-    persist(settings);
-  }
-  return settings;
 }
 
 function persist(value: Settings): void {
@@ -99,21 +96,18 @@ function persist(value: Settings): void {
 
 export const settings: Settings = $state(load());
 
-export function updateSettings(patch: Partial<Omit<Settings, "deviceId">>): void {
+export function updateSettings(patch: Partial<Omit<Settings, "deviceId" | "enrolledOn">>): void {
   if (patch.operatorName !== undefined) {
     settings.operatorName = patch.operatorName;
   }
-  if (patch.hubUrl !== undefined) {
-    settings.hubUrl = patch.hubUrl;
+  if (patch.deviceName !== undefined) {
+    settings.deviceName = patch.deviceName;
+  }
+  if (patch.additionalHubs !== undefined) {
+    settings.additionalHubs = [...patch.additionalHubs];
   }
   if (patch.blindAfterMinutes !== undefined) {
     settings.blindAfterMinutes = patch.blindAfterMinutes;
-  }
-  if (patch.maxSendAttempts !== undefined) {
-    settings.maxSendAttempts = patch.maxSendAttempts;
-  }
-  if (patch.sendGapSeconds !== undefined) {
-    settings.sendGapSeconds = patch.sendGapSeconds;
   }
   if (patch.fontSize !== undefined) {
     settings.fontSize = patch.fontSize;
@@ -124,7 +118,21 @@ export function updateSettings(patch: Partial<Omit<Settings, "deviceId">>): void
   persist(settings);
 }
 
+// The hub enrolled this browser (P4-06): the id it minted and the origin the key belongs to.
+// The one write of the device id; a re-enrolment (a re-created key) replaces it.
+export function setEnrolled(deviceId: string, origin: string, deviceName: string): void {
+  settings.deviceId = deviceId;
+  settings.enrolledOn = origin;
+  settings.deviceName = deviceName;
+  persist(settings);
+}
+
 // The operator name is required before anything else can be done.
 export function hasOperatorName(): boolean {
   return settings.operatorName.trim() !== "";
+}
+
+// Whether this browser is a device: enrolled on a hub, with an id to stamp entries with.
+export function isEnrolled(): boolean {
+  return settings.deviceId !== "";
 }

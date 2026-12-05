@@ -2,8 +2,11 @@
   import ShortcutHelp from "./components/ShortcutHelp.svelte";
   import Toast from "./components/Toast.svelte";
   import TopBar from "./components/TopBar.svelte";
+  import EnrolCard from "./components/EnrolCard.svelte";
+  import LoginCard from "./components/LoginCard.svelte";
   import HandoverPage from "./pages/HandoverPage.svelte";
   import JournalPage from "./pages/JournalPage.svelte";
+  import PortalPage from "./pages/PortalPage.svelte";
   import PrintPage from "./pages/PrintPage.svelte";
   import PrintRegisterPage from "./pages/PrintRegisterPage.svelte";
   import QueuePage from "./pages/QueuePage.svelte";
@@ -18,12 +21,19 @@
   import { deferShortcut, installShortcuts, onShortcut } from "./lib/shortcutDispatch.ts";
   import { closeHelp, helpOpen, toggleHelp } from "./lib/shortcutHelp.svelte.ts";
   import { drillMode } from "./store/index.ts";
+  import { auth } from "./sync/index.ts";
 
   // Until an operator name is set, every route shows the journal, where the setup card asks
   // for it (P2-03) — except settings, which can set it too, and the style guide (P2-01),
-  // which is for the reviewer and records nothing.
+  // which is for the reviewer and records nothing. A box in setup mode (P4-06) shows the
+  // portal and nothing else.
+  const authPhase = $derived(auth.phase());
   const shown = $derived(
-    hasOperatorName() || route() === "styleguide" || route() === "settings" ? route() : "journal",
+    authPhase === "setup"
+      ? "portal"
+      : hasOperatorName() || route() === "styleguide" || route() === "settings"
+        ? route()
+        : "journal",
   );
   const drillActive = $derived(drillMode.active());
 
@@ -119,7 +129,17 @@
      bar now. The page is one width (styles/base.css: at most 1440 px, the s-5 gutter); a
      screen that needs less lays itself out narrower (P2-04). -->
 <main>
-  {#if shown === "settings"}
+  <!-- Getting in (P4-06): a browser that is not a device on this hub sees the enrol card, one
+       whose session the hub wants a password for sees the password card; the cached journal
+       below stays readable. -->
+  {#if authPhase === "enrol"}
+    <EnrolCard />
+  {:else if authPhase === "password"}
+    <LoginCard />
+  {/if}
+  {#if shown === "portal"}
+    <PortalPage />
+  {:else if shown === "settings"}
     <SettingsPage />
   {:else if shown === "handover"}
     <HandoverPage />

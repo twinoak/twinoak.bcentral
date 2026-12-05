@@ -1351,3 +1351,31 @@ button.chip:hover {
     display: none;
   }
 }
+
+/* --- Getting in (P4-06) ------------------------------------------------------------------- */
+
+/* The six boxes of an invitation code on the enrol card: one digit each, tabular, centred. */
+.code-boxes {
+  display: flex;
+  gap: var(--s-2);
+}
+
+.code-box {
+  width: 2.5rem;
+  padding-left: 0;
+  padding-right: 0;
+  text-align: center;
+  font-size: var(--fs-24);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The code a staff device shows a newcomer ("Let someone in"): large enough to read across
+   the table, two groups of three. */
+.invite-code {
+  margin: 0;
+  font-size: var(--fs-24);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.1em;
+  text-align: center;
+}
