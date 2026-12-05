@@ -33,6 +33,9 @@ public sealed class FakeCompanionServer : IAsyncDisposable
     // The port in use; 0 until Start.
     public int Port { get; private set; }
 
+    // True between Start and StopAsync; a stopped server can be started again on the same port.
+    public bool Listening => listener is not null;
+
     // When true, frames are read and counted but never answered.
     public bool Silent { get; set; }
 

@@ -1,0 +1,17 @@
+{
+  "name": "bcentral",
+  "private": true,
+  "description": "BCentral: the repository's root — the end-to-end harness (e2e/) lives here; the app is app/, the hub is hub/",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20.11"
+  },
+  "scripts": {
+    "e2e": "node e2e/run.mjs",
+    "e2e:test": "playwright test --config e2e/playwright.config.ts"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2"
+  }
+}
