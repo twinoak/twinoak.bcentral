@@ -13,11 +13,10 @@
 // status_change ever referring to it, and nothing to mark by hand. Follow-up on one is a
 // point (points.ts). The radio side (sending, acks, retries) is src/radio/outbox.svelte.ts.
 
-import { mintId, type JournalStore } from "./journalStore.ts";
+import type { JournalStore } from "./journalStore.ts";
 import { isDrill } from "./incidents.ts";
-import { hasRadio } from "./register.ts";
 import { hasStatusChain } from "./status.ts";
-import type { JournalEntry, RadioContact, Status, Transport } from "./types.ts";
+import type { JournalEntry, Status, Transport } from "./types.ts";
 
 // A MeshCore text message is at most 160 bytes of UTF-8 (text-protocol.md; MAX_TEXT_LEN in
 // src/radio/serial.ts is the same number, and outgoing.test.ts checks that they agree).
@@ -154,7 +153,7 @@ async function isDrillIncident(store: JournalStore, incidentId: string): Promise
 // limit throws MessageTooLongError and nothing is stored.
 //
 // By phone, courier or verbal (P3-07): a plain record — the text as typed, no prefix, no
-// status. The schema refuses a batchId on it, so a batch is the radio's only (composeBatch).
+// status. The schema refuses a batchId on it, so a batch is the radio's only (the hub's send-all).
 export async function composeMessage(store: JournalStore, input: ComposeInput): Promise<Composed> {
   if (input.refersTo !== undefined) {
     const target = await store.getEntry(input.refersTo);
@@ -180,117 +179,6 @@ export async function composeMessage(store: JournalStore, input: ComposeInput): 
     text,
   });
   return { message };
-}
-
-// The recipient of a radio message has to be a contact with a radio: a public key to send
-// to (P3-06). A contact reached by phone, courier or in person is not one, and an id that is
-// not in the register is not one either.
-export class RecipientError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "RecipientError";
-  }
-}
-
-// The register entry a radio message may go to, or RecipientError: the one check behind the
-// MeshCore tab and the handover's status request.
-export async function assertRadioRecipient(store: JournalStore, counterpartyId: string): Promise<RadioContact> {
-  const entry = await store.getRegisterEntry(counterpartyId);
-  if (entry === undefined) {
-    throw new RecipientError(`register entry ${counterpartyId} does not exist`);
-  }
-  if (!hasRadio(entry)) {
-    throw new RecipientError(`contact "${entry.label}" (${counterpartyId}) has no radio`);
-  }
-  return entry;
-}
-
-export interface MeshComposeInput {
-  incidentId: string;
-  operator: string;
-  counterpartyId: string;
-  body: string;
-  refersTo?: string;
-}
-
-// The MeshCore tab's path (P3-01): a message over the radio and nothing else. The transport
-// is mesh, always; the recipient is checked against the register first, so a contact
-// without a radio — never listed by the form, but any id can reach the store — is refused
-// before anything is stored. Sending the stored message is the outbox's job.
-export async function composeMeshMessage(store: JournalStore, input: MeshComposeInput): Promise<Composed> {
-  await assertRadioRecipient(store, input.counterpartyId);
-  return await composeMessage(store, {
-    incidentId: input.incidentId,
-    operator: input.operator,
-    counterpartyId: input.counterpartyId,
-    transport: "mesh",
-    body: input.body,
-    refersTo: input.refersTo,
-  });
-}
-
-export interface BatchComposeInput {
-  incidentId: string;
-  operator: string;
-  // In the order the messages are stored and, later, transmitted. No recipient twice.
-  counterpartyIds: readonly string[];
-  // The operator's text, without the prefix; the same for everyone.
-  body: string;
-}
-
-// composeBatch stopped at a recipient: `stored` is what was written before it, each a real
-// message_out that stays in the journal (entries are immutable); the caller still has to
-// send them. `counterpartyId` is the recipient that failed, `cause` why.
-export class BatchComposeError extends Error {
-  readonly stored: readonly Composed[];
-  readonly counterpartyId: string;
-  override readonly cause: unknown;
-  constructor(stored: readonly Composed[], counterpartyId: string, cause: unknown) {
-    super(
-      `batch stopped at recipient ${counterpartyId} after ${stored.length} message(s): ` +
-        (cause instanceof Error ? cause.message : String(cause)),
-    );
-    this.name = "BatchComposeError";
-    this.stored = stored;
-    this.counterpartyId = counterpartyId;
-    this.cause = cause;
-  }
-}
-
-// "Send to all" (text-protocol.md): not a message type, but one message_out per recipient,
-// each with its own status. All of them are written before any is transmitted (the queue
-// takes them from here), so the journal shows the whole batch at once. Every message carries
-// the same batchId, a ULID minted here once per batch (journal.schema.json), which is how
-// the journal folds them into one row and the queue keeps them together after a reload
-// (P1-01). Mesh only: a batch goes through the radio. A repeated recipient is refused before
-// anything is written; a failure in the middle throws BatchComposeError carrying the
-// messages already stored.
-export async function composeBatch(store: JournalStore, input: BatchComposeInput): Promise<Composed[]> {
-  if (new Set(input.counterpartyIds).size !== input.counterpartyIds.length) {
-    throw new RangeError("a recipient is chosen twice");
-  }
-  if (input.counterpartyIds.length === 0) {
-    throw new RangeError("no recipients chosen");
-  }
-  const batchId = mintId();
-  const stored: Composed[] = [];
-  for (const counterpartyId of input.counterpartyIds) {
-    try {
-      stored.push(
-        await composeMessage(store, {
-          incidentId: input.incidentId,
-          operator: input.operator,
-          counterpartyId,
-          transport: "mesh",
-          body: input.body,
-          batchId,
-        }),
-      );
-    } catch (error) {
-      throw new BatchComposeError(stored, counterpartyId, error);
-    }
-  }
-  return stored;
 }
 
 // Thrown by appendStatusChange for a message that has no status chain: a message_out by
@@ -330,47 +218,9 @@ export async function appendStatusChange(
 }
 
 // The statuses the operator may set by hand, on a mesh message: sent and delivered come
-// from the radio only; the operator may give up (a message stuck at sent after a reload
-// mid-flight has no other way out, and a message waiting in the paused queue is given up to
-// take it out, P3-08). Delivered is final (text-protocol.md: the message is at the recipient's
-// radio), so nothing may be set after it; whether it was acted on is a point's business. A
-// message by phone, courier or verbal has no status to set (P3-07); the action is not
-// offered on it.
+// from the radio only; the operator may give up (a message stuck at sent, a message waiting
+// in the paused queue). Delivered is final (text-protocol.md: the message is at the
+// recipient's radio), so nothing may be set after it; whether it was acted on is a point's
+// business. Since P4-06 the hub writes the status change (POST /radio/give-up, the one writer
+// of mesh status changes); this list is what the Give up form offers.
 export const MANUAL_STATUSES: readonly Status[] = ["given_up"];
-
-export class ManualStatusError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "ManualStatusError";
-  }
-}
-
-// A manual status change always carries the operator's reason in text (P0-07: "with a
-// required reason text"); the journal has to say why a human moved the status.
-export async function recordManualStatus(
-  store: JournalStore,
-  message: JournalEntry,
-  newStatus: Status,
-  options: { operator: string; text: string },
-): Promise<JournalEntry> {
-  if (message.type !== "message_out") {
-    throw new ManualStatusError(`entry ${message.id} is a ${message.type}, not a message_out`);
-  }
-  if (!hasStatusChain(message)) {
-    throw new ManualStatusError(
-      `a ${message.transport} message has no status; the chain is the radio's (P3-07)`,
-    );
-  }
-  if (!MANUAL_STATUSES.includes(newStatus)) {
-    throw new ManualStatusError(`${newStatus} is not a status the operator sets by hand`);
-  }
-  const text = options.text.trim();
-  if (text === "") {
-    throw new ManualStatusError("a manual status change needs a reason");
-  }
-  const current = await store.statusOf(message.id);
-  if (current === "delivered") {
-    throw new ManualStatusError("delivered is final");
-  }
-  return await appendStatusChange(store, message, newStatus, text, options.operator);
-}

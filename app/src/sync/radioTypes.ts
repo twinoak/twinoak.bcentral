@@ -1,0 +1,89 @@
+// The hub's radio shapes (contract/sync-api.openapi.yaml, radio), written by hand from the
+// contract like store/types.ts: what `GET /radio/state` and the `radio` event carry, what the
+// queue page and the status column read since the radio moved to the hub (P4-06).
+
+export type RadioConnection = "disconnected" | "connecting" | "connected" | "blind";
+
+// Why the hub's radio is disconnected (RadioState.reason); null while connected or never
+// connected.
+export type DisconnectReason = "unplugged" | "lost" | "silent" | "gaveUp";
+
+export interface SelfInfo {
+  publicKey: string;
+  name: string;
+  txPower?: number;
+  maxTxPower?: number;
+  radioFreqKhz?: number;
+  radioBwHz?: number;
+  radioSf?: number;
+  radioCr?: number;
+  firmwareVersion?: string;
+  manufacturerModel?: string;
+  maxContacts?: number;
+}
+
+export interface CompanionContact {
+  publicKey: string;
+  name: string;
+  type: number;
+  flags: number;
+  outPathLen: number;
+  lastAdvertAt: string | null;
+  lastModifiedAt: string | null;
+  // The register entry bound to this key, when there is one.
+  registerEntryId: string | null;
+}
+
+export interface ContactsLoaded {
+  known: number;
+  registered: number;
+  max: number;
+}
+
+export type SendPhase = "preparing" | "sending" | "awaiting_ack";
+
+export interface ActiveSend {
+  messageId: string;
+  // 0 for the first transmission, as on the wire.
+  attempt: number;
+  maxAttempts: number;
+  phase: SendPhase;
+  deadlineAt: string | null;
+}
+
+export interface QueueBatch {
+  id: string;
+  createdAt: string;
+  restored: boolean;
+  messageIds: string[];
+}
+
+export type QueuePhase = "idle" | "paused" | "gap" | "sending";
+
+export interface QueueState {
+  phase: QueuePhase;
+  waiting: string[];
+  sending: string | null;
+  active: ActiveSend | null;
+  nextTransmissionAt: string | null;
+  gapSeconds: number;
+  batches: QueueBatch[];
+  errors: Record<string, string>;
+}
+
+export interface RadioState {
+  connected: boolean;
+  state: RadioConnection;
+  reason: DisconnectReason | null;
+  lastHeardAt: string | null;
+  blindAfterSeconds: number;
+  selfInfo: SelfInfo | null;
+  clockDriftSeconds: number | null;
+  contacts: ContactsLoaded | null;
+  queue: QueueState;
+  at: string;
+}
+
+// The companion's contact types (MeshCore ADV_TYPE_*), for the radio page's table.
+export const ADV_TYPE_NONE = 0;
+export const ADV_TYPE_SENSOR = 4;

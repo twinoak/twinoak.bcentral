@@ -1,11 +1,13 @@
 <script lang="ts">
-  // The status cluster (P2-02, docs/design.md §The shell): four chips in the top bar — radio,
-  // clock, storage, update — each a button that opens its popover with the sentence and the
-  // one action. What each says is lib/statusChips.ts's rule over the stores' states; this
-  // file only reads the stores, formats the times and runs the actions. The clock popover
-  // carries the confirm checkbox itself (no trip to settings); storage is hidden while the
-  // browser keeps the storage; update is hidden until a new build waits. This replaces the
-  // P1-09 notices under the bar and the update banner.
+  // The status cluster (P2-02, docs/design.md §The shell): five chips in the top bar — sync,
+  // radio, clock, storage, update — each a button that opens its popover with the sentence
+  // and the one action. What each says is lib/statusChips.ts's rule over the stores' states;
+  // this file only reads the stores, formats the times and runs the actions. Since P4-06 the
+  // radio is the hub's (sync/radio.svelte.ts) and the "Last synced" chip says which hub the
+  // app talks to — "via box" / "via internet hub" — ok while live, warn when stale, danger
+  // when no hub is reachable ("Not connected to the box"). The clock popover carries the
+  // confirm checkbox itself (no trip to settings); storage is hidden while the browser keeps
+  // the storage; update is hidden until a new build waits.
   import { language, t } from "../i18n/index.svelte.ts";
   import { clockTrust, setClockConfirmed } from "../lib/clock.svelte.ts";
   import { formatElapsed } from "../lib/elapsed.ts";
@@ -17,10 +19,9 @@
     togglePopover,
   } from "../lib/popover.svelte.ts";
   import { navigate } from "../lib/router.svelte.ts";
-  import { settings } from "../lib/settings.svelte.ts";
   import { statusChips, type ChipAction, type ChipId, type Text } from "../lib/statusChips.ts";
   import { updater } from "../lib/updates.svelte.ts";
-  import { capability, radio } from "../radio/index.ts";
+  import { hubRadio, sync } from "../sync/index.ts";
   import Icon from "./Icon.svelte";
   import Popover from "./Popover.svelte";
 
@@ -40,23 +41,43 @@
     return () => clearInterval(timer);
   });
 
-  const radioState = $derived(radio.state());
-  const elapsed = $derived(radio.elapsedMs());
-  const countdown = $derived(radio.reconnectCountdownMs());
+  // The elapsed times and the stale flip run on this tick.
+  let nowMs = $state(Date.now());
+  $effect(() => {
+    const timer = setInterval(() => {
+      nowMs = Date.now();
+    }, 1000);
+    return () => clearInterval(timer);
+  });
+
+  const radioState = $derived(hubRadio.state());
+  const radioElapsed = $derived(hubRadio.elapsedMs(nowMs));
+  const activeHub = $derived(sync.activeHub());
+  const syncPhase = $derived(sync.freshness(nowMs));
+  const since = $derived(sync.lastHeardAt() ?? sync.lastSyncedAt());
+  const nextAttempt = $derived(sync.nextAttemptAt());
   const chips = $derived(
     statusChips({
+      sync: {
+        phase: syncPhase,
+        hubRole: syncPhase === "unreachable" ? null : (activeHub?.role ?? null),
+        hubName: activeHub?.name ?? null,
+        sinceText: since === null ? null : formatElapsed(nowMs - since),
+        nextAttemptInSeconds:
+          nextAttempt === null ? null : Math.max(0, Math.ceil((nextAttempt - nowMs) / 1000)),
+        stats: sync.stats(),
+      },
       radio: {
-        capability,
-        state: radioState,
+        availability: hubRadio.availability(),
+        state: radioState?.state ?? null,
         elapsedText:
-          elapsed === null || radioState === "connecting" || radioState === "disconnected"
+          radioElapsed === null || radioState === null || !radioState.connected
             ? null
-            : formatElapsed(elapsed),
-        reason: radioState === "disconnected" ? radio.disconnectReason() : null,
-        reconnectAttempt: radio.reconnecting()?.attempt ?? null,
-        reconnectInSeconds: countdown === null ? null : Math.ceil(countdown / 1000),
-        canReconnect: radio.canReconnect(),
-        blindAfterMinutes: settings.blindAfterMinutes,
+            : formatElapsed(radioElapsed),
+        reason: radioState?.reason ?? null,
+        blindAfterMinutes:
+          radioState === null ? null : Math.round(radioState.blindAfterSeconds / 60),
+        radioHubUrl: hubRadio.radioHubUrl(),
       },
       clock: { trust: clockTrust(), timeText: clockNow },
       storage: { persisted: persistence.persisted() },
@@ -81,17 +102,17 @@
     buttons[id]?.focus();
   }
 
-  // The one action of a popover: the navigations and the radio's reconnect close the popover
-  // first; the update's reload swaps the page (lib/updates.svelte.ts).
+  // The one action of a popover: the navigations and Sync now close the popover first; the
+  // update's reload swaps the page (lib/updates.svelte.ts).
   async function act(id: ChipId, action: ChipAction) {
     if (action.kind === "openRadio" || action.kind === "openSettings") {
       close(id);
       navigate(action.kind === "openRadio" ? "radio" : "settings");
       return;
     }
-    if (action.kind === "reconnectRadio") {
+    if (action.kind === "syncNow" || action.kind === "login") {
       close(id);
-      radio.reconnectNow();
+      void sync.syncNow();
       return;
     }
     busy = true;
@@ -112,6 +133,7 @@
         <button
           type="button"
           class="chip"
+          class:chip-ok={chip.tint === "ok"}
           class:chip-warn={chip.tint === "warn"}
           class:chip-danger={chip.tint === "danger"}
           aria-expanded={popoverOpen() === chip.id}
@@ -119,7 +141,8 @@
           bind:this={buttons[chip.id]}
         >
           {#if chip.icon === "dot"}
-            <span class="chip-dot" class:chip-dot-outline={radioState === "connecting"}></span>
+            <span class="chip-dot" class:chip-dot-outline={radioState?.state === "connecting"}
+            ></span>
           {:else}
             <Icon name={chip.icon} />
           {/if}

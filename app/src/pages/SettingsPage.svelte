@@ -5,16 +5,13 @@
   // own fields and shows the Saved toast; a card with switches (Clock, Text & contrast,
   // Language) applies at once, as before. The clock-confirm checkbox stays here and in the
   // clock chip's popover (docs/design.md §Screens). The browser's storage is a line under
-  // About: the box is the journal of record (P4-00), the browser keeps its local copy.
+  // About: the box is the journal of record (P4-00), the browser keeps its local copy. Since
+  // P4-06 the Radio card is the hub's radio state and the quiet-radio threshold (the send
+  // attempts and the gap are the hub's), and the Hub card is the hubs this browser knows —
+  // the one it talks to, the announced list, "additional hubs" below it, never above — and
+  // this device as the hub enrolled it, with Log out.
   import { t, language } from "../i18n/index.svelte.ts";
-  import {
-    FONT_SIZES,
-    MAX_SEND_ATTEMPTS_LIMIT,
-    SEND_GAP_SECONDS_LIMIT,
-    settings,
-    updateSettings,
-    type FontSize,
-  } from "../lib/settings.svelte.ts";
+  import { FONT_SIZES, settings, updateSettings, type FontSize } from "../lib/settings.svelte.ts";
   import { clockTrust, setClockConfirmed } from "../lib/clock.svelte.ts";
   import { chipClass } from "../lib/journalRows.ts";
   import { hashFor } from "../lib/router.svelte.ts";
@@ -23,7 +20,8 @@
   import { builtAt, versionLabel } from "../lib/version.ts";
   import { updater } from "../lib/updates.svelte.ts";
   import { formatBytes, persistence } from "../lib/persistence.svelte.ts";
-  import { radio } from "../radio/index.ts";
+  import { auth, hubRadio, ownOrigin, sync } from "../sync/index.ts";
+  import { hubList, normalizeOrigin } from "../sync/hubs.ts";
   import Icon from "../components/Icon.svelte";
   import LanguageSelect from "../components/LanguageSelect.svelte";
 
@@ -48,10 +46,24 @@
   });
   const clockUnknown = $derived(clockTrust() === "unknown");
 
-  // The radio's state, for the Radio card's line (the page itself is reached from here).
-  const radioState = $derived(radio.state());
+  // The hub's radio state, for the Radio card's line (the page itself is reached from here).
+  const radioAvailability = $derived(hubRadio.availability());
+  const radioState = $derived(
+    radioAvailability === "ok" ? (hubRadio.state()?.state ?? null) : null,
+  );
   const radioTint = $derived(
     radioState === "connected" ? "neutral" : radioState === "connecting" ? "warn" : "danger",
+  );
+  const radioWord = $derived(
+    radioState !== null
+      ? t(`radio.status.${radioState}`)
+      : t(
+          radioAvailability === "noRadioHere"
+            ? "radio.status.elsewhere"
+            : radioAvailability === "unknown"
+              ? "radio.status.unknown"
+              : "radio.status.disconnected",
+        ),
   );
 
   // The text size and the contrast (P1-09) apply at once, like the language: the operator
@@ -80,59 +92,62 @@
     showToast(t("settings.saved"));
   }
 
-  // --- Radio: the three numbers. ---------------------------------------------------------
+  // --- Radio: the quiet-radio threshold. The hub's own numbers are the hub's. -------------
   let blindAfterMinutes: number | undefined = $state(settings.blindAfterMinutes);
-  let maxSendAttempts: number | undefined = $state(settings.maxSendAttempts);
-  let sendGapSeconds: number | undefined = $state(settings.sendGapSeconds);
 
   const blindAfterError = $derived(
     blindAfterMinutes === undefined || !Number.isInteger(blindAfterMinutes) || blindAfterMinutes < 1
       ? t("settings.blindAfterInvalid")
       : null,
   );
-  const maxSendAttemptsError = $derived(
-    maxSendAttempts === undefined ||
-      !Number.isInteger(maxSendAttempts) ||
-      maxSendAttempts < 1 ||
-      maxSendAttempts > MAX_SEND_ATTEMPTS_LIMIT
-      ? t("settings.maxSendAttemptsInvalid")
-      : null,
-  );
-  const sendGapError = $derived(
-    sendGapSeconds === undefined ||
-      !Number.isInteger(sendGapSeconds) ||
-      sendGapSeconds < 1 ||
-      sendGapSeconds > SEND_GAP_SECONDS_LIMIT
-      ? t("settings.sendGapInvalid")
-      : null,
-  );
-  const canSaveRadio = $derived(!blindAfterError && !maxSendAttemptsError && !sendGapError);
+  const canSaveRadio = $derived(blindAfterError === null);
 
   function saveRadio(event: SubmitEvent) {
     event.preventDefault();
     const minutes = blindAfterMinutes;
-    const attempts = maxSendAttempts;
-    const gap = sendGapSeconds;
-    if (!canSaveRadio || minutes === undefined || attempts === undefined || gap === undefined) {
+    if (!canSaveRadio || minutes === undefined) {
       return;
     }
-    updateSettings({ blindAfterMinutes: minutes, maxSendAttempts: attempts, sendGapSeconds: gap });
+    updateSettings({ blindAfterMinutes: minutes });
     showToast(t("settings.saved"));
   }
 
-  // --- Hub: the URL, a placeholder until phase 3. ----------------------------------------
-  let hubUrl = $state(settings.hubUrl);
-  const hubUrlError = $derived(
-    hubUrl.trim() !== "" && !URL.canParse(hubUrl.trim()) ? t("settings.hubUrlInvalid") : null,
+  // --- Hub: the hubs this browser knows, and this device (P4-06). ------------------------
+  const activeHub = $derived(sync.activeHub());
+  const announced = $derived(hubList(ownOrigin, auth.announcedHubs(), []));
+  let additionalHubs = $state(settings.additionalHubs.join("\n"));
+  const additionalLines = $derived(
+    additionalHubs
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line !== ""),
   );
+  const hubUrlError = $derived(
+    additionalLines.some((line) => normalizeOrigin(line) === null || !line.startsWith("https://"))
+      ? t("settings.hubUrlInvalid")
+      : null,
+  );
+  let busy = $state(false);
 
   function saveHub(event: SubmitEvent) {
     event.preventDefault();
     if (hubUrlError !== null) {
       return;
     }
-    updateSettings({ hubUrl: hubUrl.trim() });
+    updateSettings({
+      additionalHubs: additionalLines.map((line) => normalizeOrigin(line) ?? line),
+    });
     showToast(t("settings.saved"));
+    void sync.syncNow();
+  }
+
+  async function logout() {
+    busy = true;
+    try {
+      await auth.logout();
+    } finally {
+      busy = false;
+    }
   }
 </script>
 
@@ -188,14 +203,15 @@
     </p>
   </section>
 
-  <!-- Radio: the state and the page, and the three numbers. -->
+  <!-- Radio: the hub's radio state and the page, and the quiet-radio threshold. -->
   <form class="card" onsubmit={saveRadio} aria-labelledby="settings-radio-heading">
     <h2 id="settings-radio-heading" class="card-title">
       <span>{t("topbar.radio")}</span>
       <span class="chip {chipClass(radioTint)}" role="status">
-        <Icon name="radio" />{t(`radio.status.${radioState}`)}
+        <Icon name="radio" />{radioWord}
       </span>
     </h2>
+    <p class="msg">{t("settings.radioHelp")}</p>
     <div class="form-actions radio-line">
       <a class="btn" href={hashFor("radio")}><Icon name="radio" />{t("popover.radio.open")}</a>
     </div>
@@ -215,40 +231,6 @@
           <span class="field-error"><Icon name="warning" />{blindAfterError}</span>
         {/if}
       </div>
-
-      <div class="field">
-        <label for="max-send-attempts">{t("settings.maxSendAttempts")}</label>
-        <input
-          id="max-send-attempts"
-          type="number"
-          min="1"
-          max={MAX_SEND_ATTEMPTS_LIMIT}
-          step="1"
-          bind:value={maxSendAttempts}
-          aria-invalid={maxSendAttemptsError !== null}
-        />
-        <span class="field-help">{t("settings.maxSendAttemptsHelp")}</span>
-        {#if maxSendAttemptsError}
-          <span class="field-error"><Icon name="warning" />{maxSendAttemptsError}</span>
-        {/if}
-      </div>
-
-      <div class="field">
-        <label for="send-gap">{t("settings.sendGapSeconds")}</label>
-        <input
-          id="send-gap"
-          type="number"
-          min="1"
-          max={SEND_GAP_SECONDS_LIMIT}
-          step="1"
-          bind:value={sendGapSeconds}
-          aria-invalid={sendGapError !== null}
-        />
-        <span class="field-help">{t("settings.sendGapHelp")}</span>
-        {#if sendGapError}
-          <span class="field-error"><Icon name="warning" />{sendGapError}</span>
-        {/if}
-      </div>
     </div>
     <div class="form-actions">
       <button type="submit" class="btn btn-primary" disabled={!canSaveRadio}>
@@ -257,20 +239,66 @@
     </div>
   </form>
 
-  <!-- Hub: the sync target of phase 3; a placeholder until then. -->
+  <!-- Hub (P4-06): the hubs this browser knows in priority order, the one it talks to, the
+       additional ones below the announced list, and this device as the hub enrolled it. -->
   <form class="card" onsubmit={saveHub} aria-labelledby="settings-hub-heading">
     <h2 id="settings-hub-heading" class="card-title">{t("settings.card.hub")}</h2>
+    <dl class="dl" data-settings-hubs>
+      <dt>{t("settings.hub.active")}</dt>
+      <dd>
+        {#if activeHub === null}
+          {t("sync.offline")}
+        {:else}
+          {activeHub.origin}
+          {#if activeHub.role !== null}
+            <span class="row-meta"
+              >· {t(activeHub.role === "box" ? "sync.via.box" : "sync.via.internet")}</span
+            >
+          {/if}
+        {/if}
+      </dd>
+      <dt>{t("settings.hub.announced")}</dt>
+      <dd>
+        <ol class="hub-list">
+          {#each announced as hub (hub.origin)}
+            <li>
+              <code>{hub.origin}</code>
+              {#if hub.role !== null}
+                <span class="row-meta"
+                  >· {t(`settings.hub.role.${hub.role}`)}{hub.name === null
+                    ? ""
+                    : ` ${hub.name}`}</span
+                >
+              {/if}
+            </li>
+          {/each}
+        </ol>
+      </dd>
+      <dt>{t("settings.deviceId")}</dt>
+      <dd>
+        {#if settings.deviceId === ""}
+          <span class="msg">{t("settings.hub.notEnrolled")}</span>
+        {:else}
+          <code>{settings.deviceId}</code>
+          <span class="field-help"
+            >{t("settings.hub.enrolledAs", {
+              name: settings.deviceName,
+              origin: settings.enrolledOn ?? "",
+            })}</span
+          >
+        {/if}
+      </dd>
+    </dl>
     <div class="field">
-      <label for="hub-url">{t("settings.hubUrl")}</label>
-      <input
-        id="hub-url"
-        type="url"
-        inputmode="url"
+      <label for="hub-additional">{t("settings.hub.additional")}</label>
+      <textarea
+        id="hub-additional"
+        rows="2"
         placeholder="https://"
-        bind:value={hubUrl}
+        bind:value={additionalHubs}
         aria-invalid={hubUrlError !== null}
-      />
-      <span class="field-help">{t("settings.hubUrlHelp")}</span>
+      ></textarea>
+      <span class="field-help">{t("settings.hub.additionalHelp")}</span>
       {#if hubUrlError}
         <span class="field-error"><Icon name="warning" />{hubUrlError}</span>
       {/if}
@@ -279,6 +307,11 @@
       <button type="submit" class="btn btn-primary" disabled={hubUrlError !== null}>
         {t("settings.save")}
       </button>
+      {#if auth.phase() === "loggedIn"}
+        <button type="button" class="btn" disabled={busy} onclick={logout}>
+          {t("settings.hub.logout")}
+        </button>
+      {/if}
     </div>
   </form>
 
@@ -469,5 +502,10 @@
 
   .radio-line {
     margin-top: calc(-1 * var(--s-1));
+  }
+
+  .hub-list {
+    margin: 0;
+    padding-left: var(--s-5);
   }
 </style>

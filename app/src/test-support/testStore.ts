@@ -29,7 +29,8 @@ export function steppingClock(start = TEST_CLOCK_START, clockTrust: ClockTrust =
 
 export interface TestStoreOptions {
   name?: string;
-  deviceId?: string;
+  // A string, or a function read at every write (the sync rig enrols mid-test).
+  deviceId?: string | (() => string);
   clock?: Clock;
 }
 

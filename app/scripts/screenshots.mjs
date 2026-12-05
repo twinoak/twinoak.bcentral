@@ -17,7 +17,10 @@
 // column — sent · delivered — and the "Undelivered messages" card that a delivered message
 // leaves), the handover with a given-up row open, the register as its list, with the Add contact
 // form open and filtered to the contacts without a radio (P3-06), the journal at the largest
-// size and in high contrast, the two long pages whole, the three print pages as A4 PDFs too. The files
+// size and in high contrast, the two long pages whole, the three print pages as A4 PDFs too, and
+// (P4-06) the enrol card a browser that is not yet a device sees. No hub serves the preview, so
+// every capture shows the app as an enrolled device with the box away: "Not connected to the
+// box" in the bar, the MeshCore tab disabled with its reason, records working on the cache. The files
 // go to tasks/phase-2/reports/screens/ and are
 // committed, so the reviewer can look at every screen without running the app. On the way
 // every row of the seeded journal is measured at rest, hovered and focused (P3-04: a row's
@@ -485,15 +488,25 @@ async function captureSize(browser, base, data, width, height) {
     reducedMotion: "reduce",
   });
   // What the staff's browser holds before the app starts: the operator, the device id (the
-  // envelope's, so the store's counters follow its entries), Danish, the incident. Headless
-  // Chromium refuses persistent storage, which an installed app on a laptop is granted, so
-  // the promise is given here; the storage chip is then hidden, as on the staff's laptop.
+  // envelope's, so the store's counters follow its entries) with the origin the hub enrolled
+  // it on (P4-06: without one the app is not a device and shows the enrol card), Danish, the
+  // incident. Headless Chromium refuses persistent storage, which an installed app on a laptop
+  // is granted, so the promise is given here; the storage chip is then hidden, as on the
+  // staff's laptop. The first page of a size is the fresh browser: the enrol card.
   await context.addInitScript(
     ({ deviceId, incidentId }) => {
-      if (localStorage.getItem("bcentral.settings") === null) {
+      if (
+        localStorage.getItem("bcentral.enrol-shot") === "done" &&
+        localStorage.getItem("bcentral.settings") === null
+      ) {
         localStorage.setItem(
           "bcentral.settings",
-          JSON.stringify({ operatorName: "Thomas", deviceId }),
+          JSON.stringify({
+            operatorName: "Thomas",
+            deviceId,
+            enrolledOn: location.origin,
+            deviceName: "Thomas' laptop",
+          }),
         );
         localStorage.setItem("bcentral.language", "da");
         localStorage.setItem("bcentral.currentIncidentId", incidentId);
@@ -569,6 +582,18 @@ async function captureSize(browser, base, data, width, height) {
     await confirmClock();
   };
 
+  // A fresh browser (P4-06): not a device yet, the enrol card with its six boxes, the setup
+  // card under it, the bar saying the box is not connected. Then the settings of an enrolled
+  // device are put in place and the app starts over.
+  await page.goto(`${base}?seed#/journal`);
+  await page.locator("[data-enrol-card] .code-box").first().waitFor();
+  await page.locator('[data-chip="sync"]').waitFor();
+  await shot("enrol");
+  await page.evaluate(() => {
+    localStorage.setItem("bcentral.language", "da");
+    localStorage.setItem("bcentral.enrol-shot", "done");
+  });
+
   // Seed, then start over on the seeded store.
   await go("#/journal", "main");
   await page.waitForFunction(() => window.__bcentral !== undefined);
@@ -613,13 +638,14 @@ async function captureSize(browser, base, data, width, height) {
   await page.keyboard.press("Escape");
   await newestNote.locator(".row-area").waitFor({ state: "hidden" });
 
-  // A given-up radio message open: its history with the times, Retry · Mark · Correct.
+  // A given-up radio message open: its history with the times and Correct (Retry needs the
+  // box's radio, which the preview has no hub for, P4-06).
   const givenUp = page
     .locator('.rows-box .rows > li[data-type="message_out"]:has(.slot[data-shape="cross"])')
     .first();
   await givenUp.scrollIntoViewIfNeeded();
   await line(givenUp).click();
-  await givenUp.getByRole("button", { name: da["send.retry"] }).waitFor();
+  await givenUp.getByRole("button", { name: da["journal.action.correct"] }).waitFor();
   await shot("journal-open");
   // The send-to-all row open: one row per recipient under it (opening it closed the other).
   const batch = page.locator('.rows-box .rows > li[data-type="batch"]').first();
@@ -628,16 +654,14 @@ async function captureSize(browser, base, data, width, height) {
   await page.locator('.rows-box .rows > li[data-nested="true"]').first().waitFor();
   await givenUp.locator(".row-area").waitFor({ state: "hidden" });
   await shot("journal-batch");
-  // A recipient still pending (P3-08): the screenshot run has no radio, so the batch's
-  // pending messages wait in the paused queue — the open row offers Give up and Correct, no
-  // Send, and the side card says how many wait. Opening it keeps the batch open.
+  // A recipient still pending (P3-08): the open row offers Give up and Correct, no Send (the
+  // box is away, P4-06: nothing to send from). Opening it keeps the batch open.
   const queuedRecipient = page
     .locator('.rows-box .rows > li[data-nested="true"]:has(.slot:first-child[data-shape="hollow"])')
     .first();
   await queuedRecipient.scrollIntoViewIfNeeded();
   await line(queuedRecipient).click();
   await queuedRecipient.getByRole("button", { name: da["journal.action.status"] }).waitFor();
-  await page.locator("[data-open-items] [data-paused]").waitFor();
   await shot("journal-queued");
   await page.keyboard.press("Escape");
   await queuedRecipient.locator(".row-area").waitFor({ state: "hidden" });
@@ -709,13 +733,12 @@ async function captureSize(browser, base, data, width, height) {
   await page.keyboard.press("Escape");
   await handoverGivenUp.locator(".row-area").waitFor({ state: "hidden" });
 
-  // The queue holds the batch's pending messages, restored on load; the compose card is open
-  // on load — a street ticked — and folded for the queue itself.
-  await go("#/queue", ".queue-card tbody tr[data-message-id]");
+  // The queue is the box's (P4-06): with no hub in the preview it is empty and says so; the
+  // compose card is open on load — a street ticked — with its one-line reason under the text.
+  await go("#/queue", ".queue-card");
   await page.locator('.picker th.pick[scope="rowgroup"] input').first().check();
+  await page.locator("[data-send-disabled]").waitFor();
   await shot("queue-compose");
-  await page.getByRole("button", { name: da["queue.compose.hide"] }).click();
-  await page.locator(".compose-card").waitFor({ state: "hidden" });
   await shot("queue");
 
   // The register as a contact list (P3-06): the table with the radio column — Grethe and

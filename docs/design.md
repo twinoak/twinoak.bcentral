@@ -332,6 +332,24 @@ from the text above, and why; the reports under `tasks/phase-2/reports/` have th
   correction form keeps that prefix fixed. The journal folder (P1-04's mirror), its Settings
   card and its chip states are gone: the storage chip warns only when the browser has not
   promised to keep its local copy, and the sentence says the box keeps the journal.
+- The app as a hub client (P4-06, 2026-12-05): the browser owns no radio any more
+  (`docs/architecture-v2.md`), so the bar's cluster is five chips — a new **Last synced** chip
+  first (grey "synced 12 s ago · via box", warn when the stream has been silent two minutes,
+  danger "Not connected to the box" when no hub answers; the popover carries the hub, the
+  counts and the retry time), then the radio chip reading the hub's state ("radio on the box"
+  on the internet hub, "No radio" when no hub answers, with the one-line reason). The MeshCore
+  tab and Send to all post to the hub and are disabled with one line saying why (not connected,
+  the radio is on the box, not logged in) instead of queueing locally; the queue page reads the
+  hub's queue. Two cards join the journal's main column, shown by the login gate above the
+  page: the enrol card ("Ask someone at the table for a code": six code boxes in the component
+  sheet's `.code-boxes` with a paste that fills them, the device name, the iPad home-screen
+  hint) and the password card; logged out, the journal is read-only with a warn line and no
+  action rows. The operator chip opens a popover (Settings, and "Let someone in" with the code
+  in `.invite-code` at `--fs-24` with its countdown). Settings' Radio card lost the hub's
+  numbers (attempts, gap) and its Hub card is the hubs in priority order, the additional ones,
+  this device and Log out; the setup card lost the radio connect. A `#/portal` placeholder is
+  the only screen in setup mode. No colour or size entered a component: the two new text sizes
+  are tokens in `components.css`.
 - The other screens: table rows are `--s-1` tall in padding (32 px) so fifteen register and
   twelve queue rows fit a 720 px screen; the send-to-all compose card folds once a batch is
   queued and reopens from the queue's title; the handover's row actions were always shown

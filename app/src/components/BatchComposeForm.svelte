@@ -3,31 +3,31 @@
   // a checklist table grouped by street (a street's own checkbox takes the whole street, All
   // and None take every contact with a radio — a contact without one is not a recipient and
   // not in any street group, P3-06), type the text with the byte counter (the same text goes
-  // to everyone, as typed, text-protocol.md v2), and send. On send one message_out per
-  // recipient is stored, all before any is transmitted, and the batch is handed to the send
-  // queue. Ctrl+Enter sends from anywhere in the form, as in the journal's compose form. The
-  // look is components.css's `.field` / `.table` / `.btn` / `.msg`; this file lays out the
-  // two columns and nothing else.
+  // to everyone, as typed, text-protocol.md v2), and send. Since P4-06 the hub does the
+  // sending: Send posts `/radio/send-all` (sync/radio.svelte.ts) and the hub writes one
+  // message_out per recipient under one batchId and queues them with its gap; the whole batch
+  // is refused when the text is too long or a recipient has no radio. The messages come back
+  // in the answer and land in the local store at once. Ctrl+Enter sends from anywhere in the
+  // form, as in the journal's compose form. The look is components.css's `.field` / `.table`
+  // / `.btn` / `.msg`; this file lays out the two columns and nothing else.
   import { t, language } from "../i18n/index.svelte.ts";
   import { groupByStreet, groupChoice } from "../lib/recipientGroups.ts";
   import { hasOperatorName } from "../lib/settings.svelte.ts";
-  import { composeBatch } from "../store/index.ts";
-  import { BatchComposeError, MAX_MESSAGE_BYTES, previewText } from "../store/outgoing.ts";
+  import { MAX_MESSAGE_BYTES, previewText } from "../store/outgoing.ts";
   import { radioContacts } from "../store/register.ts";
   import type { JournalEntry, RadioContact, RegisterEntry } from "../store/types.ts";
-  import { radio } from "../radio/index.ts";
+  import { hubRadio, radioErrorText } from "../sync/index.ts";
   import Icon from "./Icon.svelte";
 
   interface Props {
     incidentId: string;
     // True in a drill incident (P1-05): the meta line and the byte counter carry the ØVELSE
-    // prefix the store will put in front of every recipient's text.
+    // prefix the hub will put in front of every recipient's text.
     drill?: boolean;
     // The register, sorted as the parent wants it shown; the form takes the contacts with a
     // radio.
     register: readonly RegisterEntry[];
-    // Called with the stored messages, in recipient order; the parent queues them. Called
-    // with what was stored even when composing stopped part-way (the error is shown here).
+    // Called with the messages the hub wrote, in transmission order; the parent reloads.
     onstored: (messages: JournalEntry[]) => void;
   }
   let { incidentId, drill = false, register, onstored }: Props = $props();
@@ -48,13 +48,22 @@
 
   // The text as it will go out to every recipient: the drill prefix and the byte count.
   const preview = $derived(previewText(body, drill));
-  const radioReady = $derived(radio.state() === "connected" || radio.state() === "blind");
+  const availability = $derived(hubRadio.availability());
+  const disabledReason = $derived(
+    availability === "offline"
+      ? t("send.offline")
+      : availability === "noRadioHere"
+        ? t("send.radioElsewhere")
+        : availability === "loggedOut"
+          ? t("send.loggedOut")
+          : null,
+  );
   const canSend = $derived(
     hasOperatorName() &&
       chosenIds.length > 0 &&
       !preview.empty &&
       !preview.tooLong &&
-      radioReady &&
+      disabledReason === null &&
       !busy,
   );
 
@@ -85,10 +94,6 @@
     }
   }
 
-  function describe(failure: unknown): string {
-    return failure instanceof Error ? failure.message : String(failure);
-  }
-
   async function send() {
     if (!canSend) {
       return;
@@ -96,23 +101,15 @@
     busy = true;
     error = null;
     try {
-      const composed = await composeBatch({ incidentId, counterpartyIds: chosenIds, body });
+      const result = await hubRadio.sendAll({
+        incidentId,
+        counterpartyIds: chosenIds,
+        text: body.trim(),
+      });
       body = "";
-      onstored(composed.map((c) => c.message));
+      onstored(result.messages);
     } catch (failure) {
-      if (failure instanceof BatchComposeError) {
-        // What was stored before the failure is real; it goes to the queue like the rest.
-        error = t("queue.compose.partial", {
-          stored: failure.stored.length,
-          chosen: chosenIds.length,
-          error: describe(failure.cause),
-        });
-        if (failure.stored.length > 0) {
-          onstored(failure.stored.map((c) => c.message));
-        }
-      } else {
-        error = t("send.composeFailed", { error: describe(failure) });
-      }
+      error = t("send.composeFailed", { error: radioErrorText(failure) });
     } finally {
       busy = false;
     }
@@ -134,7 +131,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<form class="compose" onsubmit={submit} {onkeydown}>
+<form class="compose" onsubmit={submit} {onkeydown} data-radio={availability}>
   {#if !hasOperatorName()}
     <p class="msg msg-warn" role="alert"><Icon name="warning" />{t("send.noOperator")}</p>
   {/if}
@@ -218,6 +215,7 @@
           id="batch-text"
           rows="2"
           bind:value={body}
+          disabled={disabledReason !== null}
           aria-invalid={preview.tooLong}
           aria-describedby="batch-meta"
         ></textarea>
@@ -241,9 +239,9 @@
           })}
         </p>
       {/if}
-      {#if !radioReady}
-        <p class="msg msg-danger" role="alert">
-          <Icon name="warning" />{t("queue.compose.noRadio")}
+      {#if disabledReason !== null}
+        <p class="msg msg-danger" role="status" data-send-disabled={availability}>
+          <Icon name="warning" />{disabledReason}
         </p>
       {/if}
       {#if error}

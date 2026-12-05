@@ -139,6 +139,7 @@ describe("the print pages (P2-05)", () => {
       expect(script, hash).toContain(`"${hash}"`);
     }
     for (const name of [
+      '"enrol"',
       '"journal"',
       '"journal-drill"',
       '"journal-largest"',

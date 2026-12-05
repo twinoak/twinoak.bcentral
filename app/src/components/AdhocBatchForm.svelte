@@ -13,8 +13,7 @@
   } from "../store/register.ts";
   import { DuplicatePublicKeyError } from "../store/journalStore.ts";
   import { addRegisterEntries } from "../store/index.ts";
-  import type { Contact } from "../radio/contactSource.ts";
-  import ContactPicker from "./ContactPicker.svelte";
+  import ContactPicker, { type Contact } from "./ContactPicker.svelte";
   import Icon from "./Icon.svelte";
 
   interface Props {

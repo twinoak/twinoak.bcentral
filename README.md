@@ -3,8 +3,9 @@
 **Be central. Beredskabscentral.**
 
 BCentral is a communication desk with a journal for a local emergency preparedness group
-(a Danish *grundejerforening*'s *beredskab*). It runs in any browser, needs no internet to
-work, and talks to the field over [MeshCore](https://meshcore.co.uk/) LoRa radios.
+(a Danish *grundejerforening*'s *beredskab*). It runs in any browser — a laptop, an iPad — needs
+no internet to work, and talks to the field over [MeshCore](https://meshcore.co.uk/) LoRa radios
+through a box in the kit that owns the radio.
 
 The assumption it is built for: the power goes out, the mobile network follows within a few
 hours, and the only thing left is the mesh. A small staff (*stab*) sits at one PC, people in
@@ -31,7 +32,8 @@ in a total failure BCentral is replaced by people on bicycles carrying notes.
 ## Decisions so far
 
 - Licence: MIT
-- App: Vite + Svelte 5 + TypeScript PWA, offline-first, Chromium browsers on laptops
+- App: Vite + Svelte 5 + TypeScript PWA, offline-first, any browser (Chrome, Edge, Safari on iPad): since
+  phase 4 the browser is a client of the box and touches no radio
 - Hub: C#/ASP.NET Core, packaged in Docker
 - Language: English throughout; the UI is translatable, Danish first
 - Full log in [docs/decisions.md](docs/decisions.md); what the users still have to decide in [docs/open-questions.md](docs/open-questions.md)
@@ -41,7 +43,10 @@ in a total failure BCentral is replaced by people on bicycles carrying notes.
 Phases 0–3 are merged and drilled once with the association. Phase 4 builds the box: a
 Raspberry Pi in the kit that is the staff wifi, the journal of record and the owner of the
 radio, so iPads and laptops alike send and receive through it — see
-[docs/architecture-v2.md](docs/architecture-v2.md).
+[docs/architecture-v2.md](docs/architecture-v2.md). The hub runs (P4-02 … P4-05) and the app
+is its client (P4-06): login by device key and a code from a colleague, the journal synced both
+ways with live updates, radio messages sent through the box, the cached journal when the box is
+away. The browser radio layer of phases 0–3 is retired to the branch `archive/browser-radio`.
 Start with [docs/brainstorm-2026-10-28.md](docs/brainstorm-2026-10-28.md), then [contract/](contract/),
 then [spec/ROADMAP.md](spec/ROADMAP.md) and [tasks/](tasks/).
 

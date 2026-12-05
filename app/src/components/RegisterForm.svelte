@@ -14,8 +14,7 @@
   import { REGISTER_ORIGINS, withoutRadio } from "../store/register.ts";
   import { DuplicatePublicKeyError } from "../store/journalStore.ts";
   import { addRegisterEntry, saveRegisterEntry } from "../store/index.ts";
-  import type { Contact } from "../radio/contactSource.ts";
-  import ContactPicker from "./ContactPicker.svelte";
+  import ContactPicker, { type Contact } from "./ContactPicker.svelte";
   import Icon from "./Icon.svelte";
 
   interface Props {

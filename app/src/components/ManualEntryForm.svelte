@@ -16,8 +16,8 @@
   // sender, with "Replying to: …" as an inline message and a ✕ that drops the link (the
   // record is stored with refersTo = the incoming entry's id); "Send by courier" on a
   // given-up radio message (P1-08) opens it as an outgoing courier message with the
-  // original's text, and adding it opens a point on the record and writes the reason on the
-  // original (store/handover.ts). Keys (P1-09): A from anywhere puts the cursor in the text
+  // original's text, and adding it opens a point on the record and asks the hub to write the
+  // reason on the original (sync/index.ts resendByHand, P4-06). Keys (P1-09): A from anywhere puts the cursor in the text
   // (`onreveal` lets the parent show the form first — it sits under a tab in the journal's
   // compose card, P2-03); Esc drops the reply link; Ctrl+Enter inside the form adds the
   // entry. One line of fields and a 14 px meta line, like the MeshCore form; the look is
@@ -27,20 +27,22 @@
   import type { RecordPrefill } from "../lib/composePrefill.ts";
   import { hasOperatorName } from "../lib/settings.svelte.ts";
   import { onShortcut } from "../lib/shortcutDispatch.ts";
-  import { sendActions } from "../radio/index.ts";
   import { recordByHand } from "../store/index.ts";
+  import { resendByHand } from "../sync/index.ts";
   import { NON_MESH_TRANSPORTS } from "../store/manual.ts";
   import { RECORD_TYPES, type RecordType } from "../store/record.ts";
   import { replySnippet } from "../store/outgoing.ts";
   import type { JournalEntry, RegisterEntry, Transport } from "../store/types.ts";
   import Icon from "./Icon.svelte";
 
-  // What one Add to journal stored: the entry, and the status_change with the reason on the
-  // given-up radio message the record replaced ("send by courier"; the point opened on the
-  // record then is the journal's to show), else null.
+  // What one Add to journal stored: the entry, and the status_change with the reason the hub
+  // wrote on the given-up radio message the record replaced ("send by courier"; the point
+  // opened on the record then is the journal's to show) — null when nothing was replaced, and
+  // when the hub could not be asked (`hubError` says why, P4-06).
   export interface Recorded {
     entry: JournalEntry;
     replaced: JournalEntry | null;
+    hubError: string | null;
   }
 
   interface Props {
@@ -122,11 +124,11 @@
     try {
       let recorded: Recorded;
       if (kind === "message_out" && replaces !== null) {
-        const { copy, givenUp } = await sendActions.resendByHand(replaces, {
+        const { copy, givenUp, hubError } = await resendByHand(replaces, {
           transport,
           body: text,
         });
-        recorded = { entry: copy, replaced: givenUp };
+        recorded = { entry: copy, replaced: givenUp, hubError };
       } else {
         const entry = await recordByHand({
           incidentId,
@@ -136,7 +138,7 @@
           text,
           refersTo: kind === "message_out" ? replying?.id : undefined,
         });
-        recorded = { entry, replaced: null };
+        recorded = { entry, replaced: null, hubError: null };
       }
       text = "";
       replying = null;

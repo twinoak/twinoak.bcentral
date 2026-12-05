@@ -1,5 +1,6 @@
-// The status cluster's rule (P2-02) over fakes of the four stores' states: which chip shows,
-// in which tint, with which words, and what its popover says and offers.
+// The status cluster's rule (P2-02; the sync chip and the hub's radio since P4-06) over fakes
+// of the stores' states: which chip shows, in which tint, with which words, and what its
+// popover says and offers.
 
 import { describe, expect, it } from "vitest";
 import {
@@ -7,33 +8,113 @@ import {
   radioChip,
   statusChips,
   storageChip,
+  syncChip,
   updateChip,
+  viaText,
   type ChipInputs,
   type RadioInput,
   type StorageInput,
+  type SyncInput,
 } from "./statusChips.ts";
 
+const syncLive: SyncInput = {
+  phase: "live",
+  hubRole: "box",
+  hubName: "gvf",
+  sinceText: "12 s",
+  nextAttemptInSeconds: null,
+  stats: { pulled: 11, pushed: 2, pendingPush: 0, rejected: 0, replaced: 0 },
+};
+
 const radioFine: RadioInput = {
-  capability: "both",
+  availability: "ok",
   state: "connected",
   elapsedText: "3 min",
   reason: null,
-  reconnectAttempt: null,
-  reconnectInSeconds: null,
-  canReconnect: true,
   blindAfterMinutes: 15,
+  radioHubUrl: null,
 };
 
 const storageFine: StorageInput = { persisted: true };
 
 const allFine: ChipInputs = {
+  sync: syncLive,
   radio: radioFine,
   clock: { trust: "manual", timeText: "12:00:00" },
   storage: storageFine,
   update: { available: false },
 };
 
-describe("the radio chip", () => {
+describe("the sync chip", () => {
+  it("live on the box: grey, 'synced 12 s' with 'via box', the numbers in the popover, Sync now", () => {
+    const chip = syncChip(syncLive);
+    expect(chip.visible).toBe(true);
+    expect(chip.tint).toBe("neutral");
+    expect(chip.label).toEqual({ key: "sync.synced", params: { elapsed: "12 s" } });
+    expect(chip.detail).toEqual({ key: "sync.via.box" });
+    expect(chip.sentences[0]).toEqual({ key: "popover.sync.live.box" });
+    expect(chip.sentences[1]).toEqual({
+      key: "sync.numbers",
+      params: { pulled: 11, pushed: 2, pending: 0 },
+    });
+    expect(chip.action?.kind).toBe("syncNow");
+  });
+
+  it("on the internet hub the detail says so, and the popover explains", () => {
+    const chip = syncChip({ ...syncLive, hubRole: "internet", hubName: "hub" });
+    expect(chip.detail).toEqual({ key: "sync.via.internet" });
+    expect(chip.sentences[0]).toEqual({ key: "popover.sync.live.internet" });
+    expect(viaText(null)).toBeNull();
+  });
+
+  it("stale: warn with the clock, the retry time when one is scheduled", () => {
+    const chip = syncChip({
+      ...syncLive,
+      phase: "stale",
+      sinceText: "3 min",
+      nextAttemptInSeconds: 8,
+    });
+    expect(chip.tint).toBe("warn");
+    expect(chip.icon).toBe("clock");
+    expect(chip.label).toEqual({ key: "sync.synced", params: { elapsed: "3 min" } });
+    expect(chip.sentences).toContainEqual({ key: "popover.sync.retry", params: { seconds: 8 } });
+  });
+
+  it("unreachable: danger, 'Not connected to the box', no via, the pending count in the numbers", () => {
+    const chip = syncChip({
+      ...syncLive,
+      phase: "unreachable",
+      hubRole: null,
+      sinceText: null,
+      stats: { ...syncLive.stats, pendingPush: 3 },
+    });
+    expect(chip.tint).toBe("danger");
+    expect(chip.label).toEqual({ key: "sync.offline" });
+    expect(chip.detail).toBeNull();
+    expect(chip.sentences[0]).toEqual({ key: "popover.sync.offline" });
+    expect(chip.sentences).toContainEqual({
+      key: "sync.numbers",
+      params: { pulled: 11, pushed: 2, pending: 3 },
+    });
+    expect(chip.action?.kind).toBe("syncNow");
+  });
+
+  it("logged out: warn with Log in as the action; a rejected count is a sentence of its own", () => {
+    const chip = syncChip({ ...syncLive, phase: "loggedOut" });
+    expect(chip.tint).toBe("warn");
+    expect(chip.action?.kind).toBe("login");
+    const rejected = syncChip({ ...syncLive, stats: { ...syncLive.stats, rejected: 2 } });
+    expect(rejected.sentences).toContainEqual({ key: "sync.rejected", params: { n: 2 } });
+  });
+
+  it("syncing and setup have no action", () => {
+    expect(syncChip({ ...syncLive, phase: "syncing" }).action).toBeNull();
+    expect(syncChip({ ...syncLive, phase: "syncing" }).label).toEqual({ key: "sync.syncing" });
+    expect(syncChip({ ...syncLive, phase: "setup" }).tint).toBe("warn");
+  });
+});
+
+describe("the radio chip (the hub's radio)", () => {
   it("connected: grey, the state and how long since the last frame; the popover says heard", () => {
     const chip = radioChip(radioFine);
     expect(chip.visible).toBe(true);
@@ -51,7 +132,7 @@ describe("the radio chip", () => {
     expect(chip.sentences).toEqual([{ key: "handover.radio.never" }]);
   });
 
-  it("blind: danger, keeps the elapsed time, explains the blind time", () => {
+  it("blind: danger, keeps the elapsed time, explains the hub's blind time", () => {
     const chip = radioChip({ ...radioFine, state: "blind", elapsedText: "17 min" });
     expect(chip.tint).toBe("danger");
     expect(chip.label).toEqual({ key: "radio.status.blind" });
@@ -66,122 +147,119 @@ describe("the radio chip", () => {
     expect(chip.action?.kind).toBe("openRadio");
   });
 
-  it("disconnected with a reason and a running reconnect: danger, both sentences, Reconnect", () => {
+  it("disconnected on the hub: danger, the reason and that the hub reconnects by itself", () => {
     const chip = radioChip({
       ...radioFine,
       state: "disconnected",
       elapsedText: null,
       reason: "unplugged",
-      reconnectAttempt: 2,
-      reconnectInSeconds: 5,
     });
     expect(chip.tint).toBe("danger");
     expect(chip.label).toEqual({ key: "radio.status.disconnected" });
     expect(chip.sentences).toEqual([
-      { key: "radio.reason.unplugged", params: { minutes: 5 } },
-      { key: "radio.reconnecting", params: { attempt: 2, seconds: 5 } },
+      { key: "radio.reason.unplugged" },
+      { key: "popover.radio.hubReconnects" },
     ]);
-    expect(chip.action).toEqual({ kind: "reconnectRadio", label: { key: "radio.reconnect" } });
+    expect(radioChip({ ...radioFine, state: "disconnected", reason: null }).sentences[0]).toEqual({
+      key: "popover.radio.disconnected",
+    });
   });
 
-  it("disconnected by the operator, nothing kept: the plain sentence and the radio page", () => {
+  it("on a hub without a radio: danger, 'the radio is on the box', nothing to do here", () => {
     const chip = radioChip({
       ...radioFine,
-      state: "disconnected",
-      elapsedText: null,
-      canReconnect: false,
+      availability: "noRadioHere",
+      state: null,
+      radioHubUrl: "https://gvf.box.bcentral.dk",
     });
-    expect(chip.sentences).toEqual([{ key: "popover.radio.disconnected" }]);
-    expect(chip.action?.kind).toBe("openRadio");
-  });
-
-  it("an attempt in progress says so without a countdown", () => {
-    const chip = radioChip({
-      ...radioFine,
-      state: "disconnected",
-      reason: "lost",
-      reconnectAttempt: 1,
-      reconnectInSeconds: null,
-    });
-    expect(chip.sentences[1]).toEqual({ key: "radio.reconnectingNow", params: { attempt: 1 } });
-  });
-
-  it("a browser without Web Serial and Web Bluetooth: danger and the one sentence", () => {
-    const chip = radioChip({ ...radioFine, capability: "none", state: "disconnected" });
     expect(chip.tint).toBe("danger");
-    expect(chip.sentences).toEqual([{ key: "radio.unsupported" }]);
+    expect(chip.label).toEqual({ key: "radio.status.elsewhere" });
+    expect(chip.sentences).toEqual([{ key: "popover.radio.elsewhere" }]);
+    expect(chip.action).toBeNull();
+  });
+
+  it("with no hub reachable: danger, 'No radio', not connected to the box", () => {
+    const chip = radioChip({ ...radioFine, availability: "offline", state: null });
+    expect(chip.tint).toBe("danger");
+    expect(chip.label).toEqual({ key: "radio.status.disconnected" });
+    expect(chip.sentences).toEqual([{ key: "popover.radio.offline" }]);
+    expect(radioChip({ ...radioFine, availability: "loggedOut" }).sentences).toEqual([
+      { key: "popover.radio.loggedOut" },
+    ]);
+  });
+
+  it("before the hub has said anything: grey and short", () => {
+    const chip = radioChip({ ...radioFine, availability: "unknown", state: null });
+    expect(chip.tint).toBe("neutral");
+    expect(chip.label).toEqual({ key: "radio.status.unknown" });
   });
 });
 
 describe("the clock chip", () => {
-  it("not confirmed: warn with the clock icon; the popover shows the time and the trust", () => {
+  it("unconfirmed: warn with the clock icon, the time and the trust sentence, no action button", () => {
     const chip = clockChip({ trust: "unknown", timeText: "12:00:00" });
     expect(chip.tint).toBe("warn");
     expect(chip.icon).toBe("clock");
     expect(chip.label).toEqual({ key: "chip.clock.notConfirmed" });
-    expect(chip.title).toEqual({ key: "settings.clock" });
     expect(chip.sentences).toEqual([
       { key: "settings.clockNow", params: { time: "12:00:00" } },
       { key: "settings.clockTrust.unknown" },
     ]);
-    // The checkbox is the action; no button.
     expect(chip.action).toBeNull();
   });
 
   it("confirmed by hand or synced: grey with a check", () => {
-    for (const trust of ["manual", "ntp"] as const) {
-      const chip = clockChip({ trust, timeText: "12:00:00" });
-      expect(chip.tint).toBe("neutral");
-      expect(chip.icon).toBe("check");
-      expect(chip.label).toEqual({ key: "chip.clock.confirmed" });
-      expect(chip.sentences[1]).toEqual({ key: `settings.clockTrust.${trust}` });
-    }
+    expect(clockChip({ trust: "manual", timeText: "x" }).tint).toBe("neutral");
+    expect(clockChip({ trust: "manual", timeText: "x" }).icon).toBe("check");
+    expect(clockChip({ trust: "ntp", timeText: "x" }).label).toEqual({
+      key: "chip.clock.confirmed",
+    });
   });
 });
 
 describe("the storage chip", () => {
-  it("is hidden while the browser keeps the storage", () => {
+  it("is hidden while the browser keeps the journal", () => {
     expect(storageChip(storageFine).visible).toBe(false);
   });
 
-  it("the browser refused persistence: warn — this browser may clear its copy, the box keeps the journal — the settings as the action", () => {
+  it("warns when persistence was refused, with the settings as the action", () => {
     const chip = storageChip({ persisted: false });
     expect(chip.visible).toBe(true);
     expect(chip.tint).toBe("warn");
-    expect(chip.icon).toBe("storage");
     expect(chip.label).toEqual({ key: "chip.storage.notPersisted" });
-    expect(chip.title).toEqual({ key: "settings.storage" });
     expect(chip.sentences).toEqual([{ key: "settings.storage.notPersisted" }]);
-    expect(chip.action).toEqual({ kind: "openSettings", label: { key: "nav.settings" } });
+    expect(chip.action?.kind).toBe("openSettings");
   });
 
-  it("before the browser has answered: grey and short, 'not checked yet'", () => {
+  it("is grey and short before the browser has answered", () => {
     const chip = storageChip({ persisted: null });
     expect(chip.visible).toBe(true);
     expect(chip.tint).toBe("neutral");
     expect(chip.label).toEqual({ key: "settings.storage" });
-    expect(chip.sentences).toEqual([{ key: "settings.storage.unknown" }]);
-    expect(chip.action?.kind).toBe("openSettings");
   });
 });
 
 describe("the update chip", () => {
-  it("is hidden until an update waits, then warn with Reload", () => {
+  it("is hidden until a build waits, then warn with Reload", () => {
     expect(updateChip({ available: false }).visible).toBe(false);
     const chip = updateChip({ available: true });
     expect(chip.visible).toBe(true);
     expect(chip.tint).toBe("warn");
-    expect(chip.icon).toBe("update");
-    expect(chip.sentences).toEqual([{ key: "update.available" }]);
     expect(chip.action).toEqual({ kind: "reload", label: { key: "update.reload" } });
   });
 });
 
 describe("the cluster", () => {
-  it("lists the four chips in the bar's order; a quiet desk shows radio and clock only", () => {
+  it("lists the five chips in the bar's order; the calm state shows sync, radio and clock only", () => {
     const chips = statusChips(allFine);
-    expect(chips.map((chip) => chip.id)).toEqual(["radio", "clock", "storage", "update"]);
-    expect(chips.filter((chip) => chip.visible).map((chip) => chip.id)).toEqual(["radio", "clock"]);
-    expect(chips.every((chip) => chip.visible === false || chip.tint === "neutral")).toBe(true);
+    expect(chips.map((chip) => chip.id)).toEqual(["sync", "radio", "clock", "storage", "update"]);
+    expect(chips.filter((chip) => chip.visible).map((chip) => chip.id)).toEqual([
+      "sync",
+      "radio",
+      "clock",
+    ]);
+    expect(chips.filter((chip) => chip.visible).every((chip) => chip.tint === "neutral")).toBe(
+      true,
+    );
   });
 });

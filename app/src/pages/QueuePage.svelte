@@ -1,36 +1,38 @@
 <script lang="ts">
-  // Send to all (P0-08; on the design language in P2-04): the compose card on top, the queue
-  // as a table below it, which the staff watch drain. The queue card's title carries the
-  // progress line — the counts as counter chips (lib/queueRows.ts), the phase (the next
-  // transmission's countdown, who is being sent to, the paused chip while no radio is
-  // connected) and the time to drain — and Retry all; every given-up row has its own Retry.
-  // Per recipient the label, the text, the state chip (derived from the journal on every
-  // change, with the journal's status symbol — the clock while the queue or the outbox holds
-  // the message, P3-03), the attempt and the earliest time of its transmission. Once a
-  // batch is queued the compose
-  // card closes and the queue takes the screen; "New message to many" in the queue's title
-  // opens it again. The batches are the queue's memory for this session; after a reload the
-  // pending messages come back as a restored batch (src/radio/index.ts).
+  // Send to all (P0-08; on the design language in P2-04; the hub's queue since P4-06): the
+  // compose card on top, the queue as a table below it, which the staff watch drain. The queue
+  // is the hub's (`/radio/state` → `queue`, kept live by the `radio` event): its batches —
+  // every send-to-all under its batchId, a single send as a batch of its own, the pending
+  // messages the hub found at start as a restored batch — its waiting list, the message on
+  // the air and the gap. The messages themselves are journal entries the sync brought in; the
+  // state chip of a row is derived from the journal on every change, with the journal's
+  // status symbol (the clock while the hub holds the message, P3-03). The card's title carries
+  // the progress line — the counts as counter chips (lib/queueRows.ts), the phase (the next
+  // transmission's countdown, who is being sent to, the paused chip while the hub's companion
+  // is away) and the time to drain — and Retry all; every given-up row has its own Retry,
+  // which posts `/radio/retry`. Once a batch is queued the compose card closes and the queue
+  // takes the screen; "New message to many" in the queue's title opens it again.
   import { t, language } from "../i18n/index.svelte.ts";
   import { currentIncidentId } from "../lib/currentIncident.svelte.ts";
   import { formatElapsed } from "../lib/elapsed.ts";
   import { chipClass, counterChips } from "../lib/journalRows.ts";
   import { openPopover } from "../lib/popover.svelte.ts";
   import { queueCounters, queueRowChip, queueRowShape } from "../lib/queueRows.ts";
-  import { inbox, outbox, radio, sendQueue } from "../radio/index.ts";
-  import type { Batch, QueueItem } from "../radio/sendQueue.svelte.ts";
   import { isDrill } from "../store/incidents.ts";
-  import { entriesForIncident, listIncidents, listRegister } from "../store/index.ts";
+  import { journalStore, listIncidents, listRegister } from "../store/index.ts";
   import { sortedByLabel } from "../store/register.ts";
   import { statusOf } from "../store/status.ts";
   import type { Incident, JournalEntry, RegisterEntry, Status } from "../store/types.ts";
+  import { hubRadio, radioErrorText, sync } from "../sync/index.ts";
+  import type { QueueBatch } from "../sync/radioTypes.ts";
   import BatchComposeForm from "../components/BatchComposeForm.svelte";
   import Icon from "../components/Icon.svelte";
   import SlotSymbol from "../components/SlotSymbol.svelte";
 
   let incidents: Incident[] = $state([]);
   let register: RegisterEntry[] = $state([]);
-  // The entries of every incident a queued message belongs to, by incident id.
+  // Every message the queue names, by id, and the entries of the incidents they belong to.
+  let messages: Map<string, JournalEntry> = $state.raw(new Map());
   let entries: Map<string, JournalEntry[]> = $state.raw(new Map());
   let loadError: string | null = $state(null);
   let actionError: string | null = $state(null);
@@ -44,36 +46,36 @@
   const current = $derived(incidents.find((incident) => incident.id === incidentId) ?? null);
   const sortedRegister = $derived(sortedByLabel(register, language()));
   const labels = $derived(new Map(register.map((entry) => [entry.id, entry.label])));
-  const batches = $derived(sendQueue.batches());
-  const items = $derived(batches.flatMap((batch) => batch.items));
-  const phase = $derived(sendQueue.phase());
-  const waiting = $derived(sendQueue.waiting());
-  const sending = $derived(sendQueue.sending());
-  const errors = $derived(sendQueue.errors());
-  const active = $derived(outbox.active());
-  const queued = $derived(outbox.queued());
-  const radioState = $derived(radio.state());
+  const queue = $derived(hubRadio.queue());
+  const radioState = $derived(hubRadio.state());
+  const availability = $derived(hubRadio.availability());
+  const batches = $derived(queue?.batches ?? []);
+  const messageIds = $derived(batches.flatMap((batch) => batch.messageIds));
+  const phase = $derived(queue?.phase ?? "idle");
+  const waiting = $derived(queue?.waiting ?? []);
+  const sending = $derived(queue?.sending ?? null);
+  const active = $derived(queue?.active ?? null);
+  const errors = $derived(queue?.errors ?? {});
 
-  // Re-read on every tick, so the countdowns move.
+  // Re-read on every tick, so the countdown moves.
   const countdownMs = $derived.by(() => {
     void nowMs;
-    return sendQueue.countdownMs();
+    const at = queue?.nextTransmissionAt ?? null;
+    return at === null ? null : Math.max(0, Date.parse(at) - nowMs);
   });
-  const drainMs = $derived.by(() => {
-    void nowMs;
-    return sendQueue.drainEstimateMs();
-  });
+  // The time to drain, counting the gaps alone.
+  const drainMs = $derived(queue === null ? null : waiting.length * queue.gapSeconds * 1000);
 
   // The queue holds radio messages only, so every status is one of the chain's; a message
-  // whose incident is not loaded yet reads as pending, which is what the queue took it as.
+  // the sync has not brought in yet reads as pending, which is what the hub took it as.
   const statuses = $derived.by(() => {
     const map = new Map<string, Status>();
-    for (const item of items) {
-      const loaded = entries.get(item.incidentId) ?? [];
-      const message = loaded.find((entry) => entry.id === item.messageId);
+    for (const id of messageIds) {
+      const message = messages.get(id);
+      const loaded = message === undefined ? [] : (entries.get(message.incidentId) ?? []);
       const status = message === undefined ? "pending" : statusOf(loaded, message);
       if (status !== null) {
-        map.set(item.messageId, status);
+        map.set(id, status);
       }
     }
     return map;
@@ -82,13 +84,11 @@
   const counters = $derived(counterChips(queueCounters(statuses.values())));
 
   const givenUpIds = $derived(
-    items
-      .map((item) => item.messageId)
-      .filter((id) => statuses.get(id) === "given_up" && !held(id)),
+    messageIds.filter((id) => statuses.get(id) === "given_up" && !held(id)),
   );
 
   const sendingLabel = $derived(
-    labels.get(items.find((item) => item.messageId === sending)?.counterpartyId ?? "") ?? "",
+    labels.get(messages.get(sending ?? "")?.counterpartyId ?? "") ?? "",
   );
 
   function describe(failure: unknown): string {
@@ -96,21 +96,26 @@
   }
 
   function held(messageId: string): boolean {
-    return (
-      waiting.includes(messageId) ||
-      sending === messageId ||
-      queued.includes(messageId) ||
-      active?.messageId === messageId
-    );
+    return waiting.includes(messageId) || sending === messageId || active?.messageId === messageId;
   }
 
   async function reload(ids: readonly string[]) {
     try {
       incidents = await listIncidents();
       register = await listRegister();
-      const loaded = new Map<string, JournalEntry[]>();
+      const store = await journalStore();
+      const found = new Map<string, JournalEntry>();
       for (const id of ids) {
-        loaded.set(id, await entriesForIncident(id));
+        const entry = await store.getEntry(id);
+        if (entry !== undefined) {
+          found.set(id, entry);
+        }
+      }
+      messages = found;
+      const incidentIds = new Set<string>([...found.values()].map((entry) => entry.incidentId));
+      const loaded = new Map<string, JournalEntry[]>();
+      for (const id of incidentIds) {
+        loaded.set(id, await store.entriesForIncident(id));
       }
       entries = loaded;
       loadError = null;
@@ -120,15 +125,10 @@
   }
 
   $effect(() => {
-    inbox.revision();
-    outbox.revision();
-    sendQueue.revision();
+    sync.revision();
+    hubRadio.revision();
     void ownRevision;
-    const ids = new Set<string>(items.map((item) => item.incidentId));
-    if (incidentId !== null) {
-      ids.add(incidentId);
-    }
-    void reload([...ids]);
+    void reload(messageIds);
   });
 
   $effect(() => {
@@ -138,32 +138,31 @@
     return () => clearInterval(timer);
   });
 
-  function onstored(messages: JournalEntry[]) {
+  // The hub wrote and queued the batch: the queue is what the operator watches now; the
+  // compose card gives it the screen.
+  function onstored(stored: JournalEntry[]) {
+    actionError = null;
+    void stored;
+    composeOpen = false;
+    ownRevision += 1;
+  }
+
+  async function retry(ids: readonly string[]) {
     actionError = null;
     try {
-      sendQueue.enqueue(messages);
-      // The queue is what the operator watches now; the compose card gives it the screen.
-      composeOpen = false;
+      for (const id of ids) {
+        await hubRadio.retry(id);
+      }
     } catch (failure) {
-      actionError = t("send.failed", { error: describe(failure) });
+      actionError = t("send.failed", { error: radioErrorText(failure) });
     }
     ownRevision += 1;
   }
 
-  function retry(ids: readonly string[]) {
-    actionError = null;
-    try {
-      sendQueue.retry(ids);
-    } catch (failure) {
-      actionError = t("send.failed", { error: describe(failure) });
-    }
-  }
-
-  // What the state chip says for a row: the outbox's progress while it holds the message,
-  // the queue's wait otherwise, else the derived status (null = held, the chip is warn).
-  function rowState(item: QueueItem): { text: string; status: Status | null } {
-    const id = item.messageId;
-    if (active?.messageId === id) {
+  // What the state chip says for a row: the outbox's progress while the hub holds the
+  // message, the queue's wait otherwise, else the derived status (null = held, the chip is warn).
+  function rowState(id: string): { text: string; status: Status | null } {
+    if (active !== null && active.messageId === id) {
       return {
         text: t(`send.inflight.${active.phase}`, {
           attempt: active.attempt + 1,
@@ -172,7 +171,7 @@
         status: null,
       };
     }
-    if (queued.includes(id) || sending === id) {
+    if (sending === id) {
       return { text: t("send.inflight.queued"), status: null };
     }
     if (waiting.includes(id)) {
@@ -182,30 +181,31 @@
     return { text: t(`journal.status.${status}`), status };
   }
 
-  function attemptText(item: QueueItem): string {
-    if (active?.messageId === item.messageId) {
+  function attemptText(id: string): string {
+    if (active !== null && active.messageId === id) {
       return t("queue.item.attemptOf", { attempt: active.attempt + 1, max: active.maxAttempts });
     }
     return "";
   }
 
   // The earliest the message can go out, counting the gaps alone; nothing once it has gone.
-  function earliestText(item: QueueItem): string {
+  function earliestText(id: string): string {
     void nowMs;
-    const ms = sendQueue.earliestStartMs(item.messageId);
-    if (ms === null) {
+    const index = waiting.indexOf(id);
+    if (index === -1 || queue === null) {
       return "";
     }
+    const ms = (countdownMs ?? 0) + index * queue.gapSeconds * 1000;
     return t("queue.item.earliest", { time: formatElapsed(ms) });
   }
 
-  function formatTime(ms: number): string {
-    return new Date(ms).toLocaleTimeString(language(), { timeStyle: "short" });
+  function formatTime(iso: string): string {
+    return new Date(iso).toLocaleTimeString(language(), { timeStyle: "short" });
   }
 
-  function batchTitle(batch: Batch): string {
+  function batchTitle(batch: QueueBatch): string {
     const key = batch.restored ? "queue.batch.restored" : "queue.batch.title";
-    return t(key, { time: formatTime(batch.createdAtMs), count: batch.items.length });
+    return t(key, { time: formatTime(batch.createdAt), count: batch.messageIds.length });
   }
 </script>
 
@@ -229,7 +229,7 @@
       <section class="card compose-card" aria-labelledby="batch-compose-heading">
         <h2 id="batch-compose-heading" class="card-title">
           <span>{t("queue.compose.title")}</span>
-          {#if items.length > 0}
+          {#if messageIds.length > 0}
             <button
               type="button"
               class="btn btn-quiet btn-compact"
@@ -274,7 +274,7 @@
               <span>{t("queue.next", { s: Math.ceil(countdownMs / 1000) })}</span>
             {:else if phase === "sending" && sending !== null}
               <span>{t("queue.sending", { label: sendingLabel })}</span>
-            {:else if items.length > 0}
+            {:else if messageIds.length > 0}
               <span>{t("queue.idle")}</span>
             {/if}
             {#if waiting.length > 0 && drainMs !== null}
@@ -302,10 +302,12 @@
         </span>
       </h2>
 
-      {#if items.length === 0}
+      {#if messageIds.length === 0}
         <div class="empty">
           <p>{t("queue.list.empty")}</p>
-          {#if radioState === "disconnected"}
+          {#if availability !== "ok"}
+            <p class="msg"><Icon name="radio" />{t("queue.list.noHub")}</p>
+          {:else if radioState !== null && !radioState.connected}
             <p class="msg"><Icon name="radio" />{t("queue.list.noRadio")}</p>
           {/if}
         </div>
@@ -329,13 +331,14 @@
                 <tr>
                   <th scope="rowgroup" colspan="6">{batchTitle(batch)}</th>
                 </tr>
-                {#each batch.items as item (item.messageId)}
-                  {@const row = rowState(item)}
+                {#each batch.messageIds as id (id)}
+                  {@const message = messages.get(id)}
+                  {@const row = rowState(id)}
                   {@const look = queueRowChip(row.status)}
-                  {@const refusal = errors.get(item.messageId)}
-                  <tr data-message-id={item.messageId} data-status={row.status ?? "inflight"}>
-                    <td class="label">{labels.get(item.counterpartyId) ?? ""}</td>
-                    <td class="text">{item.text}</td>
+                  {@const refusal = errors[id]}
+                  <tr data-message-id={id} data-status={row.status ?? "inflight"}>
+                    <td class="label">{labels.get(message?.counterpartyId ?? "") ?? ""}</td>
+                    <td class="text">{message?.text ?? ""}</td>
                     <td class="state">
                       <span
                         class="chip {chipClass(look.tint)}"
@@ -347,14 +350,14 @@
                         <span class="field-error"><Icon name="warning" />{refusal}</span>
                       {/if}
                     </td>
-                    <td class="num">{attemptText(item)}</td>
-                    <td class="num">{earliestText(item)}</td>
+                    <td class="num">{attemptText(id)}</td>
+                    <td class="num">{earliestText(id)}</td>
                     <td class="actions">
                       {#if row.status === "given_up"}
                         <button
                           type="button"
                           class="btn btn-quiet btn-compact"
-                          onclick={() => retry([item.messageId])}
+                          onclick={() => retry([id])}
                         >
                           <Icon name="retry" />{t("send.retry")}
                         </button>

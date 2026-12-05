@@ -1,19 +1,15 @@
 // The writes the handover screen makes (P1-08), above the store: the handover note when the
-// operator name changes, the status request to a quiet radio, and the "send by courier"
-// decision on a given-up message (recorded from the New record tab since P3-01; since P3-07
-// the copy is a plain record with a point on it). Everything is an ordinary entry the
-// journal already has (note, message_out, point, status_change); the data model is
-// untouched.
+// operator name changes, and the "send by courier" decision on a given-up message (recorded
+// from the New record tab since P3-01; since P3-07 the copy is a plain record with a point on
+// it). The status request to a quiet radio is a radio message: since P4-06 the hub writes it
+// (`POST /radio/send` with STATUS_REQUEST_BODY, sync/radio.svelte.ts), as it writes the reason
+// on the original of a courier copy (`POST /radio/give-up`). Everything here is an ordinary
+// entry the journal already has (note, message_out, point); the data model is untouched.
 
 import { suggestedTitle } from "../lib/pointTitle.ts";
 import type { JournalStore } from "./journalStore.ts";
 import { NON_MESH_TRANSPORTS } from "./manual.ts";
-import {
-  assertRadioRecipient,
-  composeMessage,
-  recordManualStatus,
-  type Composed,
-} from "./outgoing.ts";
+import { composeMessage } from "./outgoing.ts";
 import { openPoint } from "./points.ts";
 import type { JournalEntry, Transport } from "./types.ts";
 
@@ -68,31 +64,9 @@ export async function recordHandover(
 
 // The text of a status request as it goes on the air: "Meld status". The field reads it on
 // Danish phones, so it is the same word in every UI language and never goes through t()
-// (like the ØVELSE prefix, outgoing.ts).
+// (like the ØVELSE prefix, outgoing.ts). The hub composes and sends it (the drill prefix is
+// the hub's too).
 export const STATUS_REQUEST_BODY = "Meld status";
-
-export interface StatusRequestInput {
-  incidentId: string;
-  operator: string;
-  counterpartyId: string;
-}
-
-// A mesh message_out "Meld status" to one radio, as any message (the ØVELSE prefix in a
-// drill). The recipient has to be a contact with a radio (P3-06: RecipientError otherwise,
-// nothing stored). Sending it is the outbox's job.
-export async function composeStatusRequest(
-  store: JournalStore,
-  input: StatusRequestInput,
-): Promise<Composed> {
-  await assertRadioRecipient(store, input.counterpartyId);
-  return await composeMessage(store, {
-    incidentId: input.incidentId,
-    operator: input.operator,
-    counterpartyId: input.counterpartyId,
-    transport: "mesh",
-    body: STATUS_REQUEST_BODY,
-  });
-}
 
 // --- send by courier -----------------------------------------------------------------------
 
@@ -103,8 +77,6 @@ export interface ResendOptions {
   transport: Transport;
   // The copy's text, prefilled with the original's body and possibly edited.
   body: string;
-  // The reason recorded on the original ("sent via Courier").
-  reason: string;
 }
 
 export interface CourierHandoff {
@@ -113,21 +85,17 @@ export interface CourierHandoff {
   copy: JournalEntry;
   // The point opened on the copy, titled from its text: the follow-up the chain used to be.
   point: JournalEntry;
-  // The status_change on the original: given up, by hand, with the reason ("sent via
-  // Courier"), so its history says what the staff did with it.
-  givenUp: JournalEntry;
 }
 
 // The decision "send by courier" on a given-up radio message, recorded from the New record
-// tab (P3-01): a plain message_out on a non-radio transport to the same recipient, a point
+// tab (P3-01): a plain message_out on a non-radio transport to the same recipient, and a point
 // opened on it so the follow-up is not lost (P3-07: a courier copy has no status chain to
-// watch; "the courier is not back" is a point), and on the original a given-up with the
-// reason, recorded by hand (text-protocol.md v2: the operator may give up with a reason;
-// there is no confirmation to claim, P4-00). The original stays given up — that is what a
-// radio message that did not get through is — and the copy's point is the follow-up. The
-// copy and its point are written first, so a refused status change leaves them for the
-// operator to see. The radio is refused: a copy over the mesh is a Retry, not a resend; and
-// only a radio message can be given up, so only one can be resent this way.
+// watch; "the courier is not back" is a point). The reason on the original ("sent via
+// Courier", a given-up by hand, P4-00) is a mesh status change and therefore the hub's to
+// write (P4-06, sync/index.ts resendByHand asks it after this). The original stays given up —
+// that is what a radio message that did not get through is — and the copy's point is the
+// follow-up. The radio is refused: a copy over the mesh is a Retry, not a resend; and only a
+// radio message can be given up, so only one can be resent this way.
 export async function resendByHand(
   store: JournalStore,
   original: JournalEntry,
@@ -155,9 +123,5 @@ export async function resendByHand(
     operator: options.operator,
     title: suggestedTitle(copy.text ?? ""),
   });
-  const givenUp = await recordManualStatus(store, original, "given_up", {
-    operator: options.operator,
-    text: options.reason,
-  });
-  return { copy, point, givenUp };
+  return { copy, point };
 }

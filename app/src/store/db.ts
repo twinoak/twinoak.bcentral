@@ -16,11 +16,25 @@ export const DATABASE_VERSION = 2;
 export const META_DEVICE_SEQ = "deviceSeq";
 // ISO timestamp of the last print of the journal (P1-04: "since last print").
 export const META_LAST_PRINT_AT = "lastPrintAt";
+// This browser's device key pair (P4-06, lib/deviceKey.ts): the CryptoKey objects themselves,
+// the private one non-extractable, stored by the browser as such — the one way a key can live
+// in a browser without any script ever reading its bytes.
+export const META_DEVICE_KEY = "deviceKey";
+// The sync client's watermarks for one hub origin (P4-06, sync/watermarks.ts), as JSON under
+// `sync.<origin>`: they belong to the store they describe, so a wiped store loses them too.
+export const META_SYNC_PREFIX = "sync.";
 
-// What `meta` holds: the counter is a number, the last print time a string. Each key has one
-// type; `counter()` reads a counter key. (The per-recipient counters and the folder handle of
-// earlier phases were dropped in P4-00; a key left behind in an older database is never read.)
-export type MetaValue = number | string;
+// The device key as `meta` holds it: the pair, and the device id the hub minted at enrolment.
+export interface StoredDeviceKey {
+  privateKey: CryptoKey;
+  publicKey: CryptoKey;
+}
+
+// What `meta` holds: the counter is a number, the last print time and the watermarks strings,
+// the device key its pair. Each key has one type; `counter()` reads a counter key. (The
+// per-recipient counters and the folder handle of earlier phases were dropped in P4-00; a key
+// left behind in an older database is never read.)
+export type MetaValue = number | string | StoredDeviceKey;
 
 // A counter key's value: 0 while the key is absent. A counter key never holds anything but a
 // number; anything else is treated as absent rather than silently used in arithmetic.

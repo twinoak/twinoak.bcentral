@@ -42,9 +42,8 @@
   import { hasOperatorName, settings } from "../lib/settings.svelte.ts";
   import { onShortcut } from "../lib/shortcutDispatch.ts";
   import { showToast } from "../lib/toast.svelte.ts";
-  import { sendStateOf, type SendState } from "../lib/sendState.ts";
-  import { capability, inbox, outbox, radio, sendActions, sendQueue } from "../radio/index.ts";
-  import { disconnectReasonText } from "../radio/radioStore.svelte.ts";
+  import { inflightText, sendStateOf, type SendState } from "../lib/sendState.ts";
+  import { STATUS_REQUEST_BODY } from "../store/handover.ts";
   import { buildHandover, quietRadios } from "../store/handoverView.ts";
   import { incidentStateOf, isDrill } from "../store/incidents.ts";
   import {
@@ -54,7 +53,6 @@
     lastHeardByCounterparty,
     listIncidents,
     listRegister,
-    sendStatusRequest,
   } from "../store/index.ts";
   import {
     correctionsByTarget,
@@ -65,6 +63,7 @@
   } from "../store/journalView.ts";
   import { sortedByLabel } from "../store/register.ts";
   import type { Incident, JournalEntry, RegisterEntry } from "../store/types.ts";
+  import { hubRadio, radioErrorText, sync } from "../sync/index.ts";
   import ComposeForm from "../components/ComposeForm.svelte";
   import Icon from "../components/Icon.svelte";
   import ManualEntryForm, { type Recorded } from "../components/ManualEntryForm.svelte";
@@ -118,19 +117,23 @@
   const corrections = $derived(correctionsByTarget(entries));
   const blindAfterMs = $derived(settings.blindAfterMinutes * 60_000);
   const quiet = $derived(quietRadios(register, heard, { nowMs, blindAfterMs }));
-  const radioState = $derived(radio.state());
-  const radioElapsed = $derived(radio.elapsedMs());
-  const radioReason = $derived(radioState === "disconnected" ? radio.disconnectReason() : null);
-  const radioReady = $derived(radioState === "connected" || radioState === "blind");
+  // The hub's radio (P4-06): its state as /radio/state and the radio events say, its queue.
+  const hubState = $derived(hubRadio.state());
+  const radioAvailability = $derived(hubRadio.availability());
+  const radioState = $derived(
+    radioAvailability === "ok" && hubState !== null ? hubState.state : null,
+  );
+  const radioElapsed = $derived(hubRadio.elapsedMs(nowMs));
+  const radioReason = $derived(radioState === "disconnected" ? (hubState?.reason ?? null) : null);
+  // A radio message can be sent while the hub with the radio answers; the hub's own queue
+  // pauses while its companion is away.
+  const radioReady = $derived(radioAvailability === "ok");
   // The radio chip's tint, as the bar's chip (lib/statusChips.ts): connected grey, connecting
-  // warn, blind and disconnected danger.
+  // warn, blind, disconnected and no radio danger.
   const radioTint = $derived(
     radioState === "connected" ? "neutral" : radioState === "connecting" ? "warn" : "danger",
   );
-  const active = $derived(outbox.active());
-  const queued = $derived(outbox.queued());
-  const waitingInQueue = $derived(sendQueue.waiting());
-  const handedToOutbox = $derived(sendQueue.sending());
+  const queue = $derived(hubRadio.queue());
   const canTakeOver = $derived(
     !busy && newOperator.trim() !== "" && newOperator.trim() !== settings.operatorName.trim(),
   );
@@ -168,9 +171,8 @@
   }
 
   $effect(() => {
-    inbox.revision();
-    outbox.revision();
-    sendQueue.revision();
+    sync.revision();
+    hubRadio.revision();
     // The switcher in the top bar closed or reopened the incident (P2-02).
     incidentRevision();
     void ownRevision;
@@ -249,45 +251,27 @@
     }
   }
 
-  // --- the rows' actions (the journal screen's paths, P0-05 / P0-07 / P1-02) --------------
+  // --- the rows' actions (the journal screen's paths, P0-05 / P0-07 / P1-02; the hub's since P4-06)
 
-  // Through the outbox while a radio is connected; into the paused send queue without one
-  // (P3-08, radio/sendActions.ts).
+  // Retry on a given-up row: the hub queues the message again (POST /radio/retry).
   async function transmit(message: JournalEntry) {
     try {
-      await sendActions.send(message);
+      await hubRadio.retry(message.id);
     } catch (failure) {
-      actionError = t("send.failed", { error: describe(failure) });
+      actionError = t("send.failed", { error: radioErrorText(failure) });
     }
     await changed();
   }
 
-  // The status column's words while the outbox or the queue holds the message.
+  // The status column's words while the hub holds the message.
   function inflight(messageId: string): string | null {
-    if (active?.messageId === messageId) {
-      return t(`send.inflight.${active.phase}`, {
-        attempt: active.attempt + 1,
-        max: active.maxAttempts,
-      });
-    }
-    if (
-      queued.includes(messageId) ||
-      waitingInQueue.includes(messageId) ||
-      handedToOutbox === messageId
-    ) {
-      return t("send.inflight.queued");
-    }
-    return null;
+    const text = inflightText(messageId, queue);
+    return text === null ? null : t(text.key, text.params);
   }
 
   // Transmitting, waiting or held by nobody (lib/sendState.ts, P3-08).
   function sendState(messageId: string): SendState {
-    return sendStateOf(messageId, {
-      active,
-      outboxQueued: queued,
-      queueWaiting: waitingInQueue,
-      queueSending: handedToOutbox,
-    });
+    return sendStateOf(messageId, queue);
   }
 
   function canRetry(view: MessageView): boolean {
@@ -384,17 +368,17 @@
     composeOpen = null;
   }
 
+  // The hub wrote and queued the reply; the lists reload.
   async function onsent(message: JournalEntry) {
     actionError = null;
     composeOpen = null;
+    void message;
     await changed();
-    if (message.transport === "mesh") {
-      void transmit(message);
-    }
   }
 
   // A record from the card: a reply by hand, or the courier copy (with its point) that
-  // replaced a given-up message, which is a toast.
+  // replaced a given-up message, which is a toast; when the hub could not write the reason on
+  // the original (not connected), the toast says so instead.
   async function onadded(recorded: Recorded) {
     actionError = null;
     composeOpen = null;
@@ -404,10 +388,13 @@
           via: t(`send.transport.${recorded.entry.transport ?? "courier"}`),
         }),
       );
+    } else if (recorded.hubError !== null) {
+      showToast(t("handover.givenUp.resentNoHub", { error: recorded.hubError }));
     }
     await changed();
   }
 
+  // "Meld status" to a quiet radio: a radio message, written and sent by the hub (P4-06).
   async function statusRequest(entry: RegisterEntry) {
     if (busy || current === null) {
       return;
@@ -415,12 +402,15 @@
     busy = true;
     actionError = null;
     try {
-      const { message } = await sendStatusRequest(current.id, entry.id);
+      await hubRadio.send({
+        incidentId: current.id,
+        counterpartyId: entry.id,
+        text: STATUS_REQUEST_BODY,
+      });
       showToast(t("send.result", { label: entry.label }));
       await changed();
-      void transmit(message);
     } catch (failure) {
-      actionError = t("send.failed", { error: describe(failure) });
+      actionError = t("send.failed", { error: radioErrorText(failure) });
     } finally {
       busy = false;
     }
@@ -583,13 +573,23 @@
       <div class="field">
         <span class="field-label">{t("topbar.radio")}</span>
         <span class="value">
-          <a class="chip {chipClass(radioTint)}" href={hashFor("radio")} data-state={radioState}>
+          <a
+            class="chip {chipClass(radioTint)}"
+            href={hashFor("radio")}
+            data-state={radioState ?? radioAvailability}
+          >
             <Icon name="radio" />
-            {#if capability === "none"}
-              {t("topbar.noRadioApi")}
+            {#if radioState === null}
+              {t(
+                radioAvailability === "noRadioHere"
+                  ? "radio.status.elsewhere"
+                  : radioAvailability === "unknown"
+                    ? "radio.status.unknown"
+                    : "radio.status.disconnected",
+              )}
             {:else}
               {t(`radio.status.${radioState}`)}{#if radioReason !== null}
-                · {disconnectReasonText(radioReason)}{/if}
+                · {t(`radio.reason.${radioReason}`)}{/if}
             {/if}
           </a>
         </span>
@@ -933,7 +933,7 @@
                     <button
                       type="button"
                       class="btn btn-quiet"
-                      title={radioReady ? t("handover.quiet.requestHelp") : t("send.noRadio")}
+                      title={radioReady ? t("handover.quiet.requestHelp") : t("send.offline")}
                       disabled={busy || !radioReady || !hasOperatorName()}
                       onclick={() => statusRequest(row.entry)}
                     >
