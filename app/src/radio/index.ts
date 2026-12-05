@@ -2,7 +2,7 @@
 // settings' blind time and the console; the ContactSource the register's picker reads; the
 // outbox that sends stored messages through the radio (P0-05); the inbox that files what
 // the radio receives (P0-06); the send-to-all queue over the outbox (P0-08); and the
-// screens' send / mark / close actions over all three (P3-08).
+// screens' send / give-up actions over all three (P3-08).
 
 import { currentIncidentId, onCurrentIncidentChange } from "../lib/currentIncident.svelte.ts";
 import { settings } from "../lib/settings.svelte.ts";
@@ -83,8 +83,8 @@ export const sendQueue = createSendQueue({
   log: (line) => console.log(`queue: ${line}`),
 });
 
-// The screens' send, mark and close over the three above (P3-08): a send without a radio
-// waits in the queue, a mark by hand takes the message out of the queue first.
+// The screens' send and give-up over the three above (P3-08): a send without a radio waits
+// in the queue, a give-up by hand takes the message out of the queue first.
 export const sendActions = createSendActions({
   store: journalStore,
   outbox,

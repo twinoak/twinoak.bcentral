@@ -1,8 +1,9 @@
-// The handover screen's four lists (P1-08) against contract/examples/walkthrough.json plus a
-// few extra entries: open orders, given up, unanswered incoming and quiet radios, each
-// oldest first; and that they are derived live (a new roger removes an order, a reply removes
-// an incoming message, a message from a quiet radio removes it). The orders are radio
-// messages only (P3-07): the walkthrough's courier record is in no list.
+// The handover screen's lists (P1-08) against contract/examples/walkthrough.json plus a few
+// extra entries: undelivered (still waiting on the radio), given up, unanswered incoming and
+// quiet radios, each oldest first; and that they are derived live (a delivery receipt removes
+// a message, a reply removes an incoming message, a message from a quiet radio removes it).
+// The messages are radio messages only (P3-07): the walkthrough's courier record is in no
+// list. Nothing in an incoming text is read (text protocol v2, P4-00).
 
 import { describe, expect, it } from "vitest";
 import { loadWalkthrough } from "../test-support/walkthrough.ts";
@@ -10,9 +11,9 @@ import {
   buildHandover,
   givenUpOrders,
   messageViews,
-  openOrders,
   quietRadios,
   unansweredIncoming,
+  undeliveredOrders,
 } from "./handoverView.ts";
 import { buildTimeline, lastHeardFrom, type MessageView } from "./journalView.ts";
 import type { JournalEntry, RegisterEntry } from "./types.ts";
@@ -26,7 +27,6 @@ const RADIO3 = "01JB8ZK3QX9V2M4N6P8R0T2W71";
 
 const W = {
   order1: "01JB8ZK3QX9V2M4N6P8R0T2W51",
-  rogerIn: "01JB8ZK3QX9V2M4N6P8R0T2W55",
   freeTextIn: "01JB8ZK3QX9V2M4N6P8R0T2W57",
   courier2: "01JB8ZK3QX9V2M4N6P8R0T2W59",
 };
@@ -59,8 +59,7 @@ function stamp(
 
 function messageOut(options: {
   counterpartyId: string;
-  seqNo: number;
-  body: string;
+  text: string;
   at: string;
   batchId?: string;
   refersTo?: string;
@@ -70,14 +69,13 @@ function messageOut(options: {
     type: "message_out",
     transport: "mesh",
     counterpartyId: options.counterpartyId,
-    seqNo: options.seqNo,
     batchId: options.batchId,
     refersTo: options.refersTo,
-    text: `#${options.seqNo} ${options.body}`,
+    text: options.text,
   };
 }
 
-// A message by phone, courier or verbal: a plain record, no number (P3-07).
+// A message by phone, courier or verbal: a plain record (P3-07).
 function plainOut(options: {
   counterpartyId: string;
   text: string;
@@ -123,18 +121,16 @@ function messageIn(options: {
   };
 }
 
-// The walkthrough plus: #3 to Hans still pending; #1 to Peter sent and given up; #2 to Peter
-// delivered; a message from Peter nobody has answered.
+// The walkthrough plus: a message to Hans still pending; one to Peter sent and given up; one
+// to Peter sent, the receipt still out; a message from Peter nobody has answered.
 const toPeter1 = messageOut({
   counterpartyId: PETER,
-  seqNo: 1,
-  body: "Meld status",
+  text: "Meld status",
   at: "2026-10-28T19:20:00Z",
 });
 const toPeter2 = messageOut({
   counterpartyId: PETER,
-  seqNo: 2,
-  body: "Kør til nr 4",
+  text: "Kør til nr 4",
   at: "2026-10-28T19:25:00Z",
 });
 const fromPeter = messageIn({
@@ -144,8 +140,7 @@ const fromPeter = messageIn({
 });
 const toHans3 = messageOut({
   counterpartyId: HANS,
-  seqNo: 3,
-  body: "Bliv hvor du er",
+  text: "Bliv hvor du er",
   at: "2026-10-28T19:50:00Z",
 });
 const extras: JournalEntry[] = [
@@ -159,7 +154,6 @@ const extras: JournalEntry[] = [
   }),
   toPeter2,
   statusChange({ refersTo: toPeter2.id, to: "sent", at: "2026-10-28T19:25:04Z" }),
-  statusChange({ refersTo: toPeter2.id, to: "delivered", at: "2026-10-28T19:26:00Z" }),
   fromPeter,
   toHans3,
 ];
@@ -193,18 +187,18 @@ const register: RegisterEntry[] = [
 describe("the handover lists over the walkthrough plus extras", () => {
   const lists = buildHandover(entries);
 
-  it("open orders: not yet roger, given up apart, oldest first — Peter #2, Hans #3; the courier record is no order", () => {
-    expect(lists.open.map((view) => view.entry.id)).toEqual([toPeter2.id, toHans3.id]);
-    expect(lists.open.map((view) => view.status)).toEqual(["delivered", "pending"]);
-    // #1 to Hans has its roger and is not open; #1 to Peter is given up and not here; the
-    // courier record to Hans has no status at all (P3-07).
-    expect(lists.open.some((view) => view.entry.id === W.order1)).toBe(false);
-    expect(lists.open.some((view) => view.entry.id === toPeter1.id)).toBe(false);
-    expect(lists.open.some((view) => view.entry.id === W.courier2)).toBe(false);
+  it("undelivered: still waiting on the radio, given up apart, oldest first — Peter's second, Hans's third; the courier record is no order", () => {
+    expect(lists.undelivered.map((view) => view.entry.id)).toEqual([toPeter2.id, toHans3.id]);
+    expect(lists.undelivered.map((view) => view.status)).toEqual(["sent", "pending"]);
+    // The walkthrough's order is delivered and done; Peter's first is given up and not here;
+    // the courier record to Hans has no status at all (P3-07).
+    expect(lists.undelivered.some((view) => view.entry.id === W.order1)).toBe(false);
+    expect(lists.undelivered.some((view) => view.entry.id === toPeter1.id)).toBe(false);
+    expect(lists.undelivered.some((view) => view.entry.id === W.courier2)).toBe(false);
     expect(lists.givenUp.some((view) => view.entry.id === W.courier2)).toBe(false);
     // Each item carries the strip the journal shows.
-    expect(lists.open[0]?.strip.map((item) => item.kind)).toEqual(["sent", "delivered"]);
-    expect(lists.open[1]?.strip.map((item) => item.kind)).toEqual(["pending"]);
+    expect(lists.undelivered[0]?.strip.map((item) => item.kind)).toEqual(["sent", "waiting"]);
+    expect(lists.undelivered[1]?.strip.map((item) => item.kind)).toEqual(["pending"]);
   });
 
   it("a message by phone, courier or verbal is in neither list, whatever refers to it (P3-07)", () => {
@@ -218,11 +212,13 @@ describe("the handover lists over the walkthrough plus extras", () => {
     const view = views.find((candidate) => candidate.entry.id === byPhone.id);
     expect(view?.status).toBeNull();
     expect(view?.strip).toEqual([]);
-    expect(openOrders(views).some((candidate) => candidate.entry.id === byPhone.id)).toBe(false);
+    expect(undeliveredOrders(views).some((candidate) => candidate.entry.id === byPhone.id)).toBe(
+      false,
+    );
     expect(givenUpOrders(views).some((candidate) => candidate.entry.id === byPhone.id)).toBe(false);
     // The rule itself: a view without a status is in neither list.
     const nothing = { ...(view as MessageView), status: null };
-    expect(openOrders([nothing])).toEqual([]);
+    expect(undeliveredOrders([nothing])).toEqual([]);
     expect(givenUpOrders([nothing])).toEqual([]);
     // The courier record of the walkthrough, with its point, is neither either.
     const courier = views.find((candidate) => candidate.entry.id === W.courier2);
@@ -234,20 +230,19 @@ describe("the handover lists over the walkthrough plus extras", () => {
     expect(lists.givenUp[0]?.strip.map((item) => item.kind)).toEqual(["sent", "given_up"]);
   });
 
-  it("unanswered incoming: no reply and no roger match, oldest first — the free text, then Peter's; R1 is not listed", () => {
+  it("unanswered incoming: no reply, oldest first — the walkthrough's reply, then Peter's", () => {
     expect(lists.unanswered.map((entry) => entry.id)).toEqual([W.freeTextIn, fromPeter.id]);
-    expect(lists.unanswered.some((entry) => entry.id === W.rogerIn)).toBe(false);
   });
 
-  it("a new roger removes the order live, and nothing else moves", () => {
-    const roger = statusChange({
+  it("the delivery receipt removes the message live, and nothing else moves", () => {
+    const delivered = statusChange({
       refersTo: toPeter2.id,
-      to: "roger",
+      to: "delivered",
       at: "2026-10-28T19:55:00Z",
-      text: "Peter rang",
+      text: "round trip 900 ms",
     });
-    const after = buildHandover([...entries, roger]);
-    expect(after.open.map((view) => view.entry.id)).toEqual([toHans3.id]);
+    const after = buildHandover([...entries, delivered]);
+    expect(after.undelivered.map((view) => view.entry.id)).toEqual([toHans3.id]);
     expect(after.givenUp.map((view) => view.entry.id)).toEqual(
       lists.givenUp.map((view) => view.entry.id),
     );
@@ -256,17 +251,42 @@ describe("the handover lists over the walkthrough plus extras", () => {
     );
   });
 
-  it("a reply removes the incoming item live; the reply itself is a new open order", () => {
+  it("an incoming message changes no list but the unanswered one: nothing in its text is read", () => {
+    for (const text of ["R", "R2", "ok", "modtaget"]) {
+      const incoming = messageIn({
+        counterpartyId: PETER,
+        text,
+        at: "2026-10-28T19:56:00Z",
+        transport: "mesh",
+      });
+      const after = buildHandover([...entries, incoming]);
+      expect(after.undelivered.map((view) => view.entry.id)).toEqual([toPeter2.id, toHans3.id]);
+      expect(after.givenUp.map((view) => view.entry.id)).toEqual([toPeter1.id]);
+      expect(after.unanswered.map((entry) => entry.id)).toEqual([
+        W.freeTextIn,
+        fromPeter.id,
+        incoming.id,
+      ]);
+      expect(unansweredIncoming([...entries, incoming]).map((entry) => entry.id)).toEqual(
+        after.unanswered.map((entry) => entry.id),
+      );
+    }
+  });
+
+  it("a reply removes the incoming item live; the reply itself is a new undelivered message", () => {
     const reply = messageOut({
       counterpartyId: PETER,
-      seqNo: 3,
-      body: "Bliv der",
+      text: "Bliv der",
       at: "2026-10-28T19:56:00Z",
       refersTo: fromPeter.id,
     });
     const after = buildHandover([...entries, reply]);
     expect(after.unanswered.map((entry) => entry.id)).toEqual([W.freeTextIn]);
-    expect(after.open.map((view) => view.entry.id)).toEqual([toPeter2.id, toHans3.id, reply.id]);
+    expect(after.undelivered.map((view) => view.entry.id)).toEqual([
+      toPeter2.id,
+      toHans3.id,
+      reply.id,
+    ]);
   });
 
   it("a reply by phone removes the incoming item too, and is no order itself (P3-07)", () => {
@@ -278,70 +298,33 @@ describe("the handover lists over the walkthrough plus extras", () => {
     });
     const after = buildHandover([...entries, { ...reply, refersTo: fromPeter.id }]);
     expect(after.unanswered.map((entry) => entry.id)).toEqual([W.freeTextIn]);
-    expect(after.open.map((view) => view.entry.id)).toEqual([toPeter2.id, toHans3.id]);
+    expect(after.undelivered.map((view) => view.entry.id)).toEqual([toPeter2.id, toHans3.id]);
   });
 
-  it("a retry moves a given-up order back among the open; a manual roger closes it", () => {
+  it("a retry moves a given-up message back among the undelivered; a given-up by hand with a reason keeps it given up", () => {
     const retried = statusChange({ refersTo: toPeter1.id, to: "sent", at: "2026-10-28T20:00:00Z" });
     const after = buildHandover([...entries, retried]);
     expect(after.givenUp).toEqual([]);
-    expect(after.open.map((view) => view.entry.id)).toEqual([toPeter1.id, toPeter2.id, toHans3.id]);
+    expect(after.undelivered.map((view) => view.entry.id)).toEqual([
+      toPeter1.id,
+      toPeter2.id,
+      toHans3.id,
+    ]);
 
-    const closed = statusChange({
+    // "Send by courier" writes the reason on the original (store/handover.ts): the message
+    // stays in the given-up list, its history says what was done.
+    const byCourier = statusChange({
       refersTo: toPeter1.id,
-      to: "roger",
+      to: "given_up",
       at: "2026-10-28T20:00:00Z",
       text: "sent via Courier",
     });
-    const afterClose = buildHandover([...entries, closed]);
-    expect(afterClose.givenUp).toEqual([]);
-    expect(afterClose.open.map((view) => view.entry.id)).toEqual([toPeter2.id, toHans3.id]);
-  });
-
-  it("a close by the staff takes the order out of both lists (P3-09), and a late Rn for it is not an unanswered incoming message", () => {
-    const closedOpen = statusChange({
-      refersTo: toPeter2.id,
-      to: "closed",
-      at: "2026-10-28T20:00:00Z",
-      text: "",
-    });
-    const closedGivenUp = statusChange({
-      refersTo: toPeter1.id,
-      to: "closed",
-      at: "2026-10-28T20:00:01Z",
-      text: "Peter er kørt",
-    });
-    const after = buildHandover([...entries, closedOpen, closedGivenUp]);
-    expect(after.open.map((view) => view.entry.id)).toEqual([toHans3.id]);
-    expect(after.givenUp).toEqual([]);
-    // The field's late R2 for Peter's #2: an ordinary incoming entry, but the closed
-    // message's answer, so not something the next operator has to answer.
-    const lateR2 = messageIn({
-      counterpartyId: PETER,
-      text: "R2",
-      at: "2026-10-28T20:05:00Z",
-      transport: "mesh",
-    });
-    const withLate = buildHandover([...entries, closedOpen, closedGivenUp, lateR2]);
-    expect(withLate.unanswered.map((entry) => entry.id)).toEqual([W.freeTextIn, fromPeter.id]);
-    // An R2 before the close, or an R for another number, is as unanswered as any plain text.
-    const earlyR2 = messageIn({ counterpartyId: PETER, text: "R2", at: "2026-10-28T19:58:00Z" });
-    const r9 = messageIn({ counterpartyId: PETER, text: "R9", at: "2026-10-28T20:06:00Z" });
-    expect(
-      unansweredIncoming([...entries, closedOpen, closedGivenUp, earlyR2, r9]).map((e) => e.id),
-    ).toEqual([W.freeTextIn, fromPeter.id, earlyR2.id, r9.id]);
-  });
-
-  it("a manual roger's reason is not an entry id and matches no incoming message", () => {
-    const closed = statusChange({
-      refersTo: toPeter1.id,
-      to: "roger",
-      at: "2026-10-28T20:00:00Z",
-      text: "Peter kom forbi",
-    });
-    expect(unansweredIncoming([...entries, closed]).map((entry) => entry.id)).toEqual([
-      W.freeTextIn,
-      fromPeter.id,
+    const afterCourier = buildHandover([...entries, byCourier]);
+    expect(afterCourier.givenUp.map((view) => view.entry.id)).toEqual([toPeter1.id]);
+    expect(afterCourier.givenUp[0]?.history.at(-1)?.entry.text).toBe("sent via Courier");
+    expect(afterCourier.undelivered.map((view) => view.entry.id)).toEqual([
+      toPeter2.id,
+      toHans3.id,
     ]);
   });
 
@@ -349,29 +332,25 @@ describe("the handover lists over the walkthrough plus extras", () => {
     const BATCH = "01JB8ZK3QX9V2M4N6P8R0T2X10";
     const a = messageOut({
       counterpartyId: HANS,
-      seqNo: 4,
-      body: "Meld status",
+      text: "Meld status",
       at: "2026-10-28T20:10:00Z",
       batchId: BATCH,
     });
     const b = messageOut({
       counterpartyId: PETER,
-      seqNo: 3,
-      body: "Meld status",
+      text: "Meld status",
       at: "2026-10-28T20:10:01Z",
       batchId: BATCH,
     });
     const c = messageOut({
       counterpartyId: RADIO3,
-      seqNo: 1,
-      body: "Meld status",
+      text: "Meld status",
       at: "2026-10-28T20:10:02Z",
       batchId: BATCH,
     });
     const chain = [
       statusChange({ refersTo: a.id, to: "sent", at: "2026-10-28T20:10:05Z" }),
       statusChange({ refersTo: a.id, to: "delivered", at: "2026-10-28T20:10:09Z" }),
-      statusChange({ refersTo: a.id, to: "roger", at: "2026-10-28T20:11:00Z", text: id(999) }),
       statusChange({ refersTo: b.id, to: "sent", at: "2026-10-28T20:10:15Z" }),
       statusChange({
         refersTo: b.id,
@@ -381,16 +360,20 @@ describe("the handover lists over the walkthrough plus extras", () => {
       }),
     ];
     const views = messageViews(buildTimeline([...entries, a, b, c, ...chain]));
-    // The walkthrough's #1 and the courier record, the three extras, the three of the batch.
+    // The walkthrough's order and the courier record, the three extras, the three of the batch.
     expect(views).toHaveLength(8);
     expect(views.filter((view) => view.entry.batchId === BATCH)).toHaveLength(3);
-    expect(openOrders(views).map((view) => view.entry.id)).toEqual([toPeter2.id, toHans3.id, c.id]);
+    expect(undeliveredOrders(views).map((view) => view.entry.id)).toEqual([
+      toPeter2.id,
+      toHans3.id,
+      c.id,
+    ]);
     expect(givenUpOrders(views).map((view) => view.entry.id)).toEqual([toPeter1.id, b.id]);
   });
 
-  it("the walkthrough alone: nothing open (#1 is roger, the courier record has no status), nothing given up, the free text unanswered", () => {
+  it("the walkthrough alone: nothing undelivered (the order is delivered, the courier record has no status), nothing given up, the reply unanswered", () => {
     const alone = buildHandover(walkthrough.entries);
-    expect(alone.open).toEqual([]);
+    expect(alone.undelivered).toEqual([]);
     expect(alone.givenUp).toEqual([]);
     expect(alone.unanswered.map((entry) => entry.id)).toEqual([W.freeTextIn]);
     // The courier record's follow-up was a point, closed: the handover's first list is empty.
@@ -398,7 +381,12 @@ describe("the handover lists over the walkthrough plus extras", () => {
   });
 
   it("an empty incident has empty lists", () => {
-    expect(buildHandover([])).toEqual({ points: [], open: [], givenUp: [], unanswered: [] });
+    expect(buildHandover([])).toEqual({
+      points: [],
+      undelivered: [],
+      givenUp: [],
+      unanswered: [],
+    });
   });
 
   it("the open points are the first list, oldest first; a closed point leaves it and a reopened one is back (P3-05)", () => {
@@ -435,7 +423,7 @@ describe("the handover lists over the walkthrough plus extras", () => {
     ).toEqual(["Kælder i nr 4: pumpe", "Hent Peter ved nr 4"]);
     // The other lists do not move: a point is not a message and answers nothing.
     const lists = buildHandover([...withPoints, closed, reopened]);
-    expect(lists.open.map((view) => view.entry.id)).toEqual([toPeter2.id, toHans3.id]);
+    expect(lists.undelivered.map((view) => view.entry.id)).toEqual([toPeter2.id, toHans3.id]);
     expect(lists.unanswered.map((entry) => entry.id)).toEqual([W.freeTextIn, fromPeter.id]);
   });
 });

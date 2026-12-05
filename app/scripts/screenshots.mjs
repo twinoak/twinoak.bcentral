@@ -12,11 +12,10 @@
 // walkthrough's courier record open (P3-07: a message by hand has no status column, no
 // history and no Mark, only its point and Correct; the seed also holds a reply by phone),
 // with a pending recipient of the send-to-all open while it waits in the paused queue
-// (P3-08: Mark and Correct, no Send, and the side card's "n waiting — no radio" line),
-// with the message the staff closed open on its history — the close with its note, the
-// field's late R1 — and the dash in its confirmed slot, and with a delivered row open on
-// the Close form (P3-09; the side card carries Close on each row it may close),
-// the handover with a given-up row open, the register as its list, with the Add contact
+// (P3-08: Give up and Correct, no Send, and the side card's "n waiting — no radio" line),
+// with a sent message whose receipt is still out open on the Give up form (P4-00: the two-slot
+// column — sent · delivered — and the "Undelivered messages" card that a delivered message
+// leaves), the handover with a given-up row open, the register as its list, with the Add contact
 // form open and filtered to the contacts without a radio (P3-06), the journal at the largest
 // size and in high contrast, the two long pages whole, the three print pages as A4 PDFs too. The files
 // go to tasks/phase-2/reports/screens/ and are
@@ -147,14 +146,6 @@ function seedEnvelope() {
   );
   const byLabel = (label) => register.find((entry) => entry.label === label).id;
 
-  // #n per recipient never resets (text-protocol.md): one counter across both incidents.
-  const seqNos = new Map();
-  const nextSeq = (counterpartyId) => {
-    const next = (seqNos.get(counterpartyId) ?? 0) + 1;
-    seqNos.set(counterpartyId, next);
-    return next;
-  };
-
   let deviceSeq = 0;
   const entries = [];
   const add = (fields) => {
@@ -164,9 +155,9 @@ function seedEnvelope() {
     return entry;
   };
   // A message_out with its status chain, five seconds apart; `given_up` carries a reason.
+  // The text is as typed (text protocol v2), with the ØVELSE prefix in a drill.
   const out = (incidentId, makeId, label, timestamp, text, statuses, extra = {}) => {
     const counterpartyId = byLabel(label);
-    const seqNo = nextSeq(counterpartyId);
     const message = add({
       id: makeId(),
       incidentId,
@@ -174,8 +165,7 @@ function seedEnvelope() {
       type: "message_out",
       transport: "mesh",
       counterpartyId,
-      seqNo,
-      text: `${extra.prefix ?? ""}#${seqNo} ${text}`,
+      text: `${extra.prefix ?? ""}${text}`,
       ...(extra.refersTo ? { refersTo: extra.refersTo } : {}),
       ...(extra.batchId ? { batchId: extra.batchId } : {}),
     });
@@ -203,19 +193,6 @@ function seedEnvelope() {
       text,
       dedupeKey: dedupeKey(),
     });
-  // A roger: the "Rn" from the radio, then the status change that carries the incoming id.
-  const roger = (incidentId, makeId, message, label, timestamp) => {
-    const reply = inbound(incidentId, makeId, label, timestamp, `R${message.seqNo}`);
-    add({
-      id: makeId(),
-      incidentId,
-      timestamp,
-      type: "status_change",
-      refersTo: message.id,
-      newStatus: "roger",
-      text: reply.id,
-    });
-  };
 
   // The drill, three days before: a few lines, every outgoing text with the on-air prefix.
   const drill = {
@@ -235,7 +212,7 @@ function seedEnvelope() {
     type: "note",
     text: "Øvelsen startet, tre radioer udleveret ved klubhuset",
   });
-  const drillOrder = out(
+  out(
     drill.id,
     idBefore,
     "Peter",
@@ -244,7 +221,7 @@ function seedEnvelope() {
     ["sent", "delivered"],
     { prefix: "ØVELSE " },
   );
-  roger(drill.id, idBefore, drillOrder, "Peter", drillAt("10:07:00"));
+  inbound(drill.id, idBefore, "Peter", drillAt("10:07:00"), "Alt ok på Søndergade");
   out(
     drill.id,
     idBefore,
@@ -264,18 +241,14 @@ function seedEnvelope() {
     }
     add({ ...entry });
   }
-  // Hans's #1 is the walkthrough's only number: its courier record has none (P3-07).
-  seqNos.set(hansId, 1);
+  void hansId;
 
-  // The evening: open orders, given-up messages, unanswered and answered incoming messages,
-  // a roger, a note, a phone call.
+  // The evening: messages waiting on the radio, given-up messages, unanswered and answered
+  // incoming messages, a note, a phone call.
   const id = idAfter;
   out(real.id, id, "Peter", at("19:12:00"), "Meld status for Søndergade", ["sent", "delivered"]);
   out(real.id, id, "Lise", at("19:14:00"), "Er der strøm i nr 12?", ["sent"]);
-  const toOle = out(real.id, id, "Ole", at("19:15:00"), "Kør til Nørregade 4 med pumpen", [
-    "sent",
-    "delivered",
-  ]);
+  out(real.id, id, "Ole", at("19:15:00"), "Kør til Nørregade 4 med pumpen", ["sent", "delivered"]);
   out(real.id, id, "Eva", at("19:16:00"), "Meld status", ["sent", "given_up"]);
   out(real.id, id, "Kurt", at("19:18:00"), "Hent nøglen hos Peter", ["sent", "given_up"]);
   const fromLise = inbound(
@@ -310,10 +283,7 @@ function seedEnvelope() {
     at("19:22:00"),
     "Kælderen i nr 8 har vand, hvad gør vi",
   );
-  const mette = out(real.id, id, "Mette", at("19:25:00"), "Pumpe på vej til nr 4", [
-    "sent",
-    "delivered",
-  ]);
+  out(real.id, id, "Mette", at("19:25:00"), "Pumpe på vej til nr 4", ["sent", "delivered"]);
   out(
     real.id,
     id,
@@ -325,7 +295,9 @@ function seedEnvelope() {
       refersTo: fromAnne.id,
     },
   );
-  roger(real.id, id, mette, "Mette", at("19:29:00"));
+  // Mette's answer: an ordinary incoming message (text protocol v2: nothing in it is read;
+  // the order above is delivered and done).
+  inbound(real.id, id, "Mette", at("19:29:00"), "Modtaget, pumpen er på vej");
   add({
     id: id(),
     incidentId: real.id,
@@ -333,28 +305,16 @@ function seedEnvelope() {
     type: "note",
     text: "Vagtskifte planlagt 22:00, Mette tager over",
   });
-  // Ole's #1, delivered, never confirmed: the staff close it with a note (P3-09), and his
-  // R1 comes in later — an ordinary incoming message by the protocol, listed on the closed
-  // row as a late roger.
-  add({
-    id: id(),
-    incidentId: real.id,
-    timestamp: at("19:35:00"),
-    type: "status_change",
-    refersTo: toOle.id,
-    newStatus: "closed",
-    text: "Ole er kørt, ingen R",
-  });
-  // Ole's late R1: after the close, so no status change — stored as it came (and before
-  // the phone call, which stays the newest incoming row for the P3-05 capture).
-  inbound(real.id, id, "Ole", at("19:39:00"), "R1");
+  // Ole answers his delivered order later, as free text, before the phone call (which
+  // stays the newest incoming row for the P3-05 capture).
+  inbound(real.id, id, "Ole", at("19:39:00"), "Er fremme ved nr 4, pumpen kører");
 
-  // Send to all, half drained: three roger, five delivered, four sent, thirteen pending —
-  // the pending ones come back as a restored batch in the queue after a reload.
+  // Send to all, half drained: eight delivered, four sent, thirteen pending — the pending
+  // ones come back as a restored batch in the queue after a reload.
   const batchId = id();
   radios.forEach((entry, i) => {
     const statuses = i < 8 ? ["sent", "delivered"] : i < 12 ? ["sent"] : [];
-    const message = out(
+    out(
       real.id,
       id,
       entry.label,
@@ -363,9 +323,6 @@ function seedEnvelope() {
       statuses,
       { batchId },
     );
-    if (i < 3) {
-      roger(real.id, id, message, entry.label, at(`19:41:${String(10 + i * 7).padStart(2, "0")}`));
-    }
   });
   // A call from a contact without a radio (P3-06): recorded against her on New record, and
   // the staff's answer by phone: a plain record with no number and no status (P3-07),
@@ -525,7 +482,7 @@ async function captureSize(browser, base, data, width, height) {
   // What the staff's browser holds before the app starts: the operator, the device id (the
   // envelope's, so the store's counters follow its entries), Danish, the incident. Headless
   // Chromium refuses persistent storage, which an installed app on a laptop is granted, so
-  // the promise is given here; the chip then says only that no journal folder is set.
+  // the promise is given here; the storage chip is then hidden, as on the staff's laptop.
   await context.addInitScript(
     ({ deviceId, incidentId }) => {
       if (localStorage.getItem("bcentral.settings") === null) {
@@ -667,7 +624,7 @@ async function captureSize(browser, base, data, width, height) {
   await givenUp.locator(".row-area").waitFor({ state: "hidden" });
   await shot("journal-batch");
   // A recipient still pending (P3-08): the screenshot run has no radio, so the batch's
-  // pending messages wait in the paused queue — the open row offers Mark and Correct, no
+  // pending messages wait in the paused queue — the open row offers Give up and Correct, no
   // Send, and the side card says how many wait. Opening it keeps the batch open.
   const queuedRecipient = page
     .locator('.rows-box .rows > li[data-nested="true"]:has(.slot:first-child[data-shape="hollow"])')
@@ -684,40 +641,24 @@ async function captureSize(browser, base, data, width, height) {
     state: "hidden",
   });
 
-  // The message the staff closed (P3-09): Ole's #1 open on its history — sent, delivered,
-  // "lukket af staben · Ole er kørt, ingen R", then his late R1 — with the dash in its
-  // confirmed slot and Åbn punkt · Ret alone (no Retry, no Mark, no Close).
+  // A sent message whose receipt is still out (P4-00): Lise's order open on the Give up form
+  // — the reason field, Opgiv and Annullér — with the clock in its delivered slot; the side
+  // card "Ikke leverede beskeder" lists it, and not the delivered ones.
   await page.locator(".rows-box").evaluate((box) => box.scrollTo(0, 0));
-  const closedRow = page
-    .locator('.rows-box .rows > li[data-type="message_out"]:has(.slot[data-shape="dash"])')
-    .first();
-  await closedRow.scrollIntoViewIfNeeded();
-  await line(closedRow).click();
-  await closedRow.locator("[data-late-roger]").waitFor();
-  await shot("journal-closed");
-  await page.keyboard.press("Escape");
-  await closedRow.locator(".row-area").waitFor({ state: "hidden" });
-  // A delivered message with no R open on its Close form (P3-09): the one field "Bemærkning
-  // (valgfri)", Luk and Annullér; the side card's rows carry Luk as well.
-  const deliveredRow = page
+  const waitingRow = page
     .locator(
-      '.rows-box .rows > li[data-type="message_out"]:not([data-nested]):has(.slot[data-slot="delivered"][data-shape="filled"]):has(.slot[data-slot="roger"][data-shape="hollow"])',
+      '.rows-box .rows > li[data-type="message_out"]:not([data-nested]):has(.slot[data-slot="delivered"][data-shape="clock"])',
     )
     .first();
-  await deliveredRow.scrollIntoViewIfNeeded();
-  await line(deliveredRow).click();
-  await deliveredRow.locator('[data-action="close"]').click();
-  await deliveredRow.locator("[data-close-form]").waitFor();
-  // The side card scrolled to its first Close (the pending recipients of the send-to-all
-  // at its top have none: pending is not closed, it is sent, marked or left).
-  const cardClose = page.locator('[data-open-items] [data-action="close"]').first();
-  await cardClose.waitFor();
-  await cardClose.scrollIntoViewIfNeeded();
-  await shot("journal-close");
+  await waitingRow.scrollIntoViewIfNeeded();
+  await line(waitingRow).click();
+  await waitingRow.getByRole("button", { name: da["journal.action.status"] }).click();
+  await waitingRow.locator(".row-form input").waitFor();
+  await shot("journal-give-up");
   await page.keyboard.press("Escape");
-  await deliveredRow.locator("[data-close-form]").waitFor({ state: "hidden" });
+  await waitingRow.locator(".row-form").waitFor({ state: "hidden" });
   await page.keyboard.press("Escape");
-  await deliveredRow.locator(".row-area").waitFor({ state: "hidden" });
+  await waitingRow.locator(".row-area").waitFor({ state: "hidden" });
 
   // A message by hand (P3-07): the walkthrough's courier record open — no status column, no
   // history, no Mark; its point line (closed) and Reopen point · Correct.

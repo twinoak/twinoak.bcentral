@@ -6,7 +6,7 @@ import { applyAppearance } from "./lib/appearance.ts";
 import { updater } from "./lib/updates.svelte.ts";
 import { persistence } from "./lib/persistence.svelte.ts";
 import { settings } from "./lib/settings.svelte.ts";
-import { drillMode, journalStore, mirror } from "./store/index.ts";
+import { drillMode, journalStore } from "./store/index.ts";
 import type { Envelope } from "./store/types.ts";
 
 declare global {
@@ -42,10 +42,9 @@ applyAppearance(document.documentElement, settings);
 // The service worker waits for the operator's click before it takes over (lib/updates).
 updater.start(registerSW);
 
-// Ask the browser to keep the journal, and reconnect the journal folder (P1-04). Both report
-// through the top bar; neither can fail the app.
+// Ask the browser to keep the journal (P1-04). The answer shows in the top bar; it cannot
+// fail the app.
 void persistence.start();
-void mirror.start();
 
 // The drill band on every screen (P1-05) follows the current incident from here on.
 void drillMode.start();

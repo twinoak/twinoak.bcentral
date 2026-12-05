@@ -7,8 +7,9 @@
   // rest of the viewport and scrolls inside. Reply on a row opens the tab the incoming
   // message's transport decides (lib/composePrefill.ts). The side
   // column holds three cards — points (P3-05: the staff's to-do list, opened from any row),
-  // open items (with Close on each row the staff may close, P3-09) and "last heard from" —
-  // each with its count in the title; under 60 rem it stacks under the main column. On
+  // undelivered messages (P4-00: the radio messages not yet at the recipient's radio, oldest
+  // first) and "last heard from" — each with its count in the title; under 60 rem it stacks
+  // under the main column. On
   // first run (no operator name) a
   // setup card sits at the top of the main column and goes when the name is saved. The
   // incident itself — picking, creating, closing, export, print — is the switcher in the
@@ -37,13 +38,11 @@
   import {
     buildTimeline,
     entriesById,
-    openItems,
     pointsFor,
     sortedByLastHeard,
-    type OpenItem,
+    undeliveredItems,
     type PointView,
   } from "../store/journalView.ts";
-  import { isClosable } from "../store/outgoing.ts";
   import { sortedByLabel } from "../store/register.ts";
   import { statusOf } from "../store/status.ts";
   import type { Incident, JournalEntry, RegisterEntry, Status } from "../store/types.ts";
@@ -80,7 +79,7 @@
   const labels = $derived(new Map(register.map((entry) => [entry.id, entry.label])));
   const rows = $derived(buildTimeline(entries));
   const byId = $derived(entriesById(entries));
-  const open = $derived(openItems(entries));
+  const undelivered = $derived(undeliveredItems(entries));
   // Every point of the incident, and the point of each origin entry (P3-05).
   const points = $derived(pointsFor(entries));
   const pointsByOrigin = $derived(
@@ -90,14 +89,15 @@
   const active = $derived(outbox.active());
   const queued = $derived(outbox.queued());
   // Messages the send-to-all queue holds (P0-08) are on their way too: no Send / Retry on
-  // them; they can be marked by hand (P3-08) while nothing is on the air.
+  // them; they can be given up by hand (P3-08) while nothing is on the air.
   const waitingInQueue = $derived(sendQueue.waiting());
   const handedToOutbox = $derived(sendQueue.sending());
-  // The "Unconfirmed messages" card's help line (P3-08): how many of its items wait in the
+  // The "Undelivered messages" card's help line (P3-08): how many of its items wait in the
   // queue while it is paused for lack of a radio.
   const pausedCount = $derived(
     sendQueue.phase() === "paused"
-      ? [...open.values()].flat().filter((item) => waitingInQueue.includes(item.message.id)).length
+      ? [...undelivered.values()].flat().filter((item) => waitingInQueue.includes(item.message.id))
+          .length
       : 0,
   );
 
@@ -180,7 +180,8 @@
     return null;
   }
 
-  // Transmitting, waiting or held by nobody (lib/sendState.ts): what decides Mark and Retry.
+  // Transmitting, waiting or held by nobody (lib/sendState.ts): what decides Give up and
+  // Retry.
   function sendState(messageId: string): SendState {
     return sendStateOf(messageId, {
       active,
@@ -202,23 +203,11 @@
 
   // --- row actions -------------------------------------------------------------------------
 
-  // Mark by hand (P3-08): the message leaves the send queue first, then the status is written;
-  // refused while the radio is transmitting it (the row hides Mark then).
+  // Give up by hand (P3-08): the message leaves the send queue first, then the status is
+  // written; refused while the radio is transmitting it (the row hides Give up then).
   async function manual(message: JournalEntry, status: Status, reason: string) {
     await sendActions.markByHand(message, status, reason);
     await changed();
-  }
-
-  // Close (P3-09): the same path — out of the queue first, then `closed` with the note.
-  async function close(message: JournalEntry, note: string) {
-    await sendActions.closeByHand(message, note);
-    await changed();
-  }
-
-  // Which items of the "Unconfirmed messages" card offer Close: the row rule's status half
-  // (sent, delivered or given up) and not transmitting.
-  function canCloseItem(item: OpenItem): boolean {
-    return isClosable(item.status) && sendState(item.message.id) !== "transmitting";
   }
 
   async function correct(entry: JournalEntry, text: string) {
@@ -363,7 +352,6 @@
           {canRetry}
           onretry={transmit}
           onmanual={manual}
-          onclose={close}
           oncorrect={correct}
           onreply={reply}
           onopenpoint={openPointFrom}
@@ -375,14 +363,7 @@
 
     <aside class="side">
       <PointsPanel {points} {labels} onselect={showEntry} onclose={closePointWith} />
-      <OpenItemsPanel
-        groups={open}
-        {labels}
-        {pausedCount}
-        onselect={showEntry}
-        canClose={canCloseItem}
-        onclose={close}
-      />
+      <OpenItemsPanel groups={undelivered} {labels} {pausedCount} onselect={showEntry} />
       <LastHeardPanel rows={heardRows} />
     </aside>
   </div>

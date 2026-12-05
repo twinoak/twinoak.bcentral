@@ -1,14 +1,15 @@
 <script lang="ts">
   // The MeshCore tab (P3-01; P0-05's compose form): one message over the radio, and nothing
   // else — recipient, text, Send. No transport choice: the transport is mesh, always; what
-  // the operator writes in by hand is the New record tab (ManualEntryForm). Shows the
-  // predicted "#n " prefix and the byte count against the 160-byte limit; Send is disabled
-  // over it. On send the message is stored with its reserved #n and handed to the parent,
-  // which sends it through the outbox and shows the progress — or, with no radio connected
-  // (P3-08), puts it in the send queue, where it waits for a radio and can be confirmed or
-  // given up by hand from its row; the form says so under the fields. The recipient list is the
-  // register's contacts with a radio (P3-06) and nothing else; a contact reached by phone,
-  // courier or in person is not in it, and the store refuses it too.
+  // the operator writes in by hand is the New record tab (ManualEntryForm). The text goes
+  // out as typed (text-protocol.md v2), with the ØVELSE prefix in front in a drill; the meta
+  // line says so and counts the bytes against the 160-byte limit, Send is disabled over it.
+  // On send the message is stored and handed to the parent, which sends it through the
+  // outbox and shows the progress — or, with no radio connected (P3-08), puts it in the send
+  // queue, where it waits for a radio and can be given up by hand from its row; the form says
+  // so under the fields. The recipient list is the register's contacts with a radio (P3-06)
+  // and nothing else; a contact reached by phone, courier or in person is not in it, and the
+  // store refuses it too.
   //
   // Reply from the row (P1-02): the parent calls prefill() with the sender of an incoming
   // mesh message (lib/composePrefill.ts routes a reply by its transport); the form takes the
@@ -28,7 +29,7 @@
   import { hasOperatorName } from "../lib/settings.svelte.ts";
   import { onShortcut } from "../lib/shortcutDispatch.ts";
   import type { JournalEntry, RegisterEntry } from "../store/types.ts";
-  import { composeMeshMessage, lastSeqNo } from "../store/index.ts";
+  import { composeMeshMessage } from "../store/index.ts";
   import { MAX_MESSAGE_BYTES, previewText, replySnippet } from "../store/outgoing.ts";
   import { radioContacts } from "../store/register.ts";
   import { radio } from "../radio/index.ts";
@@ -36,8 +37,8 @@
 
   interface Props {
     incidentId: string;
-    // True in a drill incident (P1-05): the shown prefix and the byte counter carry the
-    // ØVELSE prefix the store will put in front of the text.
+    // True in a drill incident (P1-05): the meta line and the byte counter carry the ØVELSE
+    // prefix the store will put in front of the text.
     drill?: boolean;
     // The register, sorted as the parent wants it shown; the form lists the contacts with a
     // radio.
@@ -62,35 +63,11 @@
   let form: HTMLFormElement | undefined = $state(undefined);
   let textField: HTMLTextAreaElement | undefined = $state(undefined);
 
-  // The recipient's last #n from the store, re-read whenever the recipient changes or a
-  // message was sent, so the shown prefix is the one that will be reserved.
-  let last = $state(0);
-  let lastLoadedFor = $state("");
-  async function loadLast(id: string) {
-    if (id === "") {
-      last = 0;
-      lastLoadedFor = "";
-      return;
-    }
-    const n = await lastSeqNo(id);
-    if (counterpartyId === id) {
-      last = n;
-      lastLoadedFor = id;
-    }
-  }
-  $effect(() => {
-    void loadLast(counterpartyId);
-  });
-
-  const preview = $derived(previewText(last, body, drill));
+  // The text as it will go out: the drill prefix and the byte count (store/outgoing.ts).
+  const preview = $derived(previewText(body, drill));
   const radioReady = $derived(radio.state() === "connected" || radio.state() === "blind");
   const canSend = $derived(
-    hasOperatorName() &&
-      counterpartyId !== "" &&
-      lastLoadedFor === counterpartyId &&
-      !preview.empty &&
-      !preview.tooLong &&
-      !busy,
+    hasOperatorName() && counterpartyId !== "" && !preview.empty && !preview.tooLong && !busy,
   );
 
   async function focusText() {
@@ -137,7 +114,6 @@
       });
       body = "";
       replying = null;
-      await loadLast(counterpartyId);
       onsent(message);
     } catch (failure) {
       error = t("send.composeFailed", {
@@ -221,9 +197,14 @@
     </button>
   </div>
 
-  <!-- The meta line: the prefix the message goes out with, the byte counter, the key. -->
+  <!-- The meta line: how the text goes out (as typed, or with the drill prefix), the byte
+       counter, the key. -->
   <div class="meta field-help" id="send-meta">
-    <span>{t("send.textHelp", { prefix: preview.prefix })}</span>
+    <span
+      >{preview.prefix === ""
+        ? t("send.textHelp")
+        : t("send.textHelpPrefix", { prefix: preview.prefix })}</span
+    >
     <span class="counter" class:field-error={preview.tooLong} role="status">
       {t("send.bytes", { bytes: preview.bytes, max: MAX_MESSAGE_BYTES })}
     </span>

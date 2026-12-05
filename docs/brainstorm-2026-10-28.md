@@ -83,6 +83,10 @@ The register binds a radio's public key to a person, a street and a role.
 
 ## 5. Communication model
 
+*Note (2026-12-05, P4-00): the roger step, the `#n` numbering and the `R` / `Rn` parsing
+described below were dropped after the first drill; the current rules are
+`contract/text-protocol.md` (version 2). The rest of this section stays as history.*
+
 ### All traffic is 1:1
 
 Originally channel messages (many-to-many) were considered. Dropped: it drowns, and the staff

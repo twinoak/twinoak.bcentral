@@ -1,11 +1,11 @@
 <script lang="ts">
   // Settings (P0-01 … P1-09; on the design language in P2-04): one column of cards, one per
-  // topic — Operator, Clock, Journal folder, Radio, Hub, Text & contrast, Language, About.
-  // The save pattern: a card with typed values (Operator, Radio, Hub) has its own Save
-  // button, validates its own fields and shows the Saved toast; a card with switches (Clock,
-  // Text & contrast, Language) applies at once, as before; the Journal folder's buttons are
-  // user gestures the mirror needs. The clock-confirm checkbox stays here and in the clock
-  // chip's popover (docs/design.md §Screens).
+  // topic — Operator, Clock, Radio, Hub, Text & contrast, Language, About. The save pattern:
+  // a card with typed values (Operator, Radio, Hub) has its own Save button, validates its
+  // own fields and shows the Saved toast; a card with switches (Clock, Text & contrast,
+  // Language) applies at once, as before. The clock-confirm checkbox stays here and in the
+  // clock chip's popover (docs/design.md §Screens). The browser's storage is a line under
+  // About: the box is the journal of record (P4-00), the browser keeps its local copy.
   import { t, language } from "../i18n/index.svelte.ts";
   import {
     FONT_SIZES,
@@ -24,7 +24,6 @@
   import { updater } from "../lib/updates.svelte.ts";
   import { formatBytes, persistence } from "../lib/persistence.svelte.ts";
   import { radio } from "../radio/index.ts";
-  import { mirror } from "../store/index.ts";
   import Icon from "../components/Icon.svelte";
   import LanguageSelect from "../components/LanguageSelect.svelte";
 
@@ -33,30 +32,7 @@
     return new Date(iso).toLocaleString(language(), { dateStyle: "medium", timeStyle: "short" });
   }
 
-  // The journal folder (P1-04): picking, reconnecting and forgetting are user gestures here;
-  // the mirror's own state says how the folder is doing.
-  let folderBusy = $state(false);
-  let folderError: string | null = $state(null);
-  const mirrorState = $derived(mirror.state());
   const usage = $derived(persistence.usage());
-
-  function formatClockTime(iso: string): string {
-    return new Date(iso).toLocaleTimeString(language(), { timeStyle: "medium" });
-  }
-
-  async function folderAction(action: () => Promise<void>) {
-    folderBusy = true;
-    folderError = null;
-    try {
-      await action();
-    } catch (failure) {
-      folderError = t("settings.journalFolder.chooseFailed", {
-        error: failure instanceof Error ? failure.message : String(failure),
-      });
-    } finally {
-      folderBusy = false;
-    }
-  }
 
   // The PC's clock, shown so the operator can judge it before confirming it. Ticks once a
   // second while the page is open.
@@ -210,97 +186,6 @@
     <p class="msg" class:msg-warn={clockUnknown} class:msg-ok={!clockUnknown} role="status">
       <Icon name={clockUnknown ? "warning" : "check"} />{t(`settings.clockTrust.${clockTrust()}`)}
     </p>
-  </section>
-
-  <!-- Journal folder (P1-04): a copy of the journal outside the browser. The handle is kept
-       in the journal database; the browser re-asks for the permission after a restart. -->
-  <section class="card" aria-labelledby="folder-heading">
-    <h2 id="folder-heading" class="card-title">{t("settings.journalFolder")}</h2>
-    <p class="msg">{t("settings.journalFolderHelp")}</p>
-    {#if !mirror.supported()}
-      <p class="msg msg-danger"><Icon name="warning" />{t("settings.journalFolder.unsupported")}</p>
-    {:else}
-      {#if mirrorState === "off"}
-        <p class="msg"><Icon name="storage" />{t("settings.journalFolder.none")}</p>
-      {:else}
-        <dl class="dl">
-          <dt>{t("settings.journalFolder")}</dt>
-          <dd role="status">
-            {t("settings.journalFolder.current", { name: mirror.folderName() ?? "" })}
-          </dd>
-          <dd class="field-help">
-            {t("settings.journalFolder.file", { name: mirror.fileName() })}
-          </dd>
-        </dl>
-        {#if mirrorState === "needsPermission"}
-          <p class="msg msg-warn" role="alert">
-            <Icon name="warning" />{t("settings.journalFolder.needsPermission")}
-          </p>
-        {:else if mirrorState === "error"}
-          <p class="msg msg-danger" role="alert">
-            <Icon name="warning" />{t("settings.journalFolder.error", {
-              error: mirror.error() ?? "",
-            })}
-          </p>
-        {:else if mirror.lastWriteAt() !== null}
-          <p class="msg msg-ok">
-            <Icon name="check" />{t("settings.journalFolder.lastWrite", {
-              time: formatClockTime(mirror.lastWriteAt() ?? ""),
-            })}
-          </p>
-        {:else}
-          <p class="msg">{t("settings.journalFolder.neverWritten")}</p>
-        {/if}
-        {#if mirror.pending() > 0}
-          <p class="msg">{t("settings.journalFolder.pending", { count: mirror.pending() })}</p>
-        {/if}
-      {/if}
-      <div class="form-actions">
-        {#if mirrorState === "needsPermission"}
-          <button
-            type="button"
-            class="btn btn-primary"
-            disabled={folderBusy}
-            onclick={() => folderAction(() => mirror.reconnect())}
-          >
-            {t("settings.journalFolder.reconnect")}
-          </button>
-        {:else if mirrorState === "error"}
-          <button
-            type="button"
-            class="btn btn-primary"
-            disabled={folderBusy}
-            onclick={() => folderAction(() => mirror.retry())}
-          >
-            <Icon name="retry" />{t("settings.journalFolder.retry")}
-          </button>
-        {/if}
-        <button
-          type="button"
-          class="btn"
-          class:btn-primary={mirrorState === "off"}
-          disabled={folderBusy}
-          onclick={() => folderAction(() => mirror.chooseFolder())}
-        >
-          <Icon name="storage" />{mirrorState === "off"
-            ? t("settings.journalFolder.choose")
-            : t("settings.journalFolder.change")}
-        </button>
-        {#if mirrorState !== "off"}
-          <button
-            type="button"
-            class="btn"
-            disabled={folderBusy}
-            onclick={() => folderAction(() => mirror.forget())}
-          >
-            {t("settings.journalFolder.forget")}
-          </button>
-        {/if}
-      </div>
-      {#if folderError}
-        <p class="msg msg-danger" role="alert"><Icon name="warning" />{folderError}</p>
-      {/if}
-    {/if}
   </section>
 
   <!-- Radio: the state and the page, and the three numbers. -->
@@ -465,7 +350,8 @@
         <code>{settings.deviceId}</code>
         <span class="field-help">{t("settings.deviceIdHelp")}</span>
       </dd>
-      <!-- Persistent storage (P1-04): what navigator.storage said on start. -->
+      <!-- Persistent storage (P1-04): what navigator.storage said on start. The box keeps
+           the journal (P4-00); this is the browser's own copy. -->
       <dt>{t("settings.storage")}</dt>
       <dd>
         {#if persistence.persisted() === null}
@@ -575,10 +461,6 @@
 
   .msg {
     margin: 0;
-  }
-
-  .dl dd + .field-help {
-    grid-column: 2;
   }
 
   .dl .field-help {

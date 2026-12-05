@@ -110,45 +110,59 @@ describe("correcting a note by editing it", () => {
 });
 
 describe("correcting a message_out", () => {
-  it("keeps '#n ' fixed in front of the box and present in the stored text of a radio message", async () => {
+  it("a radio message's text is the box, whole; in a drill the 'ØVELSE ' prefix stays fixed in front and in the stored text", async () => {
     const store = await openTestStore();
     const hans = await store.createRegisterEntry({
       publicKey: "7a".repeat(32),
       label: "Hans",
       origin: "adhoc",
     });
-    for (let n = 1; n < 12; n++) {
-      await composeMessage(store, {
-        incidentId: INCIDENT,
-        operator: "Anne",
-        counterpartyId: hans.id,
-        transport: "mesh",
-        body: `besked ${n}`,
-      });
-    }
+    const drill = await store.createIncident({ name: "Øvelse", createdBy: "Anne", drill: true });
     const { message } = await composeMessage(store, {
+      incidentId: drill.id,
+      operator: "Anne",
+      counterpartyId: hans.id,
+      transport: "mesh",
+      body: "Meld status for Nørregade",
+    });
+    expect(message.text).toBe("ØVELSE Meld status for Nørregade");
+
+    const row = rowOf(buildTimeline(await store.entriesForIncident(drill.id)), message.id);
+    const form = correctionForm(row.entry, correctionsOf(row));
+    expect(form.prefix).toBe("ØVELSE ");
+    expect(form.body).toBe("Meld status for Nørregade");
+
+    const correction = await appendCorrection(store, form.target, {
+      operator: "Bo",
+      text: correctedText(form, "Meld status for Søndergade"),
+    });
+    expect(correction.text).toBe("ØVELSE Meld status for Søndergade");
+    expect(correction.refersTo).toBe(message.id);
+    expect(await store.getEntry(message.id)).toEqual(message);
+
+    const after = rowOf(buildTimeline(await store.entriesForIncident(drill.id)), message.id);
+    expect(currentText(after.entry, correctionsOf(after))).toBe(
+      "ØVELSE Meld status for Søndergade",
+    );
+    // The message's status and strip are untouched by the correction.
+    expect(after.kind === "message" && after.message.status).toBe("pending");
+
+    // In a real incident there is no prefix: the whole text is the box.
+    const { message: plain } = await composeMessage(store, {
       incidentId: INCIDENT,
       operator: "Anne",
       counterpartyId: hans.id,
       transport: "mesh",
       body: "Meld status for Nørregade",
     });
-    expect(message.text).toBe("#12 Meld status for Nørregade");
-
-    const row = rowOf(buildTimeline(await store.entriesForIncident(INCIDENT)), message.id);
-    const form = correctionForm(row.entry, correctionsOf(row));
-    expect(form.prefix).toBe("#12 ");
-    expect(form.body).toBe("Meld status for Nørregade");
-
-    const correction = await correctFromRow(store, message.id, "Meld status for Søndergade");
-    expect(correction.text).toBe("#12 Meld status for Søndergade");
-    expect(correction.refersTo).toBe(message.id);
-    expect(await store.getEntry(message.id)).toEqual(message);
-
-    const after = rowOf(buildTimeline(await store.entriesForIncident(INCIDENT)), message.id);
-    expect(currentText(after.entry, correctionsOf(after))).toBe("#12 Meld status for Søndergade");
-    // The message's status and strip are untouched by the correction.
-    expect(after.kind === "message" && after.message.status).toBe("pending");
+    expect(plain.text).toBe("Meld status for Nørregade");
+    const plainRow = rowOf(buildTimeline(await store.entriesForIncident(INCIDENT)), plain.id);
+    expect(correctionForm(plainRow.entry, correctionsOf(plainRow))).toMatchObject({
+      prefix: "",
+      body: "Meld status for Nørregade",
+    });
+    const corrected = await correctFromRow(store, plain.id, "Meld status for Søndergade");
+    expect(corrected.text).toBe("Meld status for Søndergade");
     store.close();
   });
 

@@ -5,7 +5,7 @@
 // second correction (a chain is one original with N corrections, never a correction of a
 // correction). Nothing in the model changes; the row then reads the new text (currentText).
 //
-// For a message_out the "#n " (or "ØVELSE #n ") prefix is the text protocol's, not the
+// For a radio message in a drill the "ØVELSE " prefix is the text protocol's, not the
 // operator's: the form shows it as a fixed prefix before the box and the stored correction
 // keeps it. What went on the air is not changed by a correction; the journal records that
 // the record was corrected, and the history shows both.
@@ -19,7 +19,7 @@ import type { JournalEntry } from "../store/types.ts";
 export interface CorrectionForm {
   // The entry the correction will refer to: the original, whatever was corrected before.
   target: JournalEntry;
-  // The fixed "#n " in front of the box; empty for anything but a numbered message.
+  // The fixed "ØVELSE " in front of the box; empty for anything but a drill's radio message.
   prefix: string;
   // What the box opens with: the current text without the prefix.
   body: string;

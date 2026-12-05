@@ -17,7 +17,7 @@ describe("dedupeKey", () => {
   it("reproduces the keys in contract/examples/walkthrough.json", async () => {
     const walkthrough = loadWalkthrough();
     const incoming = walkthrough.entries.filter((entry) => entry.type === "message_in");
-    expect(incoming.length).toBe(2);
+    expect(incoming.length).toBe(1);
     for (const entry of incoming) {
       const sender = walkthrough.register.find((r) => r.id === entry.counterpartyId);
       if (sender?.publicKey === undefined || entry.text === undefined) {

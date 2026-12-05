@@ -16,21 +16,19 @@ import type { JournalEntry, NewJournalEntry } from "./types.ts";
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const INCIDENT = "01JB8ZK3QX9V2M4N6P8R0T2W4Z";
 const HANS = "01JB8ZK3QX9V2M4N6P8R0T2W50";
-const PETER = "01JB8ZK3QX9V2M4N6P8R0T2W70";
 const HANS_KEY = "7a".repeat(32);
 
 function note(text: string): NewJournalEntry {
   return { incidentId: INCIDENT, operator: "Thomas", type: "note", text };
 }
 
-function messageOut(counterpartyId: string, seqNo: number, text: string): NewJournalEntry {
+function messageOut(counterpartyId: string, text: string): NewJournalEntry {
   return {
     incidentId: INCIDENT,
     operator: "Thomas",
     type: "message_out",
     transport: "mesh",
     counterpartyId,
-    seqNo,
     text,
   };
 }
@@ -76,26 +74,23 @@ describe("round trip of contract/examples/walkthrough.json", () => {
     store.close();
   });
 
-  it("the walkthrough's own counters are picked up for this device: #1 is Hans's only number, the courier record has none (P3-07)", async () => {
+  it("the walkthrough's own device counter is picked up for this device", async () => {
     const walkthrough = loadWalkthrough();
     const store = await openTestStore({ deviceId: walkthrough.deviceId });
     await store.importEnvelope(walkthrough);
-    expect(await store.lastDeviceSeq()).toBe(13);
-    expect(await store.lastSeqNo(HANS)).toBe(1);
+    expect(await store.lastDeviceSeq()).toBe(11);
 
     const next = await store.appendEntry(note("after import"));
-    expect(next.deviceSeq).toBe(14);
-    expect(await store.nextSeqNo(HANS)).toBe(2);
+    expect(next.deviceSeq).toBe(12);
     store.close();
   });
 
-  it("another device's entries do not move this device's counters", async () => {
+  it("another device's entries do not move this device's counter", async () => {
     const walkthrough = loadWalkthrough();
     const store = await openTestStore({ deviceId: "01JB8ZK3QX9V2M4N6P8R0T2W00" });
     await store.importEnvelope(walkthrough);
     expect(await store.lastDeviceSeq()).toBe(0);
-    expect(await store.lastSeqNo(HANS)).toBe(0);
-    expect((await store.allEntries()).length).toBe(13);
+    expect((await store.allEntries()).length).toBe(11);
     store.close();
   });
 
@@ -104,8 +99,8 @@ describe("round trip of contract/examples/walkthrough.json", () => {
     const store = await openTestStore({ deviceId: walkthrough.deviceId });
     await store.importEnvelope(walkthrough);
     await expect(store.importEnvelope(walkthrough)).rejects.toThrow();
-    expect((await store.allEntries()).length).toBe(13);
-    expect(await store.lastDeviceSeq()).toBe(13);
+    expect((await store.allEntries()).length).toBe(11);
+    expect(await store.lastDeviceSeq()).toBe(11);
     store.close();
   });
 
@@ -204,10 +199,10 @@ describe("appendEntry", () => {
     await store.appendEntry(note("before"));
 
     const invalid: NewJournalEntry[] = [
-      // mesh message_out without seqNo
-      { incidentId: INCIDENT, operator: "Thomas", type: "message_out", transport: "mesh", counterpartyId: HANS, text: "#1 x" },
-      // courier message_out with a seqNo, and one with a batchId (P3-07: a plain record has neither)
-      { incidentId: INCIDENT, operator: "Thomas", type: "message_out", transport: "courier", counterpartyId: HANS, seqNo: 1, text: "#1 x" },
+      // message_out without a counterparty, and one without a text
+      { incidentId: INCIDENT, operator: "Thomas", type: "message_out", transport: "mesh", text: "x" },
+      { incidentId: INCIDENT, operator: "Thomas", type: "message_out", transport: "mesh", counterpartyId: HANS },
+      // a phone message_out with a batchId (P3-07: a plain record has none)
       { incidentId: INCIDENT, operator: "Thomas", type: "message_out", transport: "phone", counterpartyId: HANS, batchId: "01JB8ZK3QX9V2M4N6P8R0T2X10", text: "x" },
       // message_in over mesh without dedupeKey
       { incidentId: INCIDENT, operator: "Thomas", type: "message_in", transport: "mesh", counterpartyId: HANS, text: "R1" },
@@ -252,50 +247,34 @@ describe("appendEntry", () => {
     store.close();
   });
 
-  it("keeps the per-recipient #n counter at the highest seqNo sent", async () => {
+  it("a radio message_out is stored as given, the text as it goes on the air; two to one recipient are two entries", async () => {
     const store = await openTestStore();
-    expect(await store.lastSeqNo(HANS)).toBe(0);
-    expect(await store.nextSeqNo(HANS)).toBe(1);
-    await store.appendEntry(messageOut(HANS, 1, "#1 Meld status"));
-    expect(await store.lastSeqNo(HANS)).toBe(1);
-    expect(await store.nextSeqNo(HANS)).toBe(2);
-    await store.appendEntry(messageOut(HANS, 2, "#2 Pumpe på vej"));
-    await store.appendEntry(messageOut(HANS, 5, "#5 out of order"));
-    expect(await store.lastSeqNo(HANS)).toBe(5);
-    expect(await store.nextSeqNo(HANS)).toBe(6);
-    // Another recipient counts on its own.
-    expect(await store.lastSeqNo(PETER)).toBe(0);
-    expect(await store.nextSeqNo(PETER)).toBe(1);
-    expect(await store.lastSeqNo(HANS)).toBe(6);
+    const first = await store.appendEntry(messageOut(HANS, "Meld status"));
+    const second = await store.appendEntry(messageOut(HANS, "Meld status"));
+    expect(first.text).toBe("Meld status");
+    expect(second.text).toBe("Meld status");
+    expect(first.id).not.toBe(second.id);
+    expect([first.deviceSeq, second.deviceSeq]).toEqual([1, 2]);
+    expect(await store.entriesForCounterparty(HANS)).toStrictEqual([first, second]);
+    // Nothing of the device's but its sequence is in meta: one key.
+    expect(await store.lastDeviceSeq()).toBe(2);
     store.close();
-  });
-
-  it("the #n counter survives a restart", async () => {
-    const name = uniqueDatabaseName();
-    const first = await openTestStore({ name });
-    expect(await first.nextSeqNo(HANS)).toBe(1);
-    expect(await first.nextSeqNo(HANS)).toBe(2);
-    first.close();
-    const second = await openTestStore({ name });
-    expect(await second.nextSeqNo(HANS)).toBe(3);
-    second.close();
   });
 });
 
 describe("queries", () => {
   it("finds entries by incident, counterparty and refersTo, and derives status", async () => {
     const store = await openTestStore();
-    const out = await store.appendEntry(messageOut(HANS, 1, "#1 Meld status"));
+    const out = await store.appendEntry(messageOut(HANS, "Meld status"));
     expect(await store.statusOf(out.id)).toBe("pending");
     const sent = await store.appendEntry(statusChange(out.id, "sent"));
     expect(await store.statusOf(out.id)).toBe("sent");
     const delivered = await store.appendEntry(statusChange(out.id, "delivered"));
     expect(await store.statusOf(out.id)).toBe("delivered");
-    const inbound = await store.appendEntry(messageIn("R1", await dedupeKey(HANS_KEY, 1793214220, "R1")));
-    const roger = await store.appendEntry({ ...statusChange(out.id, "roger"), text: inbound.id });
-    expect(await store.statusOf(out.id)).toBe("roger");
+    const inbound = await store.appendEntry(messageIn("Alle ok", await dedupeKey(HANS_KEY, 1793214220, "Alle ok")));
+    expect(await store.statusOf(out.id)).toBe("delivered");
     const aside = await store.appendEntry(note("phone call"));
-    // A courier record: a message_out with no seqNo, whose status is null, not pending (P3-07).
+    // A courier record: a message_out whose status is null, not pending (P3-07).
     const courier = await store.appendEntry({
       incidentId: INCIDENT,
       operator: "Thomas",
@@ -307,10 +286,10 @@ describe("queries", () => {
     expect(await store.statusOf(courier.id)).toBeNull();
     await expect(store.statusOf("01JB8ZK3QX9V2M4N6P8R0T2X99")).rejects.toThrow(RangeError);
 
-    expect(await store.entriesForIncident(INCIDENT)).toStrictEqual([out, sent, delivered, inbound, roger, aside, courier]);
+    expect(await store.entriesForIncident(INCIDENT)).toStrictEqual([out, sent, delivered, inbound, aside, courier]);
     expect(await store.entriesForIncident("01JB8ZK3QX9V2M4N6P8R0T2W99")).toStrictEqual([]);
     expect(await store.entriesForCounterparty(HANS)).toStrictEqual([out, inbound, courier]);
-    expect(await store.entriesReferringTo(out.id)).toStrictEqual([sent, delivered, roger]);
+    expect(await store.entriesReferringTo(out.id)).toStrictEqual([sent, delivered]);
     expect(await store.entriesReferringTo(aside.id)).toStrictEqual([]);
     store.close();
   });
@@ -422,7 +401,7 @@ describe("incidents and register", () => {
     const drill = await store.createIncident({ name: "Øvelse", createdBy: "Thomas", drill: true });
     const realNote = await store.appendEntry({ ...note("rigtig"), incidentId: real.id });
     const drillOrder = await store.appendEntry({
-      ...messageOut(hans.id, 1, "ØVELSE #1 Meld status"),
+      ...messageOut(hans.id, "ØVELSE Meld status"),
       incidentId: drill.id,
     });
     const drillNote = await store.appendEntry({ ...note("øvelse"), incidentId: drill.id });
@@ -443,7 +422,7 @@ describe("incidents and register", () => {
     expect(reals.register).toStrictEqual([hans]);
     expect(envelopeFilename(reals)).not.toMatch(/-drill/);
 
-    // Unscoped: everything, as the journal folder's starting point; no -drill in the name.
+    // Unscoped: everything; no -drill in the name.
     const all = await store.exportEnvelope();
     expect(all.incidents).toStrictEqual([real, drill]);
     expect(all.entries).toStrictEqual([realNote, drillOrder, drillNote]);
@@ -452,47 +431,7 @@ describe("incidents and register", () => {
   });
 });
 
-describe("onWrite (P1-04)", () => {
-  it("tells a listener about every successful write, after it, with the value as stored", async () => {
-    const store = await openTestStore();
-    const seen: string[] = [];
-    const off = store.onWrite((written) => {
-      seen.push(`${written.kind}:${written.value.id}`);
-    });
-    const incident = await store.createIncident({ name: "Strømsvigt", createdBy: "Thomas" });
-    const hans = await store.createRegisterEntry({ publicKey: HANS_KEY, label: "Hans", origin: "adhoc" });
-    const entry = await store.appendEntry(note("x"));
-    const order = await store.appendMessageOut(
-      { incidentId: INCIDENT, operator: "Thomas", transport: "mesh", counterpartyId: hans.id },
-      (n) => `#${n} x`,
-    );
-    expect(seen).toEqual([
-      `incident:${incident.id}`,
-      `registerEntry:${hans.id}`,
-      `entry:${entry.id}`,
-      `entry:${order.id}`,
-    ]);
-
-    // A refused write is no notification; a deduplicated message_in is none either.
-    await expect(store.appendEntry({ ...note("y"), type: "shout" as "note" })).rejects.toThrow();
-    const incoming = await store.appendEntry(messageIn("R1", "ab".repeat(32)));
-    await store.appendEntry(messageIn("R1", "ab".repeat(32)));
-    expect(seen.slice(4)).toEqual([`entry:${incoming.id}`]);
-
-    // A listener that throws does not fail the write; unsubscribing stops the calls.
-    store.onWrite(() => {
-      throw new Error("listener broke");
-    });
-    await store.appendEntry(note("z"));
-    expect(seen).toHaveLength(6);
-    off();
-    await store.appendEntry(note("w"));
-    expect(seen).toHaveLength(6);
-    store.close();
-  });
-});
-
-describe("print time and journal folder in meta (P1-04)", () => {
+describe("print time in meta (P1-04)", () => {
   it("the last print time is null until recorded and moves only when recorded", async () => {
     const store = await openTestStore();
     expect(await store.lastPrintAt()).toBeNull();
@@ -502,21 +441,8 @@ describe("print time and journal folder in meta (P1-04)", () => {
     expect(await store.lastPrintAt()).toBe("2026-10-29T10:00:00.000Z");
     await store.recordPrint("2026-10-29T11:00:00.000Z");
     expect(await store.lastPrintAt()).toBe("2026-10-29T11:00:00.000Z");
-    // The counters are untouched by the other meta keys.
+    // The counter is untouched by the other meta key.
     expect(await store.lastDeviceSeq()).toBe(1);
-    store.close();
-  });
-
-  it("the journal folder is absent until set and gone after clearing", async () => {
-    const store = await openTestStore();
-    expect(await store.journalFolder()).toBeUndefined();
-    // A structured-cloneable stand-in for a directory handle (fake-indexeddb clones values).
-    const handle = { kind: "directory", name: "usb" } as unknown as FileSystemDirectoryHandle;
-    await store.setJournalFolder(handle);
-    expect(await store.journalFolder()).toEqual({ kind: "directory", name: "usb" });
-    await store.clearJournalFolder();
-    expect(await store.journalFolder()).toBeUndefined();
-    expect(await store.lastPrintAt()).toBeNull();
     store.close();
   });
 });

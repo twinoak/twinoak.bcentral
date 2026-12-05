@@ -1,8 +1,9 @@
 // Persistent storage (P1-04). On start the app asks the browser to keep its storage
 // (navigator.storage.persist()): with "persistent" storage the browser does not evict the
 // journal under storage pressure. Chromium grants it without a prompt to an installed PWA
-// and refuses it quietly otherwise; a refusal is shown in the top bar with the remedy (set a
-// journal folder). The usage estimate is shown under Settings → About.
+// and refuses it quietly otherwise; a refusal is shown in the top bar as a warning — this
+// browser may clear its local copy; the box keeps the journal (docs/architecture-v2.md). The
+// usage estimate is shown under Settings → About.
 //
 // Session state, not stored. The browser's StorageManager is a dependency so tests pass a
 // fake; a browser without the API counts as a refusal, since nothing was promised.

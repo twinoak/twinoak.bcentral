@@ -5,13 +5,14 @@
 // stored).
 //
 // The journal reads like a stack of message slips, newest on top (P1-01). A radio message is
-// one row that carries its own delivery chain as a strip (sent, delivered, roger, each with
-// its time) derived from the status_change entries that refer to it — the screen shows it as
-// three symbol slots (lib/statusSlots.ts, P3-03), the print view as the words with times;
-// those entries, and the old resend notes, are never rows of their own but the row's
-// history, shown when the row is expanded. A message by phone, courier or verbal is a plain
-// record (P3-07): its status is null, its strip and history empty, and it is never an open
-// item. The messages of one send-to-all (one batchId) fold into one row with counters.
+// one row that carries its own delivery chain as a strip (sent, delivered — or given up —
+// each with its time) derived from the status_change entries that refer to it — the screen
+// shows it as two symbol slots (lib/statusSlots.ts, P3-03; two since P4-00), the print view
+// as the words with times; those entries, and the old resend notes, are never rows of their
+// own but the row's history, shown when the row is expanded. A message by phone, courier or
+// verbal is a plain record (P3-07): its status is null, its strip and history empty, and it
+// is never an undelivered item. The messages of one send-to-all (one batchId) fold into one
+// row with counters.
 // A corrected entry shows its latest correction's text as its text (currentText, P3-02), with
 // the original and every correction one click away; a status_change that refers to the
 // incident (closed / reopened) is a row, because it is an event of the incident itself.
@@ -21,14 +22,10 @@
 // A point (P3-05) is never a row: its origin line carries a glyph, the Points card and the
 // handover list it, the print block lists it at the end; its state (open / closed) is the
 // latest closed / reopened status_change that refers to it, derived like a message's status.
-// A radio message the staff closed (P3-09: `closed`, terminal) keeps its row with the close
-// as the last item of its strip and is no open item; an `Rn` from the field that arrives
-// after the close is an ordinary incoming row (text-protocol.md), and the closed message's
-// view lists it as a late roger by the exact `Rn` match, so the open row says the
-// confirmation came after the staff had closed it.
+// Nothing in an incoming message's text is read (text-protocol.md v2): an incoming row is an
+// incoming row, whatever it says.
 
-import { parseRoger } from "./incoming.ts";
-import { DRILL_PREFIX, messagePrefix } from "./outgoing.ts";
+import { DRILL_PREFIX } from "./outgoing.ts";
 import { hasStatusChain, isLater, latestStatusChange, statusOf } from "./status.ts";
 import type { JournalEntry, RegisterEntry, Status } from "./types.ts";
 
@@ -95,27 +92,23 @@ export function currentText(entry: JournalEntry, corrections: readonly JournalEn
   return latest.text ?? "";
 }
 
-// A text of an outgoing message split into the fixed "#n " (or "ØVELSE #n ") prefix the
-// text protocol put there and the operator's body; the prefix is empty when the text does
-// not start with the message's own prefix (an entry that is not a message_out, or imported
-// data). The prefix is not the operator's to edit: a correction keeps it (P3-02).
+// A text of a radio message split into the fixed "ØVELSE " prefix the text protocol put
+// there in a drill and the operator's body; the prefix is empty when the text does not start
+// with it (a real incident's message, an entry that is not a radio message). The prefix is
+// not the operator's to edit: a correction keeps it (P3-02).
 export function splitPrefix(message: JournalEntry, text: string): { prefix: string; body: string } {
-  if (message.seqNo === undefined) {
+  if (!hasStatusChain(message) || !text.startsWith(DRILL_PREFIX)) {
     return { prefix: "", body: text };
   }
-  const prefix = messagePrefix(message.seqNo, text.startsWith(DRILL_PREFIX));
-  return text.startsWith(prefix)
-    ? { prefix, body: text.slice(prefix.length) }
-    : { prefix: "", body: text };
+  return { prefix: DRILL_PREFIX, body: text.slice(DRILL_PREFIX.length) };
 }
 
 // --- the status strip ----------------------------------------------------------------------
 
 // What one segment of a message's strip says: a status with the time it was reached, or
 // "waiting" when the latest status is sent and the receipt is still out, or "pending" when
-// nothing has happened yet; "closed" when the staff stopped waiting (P3-09).
-export type StripKind =
-  "pending" | "sent" | "delivered" | "roger" | "given_up" | "closed" | "waiting";
+// nothing has happened yet.
+export type StripKind = "pending" | "sent" | "delivered" | "given_up" | "waiting";
 
 export interface StripItem {
   kind: StripKind;
@@ -125,16 +118,15 @@ export interface StripItem {
   // attempt. Null on every other item.
   attempt: string | null;
   // The transition's own text — the operator's reason on a manual status, the outbox's
-  // detail ("no ack after 3 attempts"), a roger's incoming entry id, the staff's note on a
-  // close — for the status column's tooltips (P3-03); null when the transition has none (an
-  // empty text is none: a close without a note, P3-09), and on pending and waiting.
+  // detail ("no ack after 3 attempts") — for the status column's tooltips (P3-03); null when
+  // the transition has none (an empty text is none), and on pending and waiting.
   text: string | null;
 }
 
 // The statuses of a message's chain that the strip shows; pending is implicit (status.ts
-// returns it when there is no status_change) and a stored `pending` from an old journal is
-// ignored, so a journal with them renders like one without.
-const CHAIN: readonly Status[] = ["sent", "delivered", "roger", "given_up", "closed"];
+// returns it when there is no status_change) and a stored `pending` (the contract's example
+// writes one) is ignored, so a journal with them renders like one without.
+const CHAIN: readonly Status[] = ["sent", "delivered", "given_up"];
 
 function inChain(entry: JournalEntry): boolean {
   return (
@@ -157,8 +149,7 @@ export function currentRun(changes: readonly JournalEntry[]): JournalEntry[] {
   return changes.slice(start);
 }
 
-// A transition's text for the strip: null when it has none or is empty (a close without a
-// note stores "", P3-09).
+// A transition's text for the strip: null when it has none or is empty.
 function textOf(change: JournalEntry): string | null {
   return change.text === undefined || change.text === "" ? null : change.text;
 }
@@ -209,10 +200,6 @@ export interface MessageView {
   // The message_in this message answers (its refersTo), when that entry is in the list and is
   // a message_in; null otherwise.
   answers: JournalEntry | null;
-  // The field's `Rn` for this message that arrived after the staff closed it (P3-09), oldest
-  // first: ordinary incoming entries by the protocol, listed here by the exact match so the
-  // open row shows the confirmation came after the close. Empty unless the message is closed.
-  lateRogers: JournalEntry[];
 }
 
 export interface BatchCounters {
@@ -221,13 +208,10 @@ export interface BatchCounters {
   pending: number;
   // Reached `sent` in the current run (and possibly more).
   sent: number;
-  // Reached `delivered` (and possibly roger).
+  // Reached `delivered`: the end of the chain.
   delivered: number;
-  roger: number;
   // Currently given up.
   givenUp: number;
-  // Closed by the staff (P3-09).
-  closed: number;
 }
 
 // A row of the timeline. `entry` positions the row (time, operator): the entry itself, or
@@ -250,7 +234,7 @@ export type TimelineRow =
       id: string;
       entry: JournalEntry;
       batchId: string;
-      // The operator's text without the "#n " (or "ØVELSE #n ") prefix, the same for every
+      // The operator's text without the "ØVELSE " prefix of a drill, the same for every
       // recipient.
       body: string;
       // True when the messages went out with the ØVELSE prefix (a drill incident, P1-05), so
@@ -264,39 +248,35 @@ export type TimelineRow =
       status: Status;
     };
 
-// Whether a stored message_out went out with the drill prefix: its text starts with
-// "ØVELSE #n " (text-protocol.md, Drill mode). Read off the text, which is what was on the air.
+// Whether a stored radio message went out with the drill prefix: its text starts with
+// "ØVELSE " (text-protocol.md, Outgoing). Read off the text, which is what was on the air.
 export function isDrillText(message: JournalEntry): boolean {
-  return (
-    message.seqNo !== undefined &&
-    (message.text ?? "").startsWith(messagePrefix(message.seqNo, true))
-  );
+  return splitPrefix(message, message.text ?? "").prefix !== "";
 }
 
-// The "#n " prefix off a message's text (text-protocol.md: the text is exactly "#<n> <text>",
-// or "ØVELSE #<n> <text>" in a drill).
+// The drill prefix off a radio message's text; the text itself otherwise (text-protocol.md:
+// the text is sent as typed, "ØVELSE <text>" in a drill).
 export function bodyOf(message: JournalEntry): string {
   return splitPrefix(message, message.text ?? "").body;
 }
 
-// Least advanced first; given_up before everything, since it needs a hand. Closed (P3-09)
-// before roger: final, but not a confirmation.
-const RANK: Readonly<Record<Status, number>> = {
+// Least advanced first; given_up before everything, since it needs a hand. Delivered is the
+// end of the chain. The incident's and the points' closed / reopened never occur on a message
+// and are not ranked.
+const RANK: Readonly<Partial<Record<Status, number>>> = {
   given_up: 0,
   pending: 1,
   sent: 2,
   delivered: 3,
-  closed: 4,
-  roger: 5,
-  reopened: 5,
 };
 
 // A batch is radio messages only (composeBatch), so every status here is one of the chain's;
-// a null (no chain) cannot occur in a batch and counts for nothing.
+// a null (no chain) cannot occur in a batch and counts for nothing. Delivered when every
+// recipient is there (and for an empty list).
 export function slowestStatus(messages: readonly MessageView[]): Status {
-  let slowest: Status = "roger";
+  let slowest: Status = "delivered";
   for (const message of messages) {
-    if (message.status !== null && RANK[message.status] < RANK[slowest]) {
+    if (message.status !== null && (RANK[message.status] ?? 3) < (RANK[slowest] ?? 3)) {
       slowest = message.status;
     }
   }
@@ -309,9 +289,7 @@ export function batchCounters(messages: readonly MessageView[]): BatchCounters {
     pending: 0,
     sent: 0,
     delivered: 0,
-    roger: 0,
     givenUp: 0,
-    closed: 0,
   };
   for (const message of messages) {
     const reached = new Set(message.strip.map((item) => item.kind));
@@ -321,84 +299,14 @@ export function batchCounters(messages: readonly MessageView[]): BatchCounters {
     if (reached.has("delivered")) {
       counters.delivered += 1;
     }
-    if (reached.has("roger")) {
-      counters.roger += 1;
-    }
     if (message.status === "given_up") {
       counters.givenUp += 1;
-    }
-    if (message.status === "closed") {
-      counters.closed += 1;
     }
     if (message.status === "pending") {
       counters.pending += 1;
     }
   }
   return counters;
-}
-
-// --- late rogers (P3-09) ----------------------------------------------------------------------
-
-// The `closed` transition of a closed message's chain: the latest one (status.ts's order),
-// or undefined while the message is not closed.
-function closingOf(changes: readonly JournalEntry[]): JournalEntry | undefined {
-  let closing: JournalEntry | undefined;
-  for (const change of changes) {
-    if (change.newStatus === "closed" && (closing === undefined || isLater(change, closing))) {
-      closing = change;
-    }
-  }
-  return closing;
-}
-
-// The incoming messages that are a late roger for a closed radio message: from the same
-// counterparty, received after the close (later than the closing status change), and
-// exactly `Rn` with n the message's own number (incoming.ts, rule 1's regex). The protocol
-// stores them as ordinary incoming messages and changes no status; this is the view's
-// reading of them, by the one exact match and nothing fuzzier — a bare `R` names no
-// message and is not listed. Empty while the message is not closed. `incoming` is the
-// counterparty's message_in entries; `changes` the message's status changes.
-export function lateRogersOf(
-  message: JournalEntry,
-  changes: readonly JournalEntry[],
-  incoming: readonly JournalEntry[],
-): JournalEntry[] {
-  const closing = closingOf(changes);
-  if (closing === undefined || message.seqNo === undefined) {
-    return [];
-  }
-  const seqNo = message.seqNo;
-  return sortedOldestFirst(
-    incoming.filter((entry) => {
-      if (
-        entry.type !== "message_in" ||
-        entry.counterpartyId !== message.counterpartyId ||
-        !isLater(entry, closing)
-      ) {
-        return false;
-      }
-      const rule = parseRoger(entry.text ?? "");
-      return rule.rule === "numbered" && rule.n === seqNo;
-    }),
-  );
-}
-
-// Every late roger of every closed radio message in the list, by the incoming entry's id:
-// what the handover's unanswered list leaves out (handoverView.ts), since a late `Rn` is
-// the field's answer to the closed message, arrived late.
-export function lateRogerIds(entries: readonly JournalEntry[]): Set<string> {
-  const ids = new Set<string>();
-  const transitions = transitionsByMessage(entries);
-  const incoming = entries.filter((entry) => entry.type === "message_in");
-  for (const message of entries) {
-    if (!hasStatusChain(message)) {
-      continue;
-    }
-    for (const late of lateRogersOf(message, transitions.get(message.id) ?? [], incoming)) {
-      ids.add(late.id);
-    }
-  }
-  return ids;
 }
 
 export function buildTimeline(entries: readonly JournalEntry[]): TimelineRow[] {
@@ -410,8 +318,6 @@ export function buildTimeline(entries: readonly JournalEntry[]): TimelineRow[] {
   const corrections = new Map<string, JournalEntry[]>();
   // message_in id -> the message_out entries answering it.
   const replies = new Map<string, JournalEntry[]>();
-  // Every incoming message, oldest first, for the late rogers of a closed message (P3-09).
-  const incoming: JournalEntry[] = [];
   const plain: JournalEntry[] = [];
   const messages: JournalEntry[] = [];
 
@@ -462,18 +368,13 @@ export function buildTimeline(entries: readonly JournalEntry[]): TimelineRow[] {
         // the closed / reopened status changes referring to it are dropped above with the
         // rest of the status changes that refer to no message.
         break;
-      case "message_in":
-        incoming.push(entry);
-        plain.push(entry);
-        break;
       default:
         plain.push(entry);
     }
   }
 
   // A radio message's view carries its chain; a message by phone, courier or verbal has
-  // none: null status, no strip, no history (P3-07). A closed message lists the field's late
-  // `Rn` for it (P3-09).
+  // none: null status, no strip, no history (P3-07).
   function view(message: JournalEntry): MessageView {
     const status = statusOf(entries, message);
     const history =
@@ -492,7 +393,6 @@ export function buildTimeline(entries: readonly JournalEntry[]): TimelineRow[] {
       history,
       corrections: corrections.get(message.id) ?? [],
       answers: target?.type === "message_in" ? target : null,
-      lateRogers: status === "closed" ? lateRogersOf(message, changes, incoming) : [],
     };
   }
 
@@ -564,23 +464,27 @@ export function countNewRows(rows: readonly TimelineRow[], seen: ReadonlySet<str
   return rows.filter((row) => !seen.has(row.id)).length;
 }
 
-// --- open items ------------------------------------------------------------------------------
+// --- undelivered messages --------------------------------------------------------------------
 
-// A radio message_out the staff still owes attention: not yet roger (pending / sent /
-// delivered), or given up, which the panel flags rather than hides. roger is final and
-// closes the item (brainstorm §5: "Roger closes the item in the staff's queue"); so is
-// closed, the staff's own way out of the list (P3-09). A message by phone, courier or
-// verbal has no status and is never an item (P3-07): what it needs followed up is a point.
-export const OPEN_STATUSES: readonly Status[] = ["pending", "sent", "delivered"];
+// A radio message_out that is not at the recipient's radio yet (text-protocol.md v2): pending
+// or sent (the receipt still out), or given up, which the card flags rather than hides.
+// Delivered is the end of the chain and takes the message out of the list; whether it was
+// acted on is a point's business. A message by phone, courier or verbal has no status and
+// is never an item (P3-07): what it needs followed up is a point.
+export const UNDELIVERED_STATUSES: readonly Status[] = ["pending", "sent", "given_up"];
 
-export interface OpenItem {
+// The statuses still waiting on the radio: the handover's undelivered list (its given-up list
+// is the rest of UNDELIVERED_STATUSES).
+export const WAITING_STATUSES: readonly Status[] = ["pending", "sent"];
+
+export interface UndeliveredItem {
   message: JournalEntry;
   // The message's text as it reads now (currentText): the latest correction's, or its own.
   text: string;
   status: Status;
   givenUp: boolean;
   // The message's current run, as the timeline's view carries it: what the status column's
-  // three slots are read off (P3-03).
+  // two slots are read off (P3-03).
   strip: StripItem[];
 }
 
@@ -599,25 +503,22 @@ function transitionsByMessage(entries: readonly JournalEntry[]): Map<string, Jou
   return map;
 }
 
-// Open items per register entry (counterpartyId), newest first within a group, and the groups
-// in the order of their newest item, newest first (P1-01). Entries without a counterparty
-// cannot occur for a message_out (the schema requires it) and are skipped; a message without
-// a status chain (null: by phone, courier or verbal) is skipped too, and so is a closed one
-// (final, P3-09) like a confirmed one.
-export function openItems(entries: readonly JournalEntry[]): Map<string, OpenItem[]> {
-  const groups = new Map<string, OpenItem[]>();
+// Undelivered messages per register entry (counterpartyId), oldest first within a group, and
+// the groups in the order of their oldest item, oldest first (P4-00: the one that has waited
+// longest is on top, like the handover's lists; docs/open-questions.md §2). Entries without
+// a counterparty cannot occur for a message_out (the schema requires it) and are skipped; a
+// message without a status chain (null: by phone, courier or verbal) is skipped too, and so
+// is a delivered one (final).
+export function undeliveredItems(entries: readonly JournalEntry[]): Map<string, UndeliveredItem[]> {
+  const groups = new Map<string, UndeliveredItem[]>();
   const corrections = correctionsByTarget(entries);
   const transitions = transitionsByMessage(entries);
-  for (const entry of sortedNewestFirst(entries)) {
+  for (const entry of sortedOldestFirst(entries)) {
     if (entry.type !== "message_out" || entry.counterpartyId === undefined) {
       continue;
     }
     const status = statusOf(entries, entry);
-    if (status === null) {
-      continue;
-    }
-    const givenUp = status === "given_up";
-    if (!givenUp && !OPEN_STATUSES.includes(status)) {
+    if (status === null || !UNDELIVERED_STATUSES.includes(status)) {
       continue;
     }
     const items = groups.get(entry.counterpartyId) ?? [];
@@ -625,7 +526,7 @@ export function openItems(entries: readonly JournalEntry[]): Map<string, OpenIte
       message: entry,
       text: currentText(entry, corrections.get(entry.id) ?? []),
       status,
-      givenUp,
+      givenUp: status === "given_up",
       strip: statusStrip(transitions.get(entry.id) ?? []),
     });
     groups.set(entry.counterpartyId, items);

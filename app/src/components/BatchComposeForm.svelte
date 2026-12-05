@@ -2,17 +2,17 @@
   // Compose one text for many recipients (P0-08; on the components in P2-04): pick them in
   // a checklist table grouped by street (a street's own checkbox takes the whole street, All
   // and None take every contact with a radio — a contact without one is not a recipient and
-  // not in any street group, P3-06), type the text with the byte counter computed for the
-  // longest "#n " prefix among the chosen, and send. On send one message_out per recipient
-  // is stored, all before any is transmitted, and the batch is handed to the send queue.
-  // Ctrl+Enter sends from anywhere in the form, as in the journal's compose form. The look
-  // is components.css's `.field` / `.table` / `.btn` / `.msg`; this file lays out the two
-  // columns and nothing else.
+  // not in any street group, P3-06), type the text with the byte counter (the same text goes
+  // to everyone, as typed, text-protocol.md v2), and send. On send one message_out per
+  // recipient is stored, all before any is transmitted, and the batch is handed to the send
+  // queue. Ctrl+Enter sends from anywhere in the form, as in the journal's compose form. The
+  // look is components.css's `.field` / `.table` / `.btn` / `.msg`; this file lays out the
+  // two columns and nothing else.
   import { t, language } from "../i18n/index.svelte.ts";
   import { groupByStreet, groupChoice } from "../lib/recipientGroups.ts";
   import { hasOperatorName } from "../lib/settings.svelte.ts";
-  import { composeBatch, lastSeqNos } from "../store/index.ts";
-  import { BatchComposeError, MAX_MESSAGE_BYTES, batchPreview } from "../store/outgoing.ts";
+  import { composeBatch } from "../store/index.ts";
+  import { BatchComposeError, MAX_MESSAGE_BYTES, previewText } from "../store/outgoing.ts";
   import { radioContacts } from "../store/register.ts";
   import type { JournalEntry, RadioContact, RegisterEntry } from "../store/types.ts";
   import { radio } from "../radio/index.ts";
@@ -20,8 +20,8 @@
 
   interface Props {
     incidentId: string;
-    // True in a drill incident (P1-05): the shown prefix and the byte counter carry the
-    // ØVELSE prefix the store will put in front of every recipient's text.
+    // True in a drill incident (P1-05): the meta line and the byte counter carry the ØVELSE
+    // prefix the store will put in front of every recipient's text.
     drill?: boolean;
     // The register, sorted as the parent wants it shown; the form takes the contacts with a
     // radio.
@@ -46,33 +46,12 @@
   );
   const groups = $derived(groupByStreet(recipients, language()));
 
-  // Every recipient's last #n, re-read whenever the register changes or a batch was stored,
-  // so the shown prefix is the one that will be reserved.
-  let last: Map<string, number> = $state.raw(new Map());
-  let lastLoadedFor: readonly RadioContact[] | null = $state.raw(null);
-  async function loadLast(entries: readonly RadioContact[]) {
-    const loaded = await lastSeqNos(entries.map((entry) => entry.id));
-    if (recipients === entries) {
-      last = loaded;
-      lastLoadedFor = entries;
-    }
-  }
-  $effect(() => {
-    void loadLast(recipients);
-  });
-
-  const preview = $derived(
-    batchPreview(
-      chosenIds.map((id) => last.get(id) ?? 0),
-      body,
-      drill,
-    ),
-  );
+  // The text as it will go out to every recipient: the drill prefix and the byte count.
+  const preview = $derived(previewText(body, drill));
   const radioReady = $derived(radio.state() === "connected" || radio.state() === "blind");
   const canSend = $derived(
     hasOperatorName() &&
       chosenIds.length > 0 &&
-      lastLoadedFor === recipients &&
       !preview.empty &&
       !preview.tooLong &&
       radioReady &&
@@ -136,7 +115,6 @@
       }
     } finally {
       busy = false;
-      await loadLast(recipients);
     }
   }
 
@@ -190,7 +168,6 @@
                 >
                 <th scope="col">{t("register.field.label")}</th>
                 <th scope="col">{t("register.field.person")}</th>
-                <th scope="col" class="num">{t("queue.item.seqNo")}</th>
               </tr>
             </thead>
             {#each groups as group (group.street ?? "")}
@@ -207,7 +184,7 @@
                       onchange={(event) => toggleGroup(group.entries, event.currentTarget.checked)}
                     />
                   </th>
-                  <th scope="rowgroup" colspan="3">{streetName}</th>
+                  <th scope="rowgroup" colspan="2">{streetName}</th>
                 </tr>
                 {#each group.entries as entry (entry.id)}
                   <tr aria-selected={isChosen(entry.id)}>
@@ -224,7 +201,6 @@
                       ></td
                     >
                     <td>{entry.person ?? ""}</td>
-                    <td class="num">#{(last.get(entry.id) ?? 0) + 1}</td>
                   </tr>
                 {/each}
               </tbody>
@@ -247,7 +223,11 @@
         ></textarea>
       </div>
       <div class="meta field-help" id="batch-meta">
-        <span>{t("queue.compose.textHelp", { prefix: preview.prefix })}</span>
+        <span
+          >{preview.prefix === ""
+            ? t("send.textHelp")
+            : t("send.textHelpPrefix", { prefix: preview.prefix })}</span
+        >
         <span class="counter" class:field-error={preview.tooLong} role="status">
           {t("send.bytes", { bytes: preview.bytes, max: MAX_MESSAGE_BYTES })}
         </span>

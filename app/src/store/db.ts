@@ -1,8 +1,8 @@
 // The IndexedDB layout, through idb. Four object stores: the three the contract defines, keyed
-// by their ULID, and `meta` for this device's running counters, the time of the last print and
-// the journal folder's directory handle (P1-04; out-of-line string keys).
-// The entry indexes are the ones the journal screen and the text protocol need: by incident,
-// by counterparty, by what an entry refers to, and the dedupe key (unique: the same incoming
+// by their ULID, and `meta` for this device's running counter and the time of the last print
+// (out-of-line string keys).
+// The entry indexes are the ones the journal screen and the radio need: by incident, by
+// counterparty, by what an entry refers to, and the dedupe key (unique: the same incoming
 // message is never stored twice). The register has one index, by public key, unique: one
 // radio is one register entry (P0-03); a contact without a radio has no key and is simply
 // not in the index (P3-06).
@@ -16,19 +16,11 @@ export const DATABASE_VERSION = 2;
 export const META_DEVICE_SEQ = "deviceSeq";
 // ISO timestamp of the last print of the journal (P1-04: "since last print").
 export const META_LAST_PRINT_AT = "lastPrintAt";
-// The FileSystemDirectoryHandle of the journal folder (P1-04). A handle is structured-
-// cloneable, so IndexedDB keeps it across browser restarts; the permission on it is not kept
-// and is asked for again on start.
-export const META_JOURNAL_FOLDER = "journalFolder";
 
-// Per-recipient #n counter (text-protocol.md), keyed by the register entry's id.
-export function metaSeqNoKey(counterpartyId: string): string {
-  return `seqNo:${counterpartyId}`;
-}
-
-// What `meta` holds: the counters are numbers, the last print time a string, the journal
-// folder a directory handle. Each key has one type; `counter()` reads a counter key.
-export type MetaValue = number | string | FileSystemDirectoryHandle;
+// What `meta` holds: the counter is a number, the last print time a string. Each key has one
+// type; `counter()` reads a counter key. (The per-recipient counters and the folder handle of
+// earlier phases were dropped in P4-00; a key left behind in an older database is never read.)
+export type MetaValue = number | string;
 
 // A counter key's value: 0 while the key is absent. A counter key never holds anything but a
 // number; anything else is treated as absent rather than silently used in arithmetic.

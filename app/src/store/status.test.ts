@@ -15,8 +15,8 @@ function id(n: number): string {
   return `01JB8ZK3QX9V2M4N6P8R0T2X${n.toString().padStart(2, "0")}`;
 }
 
-// A message_out with the given id: over the radio with its #n, or by another transport as a
-// plain record (no seqNo, P3-07).
+// A message_out with the given id: over the radio, or by another transport as a plain record
+// (P3-07). The text is the same either way (text protocol v2: nothing is put in front of it).
 function messageOut(messageId: string, transport: JournalEntry["transport"] = "mesh"): JournalEntry {
   return {
     id: messageId,
@@ -29,7 +29,7 @@ function messageOut(messageId: string, transport: JournalEntry["transport"] = "m
     type: "message_out",
     transport,
     counterpartyId: HANS,
-    ...(transport === "mesh" ? { seqNo: 1, text: "#1 Meld status" } : { text: "Meld status" }),
+    text: "Meld status",
   };
 }
 
@@ -91,30 +91,27 @@ describe("statusOf", () => {
     expect(statusOf([change({ seq: 1, at: "2026-10-28T19:00:00Z", to: "sent", refersTo: id(9) })], { ...message, id: id(9), type: "note" })).toBeNull();
   });
 
-  it("follows the chain in the contract walkthrough: #1 roger, the courier record nothing", () => {
+  it("follows the chain in the contract walkthrough: the order delivered, the courier record nothing", () => {
     const { entries } = loadWalkthrough();
     const order1 = entries.find((entry) => entry.id === MESSAGE) as JournalEntry;
     const courier = entries.find((entry) => entry.id === OTHER_MESSAGE) as JournalEntry;
-    expect(statusOf(entries, order1)).toBe("roger");
+    expect(statusOf(entries, order1)).toBe("delivered");
     expect(courier.transport).toBe("courier");
-    expect(courier.seqNo).toBeUndefined();
     expect(statusOf(entries, courier)).toBeNull();
     expect(entries.some((entry) => entry.type === "status_change" && entry.refersTo === courier.id)).toBe(false);
     expect(latestStatusChange(entries, INCIDENT)?.newStatus).toBe("closed");
   });
 
-  it("follows pending → sent → delivered → roger, whatever order the entries are read in", () => {
+  it("follows pending → sent → delivered, whatever order the entries are read in; delivered is the end", () => {
     const chain = [
       change({ seq: 1, at: "2026-10-28T19:00:00Z", to: "pending" }),
       change({ seq: 2, at: "2026-10-28T19:00:02Z", to: "sent" }),
       change({ seq: 3, at: "2026-10-28T19:00:09Z", to: "delivered" }),
-      change({ seq: 4, at: "2026-10-28T19:03:40Z", to: "roger" }),
     ];
     expect(statusOf(chain.slice(0, 1), message)).toBe("pending");
     expect(statusOf(chain.slice(0, 2), message)).toBe("sent");
-    expect(statusOf(chain.slice(0, 3), message)).toBe("delivered");
-    expect(statusOf(chain, message)).toBe("roger");
-    expect(statusOf([...chain].reverse(), message)).toBe("roger");
+    expect(statusOf(chain, message)).toBe("delivered");
+    expect(statusOf([...chain].reverse(), message)).toBe("delivered");
   });
 
   it("goes back from given_up to sent on a manual retry", () => {
@@ -190,9 +187,9 @@ describe("statusOf", () => {
   it("keeps messages apart", () => {
     const entries = [
       change({ seq: 1, at: "2026-10-28T19:00:00Z", to: "sent" }),
-      change({ seq: 2, at: "2026-10-28T19:30:00Z", to: "roger", refersTo: OTHER_MESSAGE }),
+      change({ seq: 2, at: "2026-10-28T19:30:00Z", to: "delivered", refersTo: OTHER_MESSAGE }),
     ];
     expect(statusOf(entries, message)).toBe("sent");
-    expect(statusOf(entries, otherMessage)).toBe("roger");
+    expect(statusOf(entries, otherMessage)).toBe("delivered");
   });
 });

@@ -1,20 +1,18 @@
 // The status cluster (P2-02, docs/design.md §The shell): what each of the four chips — radio,
 // clock, storage, update — says and in which tint, and what its popover says and offers, as
 // one pure rule over the stores' states. No new logic: every state here is the one the
-// stores already report (radio/radioStore, lib/clock, lib/persistence + store/mirror,
-// lib/updates); this is only the surface. Texts are i18n keys with their params so
-// components/StatusChips.svelte renders them through t() and a test needs no catalog.
+// stores already report (radio/radioStore, lib/clock, lib/persistence, lib/updates); this is
+// only the surface. Texts are i18n keys with their params so components/StatusChips.svelte
+// renders them through t() and a test needs no catalog.
 //
 // A chip that is fine is grey and short; a chip that needs a decision is tinted: warn for
-// something to decide (clock unconfirmed, storage not persistent, folder permission, an
-// update waiting), danger for something broken (no radio, blind, a folder write that failed).
-// Storage is hidden while the browser keeps the storage and a journal folder is writing;
-// update is hidden until a new build waits.
+// something to decide (clock not confirmed, storage not persistent, an update waiting),
+// danger for something broken (no radio, blind). Storage is hidden while the browser keeps
+// the storage; update is hidden until a new build waits.
 
 import { BLE_RECONNECT_GIVE_UP_MS } from "../radio/radioStore.svelte.ts";
 import type { DisconnectReason, RadioState } from "../radio/radioStore.svelte.ts";
 import type { RadioCapability } from "../radio/capability.ts";
-import type { MirrorState } from "../store/mirror.svelte.ts";
 import type { ClockTrust } from "../store/types.ts";
 import type { IconName } from "./icons.ts";
 
@@ -26,14 +24,7 @@ export interface Text {
   params?: Record<string, string | number>;
 }
 
-export type ChipActionKind =
-  | "reconnectRadio"
-  | "openRadio"
-  | "chooseFolder"
-  | "reconnectFolder"
-  | "retryFolder"
-  | "openSettings"
-  | "reload";
+export type ChipActionKind = "reconnectRadio" | "openRadio" | "openSettings" | "reload";
 
 export interface ChipAction {
   kind: ChipActionKind;
@@ -76,12 +67,9 @@ export interface ClockInput {
 }
 
 export interface StorageInput {
+  // What navigator.storage.persist() said on start (lib/persistence.svelte.ts); null until
+  // it has answered.
   persisted: boolean | null;
-  mirrorState: MirrorState;
-  folderName: string | null;
-  folderError: string | null;
-  // Whether this browser can pick a folder at all.
-  folderSupported: boolean;
 }
 
 export interface UpdateInput {
@@ -203,7 +191,7 @@ export function clockChip(clock: ClockInput): ChipModel {
     visible: true,
     tint: confirmed ? "neutral" : "warn",
     icon: confirmed ? "check" : "clock",
-    label: text(confirmed ? "chip.clock.confirmed" : "chip.clock.unconfirmed"),
+    label: text(confirmed ? "chip.clock.confirmed" : "chip.clock.notConfirmed"),
     detail: null,
     title: text("settings.clock"),
     sentences: [
@@ -214,71 +202,33 @@ export function clockChip(clock: ClockInput): ChipModel {
   };
 }
 
+// The storage chip: hidden once the browser has promised to keep the journal; a warning when
+// it has not (this browser may clear its local copy; the box keeps the journal, P4-00); grey
+// and short while the answer is not in yet. The one action opens the settings, where About
+// says what the browser holds.
 export function storageChip(storage: StorageInput): ChipModel {
   const base = {
     id: "storage" as const,
     icon: "storage" as const,
     title: text("settings.storage"),
+    detail: null,
+    action: OPEN_SETTINGS,
   };
-  const folderAction: ChipAction = storage.folderSupported
-    ? { kind: "chooseFolder", label: text("settings.journalFolder.choose") }
-    : OPEN_SETTINGS;
-  if (storage.mirrorState === "needsPermission") {
-    return {
-      ...base,
-      visible: true,
-      tint: "warn",
-      label: text("chip.storage.needsPermission"),
-      detail: null,
-      sentences: [text("settings.journalFolder.needsPermission")],
-      action: { kind: "reconnectFolder", label: text("settings.journalFolder.reconnect") },
-    };
-  }
-  if (storage.mirrorState === "error") {
-    return {
-      ...base,
-      visible: true,
-      tint: "danger",
-      label: text("chip.storage.error"),
-      detail: null,
-      sentences: [text("settings.journalFolder.error", { error: storage.folderError ?? "" })],
-      action: { kind: "retryFolder", label: text("settings.journalFolder.retry") },
-    };
-  }
-  if (storage.mirrorState === "ready") {
-    const name = storage.folderName ?? "";
-    return {
-      ...base,
-      visible: storage.persisted !== true,
-      tint: "neutral",
-      label: text("settings.journalFolder.current", { name }),
-      detail: null,
-      sentences:
-        storage.persisted === false
-          ? [text("popover.storage.folderNotPersisted", { name })]
-          : [text("settings.journalFolder.current", { name }), text("settings.storage.unknown")],
-      action: OPEN_SETTINGS,
-    };
-  }
   if (storage.persisted === false) {
     return {
       ...base,
       visible: true,
       tint: "warn",
       label: text("chip.storage.notPersisted"),
-      detail: null,
       sentences: [text("settings.storage.notPersisted")],
-      action: folderAction,
     };
   }
   return {
     ...base,
-    visible: true,
+    visible: storage.persisted === null,
     tint: "neutral",
-    label: text("chip.storage.noFolder"),
-    detail: null,
-    sentences: [text("popover.storage.noFolder")],
-    action: folderAction,
+    label: text("settings.storage"),
+    sentences: [text("settings.storage.unknown")],
   };
 }
 

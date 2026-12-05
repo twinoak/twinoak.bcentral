@@ -13,9 +13,9 @@ export function incidentName(incident: Incident): string {
   return isDrill(incident) ? t("drill.incidentName", { name: incident.name }) : incident.name;
 }
 
-// The batch row's text as it went on the air: "#n body", or "ØVELSE #n body" in a drill.
+// The batch row's text as it went on the air: the body, or "ØVELSE body" in a drill.
 export function batchText(body: string, drill: boolean): string {
-  return t(drill ? "journal.batch.textDrill" : "journal.batch.text", { body });
+  return drill ? t("journal.batch.textDrill", { body }) : body;
 }
 
 export function formatTime(timestamp: string): string {
@@ -61,19 +61,12 @@ export function stripText(item: StripItem, inflightText: string | null): string 
 // delivered", "Not yet delivered: waiting (attempt 2/3)" on the clock — while the outbox or
 // the queue holds the message its own progress text is the detail, as on the strip — "Given
 // up 12.30 · no ack after 3 attempts" on the cross (the radio's detail or the operator's
-// reason), "Closed by the staff 14.40 · the note" on the dash (P3-09). No time is shown
-// anywhere but here and in the history. Only a radio message has slots (P3-07); the words
-// of a manual roger or given-up are its reason in the history.
+// reason). No time is shown anywhere but here and in the history. Only a radio message has
+// slots (P3-07); the words of a manual given-up are its reason in the history.
 export function slotText(slot: Slot, inflightText: string | null): string {
   if (slot.shape === "cross") {
     return withDetail(
       t("journal.slot.givenUp", { time: formatShortTime(slot.at ?? "") }),
-      slot.text,
-    );
-  }
-  if (slot.shape === "dash") {
-    return withDetail(
-      t("journal.slot.closed", { time: formatShortTime(slot.at ?? "") }),
       slot.text,
     );
   }
@@ -103,10 +96,10 @@ export function countSlotText(slot: CountSlot): string {
   return t(`journal.slot.count.${slot.name}`, { n: slot.n, total: slot.total });
 }
 
-// "25 sent · 23 delivered · 18 roger · 1 given up · 2 closed"; zero counters omitted.
+// "25 sent · 23 delivered · 1 given up"; zero counters omitted.
 export function countersText(counters: BatchCounters): string {
   const parts: string[] = [];
-  for (const key of ["pending", "sent", "delivered", "roger", "given_up", "closed"] as const) {
+  for (const key of ["pending", "sent", "delivered", "given_up"] as const) {
     const n = key === "given_up" ? counters.givenUp : counters[key];
     if (n > 0) {
       parts.push(t(`journal.batch.counter.${key}`, { n }));
@@ -115,48 +108,15 @@ export function countersText(counters: BatchCounters): string {
   return parts.join(" · ");
 }
 
-// What a history line says: for a status change the status, then its text; a roger's text
-// is the id of the incoming entry that caused it, shown as that entry's text when it is in
-// `byId`; a close by the staff (P3-09) says so in words, then the note when there is one.
-// For an old resend note, its text.
-export function historyDetail(
-  entry: JournalEntry,
-  byId: ReadonlyMap<string, JournalEntry>,
-): string {
+// What a history line says: for a status change the status, then its text (the radio's
+// detail or the operator's reason) when there is one. For an old resend note, its text.
+export function historyDetail(entry: JournalEntry): string {
   if (entry.type !== "status_change") {
     return entry.text ?? "";
   }
-  const status =
-    entry.newStatus === "closed"
-      ? t("journal.history.closed")
-      : t(`journal.status.${entry.newStatus ?? "pending"}`);
+  const status = t(`journal.status.${entry.newStatus ?? "pending"}`);
   if (entry.text === undefined || entry.text === "") {
     return status;
   }
-  const referenced = entry.newStatus === "roger" ? byId.get(entry.text) : undefined;
-  if (referenced !== undefined) {
-    return `${status} · ${t("journal.rogerFrom", { text: referenced.text ?? "" })}`;
-  }
   return `${status} · ${entry.text}`;
-}
-
-// The history line of a late roger (P3-09): "R12 received 15.02, after close" — the field's
-// `Rn` that arrived after the staff had closed the message, an ordinary incoming entry by
-// the protocol.
-export function lateRogerText(incoming: JournalEntry): string {
-  return t("journal.history.afterClose", {
-    text: (incoming.text ?? "").trim(),
-    time: formatShortTime(incoming.timestamp),
-  });
-}
-
-// The incoming entry a roger came from, when it is in `byId`.
-export function rogerSource(
-  entry: JournalEntry,
-  byId: ReadonlyMap<string, JournalEntry>,
-): JournalEntry | undefined {
-  if (entry.type !== "status_change" || entry.newStatus !== "roger" || entry.text === undefined) {
-    return undefined;
-  }
-  return byId.get(entry.text);
 }

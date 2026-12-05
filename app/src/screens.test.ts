@@ -139,14 +139,14 @@ describe("the other screens (P2-04)", () => {
     expect(page).toContain("counterChips(queueCounters(");
     expect(page).toContain("queueRowChip(row.status)");
     expect(page).toContain('class="table-box"');
-    expect(page).toContain('<th scope="rowgroup" colspan="7">');
+    expect(page).toContain('<th scope="rowgroup" colspan="6">');
     expect(page.match(/t\("send\.retry"\)/g)).toHaveLength(1);
     expect(page).toContain('t("queue.retryAll"');
     expect(page).toContain('t("queue.pausedShort")');
     expect(page).toContain("composeOpen = false");
     const form = read("components/BatchComposeForm.svelte");
     expect(form).toContain("groupByStreet(recipients, language())");
-    expect(form).toContain('<th scope="rowgroup" colspan="3">');
+    expect(form).toContain('<th scope="rowgroup" colspan="2">');
     expect(form).toContain('type="checkbox"');
     expect(form).toContain('class="counter" class:field-error={preview.tooLong}');
   });
@@ -243,10 +243,10 @@ describe("the other screens (P2-04)", () => {
     expect(page).not.toContain("<pre");
   });
 
-  it("the settings are one column of cards, each with its own Save or an at-once switch", () => {
+  it("the settings are one column of cards, each with its own Save or an at-once switch (seven since P4-00: the folder card is gone)", () => {
     const page = read("pages/SettingsPage.svelte");
     const cards = page.match(/<(form|section) class="card"/g) ?? [];
-    expect(cards).toHaveLength(8);
+    expect(cards).toHaveLength(7);
     expect(page.match(/onsubmit=\{save(Operator|Radio|Hub)\}/g)).toHaveLength(3);
     expect(page.match(/t\("settings\.save"\)/g)).toHaveLength(3);
     expect(page.match(/showToast\(t\("settings\.saved"\)\)/g)).toHaveLength(3);
@@ -263,11 +263,7 @@ describe("the other screens (P2-04)", () => {
     expect(css).toMatch(/\.table \.num \{\s*text-align: right;/);
     expect(css).toMatch(/\.table th \{\s*position: sticky;/);
     expect(css).toContain(".table-box {");
-    for (const file of [
-      "pages/QueuePage.svelte",
-      "components/BatchComposeForm.svelte",
-      "components/RegisterImport.svelte",
-    ]) {
+    for (const file of ["pages/QueuePage.svelte", "components/RegisterImport.svelte"]) {
       expect(read(file), file).toContain('class="num"');
     }
   });

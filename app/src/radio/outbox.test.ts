@@ -148,7 +148,7 @@ describe("outbox", () => {
     expect(sent?.txtType).toBe(0);
     expect(sent?.attempt).toBe(0);
     expect(sent?.keyPrefix).toBe(HANS_KEY.slice(0, 12));
-    expect(sent?.text).toBe("#1 Meld status for Nørregade");
+    expect(sent?.text).toBe("Meld status for Nørregade");
     expect(sent?.timestamp).toBe(nowSeconds() + COMPANION_AHEAD_S);
     expect(outbox.lastTimestamp()).toBe(sent?.timestamp);
     expect(outbox.active()).toBeNull();
@@ -169,7 +169,7 @@ describe("outbox", () => {
     expect(companion.sends.map((s) => s.attempt)).toEqual([0, 1, 2]);
     const timestamps = new Set(companion.sends.map((s) => s.timestamp));
     expect(timestamps.size).toBe(1);
-    expect(companion.sends.every((s) => s.text === "#1 Kør til Nørregade 4")).toBe(true);
+    expect(companion.sends.every((s) => s.text === "Kør til Nørregade 4")).toBe(true);
     expect(await chain(store, message)).toEqual([
       "sent",
       "sent (attempt 2/3)",
@@ -241,7 +241,7 @@ describe("outbox", () => {
     await radio.disconnect();
   });
 
-  it("manual retry from given_up: same seqNo and message_out, fresh timestamp, attempts from 0", async () => {
+  it("manual retry from given_up: the same message_out and text, fresh timestamp, attempts from 0", async () => {
     const { store, radio, companion, outbox, compose, advance } = await setUp({ onSendText: sentOnlyReply, maxAttempts: 1 });
     await radio.connect("usb");
     const message = await compose("Kør til nr 4");
@@ -255,7 +255,7 @@ describe("outbox", () => {
     expect(companion.sends).toHaveLength(2);
     expect(companion.sends.map((s) => s.attempt)).toEqual([0, 0]);
     expect(companion.sends[1]?.timestamp).toBe(first + 30);
-    expect(companion.sends[1]?.text).toBe("#1 Kør til nr 4");
+    expect(companion.sends[1]?.text).toBe("Kør til nr 4");
     expect((await store.allEntries()).filter((e) => e.type === "message_out")).toHaveLength(1);
     expect(await chain(store, message)).toEqual(["sent", "given_up", "sent", "delivered"]);
     await radio.disconnect();
@@ -280,9 +280,9 @@ describe("outbox", () => {
     expect(await second).toBe("delivered");
 
     expect(companion.sends.map((s) => [s.text, s.attempt])).toEqual([
-      ["#1 til Hans", 0],
-      ["#1 til Hans", 1],
-      ["#1 til Peter", 0],
+      ["til Hans", 0],
+      ["til Hans", 1],
+      ["til Peter", 0],
     ]);
     expect(companion.sends[2]?.keyPrefix).toBe(PETER_KEY.slice(0, 12));
     expect(await store.statusOf(toHans.id)).toBe("given_up");
@@ -379,7 +379,6 @@ describe("outbox", () => {
     );
     const inFlight = seen.active;
     expect(inFlight?.messageId).toBe(message.id);
-    expect(inFlight?.seqNo).toBe(1);
     expect(inFlight?.attempt).toBe(0);
     expect(inFlight?.maxAttempts).toBe(1);
     expect(inFlight?.expectedAck).toBe(FIRST_ACK);
@@ -413,7 +412,7 @@ describe("outbox", () => {
     expect(await store.statusOf(toPeter.id)).toBe("pending");
 
     expect(await first).toBe("given_up");
-    expect(companion.sends.map((s) => s.text)).toEqual(["#1 til Hans"]);
+    expect(companion.sends.map((s) => s.text)).toEqual(["til Hans"]);
     // Cancelled, the message is free to be sent again later.
     companion.onSendText = deliveredReply;
     expect(await outbox.send(toPeter.id)).toBe("delivered");

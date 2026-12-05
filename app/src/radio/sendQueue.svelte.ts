@@ -13,9 +13,9 @@
 // The loop is one plain async function: take the head of the queue, wait out the gap, wait
 // for a radio, hand the message to the outbox, await its terminal status, repeat.
 //
-// A waiting message can be taken out again (P3-08, cancel): the operator marks it by hand —
-// roger or given up with a reason — and it must not go out afterwards, also when the radio
-// comes back. Its batch keeps the row (the queue screen shows the mark); the loop goes on
+// A waiting message can be taken out again (P3-08, cancel): the operator gives it up by hand
+// with a reason, and it must not go out afterwards, also when the radio comes back. Its batch
+// keeps the row (the queue screen shows the given-up state); the loop goes on
 // with the rest. A message already handed to the outbox is cancelled there, which refuses
 // it while it is transmitting.
 
@@ -52,7 +52,6 @@ export interface QueueItem {
   messageId: string;
   incidentId: string;
   counterpartyId: string;
-  seqNo: number;
   text: string;
 }
 
@@ -287,8 +286,7 @@ export function createSendQueue(deps: SendQueueDeps): SendQueue {
       if (
         message.type !== "message_out" ||
         message.transport !== "mesh" ||
-        message.counterpartyId === undefined ||
-        message.seqNo === undefined
+        message.counterpartyId === undefined
       ) {
         throw new SendQueueError(t("send.error.notMesh"));
       }
@@ -304,7 +302,6 @@ export function createSendQueue(deps: SendQueueDeps): SendQueue {
         messageId: message.id,
         incidentId: message.incidentId,
         counterpartyId: message.counterpartyId,
-        seqNo: message.seqNo,
         text: message.text ?? "",
       });
       grouped.set(batchId, items);

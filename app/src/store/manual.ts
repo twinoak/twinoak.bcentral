@@ -4,9 +4,9 @@
 // outgoing.ts's composeMessage like any other message_out; manual status changes through its
 // recordManualStatus.
 //
-// A non-mesh message_in is stored as typed and nothing is parsed out of it: the roger rules
-// in contract/text-protocol.md are for the text of MeshCore direct messages. A roger that
-// arrives by phone is recorded as a manual status change on the message it answers.
+// A message_in is stored as typed and nothing is parsed out of it, on any transport
+// (contract/text-protocol.md v2). What a caller says about an order is the operator's to
+// act on: a point on the order, or nothing.
 
 import type { JournalStore } from "./journalStore.ts";
 import type { JournalEntry, Transport } from "./types.ts";

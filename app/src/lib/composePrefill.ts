@@ -8,9 +8,9 @@
 //   message on the same transport to the sender. Both carry the incoming entry, so the
 //   answer is stored with refersTo = its id.
 // - "Send by courier" (P1-08) on a given-up message opens New record as an outgoing courier
-//   message to the same recipient with the original's body as the text; recording it closes
-//   the original (store/handover.ts). "Send status request" is a radio message and stays on
-//   MeshCore; it has no prefill, since it is sent at once.
+//   message to the same recipient with the original's body as the text; recording it writes
+//   the reason on the original (store/handover.ts). "Send status request" is a radio message
+//   and stays on MeshCore; it has no prefill, since it is sent at once.
 //
 // Pure: nothing here reads a store or a screen.
 
@@ -33,8 +33,9 @@ export interface RecordPrefill {
   text: string;
   // The incoming message the outgoing record answers, or null.
   replyTo: JournalEntry | null;
-  // The given-up message the outgoing record replaces, closed when it is recorded; or null.
-  closes: JournalEntry | null;
+  // The given-up message the outgoing record replaces, which gets the reason recorded on it
+  // when the record is added; or null.
+  replaces: JournalEntry | null;
 }
 
 export type ComposePrefill = MeshCorePrefill | RecordPrefill;
@@ -61,7 +62,7 @@ export function replyPrefill(entry: JournalEntry): ComposePrefill {
     counterpartyId: entry.counterpartyId,
     text: "",
     replyTo: entry,
-    closes: null,
+    replaces: null,
   };
 }
 
@@ -77,6 +78,6 @@ export function courierPrefill(original: JournalEntry): RecordPrefill {
     counterpartyId: original.counterpartyId,
     text: bodyOf(original),
     replyTo: null,
-    closes: original,
+    replaces: original,
   };
 }

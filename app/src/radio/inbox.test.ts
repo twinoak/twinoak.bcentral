@@ -131,7 +131,6 @@ describe("inbox", () => {
       text: "hej fra Hans",
       dedupeKey: await dedupeKey(HANS_KEY, EPOCH + 5, "hej fra Hans"),
     });
-    expect(entry?.seqNo).toBeUndefined();
     expect(entry?.refersTo).toBeUndefined();
     expect(companion.messages).toHaveLength(0);
     expect(await store.lastHeardAt(hans.id)).toBe(entry?.timestamp);
@@ -155,16 +154,19 @@ describe("inbox", () => {
     await radio.disconnect();
   });
 
-  it("reproduces the walkthrough's dedupe key for Hans's R1", async () => {
+  it("reproduces the walkthrough's dedupe key for Hans's reply", async () => {
     const { radio, companion, incoming } = await setUp();
     const walkthrough = loadWalkthrough();
-    const r1 = walkthrough.entries.find(
-      (entry) => entry.type === "message_in" && entry.text === "R1",
+    const reply = walkthrough.entries.find((entry) => entry.type === "message_in");
+    companion.messages.push(
+      contactMessageV3Frame({
+        text: reply?.text ?? "",
+        senderTimestamp: Math.floor(Date.parse(reply?.timestamp ?? "") / 1000),
+      }),
     );
-    companion.messages.push(contactMessageV3Frame({ text: "R1", senderTimestamp: EPOCH }));
     await radio.connect("usb");
     await vi.waitFor(async () => expect(await incoming()).toHaveLength(1));
-    expect((await incoming())[0]?.dedupeKey).toBe(r1?.dedupeKey);
+    expect((await incoming())[0]?.dedupeKey).toBe(reply?.dedupeKey);
     await radio.disconnect();
   });
 
@@ -285,7 +287,7 @@ describe("inbox", () => {
     await radio.disconnect();
   });
 
-  it("R1 from the phone after a delivered #1: the message_in is stored, then roger", async () => {
+  it("nothing in an incoming text is read (text protocol v2): 'R1' after a delivered message is stored as it came, no status moves", async () => {
     const { store, radio, companion, inbox, outbox, hans, incoming } = await setUp();
     await radio.connect("usb");
     const { message } = await composeMessage(store, {
@@ -296,27 +298,27 @@ describe("inbox", () => {
       body: "Meld status for Nørregade",
     });
     expect(await outbox.send(message.id)).toBe("delivered");
+    const before = await store.lastDeviceSeq();
 
-    companion.messages.push(contactMessageV3Frame({ text: "R1", senderTimestamp: EPOCH + 220 }));
+    companion.messages.push(
+      contactMessageV3Frame({ text: "R1", senderTimestamp: EPOCH + 220 }),
+      contactMessageV3Frame({ text: "R", senderTimestamp: EPOCH + 221 }),
+      contactMessageV3Frame({ text: "ok, modtaget", senderTimestamp: EPOCH + 222 }),
+    );
     const result = await inbox.drain();
 
-    expect(result.stored).toHaveLength(1);
-    expect(result.rogers).toHaveLength(1);
-    expect(await store.statusOf(message.id)).toBe("roger");
-    const [r1] = await incoming();
-    expect(result.rogers[0]).toMatchObject({
-      refersTo: message.id,
-      newStatus: "roger",
-      text: r1?.id,
-    });
-    expect(r1?.deviceSeq).toBeLessThan(result.rogers[0]?.deviceSeq ?? 0);
-
-    // A second R1 is a plain message: #1 is already roger.
-    companion.messages.push(contactMessageV3Frame({ text: "R1", senderTimestamp: EPOCH + 221 }));
-    const again = await inbox.drain();
-    expect(again.stored).toHaveLength(1);
-    expect(again.rogers).toHaveLength(0);
-    expect(await incoming()).toHaveLength(2);
+    expect(result.stored).toHaveLength(3);
+    expect(result.stored.map((entry) => entry.text)).toEqual(["R1", "R", "ok, modtaget"]);
+    expect(result.stored.every((entry) => entry.type === "message_in")).toBe(true);
+    expect(result.stored.every((entry) => entry.refersTo === undefined)).toBe(true);
+    // Three incoming entries and nothing else was written: the chain is as the radio left it.
+    expect(await store.lastDeviceSeq()).toBe(before + 3);
+    expect(await store.statusOf(message.id)).toBe("delivered");
+    expect((await store.entriesReferringTo(message.id)).map((e) => e.newStatus)).toEqual([
+      "sent",
+      "delivered",
+    ]);
+    expect(await incoming()).toHaveLength(3);
     await radio.disconnect();
   });
 
@@ -343,7 +345,7 @@ describe("inbox", () => {
   it("does nothing without a link", async () => {
     const { inbox, syncsSent } = await setUp();
     const result = await inbox.drain();
-    expect(result).toEqual({ stored: [], rogers: [], duplicates: 0, skipped: 0, completed: false });
+    expect(result).toEqual({ stored: [], duplicates: 0, skipped: 0, completed: false });
     expect(syncsSent()).toBe(0);
   });
 

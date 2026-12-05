@@ -40,7 +40,7 @@ export const PAIRS = [
   // The status pairs: the word on its tint (chips, inline messages) and on the greys
   // (strips, status words in text, the chip in the bar).
   { fg: "--ok", bg: "--ok-bg", kind: "text", what: "an ok chip or message" },
-  { fg: "--ok", bg: "--surface", kind: "text", what: "delivered / roger in a strip" },
+  { fg: "--ok", bg: "--surface", kind: "text", what: "delivered in the status column" },
   { fg: "--ok", bg: "--bg", kind: "text", what: "an ok word on the page" },
   { fg: "--warn", bg: "--warn-bg", kind: "text", what: "a warn chip or message" },
   { fg: "--warn", bg: "--surface", kind: "text", what: "waiting in a strip" },

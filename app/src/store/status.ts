@@ -1,6 +1,7 @@
 // Derived status of an outgoing message (contract/text-protocol.md, "Status of an outgoing
-// message"): the newStatus of the latest status_change that refers to it, latest by timestamp,
-// then by deviceSeq; "pending" when there is none. Only a mesh message has a status chain
+// radio message"): the newStatus of the latest status_change that refers to it, latest by
+// timestamp, then by deviceSeq; "pending" when there is none. The chain is sent → delivered
+// (final), or given_up (text protocol v2, P4-00). Only a mesh message has a status chain
 // (P3-07; the contract since 2026-11-16): a message by phone, courier or verbal is a plain
 // record and its status is null — not pending, nothing. Pure functions over entries.
 

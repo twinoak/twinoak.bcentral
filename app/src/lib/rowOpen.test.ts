@@ -26,7 +26,7 @@ const HANS = "01JB8ZK3QX9V2M4N6P8R0T2W50";
 // The walkthrough's rows.
 const ORDER = "01JB8ZK3QX9V2M4N6P8R0T2W51";
 const ORDER_SENT = "01JB8ZK3QX9V2M4N6P8R0T2W53";
-const ROGER = "01JB8ZK3QX9V2M4N6P8R0T2W55";
+const INCOMING = "01JB8ZK3QX9V2M4N6P8R0T2W57";
 const NOTE = "01JB8ZK3QX9V2M4N6P8R0T2W58";
 const CORRECTION = "01JB8ZK3QX9V2M4N6P8R0T2W62";
 const BATCH = "01JB8ZK3QX9V2M4N6P8R0T3B00";
@@ -51,13 +51,12 @@ function entry(fields: Partial<JournalEntry> & Pick<JournalEntry, "type">): Jour
 }
 
 // Three recipients: the first sent and given up, the second delivered, the third pending.
-const recipients = [HANS, id(1), id(2)].map((counterpartyId, i) =>
+const recipients = [HANS, id(1), id(2)].map((counterpartyId) =>
   entry({
     type: "message_out",
     transport: "mesh",
     counterpartyId,
-    seqNo: 10 + i,
-    text: `#${10 + i} Meld status`,
+    text: "Meld status",
     batchId: BATCH,
   }),
 );
@@ -130,14 +129,15 @@ describe("one row open at a time", () => {
     const b = click(a, NOTE);
     expect(open(b, ORDER)).toBe(false);
     expect(open(b, NOTE)).toBe(true);
-    // And the walkthrough's rows are what the rule was fed: an order, a roger, a note.
+    // And the walkthrough's rows are what the rule was fed: an order, a reply in, a note.
     expect(rowOf(ORDER).kind).toBe("message");
+    expect(rowOf(INCOMING).kind).toBe("entry");
     expect(rowOf(NOTE).kind).toBe("entry");
   });
 
   it("Esc closes the open row; Esc with nothing open is nothing", () => {
-    const opened = click(CLOSED, ROGER);
-    expect(openRowId(opened)).toBe(ROGER);
+    const opened = click(CLOSED, INCOMING);
+    expect(openRowId(opened)).toBe(INCOMING);
     expect(closeOne(opened)).toEqual(CLOSED);
     expect(closeOne(CLOSED)).toEqual(CLOSED);
     expect(openRowId(CLOSED)).toBeNull();

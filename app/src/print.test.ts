@@ -147,8 +147,7 @@ describe("the print pages (P2-05)", () => {
       '"journal-point-form"',
       '"journal-by-hand"',
       '"journal-queued"',
-      '"journal-closed"',
-      '"journal-close"',
+      '"journal-give-up"',
       '"print-handover"',
     ]) {
       expect(script).toContain(`shot(${name}`);

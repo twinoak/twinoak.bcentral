@@ -41,7 +41,7 @@ The hex values below are the starting point; a task adjusts them to pass, never 
 | `--rule-2` | `#BAC1CA` | input borders, stronger dividers |
 | `--accent` | `#1E3A5F` | primary action, links, active nav, focus ring, wordmark |
 | `--accent-weak` | `#E8EEF6` | selected row, active chip background |
-| `--ok` | `#15592F` on `#E6F2EA` | roger, delivered, connected |
+| `--ok` | `#15592F` on `#E6F2EA` | delivered, connected |
 | `--warn` | `#6B4A00` on `#FBF1D6` | needs a decision: clock unconfirmed, storage not persistent, update waiting, given up |
 | `--danger` | `#8F2017` on `#FBEBE8` | broken: radio gone, send refused, validation errors |
 | `--drill` | `#4A2A78` on `#EFE8F8` | drill mode and nothing else |
@@ -95,19 +95,18 @@ component defines its own colours or sizes; a component `<style>` block may only
 - **Chip** `.chip` 24 px, 14 px text, radius `--r-1`, a 6 px dot or a 14 px glyph on the
   left; variants per status pair; `.chip-neutral` is grey. Chips are for status and
   counters, never for navigation.
-- **Status column** (journal rows, P3-03; replaces the status strip): a fixed-width column
-  at the right of every row — three slots, `sent · delivered · confirmed`, one 20 px symbol
-  each, always in the same place, no times in the list (they are the slots' tooltips and
-  the row's history). Six shapes: hollow circle `--rule-2` (not yet), filled circle `--ok`
-  (done; confirmed with a check), hollow circle with a clock `--warn` (sent, the receipt
-  still out), `✕` `--danger` (given up, in the first slot not reached; the slots before it
-  stay filled), a short dash `--ink-2` in the confirmed slot (closed by the staff, P3-09:
-  not a confirmation, so not the check; the slots before it stay as the radio left them).
-  A batch row shows a count per slot (`23/25`, `--ok` once all are there) and `✕ n` and
-  `— n` under them, each when n > 0. The header is three 13 px labels over the slots, stuck
-  to the top of the list. Incoming rows, notes, corrections and outgoing messages by phone,
-  courier or verbal (P3-07: `#n` and the chain are the radio's; a message by hand is a
-  plain record) leave the column empty. High contrast keeps the shapes and drops the tints.
+- **Status column** (journal rows, P3-03; replaces the status strip; two slots since P4-00):
+  a fixed-width column at the right of every row — two slots, `sent · delivered`, one 20 px
+  symbol each, always in the same place, no times in the list (they are the slots' tooltips
+  and the row's history). Four shapes: hollow circle `--rule-2` (not yet), filled circle
+  `--ok` (done; two filled circles are the end of the chain, text protocol v2), hollow
+  circle with a clock `--warn` (sent, the receipt still out), `✕` `--danger` (given up, in
+  the first slot not reached — the delivered slot once sent; the slots before it stay
+  filled). A batch row shows a count per slot (`23/25`, `--ok` once all are there) and `✕ n`
+  under them when n > 0. The header is two 13 px labels over the slots, stuck to the top of
+  the list. Incoming rows, notes, corrections and outgoing messages by phone, courier or
+  verbal (P3-07: the chain is the radio's; a message by hand is a plain record) leave the
+  column empty. High contrast keeps the shapes and drops the tints.
 - **Card** `.card`: surface, rule border, radius `--r-2`, padding `--s-5`; `.card-title`
   20 px 600 with `--s-4` below. A card has one purpose; two purposes are two cards or tabs.
 - **Tabs** `.tabs` for switching between forms of the same kind in one card (New record /
@@ -115,22 +114,30 @@ component defines its own colours or sizes; a component `<style>` block may only
 - **Table** `.table`: header row `--surface-2`, 13 px 500 `--ink-2`; body rows separated by
   `--rule`; numbers right-aligned tabular; sticky header when the table scrolls; row hover
   `--surface-2`; selected `--accent-weak`. No zebra stripes.
-- **Row list** `.rows` (journal, open items, handover lists): like a table without columns
+- **Row list** `.rows` (journal, undelivered messages, handover lists): like a table without columns
   borders — a grid per row of `time | who | body | status`, time 14 px `--ink-2` tabular,
   who 500, body 18 px, the status column right. A row at rest is that one line and nothing
   else, of a fixed height that hover never changes (hover tints the background `--surface-2`,
   no button or glyph appears); the line is one button (`aria-expanded`). A click, Enter or
   Space opens the row in place (P3-04): under the line, on `--surface-2`, its history with
   times and operators, its reply links, and the action row — `.btn-quiet` buttons for exactly
-  the actions that apply, with the Mark and Correct forms taking the action row's place while
-  open. One row is open at a time; the open row's own line, another row or `Esc` closes it.
+  the actions that apply, with the Give up and Correct forms taking the action row's place
+  while open. One row is open at a time; the open row's own line, another row or `Esc`
+  closes it.
   No history toggle anywhere. A line that has a point (P3-05) shows a small glyph after the
   time — `◆` in `--accent` while the point is open, `◇` in `--ink-2` once closed, the title
   as its tooltip — at the time's size, so the line's height is what it was; the open row's
   area adds the point line (title, when, by whom, the reason once closed) over the action
   row, whose first button is the row's one point action: Open point, Close point or Reopen
   point.
-- **Points card** (the journal's side column above Open items, P3-05): "Points (n open)",
+- **Undelivered messages card** (the journal's side column, P0-07's open items renamed in
+  P4-00): "Undelivered messages (n)", a `.rows-3` list per recipient of the radio messages
+  not yet at the recipient's radio — pending, sent with the receipt still out, given up —
+  each a jump button with the time, the text and the packed two-slot column, oldest first (the
+  groups by their oldest message); a delivered message leaves the card. One warn-tinted help
+  line under the title while the send queue is paused for lack of a radio (P3-08).
+- **Points card** (the journal's side column above Undelivered messages, P3-05): "Points (n
+  open)",
   a `.rows-2` list with a jump button per open point — the title, its age, the line it was
   opened from — oldest first, Close with the reason field in place under the row, and a
   "Show closed" toggle for the closed ones with their reason and time. The handover page
@@ -179,8 +186,8 @@ the top of the journal: name, clock confirm, radio connect — three fields, one
 - **Journal**: the main column starts with one card with two tabs, one job each (New record,
   shown on load: what is written by hand; MeshCore: a message over the radio, P3-01) —
   compose lives above the newest-first list, where new rows appear. Below it the
-  row list. Side column: open items, last heard from, each a card with a count in its title.
-  The incident bar is gone (it is in the shell).
+  row list. Side column: points, undelivered messages, last heard from, each a card with a
+  count in its title. The incident bar is gone (it is in the shell).
 - **Handover**: four cards in a 2×2 grid at ≥ 60 rem, each a row list with its count in the
   title, the operator change and clock confirm in a slim card above them.
 - **Send to all**: compose card on top, the queue as a table below with a progress line
@@ -192,9 +199,10 @@ the top of the journal: name, clock confirm, radio connect — three fields, one
   at the end of the form.
 - **Radio**: state card (transport buttons, self info, drift), contacts table, log as a
   monospaced 13 px row list newest first.
-- **Settings**: single column of cards, one per topic (Operator, Clock, Journal folder,
-  Radio, Text & contrast, Language, About). The clock confirm checkbox stays here *and* in
-  the chip popover.
+- **Settings**: single column of cards, one per topic (Operator, Clock, Radio, Hub, Text &
+  contrast, Language, About). The clock confirm checkbox stays here *and* in the chip
+  popover. (The Journal folder card went with the mirror in P4-00: the box is the journal of
+  record.)
 - **Print** pages: unchanged structure, the tokens applied, 12 pt body, black on white.
 
 ## Forbidden
@@ -308,13 +316,29 @@ from the text above, and why; the reports under `tasks/phase-2/reports/` have th
   lists it as "R12 received 15.02, after close" by the exact `Rn` match, and the handover's
   unanswered list leaves it out for the same reason. The handover's old Close, which
   recorded a roger with a required reason, is this Close now.
+- Text protocol v2 (P4-00, 2026-12-05): roger, the `#n` numbering and the message Close of
+  the two paragraphs above are gone after the first drill (`docs/decisions.md`). The status
+  column is two slots, `sent · delivered`, four shapes (no check, no dash): two filled circles
+  say the message is at the recipient's radio and that is the end of the chain. The
+  "Unconfirmed messages" card and handover list are "Undelivered messages" — pending, sent
+  with the receipt still out, given up — oldest first, which the handover's lists always
+  were; a delivered message leaves them, and what needs following up is a point. Mark is
+  "Give up" with a required reason, on a pending or sent radio message, hidden only while the
+  radio is transmitting it (P3-08's rule stays); delivered offers Correct alone. The
+  handover's given-up list keeps Retry and Send by courier; its third button went — leaving a
+  message given up is the third decision — and "send by courier" records the reason as a
+  given-up on the original rather than a roger. The compose forms show the text as typed
+  with the byte count, the ØVELSE prefix the one thing in front of it in a drill; the
+  correction form keeps that prefix fixed. The journal folder (P1-04's mirror), its Settings
+  card and its chip states are gone: the storage chip warns only when the browser has not
+  promised to keep its local copy, and the sentence says the box keeps the journal.
 - The other screens: table rows are `--s-1` tall in padding (32 px) so fifteen register and
   twelve queue rows fit a 720 px screen; the send-to-all compose card folds once a batch is
   queued and reopens from the queue's title; the handover's row actions were always shown
   until P3-04 put them in the open row; the register's Print is icon-only and its Notes and
   Origin columns are in the form, not the table (P3-06: the table shows phone and the radio
-  instead, the origin in the radio cell's tooltip); Settings has eight cards (Hub, for the
-  phase-3 URL) with a Save per card of typed values.
+  instead, the origin in the radio cell's tooltip); Settings has seven cards since P4-00
+  (eight before: the Journal folder card is gone) with a Save per card of typed values.
 - Print: the document is a `.doc` block in `components.css` (a sheet on screen under a
   toolbar, 12 pt black on white on paper), and the paper rules at the end of the same file
   turn every chip into its word and drop every edge and tint; the drill line keeps a black

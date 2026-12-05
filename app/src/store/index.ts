@@ -8,7 +8,6 @@ import { currentIncidentId, onCurrentIncidentChange } from "../lib/currentIncide
 import { openJournalStore, type JournalStore } from "./journalStore.ts";
 import { createDrillMode, type DrillMode } from "./drillMode.svelte.ts";
 import { downloadEnvelope, downloadText } from "./export.ts";
-import { createMirror, type Mirror } from "./mirror.svelte.ts";
 import { saveRegisterEntry as saveWithNote, sortedByLabel, type SaveResult } from "./register.ts";
 import { registerCsv, type RegisterImportPreview } from "./registerCsv.ts";
 import {
@@ -49,22 +48,6 @@ export function journalStore(): Promise<JournalStore> {
   return opening;
 }
 
-// --- journal folder (P1-04) -------------------------------------------------------------
-
-// The app's mirror: the folder handle lives in the store's meta, the picker is the
-// browser's. main.ts starts it. Chromium only; elsewhere `supported()` is false.
-export const mirror: Mirror = createMirror<FileSystemDirectoryHandle>({
-  store: journalStore,
-  now: () => now().timestamp,
-  loadFolder: async () => await (await journalStore()).journalFolder(),
-  saveFolder: async (folder) => await (await journalStore()).setJournalFolder(folder),
-  clearFolder: async () => await (await journalStore()).clearJournalFolder(),
-  pickFolder:
-    typeof window !== "undefined" && "showDirectoryPicker" in window
-      ? () => window.showDirectoryPicker({ id: "bcentral-journal", mode: "readwrite" })
-      : undefined,
-});
-
 // --- drill mode (P1-05) ----------------------------------------------------------------
 
 // The current incident as stored, and whether it is a drill: the incident chip and the drill
@@ -75,24 +58,14 @@ export const drillMode: DrillMode = createDrillMode({
   onIncidentChange: onCurrentIncidentChange,
 });
 
-export interface ExportResult {
-  filename: string;
-  // The same file's name in the journal folder, or null when no folder is set (or the write
-  // failed, which the mirror's state shows).
-  inFolder: string | null;
-}
-
-// Builds, validates and downloads the export file, and writes it into the journal folder
-// when one is set; returns the names. With `scope`, the file holds the drills only or the
-// real incidents only (P1-05: the incident switcher passes the current incident's kind, so a
-// drill's export never carries the real journal and the real journal's export never carries
-// a drill); without it, everything.
-export async function exportJournal(scope?: { drill: boolean }): Promise<ExportResult> {
+// Builds, validates and downloads the export file; returns its name. With `scope`, the file
+// holds the drills only or the real incidents only (P1-05: the incident switcher passes the
+// current incident's kind, so a drill's export never carries the real journal and the real
+// journal's export never carries a drill); without it, everything.
+export async function exportJournal(scope?: { drill: boolean }): Promise<string> {
   const store = await journalStore();
   const envelope = await store.exportEnvelope(scope);
-  const filename = downloadEnvelope(envelope);
-  const inFolder = await mirror.writeEnvelope(envelope);
-  return { filename, inFolder };
+  return downloadEnvelope(envelope);
 }
 
 // --- print (P1-04) ----------------------------------------------------------------------
@@ -200,8 +173,8 @@ export async function addCorrection(target: JournalEntry, text: string): Promise
 }
 
 // The New record tab (P3-01): a note, an incoming or an outgoing message by hand, on a
-// non-radio transport. An outgoing record is a plain record with no number and no status
-// (P3-07); nothing is sent.
+// non-radio transport. An outgoing record is a plain record with no status (P3-07); nothing
+// is sent.
 export async function recordByHand(input: Omit<RecordInput, "operator">): Promise<JournalEntry> {
   const store = await journalStore();
   return await recordWithStoreByHand(store, { ...input, operator: settings.operatorName.trim() });
@@ -235,7 +208,7 @@ export async function lastHeardByCounterparty(): Promise<Map<string, string>> {
 
 // --- outgoing messages (P0-05) ----------------------------------------------------------
 
-// Stores the message_out: over the radio with its reserved #n (pending until the outbox
+// Stores the message_out: over the radio as it goes on the air (pending until the outbox
 // moves it), by hand as a plain record (P3-07). Sending is the outbox's job
 // (src/radio/index.ts).
 export async function composeMessage(input: Omit<ComposeInput, "operator">): Promise<Composed> {
@@ -250,18 +223,13 @@ export async function composeMeshMessage(input: Omit<MeshComposeInput, "operator
   return await composeMeshWithStore(store, { ...input, operator: settings.operatorName.trim() });
 }
 
-// The operator's own roger or given-up on a radio message, and "send by courier" on a
-// given-up one, are src/radio/sendActions.ts's (P3-08): they take the message out of the
-// send queue first, which the store cannot see.
+// The operator's given-up by hand on a radio message, and "send by courier" on a given-up
+// one, are src/radio/sendActions.ts's (P3-08): they take the message out of the send queue
+// first, which the store cannot see.
 
 export async function entriesForIncident(incidentId: string): Promise<JournalEntry[]> {
   const store = await journalStore();
   return await store.entriesForIncident(incidentId);
-}
-
-export async function lastSeqNo(counterpartyId: string): Promise<number> {
-  const store = await journalStore();
-  return await store.lastSeqNo(counterpartyId);
 }
 
 // --- shift handover (P1-08) ------------------------------------------------------------
@@ -279,7 +247,7 @@ export async function handOver(incidentId: string, to: string): Promise<JournalE
   return note;
 }
 
-// "#n Meld status" to one radio, stored; sending it is the outbox's job (the page's).
+// "Meld status" to one radio, stored; sending it is the outbox's job (the page's).
 export async function sendStatusRequest(incidentId: string, counterpartyId: string): Promise<Composed> {
   const store = await journalStore();
   return await composeStatusRequest(store, {
@@ -297,14 +265,4 @@ export async function sendStatusRequest(incidentId: string, counterpartyId: stri
 export async function composeBatch(input: Omit<BatchComposeInput, "operator">): Promise<Composed[]> {
   const store = await journalStore();
   return await composeBatchWithStore(store, { ...input, operator: settings.operatorName.trim() });
-}
-
-// The last #n of every given register entry, for the batch's byte counter.
-export async function lastSeqNos(counterpartyIds: readonly string[]): Promise<Map<string, number>> {
-  const store = await journalStore();
-  const result = new Map<string, number>();
-  for (const id of counterpartyIds) {
-    result.set(id, await store.lastSeqNo(id));
-  }
-  return result;
 }
