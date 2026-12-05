@@ -173,6 +173,7 @@ const register: RegisterEntry[] = [
     origin: "issued",
     createdAt: "2026-10-28T18:00:00Z",
     createdOnDevice: DEVICE,
+    updatedAt: "2026-10-28T18:00:00Z",
   },
   {
     id: RADIO3,
@@ -181,6 +182,7 @@ const register: RegisterEntry[] = [
     origin: "adhoc",
     createdAt: "2026-10-28T18:00:00Z",
     createdOnDevice: DEVICE,
+    updatedAt: "2026-10-28T18:00:00Z",
   },
 ];
 
@@ -489,6 +491,7 @@ describe("quiet radios", () => {
       phone: "12 34 56 78",
       createdAt: "2026-10-28T18:00:00Z",
       createdOnDevice: DEVICE,
+      updatedAt: "2026-10-28T18:00:00Z",
     };
     const quiet = quietRadios([...register, grethe], heard, {
       nowMs: NOW,

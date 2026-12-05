@@ -296,11 +296,12 @@ describe("queries", () => {
 });
 
 describe("incidents and register", () => {
-  it("createIncident stamps id, createdAt, clockTrust and createdOnDevice", async () => {
+  it("createIncident stamps id, createdAt, clockTrust, createdOnDevice and updatedAt = createdAt", async () => {
     const store = await openTestStore();
     const incident = await store.createIncident({ name: "Strømsvigt", createdBy: "Thomas" });
     expect(incident.id).toMatch(ULID);
     expect(incident.createdAt).toBe(new Date(TEST_CLOCK_START).toISOString());
+    expect(incident.updatedAt).toBe(incident.createdAt);
     expect(incident.clockTrust).toBe("manual");
     expect(incident.createdOnDevice).toBe(TEST_DEVICE_ID);
     expect("drill" in incident).toBe(false);
@@ -309,13 +310,15 @@ describe("incidents and register", () => {
     store.close();
   });
 
-  it("putIncident validates and replaces by id", async () => {
+  it("putIncident validates, replaces by id and stamps updatedAt with the write's time (P4-01)", async () => {
     const store = await openTestStore();
     const incident = await store.createIncident({ name: "Strømsvigt", createdBy: "Thomas" });
     await store.putIncident({ ...incident, name: "Strømsvigt 28. oktober" });
+    // The stepping clock: creation read 19:00:00, the edit 19:00:01; createdAt stays.
     expect(await store.getIncident(incident.id)).toStrictEqual({
       ...incident,
       name: "Strømsvigt 28. oktober",
+      updatedAt: new Date(TEST_CLOCK_START + 1000).toISOString(),
     });
     await expect(store.putIncident({ ...incident, name: "" })).rejects.toThrow(ValidationError);
     await expect(store.createIncident({ name: "", createdBy: "Thomas" })).rejects.toThrow(ValidationError);
@@ -343,14 +346,20 @@ describe("incidents and register", () => {
 
     // Anything else about an incident may still be put, with the flag as it is; an explicit
     // false on a real incident is the same kind and is stored as given (the schema allows it).
+    // Every put stamps a new updatedAt (the refused ones above consumed clock readings too).
     await store.putIncident({ ...drill, name: "Øvelse, efterår" });
-    expect(await store.getIncident(drill.id)).toStrictEqual({ ...drill, name: "Øvelse, efterår" });
+    const renamedDrill = await store.getIncident(drill.id);
+    expect(renamedDrill).toStrictEqual({ ...drill, name: "Øvelse, efterår", updatedAt: renamedDrill?.updatedAt });
+    expect((renamedDrill?.updatedAt ?? "") > drill.updatedAt).toBe(true);
     await store.putIncident({ ...real, name: "Strømsvigt 28. oktober", drill: false });
-    expect(await store.getIncident(real.id)).toStrictEqual({
+    const renamedReal = await store.getIncident(real.id);
+    expect(renamedReal).toStrictEqual({
       ...real,
       name: "Strømsvigt 28. oktober",
       drill: false,
+      updatedAt: renamedReal?.updatedAt,
     });
+    expect((renamedReal?.updatedAt ?? "") > real.updatedAt).toBe(true);
     store.close();
   });
 
@@ -364,11 +373,17 @@ describe("incidents and register", () => {
     });
     expect(entry.id).toMatch(ULID);
     expect(entry.createdAt).toBe(new Date(TEST_CLOCK_START).toISOString());
+    expect(entry.updatedAt).toBe(entry.createdAt);
     expect(entry.createdOnDevice).toBe(TEST_DEVICE_ID);
     expect(await store.getRegisterEntry(entry.id)).toStrictEqual(entry);
 
+    // An edit keeps the stamps of creation and gets this write's time as updatedAt (P4-01).
     await store.putRegisterEntry({ ...entry, person: "Hans Jensen" });
-    expect(await store.getRegisterEntry(entry.id)).toStrictEqual({ ...entry, person: "Hans Jensen" });
+    expect(await store.getRegisterEntry(entry.id)).toStrictEqual({
+      ...entry,
+      person: "Hans Jensen",
+      updatedAt: new Date(TEST_CLOCK_START + 1000).toISOString(),
+    });
 
     await expect(store.putRegisterEntry({ ...entry, publicKey: HANS_KEY.toUpperCase() })).rejects.toThrow(
       ValidationError,

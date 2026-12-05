@@ -103,11 +103,13 @@ describe("store: public keys are unique", () => {
 
     const renamed = await store.putRegisterEntry({ ...a, label: "Hans" });
     expect(renamed.publicKey).toBe(KEY_A);
-    expect(await store.getRegisterEntry(a.id)).toStrictEqual({ ...a, label: "Hans" });
+    expect(await store.getRegisterEntry(a.id)).toStrictEqual(renamed);
+    expect(renamed).toStrictEqual({ ...a, label: "Hans", updatedAt: renamed.updatedAt });
 
     // Moving to a free key is fine.
-    await store.putRegisterEntry({ ...b, publicKey: KEY_C });
-    expect(await store.registerEntryByPublicKey(KEY_C)).toStrictEqual({ ...b, publicKey: KEY_C });
+    const moved = await store.putRegisterEntry({ ...b, publicKey: KEY_C });
+    expect(await store.registerEntryByPublicKey(KEY_C)).toStrictEqual(moved);
+    expect(moved).toStrictEqual({ ...b, publicKey: KEY_C, updatedAt: moved.updatedAt });
     expect(await store.registerEntryByPublicKey(KEY_B)).toBeUndefined();
     store.close();
   });
@@ -135,6 +137,7 @@ describe("store: public keys are unique", () => {
       origin: "adhoc",
       createdAt: "2026-10-28T18:00:00Z",
       createdOnDevice: "01JB8ZK3QX9V2M4N6P8R0T2W4Y",
+      updatedAt: "2026-10-28T18:00:00Z",
     };
     const v1 = await openDB(name, 1, {
       upgrade(db) {
@@ -260,6 +263,7 @@ describe("what an edit changed", () => {
     origin: "adhoc",
     createdAt: "2026-10-28T18:00:00Z",
     createdOnDevice: "01JB8ZK3QX9V2M4N6P8R0T2W4Y",
+    updatedAt: "2026-10-28T18:00:00Z",
   };
 
   it("lists changed fields in the schema's order", () => {
@@ -312,7 +316,14 @@ describe("saveRegisterEntry: the edit and its note", () => {
       { ...radio, label: "Hans", street: "Nørregade" },
       { operator: "Thomas", incidentId: incident.id },
     );
-    expect(result.entry).toStrictEqual({ ...radio, label: "Hans", street: "Nørregade" });
+    // The edit's updatedAt is the write's time (P4-01); the stamps of creation stay.
+    expect(result.entry).toStrictEqual({
+      ...radio,
+      label: "Hans",
+      street: "Nørregade",
+      updatedAt: result.entry.updatedAt,
+    });
+    expect(result.entry.updatedAt > radio.updatedAt).toBe(true);
     expect(await store.getRegisterEntry(radio.id)).toStrictEqual(result.entry);
     expect(result.note).not.toBeNull();
     expect(result.note).toMatchObject({
@@ -335,7 +346,11 @@ describe("saveRegisterEntry: the edit and its note", () => {
       { operator: "Thomas", incidentId: null },
     );
     expect(result.note).toBeNull();
-    expect(await store.getRegisterEntry(radio.id)).toStrictEqual({ ...radio, label: "Hans" });
+    expect(await store.getRegisterEntry(radio.id)).toStrictEqual({
+      ...radio,
+      label: "Hans",
+      updatedAt: result.entry.updatedAt,
+    });
     expect(await store.allEntries()).toStrictEqual([]);
     store.close();
   });
@@ -415,13 +430,17 @@ describe("saveRegisterEntry: the edit and its note", () => {
       origin: "private",
       createdAt: "2026-10-28T18:00:00Z",
       createdOnDevice: "01JB8ZK3QX9V2M4N6P8R0T2W4Y",
+      updatedAt: "2026-10-28T18:00:00Z",
     };
     const created = await saveRegisterEntry(store, fresh, {
       operator: "Thomas",
       incidentId: incident.id,
     });
     expect(created.note).toBeNull();
-    expect(await store.getRegisterEntry(fresh.id)).toStrictEqual(fresh);
+    // Stored as given but for updatedAt, which every write stamps anew (P4-01).
+    const stored = await store.getRegisterEntry(fresh.id);
+    expect(stored).toStrictEqual({ ...fresh, updatedAt: stored?.updatedAt });
+    expect(stored?.updatedAt).not.toBe(fresh.updatedAt);
     expect(await store.allEntries()).toStrictEqual([]);
     store.close();
   });
@@ -468,6 +487,7 @@ describe("contacts without a radio (P3-06)", () => {
       id: grethe.id,
       createdAt: grethe.createdAt,
       createdOnDevice: "01JB8ZK3QX9V2M4N6P8R0T2W4Y",
+      updatedAt: grethe.createdAt,
       label: "Grethe",
       person: "Grethe Nielsen",
       street: "Nørregade 12",
@@ -537,7 +557,7 @@ describe("contacts without a radio (P3-06)", () => {
     // And the other way: the radio taken back, the key is free again.
     const back = await store.putRegisterEntry(withoutRadio(withRadio));
     expect(hasRadio(back)).toBe(false);
-    expect(back).toStrictEqual({ ...grethe });
+    expect(back).toStrictEqual({ ...grethe, updatedAt: back.updatedAt });
     expect(await store.registerEntryByPublicKey(KEY_B)).toBeUndefined();
     store.close();
   });
@@ -548,6 +568,7 @@ describe("contacts without a radio (P3-06)", () => {
       label: "Grethe",
       createdAt: "2026-10-28T18:00:00Z",
       createdOnDevice: "01JB8ZK3QX9V2M4N6P8R0T2W4Y",
+      updatedAt: "2026-10-28T18:00:00Z",
     };
     expect(registerChanges(grethe, { ...grethe, publicKey: KEY_B, origin: "private" })).toStrictEqual([
       { field: "publicKey", from: undefined, to: KEY_B },
@@ -570,6 +591,7 @@ describe("the register list", () => {
       origin: "adhoc" as const,
       createdAt: "2026-10-28T18:00:00Z",
       createdOnDevice: "01JB8ZK3QX9V2M4N6P8R0T2W4Y",
+      updatedAt: "2026-10-28T18:00:00Z",
     };
     const entries: RegisterEntry[] = [
       { ...stamp, id: "01JB8ZK3QX9V2M4N6P8R0T2W54", label: "radio #10" },

@@ -108,6 +108,7 @@ function seedEnvelope() {
       origin: i % 6 === 0 ? "private" : "issued",
       createdAt: at("18:02:00"),
       createdOnDevice: device,
+      updatedAt: at("18:02:00"),
     });
   });
   for (let n = 5; n <= 7; n++) {
@@ -119,6 +120,7 @@ function seedEnvelope() {
       notes: "i stabens stak",
       createdAt: at("18:04:00"),
       createdOnDevice: device,
+      updatedAt: at("18:04:00"),
     });
   }
   // The radios above are the send-to-all's recipients; the two contacts without a radio
@@ -133,6 +135,7 @@ function seedEnvelope() {
       phone: "12 34 56 78",
       createdAt: at("18:06:00"),
       createdOnDevice: device,
+      updatedAt: at("18:06:00"),
     },
     {
       id: idAfter(),
@@ -142,6 +145,7 @@ function seedEnvelope() {
       notes: "ringer om pumpen",
       createdAt: at("18:06:00"),
       createdOnDevice: device,
+      updatedAt: at("18:06:00"),
     },
   );
   const byLabel = (label) => register.find((entry) => entry.label === label).id;
@@ -201,6 +205,7 @@ function seedEnvelope() {
     createdAt: "2026-10-25T10:00:00Z",
     clockTrust: "manual",
     createdOnDevice: device,
+    updatedAt: "2026-10-25T10:00:00Z",
     createdBy: "Thomas",
     drill: true,
   };

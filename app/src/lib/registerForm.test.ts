@@ -9,7 +9,11 @@ import { checkRegisterDrafts, registerFieldsFrom, type RegisterDrafts } from "./
 const KEY_A = "7a".repeat(32);
 const KEY_B = "7b".repeat(32);
 
-const STAMP = { createdAt: "2026-10-28T18:00:00Z", createdOnDevice: "01JB8ZK3QX9V2M4N6P8R0T2W4Y" };
+const STAMP = {
+  createdAt: "2026-10-28T18:00:00Z",
+  createdOnDevice: "01JB8ZK3QX9V2M4N6P8R0T2W4Y",
+  updatedAt: "2026-10-28T18:00:00Z",
+};
 const hans: RegisterEntry = {
   ...STAMP,
   id: "01JB8ZK3QX9V2M4N6P8R0T2W50",

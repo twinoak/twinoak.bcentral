@@ -34,12 +34,16 @@ export type Status = "pending" | "sent" | "delivered" | "given_up" | "closed" | 
 
 export type RegisterOrigin = "issued" | "adhoc" | "private";
 
+// An incident and a register entry are the two mutable shapes: the store stamps `updatedAt`
+// on every write (P4-01, contract/sync-protocol.md), and a peer holding two versions keeps
+// the newest.
 export interface Incident {
   id: string;
   name: string;
   createdAt: string;
   clockTrust: ClockTrust;
   createdOnDevice: string;
+  updatedAt: string;
   createdBy: string;
   drill?: boolean;
 }
@@ -59,6 +63,7 @@ export interface RegisterEntry {
   notes?: string;
   createdAt: string;
   createdOnDevice: string;
+  updatedAt: string;
 }
 
 // A contact with a radio: what the MeshCore tab, the send-to-all form, the status request and
@@ -90,9 +95,15 @@ export type NewJournalEntry = Omit<
   "id" | "deviceId" | "deviceSeq" | "timestamp" | "clockTrust"
 >;
 
-export type NewIncident = Omit<Incident, "id" | "createdAt" | "clockTrust" | "createdOnDevice">;
+export type NewIncident = Omit<
+  Incident,
+  "id" | "createdAt" | "clockTrust" | "createdOnDevice" | "updatedAt"
+>;
 
-export type NewRegisterEntry = Omit<RegisterEntry, "id" | "createdAt" | "createdOnDevice">;
+export type NewRegisterEntry = Omit<
+  RegisterEntry,
+  "id" | "createdAt" | "createdOnDevice" | "updatedAt"
+>;
 
 // The export file and the sync batch.
 export interface Envelope {
