@@ -3,7 +3,7 @@
 Questions that only the staff can answer. Each one names what is built today, the options,
 and what each costs. Take them to the association before the first drill.
 
-## 1. One journal or one per incident? (raised 2026-10-29)
+## 1. One journal or one per incident? (raised 2026-10-29 — **closed 2026-12-05** after the first drill: model A, one open operation, points with assigned radios, tags by rule; see `docs/decisions.md` and task P4-14)
 
 **Today:** several incidents can be open at once, and an incoming message lands in whichever
 incident the operator happens to be looking at. That is a guess, and it is wrong: the radio
@@ -35,7 +35,7 @@ handover page. That is the light answer to "several things going on in one journ
 things to follow up on are named and listed, without cases, labels or an inbox. The question
 itself — one journal or one per incident — stays open for the users.
 
-## 2. Open items: newest first, or most overdue first? (raised 2026-10-29)
+## 2. Open items: newest first, or most overdue first? (raised 2026-10-29 — closed 2026-12-05: with roger gone the list is "undelivered messages", oldest first by definition)
 
 **Today:** the open-items panel (messages not yet roger'd) is newest first, like every other
 list. With 25 open, the one that has waited longest is at the bottom.

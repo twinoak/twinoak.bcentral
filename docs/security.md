@@ -1,0 +1,123 @@
+# Security
+
+Written 2026-12-05, before phase 4 is built. The question it answers: how is one association's
+BCentral kept to that association — its staff, its boxes, its data — on a box in a cupboard
+and on a hub on the public internet.
+
+## What is protected
+
+The journal (who said what, when, where, phone numbers, addresses of residents in trouble),
+the register (people and radios), the ability to send on the association's radio, and the
+box itself as a device on a network.
+
+## Who gets in, and the control that stops them
+
+| Entry point | Control |
+| --- | --- |
+| Anyone on the internet → `hub.bcentral.dk` | TLS; login = association + **enrolled device** + staff password; rate limiting and lockout on login; nothing but `/auth/*` and `/healthz` answers unauthenticated; data of each association in its own tenant, every query scoped |
+| Someone with the wifi passphrase → the box | WPA2-PSK with a generated passphrase; AP client isolation (clients reach the hub only, not each other); the AP network reaches the uplink's internet, never the uplink's LAN; the hub still requires enrolled device + password |
+| A device with the staff password but not enrolled | Refused. Enrollment is **vouching**: any logged-in staff device can show a 6-digit invitation code (minted by the hub on request, valid 5 minutes, single use, at most 5 wrong guesses before it dies; 10 wrong guesses across the association in 15 minutes kill every open invitation and pause new ones) — the newcomer types it in their browser and is enrolled *and logged in* as staff, with the voucher's device recorded in the audit row. The device appears in the portal's device list with a name, the voucher and last-seen, and can be revoked there by an admin. Enrolled devices are synced between the association's hubs, so a device enrolled at the table is also enrolled on the internet hub |
+| A lost or stolen device | Revoked in the portal; its sessions die at once (sessions are server-side, keyed by device) |
+| A lost or stolen box | The box is a device of role `hub` on the internet hub: revoked there like any device (its sessions die, nothing it signs is accepted from that moment); its DNS token is deleted and its certificate revoked by the admin workstation's `box-remove.sh`; the association's staff password and wifi passphrase are rotated from the portal of the remaining box; the journal on it is readable by whoever has it — this is stated to the association, not hidden |
+| Another association on the same internet hub | Tenant id on every row and every session; a request that names another tenant's id answers 404; a test suite that proves tenant A's devices cannot read, write or enumerate tenant B |
+| Box ↔ internet hub | No shared secret: each hub has its own key pair and is enrolled on the other as a device of role `hub` with a one-time pairing code; peer calls use the same challenge-response as browsers; the box initiates every connection; TLS against the public CA chain |
+| Someone near the box at first boot, or after a reset | Setup mode's wizard and a factory reset are accepted only while the **presence window** is open — a press on the box's button within the last 10 minutes — so the documented setup passphrase alone gets nobody in |
+| A hostile value typed into the portal | The box agent runs as root and renders portal values into config files, so every value has a pattern in the contract, is validated by the hub and again by the agent, programs are called with argument lists, and a value that would need escaping is refused — proven by hostile-input golden tests |
+| The internet hub itself compromised | It holds no DNS credentials and no private key of any box, only public keys, so it cannot impersonate a box or mint certificates; it does hold the association's journal, register and password hashes, so the response is: rotate both passwords, re-pair the boxes, restore from the off-host backup, tell the association |
+| The build and the dependencies | Lockfiles; base images pinned by digest; the hub image on the box referenced by digest (never `latest`); vulnerability and secret scans in CI; Dependabot. An unattended agent writes the code — a human reviews the lockfile and dependency diffs before anything is deployed, and P4-17 attacks every control from the outside |
+| The mesh | Direct messages are end-to-end encrypted by MeshCore between radio keys; anyone can *send* to the staff radio — unknown senders become visible `private` register entries, never silently dropped and never trusted |
+| An operator | Every write carries operator and device; auth events (login, failed login, enrollment, revocation, password change) are journal-independent audit rows on the hub, exportable |
+
+## Two passwords, two roles
+
+- **Staff password**: use the system — journal, radio, points. One per association, generated
+  (not chosen), shown once, printed on the kit label, changeable from the portal (which logs
+  everyone out).
+- **Admin password**: the portal — box configuration, revocation, password changes, peers,
+  factory reset. Held by the people who run the box, not by every operator. Also generated.
+  Letting a new person in needs no admin: any staff device can vouch with a code. The admin
+  password is also the way back in when every enrolled device is gone (the portal's "Enrol
+  this device"), so the chain can always be restarted from the kit label.
+
+Per-person accounts are not needed for a staff of ten at a table; the operator name on each
+entry is who typed it, the enrolled device is where. If an association later wants
+individual logins, the device model stays and accounts come in front of it (phase 5).
+
+## Device keys, sessions and cookies
+
+A device is a **key pair**, not a token: at enrolment the app generates an ECDSA P-256 pair
+with WebCrypto, the private key non-extractable in IndexedDB (usable by the app, never
+readable, not even by a script), and sends the public key with the invitation code. The hubs
+store the public key only — name, voucher, time, revoked — and sync it across the
+association, which is why the same laptop is the same device at the box and at the internet
+hub. Login is challenge-response: the hub issues a nonce, the app signs nonce + hub origin +
+time, the hub verifies; no secret crosses the network and a leaked hub database holds nothing
+that logs in. Not TLS client certificates: those live in the OS certificate store and need
+installation and prompts on every device, which this design rules out.
+
+Session cookies (HttpOnly, Secure, SameSite=Strict) per hub origin, bound to the device; a
+device's first contact with another hub costs the staff password once; a custom request header
+on every state-changing call (CSRF); session lifetime 30 days, sliding; sessions listed and
+revocable per device; SSE carries the same cookie. The app serves no third-party script and
+runs under a strict CSP.
+
+**Signed entries.** The same key signs every journal entry the device creates (an optional
+`signature` field in the contract, over the RFC 8785 canonical form). The hub verifies on
+ingest and refuses an entry whose signature does not match the claimed device; the export
+carries the signatures, so a journal can be shown afterwards to be the work of those devices
+and nothing else. Entries the hub itself creates (radio facts) are signed by the hub's key.
+Turned on by its own task once the clients and the hub exist (P4-16).
+
+## On the box
+
+`/data/box.env` holds the secrets (wifi passphrases, the certificate's DNS token), mode 600,
+root only; the hub container runs read-only, without capabilities, as a non-root user with
+`/data/hub` as its only writable mount and `/dev/meshcore` as its only device; SSH off by
+default (a portal toggle; key-only, on the AP and Ethernet interfaces only, never an uplink);
+the portal and the hub are the only listening services on the AP network; `nftables` drops
+everything else inbound on `wlan-ap`, drops everything inbound on an uplink but established
+traffic, limits the box's own outbound to DNS, NTP and HTTPS, and never forwards between the
+AP network and the uplink's private ranges. The certificate's private key is generated on the
+box and never leaves it (`lego` on the box, DNS-01 with a token that can write exactly one
+TXT record). The hub image is the one baked into the box image, referenced by digest; updates
+arrive as a new box image. Setup mode and factory reset require the presence button.
+
+## On the internet hub
+
+Caddy with automatic TLS (HTTP-01 for its own name) and HSTS; the hub behind it on localhost
+only, in the same hardened container as on the box; `fail2ban`-style lockout implemented in
+the hub itself (per device, per IP, per association); host firewall with 80, 443 and key-only
+SSH; unattended security updates; nightly backups encrypted with `age` to a key that is not
+on the host, copied off the host, with a documented restore. It holds **no DNS credentials and
+no box's private key**: the zone for boxes (`box.bcentral.dk`, delegated to deSEC) is managed
+from the admin workstation with a management token that never touches a server, and each
+box gets a token restricted to its own `_acme-challenge` TXT record. The Simply.com account
+key (account-wide) is on no machine of this system.
+
+## Personal data
+
+The register and the journal are personal data about the association's residents (names,
+phone numbers, addresses, what happened to whom), processed by the association for its
+preparedness work. The design keeps it to what the work needs: the register holds a label, a
+phone number and a radio key, nothing more; a contact can be corrected or emptied by a
+register update (`updatedAt`, last wins) while the journal lines that mention it keep only
+the id; operations are closed, not deleted, and the retention of closed operations and of the
+audit rows is the association's written rule, not a default in the code. An export contains
+all of it, signed but not encrypted — it is handled like the paper journal it replaces, and
+the staff guide says so; the internet hub's backups are encrypted.
+
+## The laptop taken home
+
+Enrolled at the table, synced to the internet hub in the next peer round, recognised there
+by its public key, asked for the staff password once, journaling within a minute of
+reaching the internet. If the box never had an uplink since that enrolment, the internet
+hub does not know the device: a colleague already on the internet hub reads an invitation
+code over the phone, or the admin bootstrap is used. Radio actions are not possible from
+home (the radio is on the box) until relaying exists (phase 5).
+
+## What this does not do
+
+It does not protect against a trusted operator misusing their access, against a device that
+is unlocked and unattended, or against someone reading the journal of a box they physically
+hold. Those are procedures (the kit stays with the staff; a lost box is reported), and the
+staff guide says so in plain words.

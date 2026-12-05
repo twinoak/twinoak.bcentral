@@ -42,3 +42,52 @@ Short, because they are read before every task.
 - Reports and follow-ups are part of the repo; they are not cleaned up.
 - No files outside `app/`, `tasks/`, `spec/` and `docs/` in phase 0, except P0-09's
   `.github/workflows/` and its note in `deploy/README.md`.
+
+## Hub (C#) — from phase 4
+
+- .NET 10 LTS (the workstation has SDK 10.0.4xx; `global.json` pins the major), `hub/BCentral.Hub.sln`: `BCentral.Hub` (ASP.NET Core minimal APIs),
+  `BCentral.Hub.Core` (store, merge, radio — no ASP.NET reference), `BCentral.Hub.Tests`
+  (xunit), `BCentral.Hub.FakeCompanion` (a TCP companion for tests and demos).
+- `<Nullable>enable</Nullable>`, `<TreatWarningsAsErrors>true</TreatWarningsAsErrors>`,
+  `dotnet format` clean. Plain linear `async`/`await`; no `Task.WhenAll` fan-outs, no
+  `ContinueWith`, no fire-and-forget without a named background service.
+- Storage: SQLite via `Microsoft.Data.Sqlite`, hand-written SQL, numbered migration scripts
+  in `hub/BCentral.Hub.Core/Migrations/`, WAL mode. No ORM. Entries are rows that are never
+  updated or deleted; every table that holds an entry has `device_id, device_seq` unique.
+- Validation: every entry that enters the store — from a client, a peer or the radio — is
+  validated against `contract/journal.schema.json` (`JsonSchema.Net`) before the insert.
+  The schema file is read from `contract/`, never copied into `hub/`.
+- Ids: ULID (`Ulid` package). Time: UTC everywhere, `DateTimeOffset`, the hub's own
+  `clockTrust` is `ntp` when `chronyc`/the host reports sync, else `unknown` (never
+  `manual`).
+- Radio: `System.IO.Ports` for USB, `TcpClient` for a TCP companion; one `CompanionLink`
+  abstraction over both, same as the TypeScript one was. Frame parsers are pure functions
+  with the byte layouts in comments, tested with the same fixtures as `serial.test.ts`.
+- HTTP: minimal APIs, one file per area (`Sync`, `Radio`, `Auth`, `Events`), DTOs are the
+  contract's shapes (generated or hand-written to match `sync-api.openapi.yaml`, with a test
+  that the served OpenAPI document equals the contract file).
+- Docker: one multi-arch image (`linux/amd64`, `linux/arm64`), non-root user, data under
+  `/data`, config by environment variables documented in `deploy/README.md`.
+- Logging: `ILogger`, structured, one line per event; no secrets in logs.
+- Security invariants, each with a test that fails the build: `association_id` in every
+  statement on a tenant table (a test lists the tables and greps the SQL); the contract's
+  ownership rule on ingest; the `__Host-` session cookie; the security headers on every
+  response; no secret (password, code, nonce, cookie, signature, key) in any log line;
+  constant-time comparison of anything secret; no bearer tokens — peers are devices of
+  role `hub`; anything cross-tenant is 404.
+- Nothing fuzzy: no retries with guessed backoff that are not in the contract; no "best
+  effort" parsing of radio frames — a frame that does not parse is logged and dropped.
+
+## Box (Linux) — from phase 4
+
+- Plain bash + systemd units + config files under `box/`, applied by one idempotent
+  `box/provision.sh` on Pi OS Lite 64-bit. No Ansible. `shellcheck` clean.
+- Every config file has a syntax check that runs in CI without a Pi (`hostapd -t`,
+  `dnsmasq --test`, `nft -c`, `caddy validate`, `docker compose config`).
+- Secrets (wifi passphrases, the certificate's DNS token) live in `/data/box.env`, mode 600,
+  created by provisioning, never in the repo; passwords are the hub's (hashes in its store),
+  the agent never sees one.
+- The agent is root and is the trust boundary: every user-supplied value is validated
+  against the contract's pattern before it is rendered; every external program is called
+  with an argument list, never a shell string; config files are written whole and renamed
+  into place; golden tests include hostile inputs that must render nothing.

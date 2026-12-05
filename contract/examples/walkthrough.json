@@ -39,8 +39,7 @@
       "type": "message_out",
       "transport": "mesh",
       "counterpartyId": "01JB8ZK3QX9V2M4N6P8R0T2W50",
-      "seqNo": 1,
-      "text": "#1 Meld status for Nørregade"
+      "text": "Meld status for Nørregade"
     },
     {
       "deviceId": "01JB8ZK3QX9V2M4N6P8R0T2W4Y",
@@ -80,44 +79,17 @@
     },
     {
       "deviceId": "01JB8ZK3QX9V2M4N6P8R0T2W4Y",
-      "timestamp": "2026-10-28T19:03:40Z",
-      "clockTrust": "manual",
-      "operator": "Thomas",
-      "incidentId": "01JB8ZK3QX9V2M4N6P8R0T2W4Z",
-      "id": "01JB8ZK3QX9V2M4N6P8R0T2W55",
-      "deviceSeq": 5,
-      "type": "message_in",
-      "transport": "mesh",
-      "counterpartyId": "01JB8ZK3QX9V2M4N6P8R0T2W50",
-      "text": "R1",
-      "dedupeKey": "b7ea55d1c76452f13b5c37b9c97678d5408d8180066452f7ac2937bb0caa5249"
-    },
-    {
-      "deviceId": "01JB8ZK3QX9V2M4N6P8R0T2W4Y",
-      "timestamp": "2026-10-28T19:03:40Z",
-      "clockTrust": "manual",
-      "operator": "Thomas",
-      "incidentId": "01JB8ZK3QX9V2M4N6P8R0T2W4Z",
-      "id": "01JB8ZK3QX9V2M4N6P8R0T2W56",
-      "deviceSeq": 6,
-      "type": "status_change",
-      "refersTo": "01JB8ZK3QX9V2M4N6P8R0T2W51",
-      "newStatus": "roger",
-      "text": "01JB8ZK3QX9V2M4N6P8R0T2W55"
-    },
-    {
-      "deviceId": "01JB8ZK3QX9V2M4N6P8R0T2W4Y",
       "timestamp": "2026-10-28T19:05:12Z",
       "clockTrust": "manual",
       "operator": "Thomas",
       "incidentId": "01JB8ZK3QX9V2M4N6P8R0T2W4Z",
       "id": "01JB8ZK3QX9V2M4N6P8R0T2W57",
-      "deviceSeq": 7,
+      "deviceSeq": 5,
       "type": "message_in",
       "transport": "mesh",
       "counterpartyId": "01JB8ZK3QX9V2M4N6P8R0T2W50",
-      "text": "vedr. #1 alle ok, kælder i nr 4 har vand",
-      "dedupeKey": "18d73efd29124c872895031fd9c2d8c286a29e476c6b7b52e32f35c384e87064"
+      "text": "Alle ok, kælder i nr 4 har vand",
+      "dedupeKey": "96eb13e39b770beb8a2d8f53f1eaa3f3bb44db2eafe651431575a8089ef16862"
     },
     {
       "deviceId": "01JB8ZK3QX9V2M4N6P8R0T2W4Y",
@@ -126,7 +98,7 @@
       "operator": "Thomas",
       "incidentId": "01JB8ZK3QX9V2M4N6P8R0T2W4Z",
       "id": "01JB8ZK3QX9V2M4N6P8R0T2W58",
-      "deviceSeq": 8,
+      "deviceSeq": 6,
       "type": "note",
       "text": "Ringede til forsyningen, kø, ingen svar"
     },
@@ -137,7 +109,7 @@
       "operator": "Thomas",
       "incidentId": "01JB8ZK3QX9V2M4N6P8R0T2W4Z",
       "id": "01JB8ZK3QX9V2M4N6P8R0T2W59",
-      "deviceSeq": 9,
+      "deviceSeq": 7,
       "type": "message_out",
       "transport": "courier",
       "counterpartyId": "01JB8ZK3QX9V2M4N6P8R0T2W50",
@@ -150,7 +122,7 @@
       "operator": "Thomas",
       "incidentId": "01JB8ZK3QX9V2M4N6P8R0T2W4Z",
       "id": "01JB8ZK3QX9V2M4N6P8R0T2W60",
-      "deviceSeq": 10,
+      "deviceSeq": 8,
       "type": "point",
       "text": "Peter med pumpe til nr 4 — tilbage?",
       "refersTo": "01JB8ZK3QX9V2M4N6P8R0T2W59"
@@ -162,7 +134,7 @@
       "operator": "Thomas",
       "incidentId": "01JB8ZK3QX9V2M4N6P8R0T2W4Z",
       "id": "01JB8ZK3QX9V2M4N6P8R0T2W61",
-      "deviceSeq": 11,
+      "deviceSeq": 9,
       "type": "status_change",
       "text": "Peter tilbage 19:40, pumpen afleveret",
       "refersTo": "01JB8ZK3QX9V2M4N6P8R0T2W60",
@@ -175,7 +147,7 @@
       "operator": "Thomas",
       "incidentId": "01JB8ZK3QX9V2M4N6P8R0T2W4Z",
       "id": "01JB8ZK3QX9V2M4N6P8R0T2W62",
-      "deviceSeq": 12,
+      "deviceSeq": 10,
       "type": "correction",
       "refersTo": "01JB8ZK3QX9V2M4N6P8R0T2W58",
       "text": "Det var kommunens vagt, ikke forsyningen"
@@ -187,7 +159,7 @@
       "operator": "Thomas",
       "incidentId": "01JB8ZK3QX9V2M4N6P8R0T2W4Z",
       "id": "01JB8ZK3QX9V2M4N6P8R0T2W63",
-      "deviceSeq": 13,
+      "deviceSeq": 11,
       "type": "status_change",
       "refersTo": "01JB8ZK3QX9V2M4N6P8R0T2W4Z",
       "newStatus": "closed",

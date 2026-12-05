@@ -9,20 +9,22 @@ Claude Code session and the checklist for a human doing it by hand.
    `spec/ROADMAP.md`, then the task file itself. For a task that touches the radio layer, also
    the files it names in `../meshguide.dk/lib/` — a sibling checkout of
    github.com/twinoak/meshguide.dk next to this repo.
-2. Check the task's **Depends on** list is merged on `main` (a commit whose subject starts
+2. If the prompt says this is a second attempt, read the previous attempt's log and branch
+   first and say in the report what went wrong and what you did differently.
+3. Check the task's **Depends on** list is merged on `main` (a commit whose subject starts
    with that task id). If not, stop and say so — never build against an unmerged working
    tree. In an unattended run this holds by construction: `run-all.ps1` merges each passed
    task into `main` before it starts the next, and refuses to start a task whose
    dependency is missing.
-3. Branch from `main`: `task/P0-05-send-one` (the task id, then its slug).
-4. Do only what the task's **Scope** says. Anything you notice that is out of scope goes into
+4. Branch from `main`: `task/P0-05-send-one` (the task id, then its slug).
+5. Do only what the task's **Scope** says. Anything you notice that is out of scope goes into
    the report under *Follow-ups*, not into the code.
-5. Satisfy every line of **Acceptance** and run every command under **Verify**. A task is not
+6. Satisfy every line of **Acceptance** and run every command under **Verify**. A task is not
    done while a verify command fails. An acceptance line that starts with **Manual:** needs
    a real radio and is the reviewer's step, not the session's: list it under *Open questions*
    in the report as "manual check pending" and carry on.
-6. Write the report to `tasks/phase-N/reports/<task id>.md` (template below).
-7. Commit on the task branch with a message that starts with the task id, e.g.
+7. Write the report to `tasks/phase-N/reports/<task id>.md` (template below).
+8. Commit on the task branch with a message that starts with the task id, e.g.
    `P0-05 send to one recipient`. Do not merge: in an unattended run `run-all.ps1` merges
    a passed task into `main`; otherwise the reviewer does. Leave the working tree clean.
 
@@ -40,10 +42,18 @@ Claude Code session and the checklist for a human doing it by hand.
 
 `tasks/run-all.ps1 -Phase N` starts one headless Claude Code session per task file in
 `tasks/phase-N/`, in file-name order, each with this runbook and the task file as its prompt.
-Sessions run with `acceptEdits` plus `--allowedTools` for `npm`, `npx`, `node` and `git`, so
-they can verify, branch and commit; nothing else is allowed. After a session exits 0 with a
+Sessions run with `acceptEdits` plus `--allowedTools` for `npm`, `npx`, `node`, `git`, `dotnet`,
+`docker`, `shellcheck` and `python3`, so they can verify, branch and commit; nothing else is
+allowed. A task whose verify needs hardware (a radio, a Pi) says so and keeps those steps
+under **Manual:**; everything else in its verify line must run on the workstation. After a session exits 0 with a
 report that is not a stop report, the script merges its `task/<id>-*` branch into `main`
-and goes on; it stops at the first failure, stop report or missing dependency. Reports land
+and goes on. A failure (non-zero exit, no report, stop report, no branch, merge conflict)
+does not stop the run: leftover work is committed on a `task/<id>-failed-<stamp>` branch,
+`main` is returned to a clean state, the task is retried once with its session log in the
+prompt, and if it fails again it is given up; tasks that depend on it are skipped with a
+reason, every other task runs. The outcome of every attempt is one line in
+`tasks/phase-N/RUN-LOG.md` — the first thing the reviewer reads after an unattended run —
+and each attempt's full session output is `tasks/phase-N/reports/<id>.attemptN.log`. Reports land
 in `tasks/phase-N/reports/`. The reviewer then goes through the merged tasks one by one;
 a bad merge is reverted, not amended.
 

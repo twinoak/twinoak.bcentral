@@ -92,14 +92,43 @@ hands do more than they should. Tasks are added as the findings come in.
 | P3-08 | A queued or paused radio message can be marked confirmed / given up by hand (and leaves the queue); only a live transmission hides Mark | P3-07 |
 | P3-09 | Close an unconfirmed radio message with one click (optional note): terminal status `closed`, shown as a dash, honest about not being a confirmation; a late `R` is a plain incoming message | P3-08 |
 
-## Phase 4 — the hub
+## Phase 4 — the box: hub, radio and sync
 
-Self-hosted C#/ASP.NET Core in Docker. Receives journal envelopes from any number of apps,
-merges by ULID union, dedupes `message_in` by key, shows a read-only merged journal. Sync is
-up only, paused offline, resumed when online, with the app showing when it last synced.
-Discord bridge as the first internet-side platform. Written in `contract/sync-api.openapi.yaml`
-before any code. Also here: the "prepare radio for BCentral" page (in meshguide) and the
-single-file offline kit, if still wanted.
+Decided 2026-12-05 after the first drill (`docs/architecture-v2.md`): a Raspberry Pi in the
+kit is the staff wifi, the journal of record and **the owner of the companion radio**; every
+browser — iPads included — is a client of it. The same hub container runs on the internet as
+a peer. Tasks are written as the design settles; the first ones:
+
+| Task | Delivers | Depends on |
+| --- | --- | --- |
+| P4-00 | Remove roger, `#n` and message-close from the app (text protocol v2): status is sent → delivered or given up; "Undelivered messages" replaces "Unconfirmed" | P3-09 |
+| P4-01 | `contract/sync-api.openapi.yaml` + `sync-protocol.md`: auth (device keys, vouching, hub-role peers, ownership rule), sync (summary / since / entries), events (SSE), radio API, pairing, box portal API (patterns, presence), box lifecycle | P4-00 |
+| P4-02 | Hub core in C#: solution, SQLite store (append-only), schema validation at the door, union merge, derivations, own identity | P4-01 |
+| P4-03 | Hub HTTP: auth, sync endpoints, SSE, serves the app, OpenAPI-equals-contract test, multi-arch Docker image, compose, GHCR | P4-02 |
+| P4-04 | Hub companion link in C# (serial + TCP), parsers with the ported fixtures, radio supervisor, and a fake companion for tests | P4-02 |
+| P4-05 | Hub radio logic as the single writer: outbox, inbox, send queue, manual give-up, `/radio/*`, SSE | P4-03, P4-04 |
+| P4-06 | App as hub client: login, sync both ways, SSE, radio via hub, offline cache behaviour, `app/src/radio/` retired to a branch | P4-05 |
+| P4-07 | End-to-end harness: hub + fake companion + two browsers run the phase-4 walkthrough in CI | P4-06 |
+| P4-08 | Box image: pi-gen build of a Pi 5 image with overlay root, data partition, watchdog, hostapd/dnsmasq/nftables/Caddy/Docker, hub preloaded, setup mode, LED, release artifact | P4-03 |
+| P4-09 | Box agent: applies `box.json` (wifi, uplink, name/mode, peers, password), writes `status.json`; hub `/box/*` routes | P4-08 |
+| P4-10 | Box portal in the app: first-boot wizard in setup mode, Settings → Box, uplink chip, printable kit label | P4-06, P4-09 |
+| P4-11 | Certificates and the internet hub: `box.bcentral.dk` delegated to deSEC, `lego` on the box (the key never leaves it), `box-add.sh` on the admin workstation, pairing codes, hardened internet hub deployment with encrypted backups | P4-09 |
+| P4-12 | Peer sync scheduler between box and internet hub, uplink-aware, visible in the app | P4-11 |
+| P4-13 | The board: a projector view — open points, undelivered messages, latest lines, quiet radios, radio/box state — live over SSE, large type, no interaction | P4-06 |
+| P4-14 | One operation open at a time; contacts assigned to points (append-only `assignment`); messages and notes tagged with points by rule (`pointIds`); point filter; board shows assignments | P4-13 |
+| P4-15 | The T096's GNSS clock as the box's time source through chrony; `clockTrust: ntp` on the box and its clients with no uplink | P4-05, P4-09 |
+| P4-16 | Signed journal entries: device keys sign every entry, the hub verifies on ingest and peer sync, a verify CLI for exports; the journal becomes tamper-evident | P4-06, P4-12 |
+| P4-17 | Threat model and adversarial tests: `docs/threat-model.md`, a hub test suite that attacks every control, hostile `box.json` cases, e2e "the uninvited", a post-deployment header check | P4-10, P4-16 |
+
+**Phase 4 walkthrough:** a freshly flashed box set up from an iPad in ten minutes; then two laptops and the iPad on the box's wifi, no uplink: a radio message
+sent from the iPad arrives on a phone and shows `delivered` on all three screens within a second; a
+note typed on one laptop is on the others; the uplink is plugged in and the internet hub shows
+the same journal; the box is power-cycled mid-drill and comes back with everything.
+
+## Phase 5 — more than one association
+
+Accounts and data separation on the internet hub; a second box; Discord as the first
+internet-side bridge; the "prepare radio" page in meshguide.
 
 ## Not planned
 

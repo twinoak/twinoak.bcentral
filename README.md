@@ -3,8 +3,8 @@
 **Be central. Beredskabscentral.**
 
 BCentral is a communication desk with a journal for a local emergency preparedness group
-(a Danish *grundejerforening*'s *beredskab*). It runs in a browser on a laptop, needs no
-internet to work, and talks to the field over [MeshCore](https://meshcore.co.uk/) LoRa radios.
+(a Danish *grundejerforening*'s *beredskab*). It runs in any browser, needs no internet to
+work, and talks to the field over [MeshCore](https://meshcore.co.uk/) LoRa radios.
 
 The assumption it is built for: the power goes out, the mobile network follows within a few
 hours, and the only thing left is the mesh. A small staff (*stab*) sits at one PC, people in
@@ -17,7 +17,9 @@ the field carry MeshCore radios, and every message in both directions is logged.
 - "send to all" as a visible queue, one receipt per recipient
 - a register of radios, people and streets
 - an append-only journal that survives browser restarts and exports with one click
-- an optional, self-hostable hub the app syncs to whenever internet happens to be available
+- a box in the kit (Raspberry Pi) that is the staff wifi, the journal of record and the owner
+  of the radio, so laptops and iPads alike send and receive through it; the same hub
+  software runs on the internet as a peer whenever there is an uplink
 
 ## What it is not
 
@@ -36,8 +38,10 @@ in a total failure BCentral is replaced by people on bicycles carrying notes.
 
 ## Status
 
-Phases 0 and 1 are merged and proven on real radios. Phase 2 is a design sprint on
-[docs/design.md](docs/design.md); the hub comes in phase 3.
+Phases 0–3 are merged and drilled once with the association. Phase 4 builds the box: a
+Raspberry Pi in the kit that is the staff wifi, the journal of record and the owner of the
+radio, so iPads and laptops alike send and receive through it — see
+[docs/architecture-v2.md](docs/architecture-v2.md).
 Start with [docs/brainstorm-2026-10-28.md](docs/brainstorm-2026-10-28.md), then [contract/](contract/),
 then [spec/ROADMAP.md](spec/ROADMAP.md) and [tasks/](tasks/).
 
@@ -46,7 +50,8 @@ then [spec/ROADMAP.md](spec/ROADMAP.md) and [tasks/](tasks/).
 | Folder | Holds |
 | --- | --- |
 | `app/` | the staff's browser app (offline-first PWA) |
-| `hub/` | the optional sync hub and internet-side bridges |
+| `hub/` | the hub: journal of record, radio owner, peer sync — one container for the box and the internet |
+| `box/` | the Raspberry Pi image: networking, TLS, provisioning (phase 4) |
 | `contract/` | the data format and protocols both sides build against |
 | `docs/` | brainstorms, spec, decisions |
 | `deploy/` | how to run a hub |
