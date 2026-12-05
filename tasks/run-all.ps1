@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Runs every task file in tasks/phase-N/ as its own headless Claude Code session, in order,
   and keeps going past failures.
@@ -11,7 +11,7 @@
   .\tasks\run-all.ps1 -Phase 4 -Retries 0      # no second attempt
 
 Per task: checks every id in the task file's "Depends on" line has a commit on main whose
-subject starts with that id (or a comma-joined list of ids) or is "Merge task/<id>-…"; starts
+subject starts with that id (or a comma-joined list of ids) or is "Merge task/<id>-..."; starts
 one session with a short prompt naming the runbook and the task file; on exit 0 with a report
 that is not a stop report, merges the task's branch into main with --no-ff. On failure (non-zero
 exit, no report, stop report, no branch, merge conflict) it commits any leftover work on a
@@ -150,7 +150,7 @@ try {
     for ($attempt = 1; $attempt -le (1 + $Retries); $attempt++) {
       $result = Invoke-Task $task $id $attempt $previousLog
       if ($result.ok) { break }
-      Write-RunLog "$id attempt $attempt FAILED ($($result.why)) after $($result.minutes) min — log: $($result.log)"
+      Write-RunLog "$id attempt $attempt FAILED ($($result.why)) after $($result.minutes) min - log: $($result.log)"
       Reset-ToCleanMain $id
       # The failed attempt's task branch is kept, but out of the way, so the retry starts fresh.
       $stale = git -C $repo branch --list "task/$id-*" --format "%(refname:short)" | Where-Object { $_ -notmatch "-failed-" }
