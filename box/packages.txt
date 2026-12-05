@@ -1,0 +1,27 @@
+# Debian bookworm packages box/provision.sh installs on top of Raspberry Pi OS Lite (one per line,
+# comments allowed). Docker Engine and the compose plugin come from Docker's repository and are
+# listed in provision.sh itself. Versions are what bookworm ships (box/build.md records them).
+hostapd
+dnsmasq
+nftables
+iptables
+caddy
+chrony
+network-manager
+modemmanager
+iw
+rfkill
+wireless-regdb
+firmware-misc-nonfree
+lego
+overlayroot
+cloud-guest-utils
+i2c-tools
+jq
+python3
+openssh-server
+sudo
+usbutils
+curl
+ca-certificates
+gnupg

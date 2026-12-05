@@ -1,0 +1,74 @@
+# The hub on the box (P4-08). Started by box-hub.service as
+#   docker compose -p bcentral --env-file /etc/bcentral/image.env --env-file /data/box.env \
+#     --env-file /data/box/mode.env -f docker-compose.yml [-f docker-compose.radio.yml] up -d
+# The radio file is added only when /dev/meshcore exists (a container cannot start with a device
+# that is not there); the udev rule restarts the unit on plug and unplug.
+#
+# The image is the one baked into the box image: box/build.sh copies it from the registry by
+# digest, records tag, digest and image id in /etc/bcentral/image.env, and box-hub-image loads it
+# from the archive on the root partition and refuses an image whose id differs. The box never
+# pulls (pull_policy: never): a hub update is a new box image, or a portal action with a digest
+# in phase 5 (docs/security.md).
+name: bcentral
+
+services:
+  hub:
+    image: ${BCENTRAL_HUB_IMAGE:?set in /etc/bcentral/image.env by box/build.sh}
+    pull_policy: never
+    container_name: bcentral-hub
+    restart: unless-stopped
+    # The image's own user (hub/Dockerfile); dialout (gid 20) for /dev/meshcore.
+    user: "10001:10001"
+    group_add:
+      - dialout
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      BCENTRAL_ROLE: box
+      BCENTRAL_MODE: ${BOX_MODE:-setup}
+      BCENTRAL_NAME: ${BOX_NAME:-box}
+      BCENTRAL_DOMAIN: ${BOX_DOMAIN:-bcentral.dk}
+      BCENTRAL_PUBLIC_URL: ${BOX_PUBLIC_URL:-http://192.168.4.1}
+      BCENTRAL_IMAGE_VERSION: ${BOX_IMAGE_VERSION:?set in /etc/bcentral/image.env}
+      BCENTRAL_RADIO: serial:/dev/meshcore
+      # Caddy on the host proxies through the loopback port; the connection reaches the container
+      # from the compose network's gateway.
+      BCENTRAL_TRUSTED_PROXIES: 172.30.0.0/24
+    # The setup passphrase hash (box-hub writes it on first boot); the wizard's passwords live
+    # in the hub's own store, never in a file.
+    env_file:
+      - path: /data/box/hub.env
+        required: false
+    volumes:
+      # The hub's only writable mount; status.json and box.json (P4-09) live here too.
+      - /data/hub:/data
+    ports:
+      - "127.0.0.1:8080:8080"
+    # The box's dnsmasq (on the AP address), so the hub resolves its peer only through the uplink
+    # the box has.
+    dns:
+      - 192.168.4.1
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "dotnet", "bcentral.dll", "identity"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+networks:
+  default:
+    # A fixed bridge name and subnet, so the nftables rules and the trusted-proxy range are literal.
+    driver_opts:
+      com.docker.network.bridge.name: bcentral0
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+          gateway: 172.30.0.1

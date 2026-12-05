@@ -1,0 +1,22 @@
+# pi-gen configuration for the box image (bash fragment, sourced by pi-gen's build.sh). box/build.sh
+# copies it into the pi-gen checkout as `config` and appends the per-build lines (IMG_NAME is
+# fixed here; the version, the throwaway first-user password and the hub image facts come from
+# build.sh). The pi-gen branch is bookworm-arm64 (ARCH=arm64 is hard-wired there).
+IMG_NAME=bcentral-box
+RELEASE=bookworm
+# postrun.sh adds the data partition to the raw image and compresses it itself.
+DEPLOY_COMPRESSION=none
+TARGET_HOSTNAME=bcentral-box
+# The one user; pi-gen insists on a password when the first-boot rename is off, so build.sh sets a
+# random one and box/provision.sh removes it again (the account ends with no password at all).
+FIRST_USER_NAME=box
+DISABLE_FIRST_BOOT_USER_RENAME=1
+ENABLE_SSH=0
+LOCALE_DEFAULT=en_DK.UTF-8
+KEYBOARD_KEYMAP=dk
+KEYBOARD_LAYOUT="Danish"
+TIMEZONE_DEFAULT=Europe/Copenhagen
+WPA_COUNTRY=DK
+# Pi OS Lite (stage0–2) plus the box's stage; stage2's own export is skipped by build.sh. The
+# container's side of the build is run-in-container.sh, the image's last step postrun.sh.
+STAGE_LIST="stage0 stage1 stage2 stage-bcentral"

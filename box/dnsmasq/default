@@ -1,0 +1,6 @@
+# /etc/default/dnsmasq on the box. Debian's dnsmasq.service reads this; the configuration itself
+# is /etc/dnsmasq.conf (box/dnsmasq/dnsmasq.conf). resolvconf integration is off: upstream servers
+# come from /run/bcentral/resolv.conf, written by box-uplink.
+ENABLED=1
+IGNORE_RESOLVCONF=yes
+DNSMASQ_OPTS=""

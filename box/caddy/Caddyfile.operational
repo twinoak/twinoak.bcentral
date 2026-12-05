@@ -1,0 +1,27 @@
+# Operational mode: HTTPS for the box's own name with the certificate lego fetched on the box
+# (P4-11) under /data/cert, everything proxied to the hub. BOX_NAME comes from /data/box/mode.env
+# and BOX_DOMAIN from /etc/bcentral/image.env (caddy.service's EnvironmentFile lines);
+# BOX_CERT_DIR defaults to /data/cert and is overridden by box/check.sh with a throwaway pair.
+# The captive probe sites (captive.caddy) stay on port 80; any other plain-HTTP request is sent to
+# the HTTPS name.
+{
+	auto_https disable_redirects
+	admin localhost:2019
+}
+
+import captive.caddy
+
+https://{$BOX_NAME}.box.{$BOX_DOMAIN} {
+	tls {$BOX_CERT_DIR:/data/cert}/fullchain.pem {$BOX_CERT_DIR:/data/cert}/privkey.pem
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:8080 {
+		flush_interval -1
+		transport http {
+			read_timeout 0
+		}
+	}
+}
+
+:80 {
+	redir https://{$BOX_NAME}.box.{$BOX_DOMAIN}{uri} 308
+}

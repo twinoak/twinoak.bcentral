@@ -1,0 +1,5 @@
+#!/bin/bash
+# NetworkManager dispatcher hook: every interface event re-evaluates the uplink (box-uplink refresh
+# decides from the default route, so the order of events does not matter).
+set -eu
+exec /usr/lib/bcentral/box-uplink refresh "${1:-}" "${2:-}"

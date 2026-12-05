@@ -1,0 +1,16 @@
+# The Pi 5's activity LED as the box's one display (box/README.md lists the patterns): presence
+# window fast, error three-and-pause, setup slow, certificate under 14 days double, uplink down
+# off, operational steady.
+[Unit]
+Description=BCentral box: status LED
+After=box-data.service
+
+[Service]
+Type=exec
+ExecStart=/usr/lib/bcentral/box-led
+Restart=always
+RestartSec=5
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

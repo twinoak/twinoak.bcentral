@@ -1,0 +1,15 @@
+# The hub image baked into the box image (/var/lib/bcentral/hub-image.tar) is loaded into Docker's
+# data root on /data when it is not there yet, and its image id is checked against
+# /etc/bcentral/image.env — the box never pulls.
+[Unit]
+Description=BCentral box: load the hub image from the baked archive
+After=docker.service box-data.service
+Requires=docker.service box-data.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/bcentral/box-hub-image
+
+[Install]
+WantedBy=multi-user.target

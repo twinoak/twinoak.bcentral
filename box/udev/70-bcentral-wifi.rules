@@ -1,0 +1,16 @@
+# The two wifi adapters are named by the USB port they are plugged into, never by MAC or by order
+# (docs/box-hardware.md): the enclosure's two blue USB 3 ports are labelled "AP" and "UPLINK", and
+# swapping the plugs swaps the roles. ID_PATH is imported here so this file can run at 70, before
+# 75-net-description and 80-net-setup-link.
+#
+# The paths below are the Pi 5's two xHCI controllers (RP1), each of which has one blue USB 3 port
+# and one black USB 2 port; a USB 2.0 device such as the AWUS036ACHM in a blue port enumerates on
+# the controller's USB 2 root hub as port 1. VERIFY ON THE REAL PI (manual acceptance): plug one
+# adapter into the port labelled AP and run
+#   udevadm info -q property /sys/class/net/wl* | grep -E 'ID_PATH=|INTERFACE='
+# then correct the two ID_PATH values here if they differ, and keep the port labels in step.
+#
+# Blue port labelled "AP" (controller 0, nearest the Ethernet jack):
+SUBSYSTEM=="net", ACTION=="add", ENV{DEVTYPE}=="wlan", IMPORT{builtin}="path_id", ENV{ID_PATH}=="platform-1f00200000.usb-usb-0:1:1.0", NAME="wlan-ap"
+# Blue port labelled "UPLINK" (controller 1):
+SUBSYSTEM=="net", ACTION=="add", ENV{DEVTYPE}=="wlan", IMPORT{builtin}="path_id", ENV{ID_PATH}=="platform-1f00300000.usb-usb-0:1:1.0", NAME="wlan-up"

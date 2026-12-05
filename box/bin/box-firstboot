@@ -1,0 +1,69 @@
+#!/bin/bash
+# box-firstboot: the work a freshly flashed box does once, written so that running it every boot is
+# harmless. (1) Grow the data partition to the disk and its filesystem with it. (2) Pin the machine
+# id: the root is an overlay, so the id systemd generated this boot would be lost; putting it on
+# the kernel command line makes every later boot use the same one. (3) Report the EEPROM settings
+# (box-eeprom check; applying them is a documented manual step in box/build.md).
+set -euo pipefail
+
+CMDLINE=/boot/firmware/cmdline.txt
+
+log() { echo "box-firstboot: $*"; }
+
+grow_data() {
+	local src part disk num out rc
+	src=$(findmnt -no SOURCE /data) || { log "/data not mounted; nothing to grow"; return 0; }
+	part=${src##*/}
+	disk="/dev/$(lsblk -no PKNAME "$src")"
+	num=$(cat "/sys/class/block/$part/partition")
+	rc=0
+	out=$(growpart "$disk" "$num" 2>&1) || rc=$?
+	case "$rc" in
+	0)
+		log "partition $src grown: $out"
+		resize2fs "$src"
+		log "filesystem on $src resized"
+		;;
+	1)
+		if [[ "$out" == *NOCHANGE* ]]; then
+			log "partition $src already fills the disk"
+		else
+			log "growpart failed: $out"
+			return 1
+		fi
+		;;
+	*)
+		log "growpart failed ($rc): $out"
+		return 1
+		;;
+	esac
+}
+
+pin_machine_id() {
+	local id
+	if [ ! -f "$CMDLINE" ]; then
+		log "$CMDLINE missing; cannot pin the machine id"
+		return 0
+	fi
+	if grep -q 'systemd.machine_id=' "$CMDLINE"; then
+		return 0
+	fi
+	id=$(tr -d '\n' < /etc/machine-id)
+	if [[ ! "$id" =~ ^[0-9a-f]{32}$ ]]; then
+		log "no machine id to pin yet ($id)"
+		return 0
+	fi
+	if ! touch "$CMDLINE" 2> /dev/null; then
+		mount -o remount,rw /boot/firmware
+	fi
+	sed -i "1 s/\$/ systemd.machine_id=$id/" "$CMDLINE"
+	sync
+	log "machine id $id pinned in $CMDLINE"
+}
+
+grow_data
+pin_machine_id
+if command -v rpi-eeprom-config > /dev/null 2>&1; then
+	/usr/lib/bcentral/box-eeprom check || log "EEPROM settings differ from box/build.md (see above); apply them by hand once"
+fi
+log "done"

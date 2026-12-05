@@ -1,0 +1,63 @@
+#!/bin/bash
+# box-ssh enable [--eth0] | disable | status: SSH on the box is off until the portal turns it on
+# (P4-09 calls this). Enable needs a public key in /data/ssh/authorized_keys (the admin pastes it in
+# the portal), makes the host key under /data/ssh/host when missing, starts sshd, and opens port 22
+# in nftables on wlan-ap — and on eth0 only with --eth0, which the agent passes only while eth0 is
+# not the uplink. An uplink interface never gets port 22 (docs/security.md).
+set -euo pipefail
+
+KEYS=/data/ssh/authorized_keys
+HOST_KEY=/data/ssh/host/ssh_host_ed25519_key
+
+log() { echo "box-ssh: $*"; }
+
+open_ports() {
+	nft flush chain inet bcentral ssh
+	nft add rule inet bcentral ssh iifname '"wlan-ap"' tcp dport 22 accept
+	if [ "${1:-}" = "--eth0" ]; then
+		nft add rule inet bcentral ssh iifname '"eth0"' tcp dport 22 accept
+	fi
+}
+
+case "${1:-}" in
+enable)
+	if [ ! -s "$KEYS" ]; then
+		log "no public key in $KEYS; refusing to enable SSH without one" >&2
+		exit 1
+	fi
+	chown root:root "$KEYS"
+	chmod 644 "$KEYS"
+	if [ ! -s "$HOST_KEY" ]; then
+		install -d -m 700 "$(dirname "$HOST_KEY")"
+		ssh-keygen -q -t ed25519 -N '' -f "$HOST_KEY"
+		log "host key generated: $(ssh-keygen -lf "$HOST_KEY")"
+	fi
+	sshd -t
+	open_ports "${2:-}"
+	systemctl enable --now ssh.service
+	log "enabled on wlan-ap${2:+ and eth0}"
+	;;
+disable)
+	systemctl disable --now ssh.service 2> /dev/null || true
+	nft flush chain inet bcentral ssh
+	log "disabled"
+	;;
+status)
+	if systemctl is-active --quiet ssh.service; then
+		echo "sshd: running"
+	else
+		echo "sshd: stopped"
+	fi
+	echo "open on:"
+	nft -a list chain inet bcentral ssh | sed -n 's/^[[:space:]]*iifname \("[^"]*"\).*/  \1/p'
+	if [ -s "$HOST_KEY" ]; then
+		ssh-keygen -lf "$HOST_KEY"
+	else
+		echo "no host key yet"
+	fi
+	;;
+*)
+	echo "usage: box-ssh enable [--eth0] | disable | status" >&2
+	exit 2
+	;;
+esac

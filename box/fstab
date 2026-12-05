@@ -1,0 +1,6 @@
+proc            /proc           proc    defaults          0       0
+BOOTDEV  /boot/firmware  vfat    defaults          0       2
+ROOTDEV  /               ext4    defaults,noatime  0       1
+# The data partition (box/pi-gen/postrun.sh makes it, box-firstboot grows it to the disk): the only
+# writable partition — Docker's data root, the hub's /data, the journal, box.env. fsck'ed at boot.
+LABEL=data  /data  ext4  defaults,noatime,nofail,x-systemd.device-timeout=15  0  2

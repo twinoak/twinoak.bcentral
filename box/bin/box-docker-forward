@@ -1,0 +1,20 @@
+#!/bin/bash
+# box-docker-forward: Docker sets its ip filter FORWARD policy to DROP; our inet table decides what
+# passes, but a packet must survive both. Docker promises never to touch DOCKER-USER, so the two
+# accepts for the AP network live there (iptables is the nft-backed one on bookworm). Idempotent.
+set -euo pipefail
+
+add_once() {
+	if ! iptables -C DOCKER-USER "$@" 2> /dev/null; then
+		iptables -I DOCKER-USER "$@"
+	fi
+}
+
+if ! iptables -L DOCKER-USER -n > /dev/null 2>&1; then
+	echo "box-docker-forward: no DOCKER-USER chain yet (is docker running?)" >&2
+	exit 1
+fi
+
+add_once -i wlan-ap -j ACCEPT
+add_once -o wlan-ap -j ACCEPT
+echo "box-docker-forward: DOCKER-USER passes wlan-ap"

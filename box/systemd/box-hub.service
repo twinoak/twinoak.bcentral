@@ -1,0 +1,18 @@
+# The hub container through docker compose (box/compose/). The container has its own restart
+# policy, so this unit's job is the compose project: bring it up with the right env files and, when
+# the companion is present, its device; stop it on shutdown.
+[Unit]
+Description=BCentral hub (docker compose)
+After=docker.service box-hub-image.service box-data.service box-firstboot.service
+Requires=docker.service box-hub-image.service box-data.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/bcentral/box-hub up
+ExecReload=/usr/lib/bcentral/box-hub up
+ExecStop=/usr/lib/bcentral/box-hub stop
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

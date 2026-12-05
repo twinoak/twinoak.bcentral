@@ -1,0 +1,78 @@
+#!/bin/bash
+# box-hub up|stop|prepare: the hub's compose project (box/compose/). `up` writes the hub's env file
+# (the setup passphrase's hash, once), adds the radio file when /dev/meshcore exists, and brings
+# the project up; `stop` stops it. The env files, in order: the image's facts, the box's secrets,
+# the mode.
+set -euo pipefail
+
+COMPOSE_DIR=/etc/bcentral/compose
+IMAGE_ENV=/etc/bcentral/image.env
+BOX_ENV=/data/box.env
+MODE_ENV=/data/box/mode.env
+HUB_ENV=/data/box/hub.env
+RADIO_DEV=/dev/meshcore
+
+log() { echo "box-hub: $*"; }
+
+compose() {
+	local files=(-f "$COMPOSE_DIR/docker-compose.yml")
+	if [ -e "$RADIO_DEV" ]; then
+		files+=(-f "$COMPOSE_DIR/docker-compose.radio.yml")
+	fi
+	docker compose --project-name bcentral \
+		--env-file "$IMAGE_ENV" --env-file "$BOX_ENV" --env-file "$MODE_ENV" \
+		"${files[@]}" "$@"
+}
+
+# The hub checks the setup login against BCENTRAL_SETUP_PASSWORD_HASH; the hash is made once, by the
+# hub image itself (PBKDF2, hub/README.md), from the passphrase box-data wrote.
+prepare() {
+	local passphrase image
+	if [ -s "$HUB_ENV" ] && grep -q '^BCENTRAL_SETUP_PASSWORD_HASH=' "$HUB_ENV"; then
+		return 0
+	fi
+	# shellcheck disable=SC1090
+	. "$IMAGE_ENV"
+	image=${BCENTRAL_HUB_IMAGE:?missing in $IMAGE_ENV}
+	passphrase=$(sed -n 's/^BOX_SETUP_PASSPHRASE=//p' "$BOX_ENV" | head -1)
+	if [ -z "$passphrase" ]; then
+		log "no BOX_SETUP_PASSPHRASE in $BOX_ENV" >&2
+		return 1
+	fi
+	local hash
+	hash=$(printf '%s\n' "$passphrase" | docker run --rm -i --pull never "$image" hash-password)
+	if [[ ! "$hash" =~ ^pbkdf2-sha256\$ ]]; then
+		log "hash-password answered something unexpected" >&2
+		return 1
+	fi
+	umask 077
+	{
+		echo "# Written by box-hub on first boot; the hub reads it as its environment."
+		echo "BCENTRAL_SETUP_PASSWORD_HASH=$hash"
+	} > "$HUB_ENV.tmp"
+	mv "$HUB_ENV.tmp" "$HUB_ENV"
+	umask 022
+	log "wrote $HUB_ENV"
+}
+
+case "${1:-}" in
+up)
+	prepare
+	if [ -e "$RADIO_DEV" ]; then
+		log "companion at $RADIO_DEV: passing it to the hub"
+	else
+		log "no $RADIO_DEV: the hub starts without a radio"
+	fi
+	compose up --detach --remove-orphans --quiet-pull
+	;;
+stop)
+	compose stop
+	;;
+prepare)
+	prepare
+	;;
+*)
+	echo "usage: box-hub up|stop|prepare" >&2
+	exit 2
+	;;
+esac

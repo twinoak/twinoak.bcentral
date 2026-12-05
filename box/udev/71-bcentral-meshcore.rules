@@ -1,0 +1,17 @@
+# The MeshCore companion (Heltec Mesh Node T096, nRF52840 with native USB CDC) appears as
+# /dev/ttyACM*; this names it /dev/meshcore by USB vendor id only — no serial match, so any T096
+# (or a RAK4631, the alternative in docs/box-hardware.md, same vendor id) works — and the hub's
+# BCENTRAL_RADIO=serial:/dev/meshcore never changes.
+#
+# 239a is Adafruit's vendor id, used by the Adafruit nRF52 bootloader / TinyUSB stack these boards
+# ship with. VERIFY ON THE REAL PI (manual acceptance): `lsusb` with the companion plugged in; if
+# the vendor id differs, change it here (and nowhere else).
+#
+# ID_MM_DEVICE_IGNORE keeps ModemManager from probing the port: it would otherwise send AT commands
+# into MeshCore. It is set on the USB device so every port of it inherits it.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="239a", ENV{ID_MM_DEVICE_IGNORE}="1"
+SUBSYSTEM=="tty", SUBSYSTEMS=="usb", ATTRS{idVendor}=="239a", ENV{ID_MM_DEVICE_IGNORE}="1", SYMLINK+="meshcore", GROUP="dialout", MODE="0660", TAG+="systemd"
+# The hub container gets the device at start, so a plug or unplug restarts it (box-hub passes the
+# device only when it exists).
+SUBSYSTEM=="tty", SUBSYSTEMS=="usb", ATTRS{idVendor}=="239a", ACTION=="add", RUN+="/bin/systemctl --no-block try-reload-or-restart box-hub.service"
+SUBSYSTEM=="tty", SUBSYSTEMS=="usb", ATTRS{idVendor}=="239a", ACTION=="remove", RUN+="/bin/systemctl --no-block try-reload-or-restart box-hub.service"

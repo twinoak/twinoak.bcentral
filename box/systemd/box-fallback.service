@@ -1,0 +1,9 @@
+# No AP adapter (unplugged, failed): the portal falls back to the Ethernet port with its link-local
+# address (NetworkManager's box-eth0 profile) and the LED shows the error pattern, so a box is
+# never unreachable. Triggered by box-hostapd's OnFailure; box-hostapd's success clears it.
+[Unit]
+Description=BCentral box: portal fallback on the Ethernet port
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/bcentral/box-fallback open

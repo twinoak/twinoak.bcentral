@@ -1,0 +1,32 @@
+#!/bin/bash
+# box-caddy-config: pick the Caddyfile for the box's mode (/data/box/mode.env: setup or
+# operational) and put it, with the shared captive-probe sites, under /run/bcentral/caddy/ where
+# caddy.service reads it. In operational mode the certificate must exist, else setup's file is used
+# and the fact logged (the agent switches the mode only when the certificate is there, P4-09).
+set -euo pipefail
+
+SRC=/etc/bcentral/caddy
+DST=/run/bcentral/caddy
+MODE_ENV=/data/box/mode.env
+CERT_DIR=${BOX_CERT_DIR:-/data/cert}
+
+log() { echo "box-caddy-config: $*"; }
+
+mode=setup
+if [ -f "$MODE_ENV" ]; then
+	mode=$(sed -n 's/^BOX_MODE=//p' "$MODE_ENV" | head -1)
+fi
+
+file=Caddyfile.setup
+if [ "$mode" = "operational" ]; then
+	if [ -s "$CERT_DIR/fullchain.pem" ] && [ -s "$CERT_DIR/privkey.pem" ]; then
+		file=Caddyfile.operational
+	else
+		log "mode is operational but $CERT_DIR has no certificate; serving the setup configuration"
+	fi
+fi
+
+install -d -m 755 "$DST"
+install -m 644 "$SRC/captive.caddy" "$DST/captive.caddy"
+install -m 644 "$SRC/$file" "$DST/Caddyfile"
+log "$file in place ($mode)"

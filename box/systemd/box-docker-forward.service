@@ -1,0 +1,17 @@
+# Docker sets the FORWARD policy of its own ip filter table to DROP when it starts, which would
+# stop the AP network's traffic even though our inet table allows it. Docker leaves the DOCKER-USER
+# chain alone, so the two accepts for wlan-ap go there (box-docker-forward is idempotent); what
+# actually passes is still decided in box/nftables/bcentral.nft.
+[Unit]
+Description=BCentral box: let Docker's FORWARD chain pass the AP network
+After=docker.service nftables.service
+Requires=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/bcentral/box-docker-forward
+
+[Install]
+WantedBy=multi-user.target

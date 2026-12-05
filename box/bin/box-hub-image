@@ -1,0 +1,41 @@
+#!/bin/bash
+# box-hub-image: make sure the hub image baked into the box image is in Docker's data root, and
+# that it is the one the build pinned. The archive is a docker-archive tar on the read-only root;
+# the image id (the sha256 of its config) is in /etc/bcentral/image.env and must match after the
+# load — a tampered or truncated archive is refused, never run.
+set -euo pipefail
+
+IMAGE_ENV=/etc/bcentral/image.env
+ARCHIVE=/var/lib/bcentral/hub-image.tar
+
+log() { echo "box-hub-image: $*"; }
+
+# shellcheck disable=SC1090
+. "$IMAGE_ENV"
+: "${BCENTRAL_HUB_IMAGE:?missing in $IMAGE_ENV}"
+: "${BCENTRAL_HUB_IMAGE_ID:?missing in $IMAGE_ENV}"
+
+current_id() {
+	docker image inspect --format '{{.Id}}' "$BCENTRAL_HUB_IMAGE" 2> /dev/null || true
+}
+
+id=$(current_id)
+if [ "$id" = "$BCENTRAL_HUB_IMAGE_ID" ]; then
+	log "$BCENTRAL_HUB_IMAGE present ($id)"
+	exit 0
+fi
+
+if [ ! -f "$ARCHIVE" ]; then
+	log "no $ARCHIVE and $BCENTRAL_HUB_IMAGE is not loaded" >&2
+	exit 1
+fi
+
+log "loading $BCENTRAL_HUB_IMAGE from $ARCHIVE"
+docker load --quiet --input "$ARCHIVE"
+id=$(current_id)
+if [ "$id" != "$BCENTRAL_HUB_IMAGE_ID" ]; then
+	log "loaded image id $id does not match the pinned $BCENTRAL_HUB_IMAGE_ID; removing it" >&2
+	docker image rm --force "$BCENTRAL_HUB_IMAGE" > /dev/null 2>&1 || true
+	exit 1
+fi
+log "loaded and verified ($id, digest ${BCENTRAL_HUB_IMAGE_DIGEST:-unknown})"

@@ -1,0 +1,24 @@
+# BCentral box — included from /boot/firmware/config.txt (box/provision.sh appends the include
+# line). The settings follow docs/box-hardware.md; box/check.sh greps every one of them.
+
+[pi5]
+# The onboard radios never grab an interface name (the two USB adapters are wlan-ap and wlan-up).
+dtoverlay=disable-wifi
+dtoverlay=disable-bt
+# A UPS HAT on GPIO negotiates no USB-PD, so the firmware would cap USB at 600 mA; two wifi
+# adapters and the companion draw about 0.85 A.
+usb_max_current_enable=1
+# The NVMe on the PCIe ribbon (Gen 2; add dtparam=pciex1_gen=3 for Gen 3 if the base is rated).
+dtparam=pciex1
+# The hardware watchdog behind systemd's RuntimeWatchdogSec.
+dtparam=watchdog=on
+# Trickle-charge the ML2020 on J5 (3.0 V, the allowed range is 1.8–3.0 V).
+dtparam=rtc_bbat_vchg=3000000
+# The UPS HAT's fuel gauge is read over I2C (P4-09).
+dtparam=i2c_arm=on
+# No camera, no display, no audio on a headless box.
+camera_auto_detect=0
+display_auto_detect=0
+dtparam=audio=off
+
+[all]

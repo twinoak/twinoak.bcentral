@@ -1,0 +1,19 @@
+# The Ethernet port: an uplink when a LAN with DHCP is behind it, the portal's fallback (a
+# link-local address, box-fallback opens the ports) when a laptop is plugged straight in and no
+# DHCP answers. Installed mode 600 by box/provision.sh.
+[connection]
+id=box-eth0
+type=ethernet
+interface-name=eth0
+autoconnect=true
+autoconnect-priority=10
+
+[ethernet]
+
+[ipv4]
+method=auto
+dhcp-timeout=20
+link-local=fallback
+
+[ipv6]
+method=disabled

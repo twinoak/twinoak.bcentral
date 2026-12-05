@@ -1,0 +1,317 @@
+#!/bin/bash
+# box/check.sh — every check of the box's files that runs without a Pi (P4-08; CI runs it on every
+# push). Each configuration file gets its own program's syntax check; each hardware setting the
+# image must get right gets one line that greps for it. Exits non-zero on the first failure.
+#
+# Where the tools are not on the PATH (a Windows or macOS workstation, the CI runner) the script
+# builds box/check/Dockerfile and runs itself inside it, so the versions are the same everywhere:
+#   box/check.sh            auto: native when nft, hostapd, dnsmasq, caddy and shellcheck exist
+#   box/check.sh --docker   always in the container
+#   box/check.sh --native   never in the container (fails on a missing tool)
+#
+# The grep patterns below quote literal $ signs of nft defines and Caddy placeholders on purpose.
+# shellcheck disable=SC2016
+set -euo pipefail
+
+BOX="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$BOX/.." && pwd)"
+TOOLS=(shellcheck hostapd dnsmasq nft caddy chronyd systemd-analyze python3 docker openssl jq)
+IMAGE=bcentral-box-check
+
+mode=auto
+case "${1:-}" in
+--docker) mode=docker ;;
+--native) mode=native ;;
+'') ;;
+*)
+	echo "usage: box/check.sh [--docker|--native]" >&2
+	exit 2
+	;;
+esac
+
+have_tools() {
+	local t
+	for t in "${TOOLS[@]}"; do
+		command -v "$t" > /dev/null 2>&1 || return 1
+	done
+	docker compose version > /dev/null 2>&1 || return 1
+}
+
+if [ "$mode" = docker ] || { [ "$mode" = auto ] && ! have_tools; }; then
+	if ! command -v docker > /dev/null 2>&1; then
+		echo "check: neither the tools nor docker are available" >&2
+		exit 1
+	fi
+	echo "check: running in the $IMAGE container"
+	# Git Bash on Windows rewrites POSIX paths in arguments; the mount source must be a native path.
+	src=$REPO
+	if command -v cygpath > /dev/null 2>&1; then
+		src=$(cygpath -w "$REPO")
+	fi
+	docker build -q -t "$IMAGE" "$BOX/check" > /dev/null
+	# nft -c opens a netlink socket even for a dry run, hence NET_ADMIN; the tree is read-only.
+	MSYS_NO_PATHCONV=1 exec docker run --rm --cap-add NET_ADMIN -v "$src:/repo:ro" "$IMAGE" box/check.sh --native
+fi
+
+cd "$REPO"
+failed=0
+pass() { printf '  ok   %s\n' "$1"; }
+fail() {
+	printf '  FAIL %s\n' "$1"
+	failed=1
+}
+check() {
+	# check <label> <command...>: runs the command, prints its output only on failure.
+	local label=$1
+	shift
+	local out
+	if out=$("$@" 2>&1); then
+		pass "$label"
+	else
+		fail "$label"
+		printf '%s\n' "$out" | sed 's/^/       /'
+	fi
+}
+grep_check() {
+	# grep_check <label> <pattern> <file>
+	if grep -qE -- "$2" "$3"; then
+		pass "$1"
+	else
+		fail "$1 (expected /$2/ in $3)"
+	fi
+}
+absent_check() {
+	# absent_check <label> <pattern> <file>: the pattern must not appear.
+	if grep -qE -- "$2" "$3"; then
+		fail "$1 (/$2/ must not appear in $3)"
+	else
+		pass "$1"
+	fi
+}
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+echo "shell scripts (shellcheck)"
+mapfile -t scripts < <(
+	find box -type f \( -name '*.sh' -o -path 'box/bin/*' -o -path 'box/networkmanager/dispatcher.d/*' -o -path 'box/pi-gen/*' \) \
+		-not -path 'box/build/*' -not -name '*.md' -not -name '*.txt' -not -name '*.yml' -not -name '*.env' -not -name 'config' -not -name 'EXPORT_IMAGE' | sort
+)
+for s in "${scripts[@]}"; do
+	check "$s" shellcheck -x -S style "$s"
+done
+check "box/pi-gen/config (bash fragment)" bash -n box/pi-gen/config
+check "every script is LF-only" bash -c '! grep -rlI $'"'"'\r'"'"' box --exclude-dir=build'
+
+echo "hostapd"
+hostapd_check() {
+	# hostapd has no pure syntax check: it reads the configuration first and fails on the missing
+	# interface afterwards, so a configuration error is any "Line N" complaint before that.
+	local out
+	out=$(timeout 10 hostapd -t -dd "$1" 2>&1 || true)
+	if printf '%s\n' "$out" | grep -qiE 'Line [0-9]+:|invalid|unknown configuration|Failed to parse|not supported'; then
+		printf '%s\n' "$out" | grep -iE 'Line [0-9]+:|invalid|unknown configuration|Failed to parse|not supported'
+		return 1
+	fi
+	printf '%s\n' "$out" | grep -q "Completing interface initialization\|Could not read interface\|nl80211: Could not\|Could not open\|Driver initialization failed\|Could not connect to kernel driver" || {
+		printf '%s\n' "$out"
+		return 1
+	}
+}
+for f in box/hostapd/hostapd-setup.conf box/hostapd/hostapd-operational.conf; do
+	check "$f parses" hostapd_check "$f"
+done
+grep_check "setup AP: SSID BCentral-setup" '^ssid=BCentral-setup$' box/hostapd/hostapd-setup.conf
+grep_check "setup AP: 2.4 GHz channel 6" '^channel=6$' box/hostapd/hostapd-setup.conf
+grep_check "setup AP: hw_mode g" '^hw_mode=g$' box/hostapd/hostapd-setup.conf
+grep_check "operational AP: 5 GHz channel 36" '^channel=36$' box/hostapd/hostapd-operational.conf
+grep_check "operational AP: hw_mode a" '^hw_mode=a$' box/hostapd/hostapd-operational.conf
+grep_check "operational AP: 20 MHz" '^vht_oper_chwidth=0$' box/hostapd/hostapd-operational.conf
+for f in box/hostapd/hostapd-setup.conf box/hostapd/hostapd-operational.conf; do
+	grep_check "$f: country_code=DK" '^country_code=DK$' "$f"
+	grep_check "$f: ieee80211d=1" '^ieee80211d=1$' "$f"
+	grep_check "$f: ap_isolate=1" '^ap_isolate=1$' "$f"
+	grep_check "$f: WPA2-PSK" '^wpa=2$' "$f"
+	grep_check "$f: CCMP only" '^rsn_pairwise=CCMP$' "$f"
+	grep_check "$f: interface wlan-ap" '^interface=wlan-ap$' "$f"
+done
+
+echo "dnsmasq"
+check "box/dnsmasq/dnsmasq.conf (dnsmasq --test)" dnsmasq --test -C box/dnsmasq/dnsmasq.conf
+grep_check "dnsmasq: stop-dns-rebind" '^stop-dns-rebind$' box/dnsmasq/dnsmasq.conf
+grep_check "dnsmasq: rebind-domain-ok for the box zone" '^rebind-domain-ok=/box\.bcentral\.dk/$' box/dnsmasq/dnsmasq.conf
+grep_check "dnsmasq: only wlan-ap" '^interface=wlan-ap$' box/dnsmasq/dnsmasq.conf
+grep_check "dnsmasq: local answers from hosts.d only" '^hostsdir=/run/bcentral/hosts\.d$' box/dnsmasq/dnsmasq.conf
+grep_check "dnsmasq: no /etc/hosts" '^no-hosts$' box/dnsmasq/dnsmasq.conf
+grep_check "dnsmasq: upstream from the uplink only" '^resolv-file=/run/bcentral/resolv\.conf$' box/dnsmasq/dnsmasq.conf
+absent_check "dnsmasq: no static address= answers" '^address=' box/dnsmasq/dnsmasq.conf
+captive_hosts() {
+	# The hosts file, the Caddy sites and the README name the same five hosts.
+	local a b c
+	a=$(grep -v '^#' box/captive/hosts | awk 'NF {print $2}' | sort)
+	b=$(sed -n 's/^http:\/\/\([a-z0-9.-]*\) {$/\1/p' box/caddy/captive.caddy | sort)
+	c=$(sed -n 's/^| `\([a-z0-9.-]*\)` | .*/\1/p' box/captive/README.md | sort)
+	if [ "$a" != "$b" ] || [ "$a" != "$c" ] || [ "$(printf '%s\n' "$a" | wc -l)" != 5 ]; then
+		printf 'hosts:\n%s\ncaddy:\n%s\nreadme:\n%s\n' "$a" "$b" "$c"
+		return 1
+	fi
+	printf '%s\n' "$a" | grep -qx 'captive.apple.com' \
+		&& printf '%s\n' "$a" | grep -qx 'connectivitycheck.gstatic.com' \
+		&& printf '%s\n' "$a" | grep -qx 'www.msftconnecttest.com' \
+		&& printf '%s\n' "$a" | grep -qx 'nmcheck.gnome.org' \
+		&& printf '%s\n' "$a" | grep -qx 'detectportal.firefox.com'
+}
+check "captive probes: hosts, Caddy sites and README agree on the five hosts" captive_hosts
+check "captive hosts answer with the box address only" bash -c "! grep -v '^#' box/captive/hosts | grep -v '^192\.168\.4\.1 ' | grep -q ."
+
+echo "nftables"
+check "box/nftables/bcentral.nft (nft -c -f)" nft -c -f box/nftables/bcentral.nft
+absent_check "nftables: never flushes the whole ruleset (Docker's tables)" '^\s*flush ruleset' box/nftables/bcentral.nft
+grep_check "nftables: input policy drop" 'hook input priority filter; policy drop;' box/nftables/bcentral.nft
+grep_check "nftables: forward policy drop" 'hook forward priority filter; policy drop;' box/nftables/bcentral.nft
+grep_check "nftables: output policy drop" 'hook output priority filter; policy drop;' box/nftables/bcentral.nft
+grep_check "nftables: AP never forwarded into private ranges" 'iifname \$ap oifname \$uplinks ip daddr \$never_forward counter drop' box/nftables/bcentral.nft
+grep_check "nftables: containers never forwarded into private ranges" 'iifname \$containers oifname \$uplinks ip daddr \$never_forward counter drop' box/nftables/bcentral.nft
+for range in '10\.0\.0\.0/8' '172\.16\.0\.0/12' '192\.168\.0\.0/16' '169\.254\.0\.0/16' '100\.64\.0\.0/10'; do
+	check "nftables: $range in the never-forward set" bash -c "sed -n '/^define never_forward/,/}/p' box/nftables/bcentral.nft | grep -q '$range'"
+done
+grep_check "nftables: the box's own outbound 53/123" 'oifname \$uplinks udp dport \{ 53, 123 \} accept' box/nftables/bcentral.nft
+grep_check "nftables: the box's own outbound 53/80/443" 'oifname \$uplinks tcp dport \{ 53, 80, 443 \} accept' box/nftables/bcentral.nft
+grep_check "nftables: every uplink name" '"wlan-up", "eth0", "usb0", "wwan0"' box/nftables/bcentral.nft
+grep_check "nftables: SSH chain empty by default" '^\s*chain ssh \{$' box/nftables/bcentral.nft
+grep_check "nftables: masquerade from the AP network only" 'ip saddr \$ap_net oifname \$uplinks masquerade' box/nftables/bcentral.nft
+
+echo "caddy"
+check "box/caddy/Caddyfile.setup (caddy validate)" env BOX_NAME=box BOX_DOMAIN=bcentral.dk caddy validate --config box/caddy/Caddyfile.setup --adapter caddyfile
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj '/CN=gvf.box.bcentral.dk' -days 1 \
+	-keyout "$TMP/privkey.pem" -out "$TMP/fullchain.pem" > /dev/null 2>&1
+check "box/caddy/Caddyfile.operational (caddy validate, throwaway certificate)" env BOX_NAME=gvf BOX_DOMAIN=bcentral.dk BOX_CERT_DIR="$TMP" caddy validate --config box/caddy/Caddyfile.operational --adapter caddyfile
+grep_check "caddy setup: plain HTTP on any host" '^:80 \{$' box/caddy/Caddyfile.setup
+grep_check "caddy setup: no automatic HTTPS" '^\s*auto_https off$' box/caddy/Caddyfile.setup
+grep_check "caddy operational: the certificate from /data/cert" 'tls \{\$BOX_CERT_DIR:/data/cert\}/fullchain\.pem \{\$BOX_CERT_DIR:/data/cert\}/privkey\.pem' box/caddy/Caddyfile.operational
+grep_check "caddy operational: HTTPS for the box name" '^https://\{\$BOX_NAME\}\.box\.\{\$BOX_DOMAIN\} \{$' box/caddy/Caddyfile.operational
+for f in box/caddy/Caddyfile.setup box/caddy/Caddyfile.operational; do
+	grep_check "$f: proxies the hub with SSE settings" 'flush_interval -1' "$f"
+	grep_check "$f: imports the captive sites" '^import captive\.caddy$' "$f"
+done
+
+echo "docker compose"
+compose_check() {
+	docker compose --project-name bcentral --env-file box/compose/check.env \
+		-f box/compose/docker-compose.yml -f box/compose/docker-compose.radio.yml config --quiet
+}
+check "box/compose (docker compose config, with the radio file)" compose_check
+rendered="$TMP/compose.yml"
+docker compose --project-name bcentral --env-file box/compose/check.env -f box/compose/docker-compose.yml -f box/compose/docker-compose.radio.yml config > "$rendered" 2> /dev/null || true
+grep_check "compose: read_only" '^\s*read_only: true$' "$rendered"
+grep_check "compose: tmpfs for /tmp" '^\s*- /tmp:size=64m' "$rendered"
+grep_check "compose: cap_drop ALL" '^\s*- ALL$' "$rendered"
+grep_check "compose: no-new-privileges" '^\s*- no-new-privileges:true$' "$rendered"
+grep_check "compose: non-root user" '^\s*user: 10001:10001$' "$rendered"
+grep_check "compose: group_add dialout" '^\s*- dialout$' "$rendered"
+grep_check "compose: /dev/meshcore passed through" '/dev/meshcore' "$rendered"
+grep_check "compose: /data/hub the only writable mount" 'source: /data/hub$' "$rendered"
+check "compose: exactly one bind mount" bash -c "[ \"\$(grep -c 'type: bind' '$rendered')\" = 1 ]"
+absent_check "compose: no docker socket" 'docker\.sock' "$rendered"
+grep_check "compose: restart unless-stopped" '^\s*restart: unless-stopped$' "$rendered"
+grep_check "compose: json-file logs with max-size" 'max-size: 10m' "$rendered"
+grep_check "compose: never pulls" '^\s*pull_policy: never$' "$rendered"
+grep_check "compose: the hub bound to loopback only" 'host_ip: 127\.0\.0\.1$' "$rendered"
+grep_check "compose: BCENTRAL_ROLE=box" 'BCENTRAL_ROLE: box$' "$rendered"
+grep_check "compose: the radio by its stable name" 'BCENTRAL_RADIO: serial:/dev/meshcore$' "$rendered"
+grep_check "compose: the image by the pinned reference" 'image: ghcr\.io/twinoak/bcentral-hub:' "$rendered"
+grep_check "compose: a fixed bridge name for nftables" 'com\.docker\.network\.bridge\.name: bcentral0$' "$rendered"
+check "box/docker/daemon.json is JSON" python3 -m json.tool box/docker/daemon.json
+grep_check "docker daemon: data root on /data" '"data-root": "/data/docker"' box/docker/daemon.json
+grep_check "docker daemon: capped logs" '"max-size": "10m"' box/docker/daemon.json
+
+echo "chrony"
+check "box/chrony/bcentral.conf (chronyd -p)" chronyd -p -f box/chrony/bcentral.conf
+grep_check "chrony: RTC kept in step" '^rtcsync$' box/chrony/bcentral.conf
+grep_check "chrony: serves the AP network from the RTC when alone" '^local stratum 10 orphan$' box/chrony/bcentral.conf
+grep_check "chrony: the GNSS refclock socket prepared (P4-15)" '^refclock SOCK /run/chrony\.gnss\.sock .*noselect$' box/chrony/bcentral.conf
+
+echo "systemd"
+systemd_verify() {
+	# A staged root with the units and the scripts at their installed paths, so the verifier can
+	# check every ExecStart= and the drop-ins against the units they extend.
+	local root="$TMP/root" f
+	install -d -m 755 "$root/etc/systemd/system" "$root/usr/lib/bcentral/agent" "$root/usr/bin" "$root/usr/sbin"
+	for f in box/systemd/*.service; do
+		install -m 644 "$f" "$root/etc/systemd/system/$(basename "$f")"
+	done
+	for f in box/bin/*; do
+		install -m 755 "$f" "$root/usr/lib/bcentral/$(basename "$f")"
+	done
+	install -m 644 box/agent/*.py "$root/usr/lib/bcentral/agent/"
+	install -m 755 /dev/null "$root/usr/bin/python3"
+	systemd-analyze verify --root="$root" --recursive-errors=no --man=no "$root"/etc/systemd/system/box-*.service
+}
+check "box/systemd/*.service (systemd-analyze verify, staged root)" systemd_verify
+grep_check "watchdog: RuntimeWatchdogSec" '^RuntimeWatchdogSec=15s$' box/systemd/system.conf.d/bcentral.conf
+grep_check "journald: persistent on /data with a cap" '^SystemMaxUse=200M$' box/systemd/journald.conf.d/bcentral.conf
+grep_check "logind: the power key is the presence button" '^HandlePowerKey=ignore$' box/systemd/logind.conf.d/bcentral.conf
+grep_check "box-hostapd: falls back on failure" '^OnFailure=box-fallback\.service$' box/systemd/box-hostapd.service
+grep_check "box-presence: runs the Python reader" 'box_presence\.py$' box/systemd/box-presence.service
+check "every unit file is referenced by provision.sh" bash -c '
+	for u in box/systemd/*.service; do
+		n=$(basename "$u" .service)
+		case "$n" in box-fallback) continue ;; esac
+		grep -q "$n" box/provision.sh || { echo "$n not enabled by provision.sh"; exit 1; }
+	done'
+
+echo "python (agent stub, presence)"
+check "python3 syntax (ast.parse; the tree may be read-only)" python3 -c 'import ast, sys
+for f in sys.argv[1:]:
+    with open(f, encoding="utf-8") as h:
+        ast.parse(h.read(), f)' box/agent/box_agent_stub.py box/agent/box_presence.py box/agent/test_box_agent_stub.py
+check "python3 -m unittest" env PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s box/agent -p 'test_*.py' -q
+
+echo "hardware settings (docs/box-hardware.md)"
+B=box/boot/bcentral.txt
+grep_check "config.txt: onboard wifi off" '^dtoverlay=disable-wifi$' $B
+grep_check "config.txt: onboard bluetooth off" '^dtoverlay=disable-bt$' $B
+grep_check "config.txt: usb_max_current_enable=1" '^usb_max_current_enable=1$' $B
+grep_check "config.txt: PCIe for the NVMe" '^dtparam=pciex1$' $B
+grep_check "config.txt: pciex1_gen=3 documented as optional" 'pciex1_gen=3' $B
+grep_check "config.txt: watchdog on" '^dtparam=watchdog=on$' $B
+grep_check "config.txt: RTC battery trickle charge" '^dtparam=rtc_bbat_vchg=3000000$' $B
+grep_check "config.txt: I2C for the UPS HAT" '^dtparam=i2c_arm=on$' $B
+grep_check "cmdline: overlay root (raspi-config's mechanism, /data left writable)" '^overlayroot=tmpfs:recurse=0$' box/boot/cmdline-extra.txt
+grep_check "cmdline: regulatory domain DK" '^cfg80211\.ieee80211_regdom=DK$' box/boot/cmdline-extra.txt
+grep_check "fstab: the data partition by label, fsck'ed" '^LABEL=data  /data  ext4  .* 0  2$' box/fstab
+grep_check "udev: wlan-ap by USB port path" 'ENV\{ID_PATH\}=="platform-[0-9a-f]+\.usb-usb-0:[0-9.]+:1\.0", NAME="wlan-ap"' box/udev/70-bcentral-wifi.rules
+grep_check "udev: wlan-up by USB port path" 'ENV\{ID_PATH\}=="platform-[0-9a-f]+\.usb-usb-0:[0-9.]+:1\.0", NAME="wlan-up"' box/udev/70-bcentral-wifi.rules
+grep_check "udev: the ports are named in a comment" 'labelled "AP"' box/udev/70-bcentral-wifi.rules
+check "udev: wlan-ap and wlan-up are different ports" bash -c "[ \"\$(sed -n 's/.*ID_PATH}==\"\([^\"]*\)\".*/\1/p' box/udev/70-bcentral-wifi.rules | sort -u | wc -l)\" = 2 ]"
+grep_check "udev: /dev/meshcore by vendor id, no serial" 'ATTRS\{idVendor\}=="[0-9a-f]{4}", ENV\{ID_MM_DEVICE_IGNORE\}="1", SYMLINK\+="meshcore"' box/udev/71-bcentral-meshcore.rules
+absent_check "udev: no serial match for the companion" 'ATTRS\{serial\}' box/udev/71-bcentral-meshcore.rules
+grep_check "udev: ModemManager ignores the companion's USB device" 'ENV\{DEVTYPE\}=="usb_device".*ENV\{ID_MM_DEVICE_IGNORE\}="1"' box/udev/71-bcentral-meshcore.rules
+grep_check "NetworkManager: wlan-ap unmanaged" 'unmanaged-devices=interface-name:wlan-ap' box/networkmanager/conf.d/bcentral.conf
+grep_check "NetworkManager: never writes resolv.conf" '^dns=none$' box/networkmanager/conf.d/bcentral.conf
+grep_check "NetworkManager: eth0 falls back to link-local" '^link-local=fallback$' box/networkmanager/system-connections/box-eth0.nmconnection
+grep_check "box-hostapd: rfkill unblocked" 'rfkill unblock wifi' box/bin/box-hostapd
+grep_check "box-hostapd: regulatory domain set" 'iw reg set DK' box/bin/box-hostapd
+grep_check "sshd: no passwords" '^PasswordAuthentication no$' box/ssh/sshd_config.d/bcentral.conf
+grep_check "sshd: no root" '^PermitRootLogin no$' box/ssh/sshd_config.d/bcentral.conf
+grep_check "sshd: keys from /data" '^AuthorizedKeysFile /data/ssh/authorized_keys$' box/ssh/sshd_config.d/bcentral.conf
+grep_check "sshd: host key on /data" '^HostKey /data/ssh/host/' box/ssh/sshd_config.d/bcentral.conf
+grep_check "box-ssh: opens wlan-ap only by default" "iifname '\"wlan-ap\"' tcp dport 22 accept" box/bin/box-ssh
+absent_check "box-ssh: never an uplink" 'wlan-up|usb0|wwan0' box/bin/box-ssh
+grep_check "provision: SSH disabled" '^\s*for u in ssh ' box/provision.sh
+grep_check "provision: sshswitch masked" 'for u in hostapd sshswitch userconfig' box/provision.sh
+grep_check "provision: the box user has no password" "usermod --password '\*' box" box/provision.sh
+grep_check "provision: no pi user" 'deluser --remove-home pi' box/provision.sh
+grep_check "provision: lego preinstalled (P4-11)" '^lego$' box/packages.txt
+grep_check "provision: the mt7610u firmware package" '^firmware-misc-nonfree$' box/packages.txt
+grep_check "provision: every named package" '^(hostapd|dnsmasq|nftables|caddy|chrony|network-manager|iw|overlayroot)$' box/packages.txt
+grep_check "sysctl: forwarding on" '^net\.ipv4\.ip_forward = 1$' box/sysctl/90-bcentral.conf
+grep_check "pi-gen: bookworm arm64 branch pinned" '^PI_GEN_REF=' box/build.sh
+grep_check "pi-gen: Pi OS Lite stages plus ours" '^STAGE_LIST="stage0 stage1 stage2 stage-bcentral"$' box/pi-gen/config
+grep_check "pi-gen: the data partition is made after export" 'mke2fs .* -L data' box/pi-gen/postrun.sh
+grep_check "workflow: the release artefact is an .img.xz" 'img\.xz' .github/workflows/box.yml
+
+if [ "$failed" -ne 0 ]; then
+	echo "check: FAILED"
+	exit 1
+fi
+echo "check: all passed"

@@ -1,0 +1,25 @@
+# The captive-portal probe answers (box/captive/README.md), imported by both Caddyfiles. Plain
+# HTTP sites; the names reach the box only while dnsmasq answers them locally (uplink down).
+http://captive.apple.com {
+	header Content-Type "text/html"
+	respond "<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>" 200
+}
+
+http://connectivitycheck.gstatic.com {
+	respond 204
+}
+
+http://www.msftconnecttest.com {
+	header Content-Type "text/plain"
+	respond "Microsoft Connect Test" 200
+}
+
+http://nmcheck.gnome.org {
+	header Content-Type "text/plain"
+	respond "NetworkManager is online" 200
+}
+
+http://detectportal.firefox.com {
+	header Content-Type "text/plain"
+	respond "success" 200
+}

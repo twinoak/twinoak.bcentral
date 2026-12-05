@@ -1,0 +1,82 @@
+#!/bin/bash
+# box-data: the data partition's layout, run every boot before anything writes to /data. Makes the
+# directories with their owners, /data/box.env with the kit label's setup passphrase (once), the
+# mode file the hub and Caddy read (once), and the status.json link. Idempotent.
+set -euo pipefail
+
+DATA=/data
+IMAGE_ENV=/etc/bcentral/image.env
+# The hub image's user (hub/Dockerfile) owns the hub's only writable mount.
+HUB_UID=10001
+# The fixed, documented setup passphrase: the setup wifi's WPA2 key and the setup login's
+# password, printed on the kit label. It gets nobody past the wizard's first screen without the
+# presence button (docs/security.md; contract/sync-protocol.md, "Box lifecycle").
+SETUP_PASSPHRASE=bcentral-setup
+
+log() { echo "box-data: $*"; }
+
+if ! mountpoint -q "$DATA"; then
+	echo "box-data: $DATA is not mounted; refusing to write into the overlay" >&2
+	exit 1
+fi
+
+BOX_DOMAIN=bcentral.dk
+if [ -f "$IMAGE_ENV" ]; then
+	# shellcheck disable=SC1090
+	. "$IMAGE_ENV"
+fi
+
+install -d -m 700 -o root -g root "$DATA/box"
+install -d -m 750 -o "$HUB_UID" -g "$HUB_UID" "$DATA/hub"
+install -d -m 755 -o root -g root "$DATA/log"
+install -d -m 2755 -o root -g systemd-journal "$DATA/log/journal"
+install -d -m 755 -o root -g root "$DATA/ssh"
+install -d -m 700 -o root -g root "$DATA/ssh/host"
+install -d -m 710 -o root -g root "$DATA/docker"
+install -d -m 700 -o root -g root "$DATA/lego"
+if getent group caddy > /dev/null; then
+	install -d -m 750 -o root -g caddy "$DATA/cert"
+else
+	install -d -m 750 -o root -g root "$DATA/cert"
+fi
+
+if [ ! -f "$DATA/box.env" ]; then
+	umask 077
+	{
+		echo "# Created by box-data on first boot ($(date -u +%Y-%m-%dT%H:%M:%SZ)). Mode 600, root only."
+		echo "# The wizard's secrets (wifi passphrase, the certificate's DNS token) are added by the"
+		echo "# agent (P4-09); the staff and admin passwords live in the hub's store, never here."
+		echo "BOX_SETUP_PASSPHRASE=$SETUP_PASSPHRASE"
+		echo "BOX_DOMAIN=$BOX_DOMAIN"
+	} > "$DATA/box.env.tmp"
+	mv "$DATA/box.env.tmp" "$DATA/box.env"
+	umask 022
+	log "wrote $DATA/box.env"
+fi
+chmod 600 "$DATA/box.env"
+
+if [ ! -f "$DATA/box/mode.env" ]; then
+	{
+		echo "# The box's mode, as compose and Caddy read it; the agent (P4-09) switches it to"
+		echo "# operational when a certificate for the box name exists under /data/cert."
+		echo "BOX_MODE=setup"
+		echo "BOX_NAME=box"
+		echo "BOX_PUBLIC_URL=http://192.168.4.1"
+	} > "$DATA/box/mode.env.tmp"
+	mv "$DATA/box/mode.env.tmp" "$DATA/box/mode.env"
+	log "wrote $DATA/box/mode.env (setup)"
+fi
+
+# The agent writes status.json where the hub reads it (the hub's /data is /data/hub); the host's
+# readers (the LED) take the short path.
+ln -sfn hub/status.json "$DATA/status.json"
+
+# The box resolves through its own dnsmasq. The root is an overlay and pi-gen's export step ships
+# its own resolv.conf, so the box's own is written at every boot.
+if [ -f /etc/bcentral/resolv.conf ] && ! cmp -s /etc/bcentral/resolv.conf /etc/resolv.conf; then
+	rm -f /etc/resolv.conf 2> /dev/null || true
+	cat /etc/bcentral/resolv.conf > /etc/resolv.conf
+	log "wrote /etc/resolv.conf (127.0.0.1)"
+fi
+
+log "ok"
