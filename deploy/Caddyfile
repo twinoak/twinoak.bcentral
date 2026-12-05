@@ -1,0 +1,12 @@
+# The internet hub's front: automatic TLS for the hub's name, everything proxied to the hub.
+# The hub sets its own security headers (HSTS included); Caddy adds nothing and hides nothing.
+{$BCENTRAL_HOST} {
+	encode zstd gzip
+	reverse_proxy hub:8080 {
+		# Server-sent events: no buffering, a long idle timeout.
+		flush_interval -1
+		transport http {
+			read_timeout 0
+		}
+	}
+}

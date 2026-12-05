@@ -1,0 +1,57 @@
+# The internet hub (P4-03). Caddy terminates TLS for hub.<domain> and reverse-proxies the hub,
+# which listens on the compose network only. Everything the hub needs is in deploy/README.md;
+# copy deploy/hub.env.example to hub.env and fill it in before `docker compose up -d`.
+#
+# The box runs the same hub service from its own compose file (P4-08), without Caddy here:
+# the box's Caddy belongs to the box image.
+
+services:
+  hub:
+    # Pin by digest in production (docs/security.md): image: ghcr.io/twinoak/bcentral-hub@sha256:…
+    image: ghcr.io/twinoak/bcentral-hub:${BCENTRAL_IMAGE_TAG:-latest}
+    restart: unless-stopped
+    env_file: hub.env
+    environment:
+      BCENTRAL_ROLE: internet
+      BCENTRAL_TRUSTED_PROXIES: 172.16.0.0/12
+    volumes:
+      - hub-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD", "dotnet", "bcentral.dll", "identity"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  caddy:
+    # caddy:2 — pin by digest in production.
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      - hub
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      BCENTRAL_HOST: ${BCENTRAL_HOST:-hub.bcentral.dk}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  hub-data:
+  caddy-data:
+  caddy-config:

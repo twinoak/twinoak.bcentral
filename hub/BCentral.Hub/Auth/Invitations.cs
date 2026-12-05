@@ -1,0 +1,149 @@
+using System.Security.Cryptography;
+using System.Text;
+using BCentral.Hub.Core.Store;
+using BCentral.Hub.Http;
+
+namespace BCentral.Hub.Auth;
+
+// Enrolment codes: a 6-digit staff invitation (vouching, 5 minutes) or a 16-character base32 hub
+// pairing code (the CLI, 24 hours). Single use; a code that has taken more than five wrong
+// guesses dies; ten wrong guesses within fifteen minutes kill every open code and pause minting
+// for fifteen minutes. An enrol body cannot name a tenant, so the compare runs over every recent
+// code hub-wide and in constant time, and a wrong guess counts against every open code: with one
+// association per hub (phase 4) this is exactly the contract's rule.
+public sealed class Invitations
+{
+    private const string PairingAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    private const string GuessKey = "invitation-guesses";
+
+    private readonly SqliteStore store;
+    private readonly IClock clock;
+    private readonly RateLimits limits;
+    private readonly object gate = new();
+    private DateTimeOffset? pausedUntil;
+
+    public Invitations(SqliteStore store, IClock clock, RateLimits limits)
+    {
+        this.store = store;
+        this.clock = clock;
+        this.limits = limits;
+    }
+
+    // Seconds until minting resumes, null while it is not paused.
+    public int? PausedForSeconds()
+    {
+        lock (gate)
+        {
+            if (pausedUntil is null)
+            {
+                return null;
+            }
+            var left = pausedUntil.Value - clock.Now;
+            if (left <= TimeSpan.Zero)
+            {
+                pausedUntil = null;
+                return null;
+            }
+            return Math.Max(1, (int)Math.Ceiling(left.TotalSeconds));
+        }
+    }
+
+    public (string Code, DateTimeOffset ExpiresAt) MintStaff(string associationId, string voucherDeviceId)
+    {
+        var now = clock.Now;
+        var expiresAt = now + Limits.InvitationLifetime;
+        var open = store.RecentInvitations(now).Where(i => !i.Used && !i.Dead && i.ExpiresAt > now).Select(i => i.Code).ToHashSet(StringComparer.Ordinal);
+        string code;
+        do
+        {
+            code = RandomNumberGenerator.GetInt32(1_000_000).ToString("D6", System.Globalization.CultureInfo.InvariantCulture);
+        }
+        while (open.Contains(code));
+        store.CreateInvitation(associationId, code, Roles.Staff, null, voucherDeviceId, now, expiresAt);
+        return (code, expiresAt);
+    }
+
+    // `name` is the box's short name: the internet hub lists the box under
+    // https://<name>.box.<domain> when the code is redeemed.
+    public (string Code, DateTimeOffset ExpiresAt) MintPairing(string associationId, string name)
+    {
+        var now = clock.Now;
+        var expiresAt = now + Limits.PairingLifetime;
+        var chars = new char[16];
+        for (var i = 0; i < chars.Length; i++)
+        {
+            chars[i] = PairingAlphabet[RandomNumberGenerator.GetInt32(PairingAlphabet.Length)];
+        }
+        var code = new string(chars);
+        store.CreateInvitation(associationId, code, Roles.Hub, name, null, now, expiresAt);
+        return (code, expiresAt);
+    }
+
+    public enum Outcome
+    {
+        Live,
+        Used,
+        Expired,
+        Wrong,
+        // Wrong, and the tenth in fifteen minutes: every open code is dead and minting paused.
+        Paused,
+    }
+
+    public sealed record Redemption(Outcome Outcome, InvitationRow? Invitation);
+
+    // Finds the offered code among the recent ones (constant-time compare, every code checked).
+    public Redemption Redeem(string code)
+    {
+        var now = clock.Now;
+        var offered = Encoding.UTF8.GetBytes(code);
+        InvitationRow? match = null;
+        foreach (var row in store.RecentInvitations(now))
+        {
+            var stored = Encoding.UTF8.GetBytes(row.Code);
+            var equal = stored.Length == offered.Length && CryptographicOperations.FixedTimeEquals(stored, offered);
+            if (equal && (match is null || row.ExpiresAt > match.ExpiresAt))
+            {
+                match = row;
+            }
+        }
+        if (match is null)
+        {
+            return new Redemption(WrongGuess(now), null);
+        }
+        if (match.Used)
+        {
+            return new Redemption(Outcome.Used, match);
+        }
+        if (match.Dead || match.ExpiresAt <= now)
+        {
+            return new Redemption(Outcome.Expired, match);
+        }
+        return new Redemption(Outcome.Live, match);
+    }
+
+    public void MarkUsed(InvitationRow invitation)
+    {
+        store.MarkInvitationUsed(invitation.AssociationId, invitation.Id, clock.Now);
+    }
+
+    private Outcome WrongGuess(DateTimeOffset now)
+    {
+        store.CountWrongGuess(Limits.InvitationWrongGuessesAllowed);
+        var guesses = limits.Hit(GuessKey, Limits.InvitationGuessWindow, now);
+        if (guesses < Limits.InvitationGuessesBeforePause)
+        {
+            return Outcome.Wrong;
+        }
+        lock (gate)
+        {
+            pausedUntil = now + Limits.InvitationPause;
+        }
+        foreach (var associationId in store.RecentInvitations(now).Select(i => i.AssociationId).Distinct(StringComparer.Ordinal))
+        {
+            store.KillOpenInvitations(associationId);
+            store.AppendAudit(associationId, AuditEvents.InvitationsPaused, now, detail: "ten wrong guesses");
+        }
+        limits.Clear(GuessKey);
+        return Outcome.Paused;
+    }
+}

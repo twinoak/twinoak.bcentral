@@ -1,14 +1,28 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
 
-  <!-- The hub executable. P4-02: the CLI (backup, identity). P4-03 adds the HTTP server. -->
+  <!-- The hub executable: the HTTP server (P4-03) and the CLI (backup, identity, hash-password,
+       box add). -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <RootNamespace>BCentral.Hub</RootNamespace>
     <AssemblyName>bcentral</AssemblyName>
+    <!-- The Dockerfile passes the version in; `dotnet run` reports 0.0.0-dev. -->
+    <Version Condition="'$(Version)' == ''">0.0.0-dev</Version>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\BCentral.Hub.Core\BCentral.Hub.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- YamlDotNet reads contract/sync-api.openapi.yaml: the request bodies are validated
+         against its schemas and the served OpenAPI document is that file (P4-03 decision). -->
+    <PackageReference Include="YamlDotNet" Version="18.1.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The tests host the hub in-process (WebApplicationFactory) and read its route metadata. -->
+    <InternalsVisibleTo Include="BCentral.Hub.Tests" />
   </ItemGroup>
 
 </Project>

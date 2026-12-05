@@ -1,0 +1,122 @@
+# The hub (P4-03): on every push and pull request, build and test the hub, scan the dependencies
+# for known vulnerabilities and the repository for secrets; on a version tag, build the
+# multi-arch image and push it to GHCR.
+#
+# The security scans are the repository's (docs/security.md): `dotnet list package --vulnerable
+# --include-transitive` fails the job on High or Critical, and the gitleaks binary (not the
+# licensed GitHub action) runs over the whole history.
+
+name: Hub
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: "1"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: hub/global.json
+      # The app build the hub's smoke test serves when present.
+      - run: npm ci
+        working-directory: app
+      - run: npm run build -- --base=/
+        working-directory: app
+      - run: dotnet format --verify-no-changes
+        working-directory: hub
+      - run: dotnet build -warnaserror
+        working-directory: hub
+      - run: dotnet test --no-build
+        working-directory: hub
+
+  vulnerabilities:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: hub/global.json
+      - run: dotnet restore
+        working-directory: hub
+      # Fails on High or Critical in any direct or transitive package.
+      - name: dotnet list package --vulnerable
+        working-directory: hub
+        run: |
+          dotnet list package --vulnerable --include-transitive --format json > vulnerable.json
+          cat vulnerable.json
+          if jq -e '[.projects[].frameworks[]?.topLevelPackages[]?, .projects[].frameworks[]?.transitivePackages[]?] | map(select(.vulnerabilities[]?.severity == "High" or .vulnerabilities[]?.severity == "Critical")) | length > 0' vulnerable.json > /dev/null; then
+            echo "::error::a package has a High or Critical vulnerability"
+            exit 1
+          fi
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # The gitleaks binary, pinned, over the whole history.
+      - name: gitleaks
+        env:
+          GITLEAKS_VERSION: "8.24.3"
+        run: |
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -o gitleaks.tar.gz
+          tar -xzf gitleaks.tar.gz gitleaks
+          ./gitleaks git --redact --verbose --exit-code 1 .
+
+  image:
+    # Only a version tag publishes; the amd64 image is also built on every push to prove the
+    # Dockerfile.
+    needs: [test, vulnerabilities, secrets]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/bcentral-hub
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: hub/Dockerfile
+          platforms: ${{ startsWith(github.ref, 'refs/tags/v') && 'linux/amd64,linux/arm64' || 'linux/amd64' }}
+          push: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('0.0.0-{0}', github.sha) }}
+            GIT_SHA=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

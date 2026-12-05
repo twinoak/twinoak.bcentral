@@ -1,0 +1,313 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json.Nodes;
+using BCentral.Hub.Core.Journal;
+using BCentral.Hub.Core.Store;
+using BCentral.Hub.Http;
+
+namespace BCentral.Hub.Auth;
+
+public static class Roles
+{
+    public const string Staff = "staff";
+    public const string Admin = "admin";
+    public const string Hub = "hub";
+    // The wizard's session in setup mode: not a device, not a role of the contract's Role enum.
+    public const string Setup = "setup";
+}
+
+// The caller as the hub sees it on this request: which tenant, which device, which role.
+public sealed record Session(
+    string AssociationId,
+    string DeviceId,
+    string Role,
+    string DeviceName,
+    string Id,
+    DateTimeOffset ExpiresAt)
+{
+    public bool IsSetup => Role == Roles.Setup;
+    public bool IsHub => Role == Roles.Hub;
+    public bool IsAdmin => Role == Roles.Admin;
+    // What staff may do, admin may do too.
+    public bool IsStaffOrAdmin => Role is Roles.Staff or Roles.Admin;
+}
+
+// Server-side sessions keyed by device, 30 days sliding, carried in the __Host-bcentral cookie
+// (Secure, HttpOnly, SameSite=Strict, Path=/). The cookie is "<associationId>.<token>": the
+// tenant selects the row, the hash of the token is the row's id, so a copied store logs nobody
+// in. Setup sessions (bcentral_setup, plain HTTP on 192.168.4.1) live in memory and die with the
+// process — and with the mode switch, which is a restart.
+public sealed class Sessions
+{
+    public const string CookieName = "__Host-bcentral";
+    public const string SetupCookieName = "bcentral_setup";
+
+    private readonly SqliteStore store;
+    private readonly IClock clock;
+    private readonly HubOptions options;
+    private readonly string homeAssociationId;
+    private readonly Dictionary<string, DateTimeOffset> setupSessions = new(StringComparer.Ordinal);
+    private readonly object gate = new();
+
+    public Sessions(SqliteStore store, IClock clock, HubOptions options, HomeAssociation home)
+    {
+        this.store = store;
+        this.clock = clock;
+        this.options = options;
+        homeAssociationId = home.AssociationId;
+    }
+
+    // Creates the row and sets the cookie; returns the session.
+    public Session Create(HttpContext context, string associationId, JsonObject device)
+    {
+        var now = clock.Now;
+        var token = Base64Url.Random(32);
+        var id = HashToken(token);
+        var expiresAt = now + Limits.SessionLifetime;
+        var deviceId = Fields.RequireString(device, "deviceId");
+        store.CreateSession(associationId, id, deviceId, now, expiresAt, new JsonObject { ["createdAt"] = Timestamps.Wire(now), ["slidAt"] = Timestamps.Wire(now) });
+        context.Response.Cookies.Append(CookieName, associationId + "." + token, new CookieOptions
+        {
+            HttpOnly = true,
+            Secure = true,
+            SameSite = SameSiteMode.Strict,
+            Path = "/",
+            Expires = expiresAt,
+        });
+        return new Session(associationId, deviceId, Fields.RequireString(device, "role"), Fields.RequireString(device, "name"), id, expiresAt);
+    }
+
+    public void Clear(HttpContext context)
+    {
+        context.Response.Cookies.Append(CookieName, "", new CookieOptions
+        {
+            HttpOnly = true,
+            Secure = true,
+            SameSite = SameSiteMode.Strict,
+            Path = "/",
+            Expires = DateTimeOffset.UnixEpoch,
+        });
+    }
+
+    public void Delete(Session session)
+    {
+        if (session.IsSetup)
+        {
+            lock (gate)
+            {
+                setupSessions.Remove(session.Id);
+            }
+            return;
+        }
+        store.DeleteSession(session.AssociationId, session.Id);
+    }
+
+    public Session CreateSetup(HttpContext context)
+    {
+        var now = clock.Now;
+        var token = Base64Url.Random(32);
+        var expiresAt = now + Limits.SetupSessionLifetime;
+        lock (gate)
+        {
+            setupSessions[token] = expiresAt;
+        }
+        context.Response.Cookies.Append(SetupCookieName, token, new CookieOptions
+        {
+            HttpOnly = true,
+            Secure = false,
+            SameSite = SameSiteMode.Strict,
+            Path = "/",
+            Expires = expiresAt,
+        });
+        return new Session(homeAssociationId, "", Roles.Setup, "setup", token, expiresAt);
+    }
+
+    // The session of this request, or why there is none. The result is cached on the request.
+    public Resolution Resolve(HttpContext context)
+    {
+        if (context.Items.TryGetValue(typeof(Resolution), out var cached) && cached is Resolution resolution)
+        {
+            return resolution;
+        }
+        resolution = ResolveUncached(context);
+        context.Items[typeof(Resolution)] = resolution;
+        return resolution;
+    }
+
+    private Resolution ResolveUncached(HttpContext context)
+    {
+        var now = clock.Now;
+        if (context.Request.Cookies.TryGetValue(CookieName, out var cookie) && !string.IsNullOrEmpty(cookie))
+        {
+            var dot = cookie.IndexOf('.');
+            if (dot <= 0 || !Ulids.IsValid(cookie[..dot]))
+            {
+                return Resolution.Fail(ErrorCodes.SessionRequired, "Log in.");
+            }
+            var associationId = cookie[..dot];
+            var id = HashToken(cookie[(dot + 1)..]);
+            var row = store.Session(associationId, id);
+            if (row is null)
+            {
+                return Resolution.Fail(ErrorCodes.SessionRequired, "Log in.");
+            }
+            if (row.ExpiresAt <= now)
+            {
+                store.DeleteSession(associationId, id);
+                return Resolution.Fail(ErrorCodes.SessionExpired, "The session has expired; log in again.");
+            }
+            if (Fields.Boolean(row.Device, "revoked") ?? false)
+            {
+                store.DeleteSessionsForDevice(associationId, row.DeviceId);
+                return Resolution.Fail(ErrorCodes.DeviceRevoked, "This device has been revoked.");
+            }
+            var expiresAt = row.ExpiresAt;
+            var slidAt = Fields.String(row.Session, "slidAt");
+            if (slidAt is null || Timestamps.Parse(slidAt) + Limits.SessionSlideEvery <= now)
+            {
+                // Sliding expiry and last-seen, at most once an hour per session.
+                expiresAt = now + Limits.SessionLifetime;
+                store.SlideSession(associationId, id, expiresAt);
+                store.TouchDevice(associationId, row.DeviceId, now);
+            }
+            return Resolution.Ok(new Session(
+                associationId,
+                row.DeviceId,
+                Fields.RequireString(row.Device, "role"),
+                Fields.RequireString(row.Device, "name"),
+                id,
+                expiresAt));
+        }
+        if (options.IsSetup && context.Request.Cookies.TryGetValue(SetupCookieName, out var setupToken) && !string.IsNullOrEmpty(setupToken))
+        {
+            lock (gate)
+            {
+                if (setupSessions.TryGetValue(setupToken, out var expiresAt) && expiresAt > now)
+                {
+                    return Resolution.Ok(new Session(homeAssociationId, "", Roles.Setup, "setup", setupToken, expiresAt));
+                }
+                setupSessions.Remove(setupToken);
+            }
+            return Resolution.Fail(ErrorCodes.SessionExpired, "The setup session has expired; log in again.");
+        }
+        return Resolution.Fail(ErrorCodes.SessionRequired, "Log in.");
+    }
+
+    // Re-reads a session the request already resolved: still there, not expired, device not
+    // revoked (the event stream asks on every heartbeat).
+    public bool StillValid(Session session, DateTimeOffset now)
+    {
+        if (session.IsSetup)
+        {
+            lock (gate)
+            {
+                return setupSessions.TryGetValue(session.Id, out var expiresAt) && expiresAt > now;
+            }
+        }
+        var row = store.Session(session.AssociationId, session.Id);
+        return row is not null && row.ExpiresAt > now && !(Fields.Boolean(row.Device, "revoked") ?? false);
+    }
+
+    private static string HashToken(string token)
+    {
+        return Base64Url.Encode(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
+    }
+
+    public sealed record Resolution(Session? Session, string? Code, string? Message)
+    {
+        public static Resolution Ok(Session session)
+        {
+            return new Resolution(session, null, null);
+        }
+
+        public static Resolution Fail(string code, string message)
+        {
+            return new Resolution(null, code, message);
+        }
+
+        public ErrorResult Unauthorized()
+        {
+            return Errors.Unauthorized(Code ?? ErrorCodes.SessionRequired, Message ?? "Log in.");
+        }
+    }
+}
+
+// The hub's home association in phase 4 (one per hub): every bootstrap (admin password, setup
+// wizard, the CLI's pairing codes) enrols into it.
+public sealed record HomeAssociation(string AssociationId);
+
+// Who may do what, per route. Every handler starts with one of these; the error is the answer.
+public static class Guard
+{
+    // Any device session: staff, admin or hub. Not a setup session.
+    public static (Session? Session, IResult? Error) Device(HttpContext context)
+    {
+        var resolution = context.RequestServices.GetRequiredService<Sessions>().Resolve(context);
+        if (resolution.Session is null)
+        {
+            return (null, resolution.Unauthorized());
+        }
+        if (resolution.Session.IsSetup)
+        {
+            return (null, Errors.Unauthorized(ErrorCodes.SessionRequired, "A device session is required here."));
+        }
+        return (resolution.Session, null);
+    }
+
+    public static (Session? Session, IResult? Error) StaffOrAdmin(HttpContext context)
+    {
+        var (session, error) = Device(context);
+        if (error is not null)
+        {
+            return (null, error);
+        }
+        if (!session!.IsStaffOrAdmin)
+        {
+            return (null, Errors.Forbidden(ErrorCodes.StaffRoleRequired, "A staff or admin session is required here."));
+        }
+        return (session, null);
+    }
+
+    public static (Session? Session, IResult? Error) Admin(HttpContext context)
+    {
+        var (session, error) = Device(context);
+        if (error is not null)
+        {
+            return (null, error);
+        }
+        if (!session!.IsAdmin)
+        {
+            return (null, Errors.Forbidden(ErrorCodes.AdminRoleRequired, "An admin session is required here."));
+        }
+        return (session, null);
+    }
+
+    public static (Session? Session, IResult? Error) Hub(HttpContext context)
+    {
+        var (session, error) = Device(context);
+        if (error is not null)
+        {
+            return (null, error);
+        }
+        if (!session!.IsHub)
+        {
+            return (null, Errors.Forbidden(ErrorCodes.HubRoleRequired, "A hub session is required here."));
+        }
+        return (session, null);
+    }
+
+    // An admin session, or the wizard's setup session in setup mode (the pairing and box routes).
+    public static (Session? Session, IResult? Error) AdminOrSetup(HttpContext context)
+    {
+        var resolution = context.RequestServices.GetRequiredService<Sessions>().Resolve(context);
+        if (resolution.Session is null)
+        {
+            return (null, resolution.Unauthorized());
+        }
+        if (resolution.Session.IsSetup || resolution.Session.IsAdmin)
+        {
+            return (resolution.Session, null);
+        }
+        return (null, Errors.Forbidden(ErrorCodes.AdminRoleRequired, "An admin session is required here."));
+    }
+}
