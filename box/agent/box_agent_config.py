@@ -1,0 +1,157 @@
+"""The desired configuration (/data/box.json) as the agent reads it: every field checked against
+the contract's patterns (contract/sync-api.openapi.yaml, BoxConfig) before a byte of it is
+rendered into a root-owned file.
+
+The agent is the trust boundary (tasks/CONVENTIONS.md, Box): the hub validated the same file, but
+the agent does not trust the container. The whole file is rejected on the first failing field;
+`ConfigError` names the apply item, the JSON pointer and the reason the portal shows. Nothing is
+escaped: a value that would need escaping in hostapd.conf or a NetworkManager keyfile fails here.
+
+The patterns are copied from the contract; test_box_agent.py reads the YAML and asserts they are
+equal, so the two cannot drift apart unnoticed.
+"""
+
+import re
+
+# --- the contract's patterns (sync-api.openapi.yaml, components/schemas) ------------------------
+
+PATTERNS = {
+    "BoxName": r"^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$",
+    "Ssid": r"^[^\x00-\x1F\x7F]{1,32}$",
+    "Passphrase": r"^[\x20-\x7E]{8,63}$",
+    "Apn": r"^[A-Za-z0-9.-]{1,63}$",
+    "Timezone": r"^[A-Za-z_]+(/[A-Za-z0-9_+-]+)+$",
+    "association.name": r"^[^\x00-\x1F\x7F]{1,64}$",
+    "certificate.token": r"^[A-Za-z0-9._-]{8,256}$",
+    "ssh.authorizedKey": r"^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/]+={0,3}( [^\x00-\x1F\x7F ]{1,64})?$",
+}
+UPLINK_KINDS = ("none", "wifi", "ethernet", "tether", "lte")
+CERT_PROVIDERS = ("desec", "cloudflare", "manual")
+SSID_MAX_BYTES = 32
+# The apply items of the contract's ApplyItem, in its order.
+ITEMS = ("association", "wifi", "uplink", "passwords", "certificate", "timezone", "ssh", "mode")
+
+# What the renderers would have to escape, and therefore refuse (the contract: "a value that
+# would need escaping is a value that fails validation"). A `\` is GLib's escape character in a
+# NetworkManager keyfile and `;` its list separator; `"` and `#` in an SSID would need quoting in
+# hostapd's and NetworkManager's files; a leading or trailing space is stripped by a keyfile
+# reader and would make the box join another network than the one typed.
+SSID_UNSAFE = set('"#\\;')
+PASSPHRASE_UNSAFE = set("\\;")
+# Never in this file: the hub hashes them and they never reach the agent.
+WRITE_ONLY_PASSWORDS = ("staffPassword", "adminPassword")
+
+
+class ConfigError(Exception):
+    """One failing field: the apply item it belongs to, its JSON pointer and the reason."""
+
+    def __init__(self, item: str, pointer: str, message: str):
+        super().__init__(f"{pointer}: {message}")
+        self.item = item
+        self.pointer = pointer
+        self.message = message
+
+
+def _item_of(pointer: str) -> str:
+    head = pointer.split("/")[1] if pointer.startswith("/") and len(pointer) > 1 else ""
+    if head in ("staffPassword", "adminPassword"):
+        return "passwords"
+    return head if head in ITEMS else "association"
+
+
+def _fail(pointer: str, message: str) -> ConfigError:
+    return ConfigError(_item_of(pointer), pointer, message)
+
+
+def _require_object(value, pointer: str, allowed: tuple, required: tuple) -> None:
+    if not isinstance(value, dict):
+        raise _fail(pointer, "must be an object")
+    for key in value:
+        if key not in allowed:
+            raise _fail(f"{pointer}/{key}", "is not a field of the configuration")
+    for key in required:
+        if key not in value:
+            raise _fail(f"{pointer}/{key}", "is required")
+
+
+def _require_pattern(value, pointer: str, pattern: str, what: str) -> str:
+    if not isinstance(value, str):
+        raise _fail(pointer, "must be a string")
+    # fullmatch over the contract's anchored pattern: the whole value, no trailing newline.
+    if re.fullmatch(pattern, value) is None:
+        raise _fail(pointer, f"does not match the pattern for {what}")
+    return value
+
+
+def _require_text(value, pointer: str, pattern: str, what: str, unsafe: set, max_bytes: int | None) -> str:
+    text = _require_pattern(value, pointer, pattern, what)
+    if max_bytes is not None and len(text.encode("utf-8")) > max_bytes:
+        raise _fail(pointer, f"is more than {max_bytes} bytes of UTF-8")
+    bad = sorted(set(text) & unsafe)
+    if bad:
+        raise _fail(pointer, "contains " + ", ".join(repr(c) for c in bad) + ", which would need escaping")
+    if text != text.strip(" "):
+        raise _fail(pointer, "starts or ends with a space")
+    return text
+
+
+def validate(config) -> dict:
+    """The configuration when every field passes; ConfigError on the first that does not."""
+    if not isinstance(config, dict):
+        raise _fail("", "the configuration must be a JSON object")
+    for key in WRITE_ONLY_PASSWORDS:
+        if key in config:
+            raise _fail(f"/{key}", "a password never reaches the agent; the hub keeps its hash")
+    _require_object(
+        config,
+        "",
+        ("association", "wifi", "uplink", "certificate", "timezone", "ssh"),
+        ("association", "wifi", "uplink", "certificate", "timezone"),
+    )
+
+    association = config["association"]
+    _require_object(association, "/association", ("name", "boxName"), ("name", "boxName"))
+    _require_pattern(association["name"], "/association/name", PATTERNS["association.name"], "an association name")
+    _require_pattern(association["boxName"], "/association/boxName", PATTERNS["BoxName"], "a box name")
+
+    wifi = config["wifi"]
+    _require_object(wifi, "/wifi", ("ssid", "passphrase"), ("ssid", "passphrase"))
+    _require_text(wifi["ssid"], "/wifi/ssid", PATTERNS["Ssid"], "an SSID", SSID_UNSAFE, SSID_MAX_BYTES)
+    _require_text(wifi["passphrase"], "/wifi/passphrase", PATTERNS["Passphrase"], "a WPA2 passphrase", PASSPHRASE_UNSAFE, None)
+
+    uplink = config["uplink"]
+    _require_object(uplink, "/uplink", ("kind", "wifi", "lte"), ("kind",))
+    kind = uplink["kind"]
+    if kind not in UPLINK_KINDS:
+        raise _fail("/uplink/kind", "must be one of " + ", ".join(UPLINK_KINDS))
+    if kind == "wifi" and "wifi" not in uplink:
+        raise _fail("/uplink/wifi", "is required when kind is wifi")
+    if kind == "lte" and "lte" not in uplink:
+        raise _fail("/uplink/lte", "is required when kind is lte")
+    if "wifi" in uplink:
+        _require_object(uplink["wifi"], "/uplink/wifi", ("ssid", "passphrase"), ("ssid", "passphrase"))
+        _require_text(uplink["wifi"]["ssid"], "/uplink/wifi/ssid", PATTERNS["Ssid"], "an SSID", SSID_UNSAFE, SSID_MAX_BYTES)
+        _require_text(uplink["wifi"]["passphrase"], "/uplink/wifi/passphrase", PATTERNS["Passphrase"], "a WPA2 passphrase", PASSPHRASE_UNSAFE, None)
+    if "lte" in uplink:
+        _require_object(uplink["lte"], "/uplink/lte", ("apn",), ("apn",))
+        _require_pattern(uplink["lte"]["apn"], "/uplink/lte/apn", PATTERNS["Apn"], "an APN")
+
+    certificate = config["certificate"]
+    _require_object(certificate, "/certificate", ("provider", "token"), ("provider",))
+    if certificate["provider"] not in CERT_PROVIDERS:
+        raise _fail("/certificate/provider", "must be one of " + ", ".join(CERT_PROVIDERS))
+    if "token" in certificate:
+        _require_pattern(certificate["token"], "/certificate/token", PATTERNS["certificate.token"], "a DNS token")
+
+    _require_pattern(config["timezone"], "/timezone", PATTERNS["Timezone"], "an IANA time zone")
+
+    if "ssh" in config:
+        ssh = config["ssh"]
+        _require_object(ssh, "/ssh", ("enabled", "authorizedKey"), ("enabled",))
+        if not isinstance(ssh["enabled"], bool):
+            raise _fail("/ssh/enabled", "must be true or false")
+        if "authorizedKey" in ssh:
+            _require_pattern(ssh["authorizedKey"], "/ssh/authorizedKey", PATTERNS["ssh.authorizedKey"], "an SSH public key")
+        if ssh["enabled"] and "authorizedKey" not in ssh:
+            raise _fail("/ssh/authorizedKey", "is required to enable SSH")
+    return config

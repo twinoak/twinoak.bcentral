@@ -1,5 +1,4 @@
 using System.Text.Json.Nodes;
-using BCentral.Hub.Auth;
 using BCentral.Hub.Contract;
 using BCentral.Hub.Core.Journal;
 using BCentral.Hub.Core.Store;
@@ -62,36 +61,5 @@ public static class DiscoveryRoutes
             body["imageVersion"] = options.ImageVersion;
         }
         return Wire.Ok(body);
-    }
-}
-
-// The box portal's routes exist and answer 501: not_a_box on an internet hub, not_implemented on a
-// box until P4-09 brings the agent.
-public static class BoxRoutes
-{
-    public static void Map(WebApplication app)
-    {
-        app.MapGet("/box/status", Stub)
-            .Operation("getBoxStatus", [(200, "BoxStatus"), (401, "Error"), (501, "Error")]);
-        app.MapGet("/box/config", Stub)
-            .Operation("getBoxConfig", [(200, "BoxConfig"), (401, "Error"), (403, "Error"), (501, "Error")]);
-        app.MapPut("/box/config", Stub)
-            .Operation("putBoxConfig", [(200, "BoxConfig"), (400, "Error"), (401, "Error"), (403, "Error"), (501, "Error")], body: "BoxConfig");
-        app.MapPost("/box/apply", Stub)
-            .Operation("applyBoxConfig", [(200, "ApplyResult"), (401, "Error"), (403, "Error"), (409, "Error"), (501, "Error"), (504, "Error")]);
-        app.MapPost("/box/reboot", Stub)
-            .Operation("rebootBox", [(202, null), (401, "Error"), (403, "Error"), (501, "Error")]);
-        app.MapPost("/box/factory-reset", Stub)
-            .Operation("factoryResetBox", [(202, null), (400, "Error"), (401, "Error"), (403, "Error"), (501, "Error")], body: "FactoryResetRequest");
-    }
-
-    private static IResult Stub(HttpContext context, HubOptions options)
-    {
-        var (_, error) = Guard.AdminOrSetup(context);
-        if (error is not null)
-        {
-            return error;
-        }
-        return options.IsBox ? Errors.NotImplemented("the box agent (P4-09)") : Errors.NotABox();
     }
 }

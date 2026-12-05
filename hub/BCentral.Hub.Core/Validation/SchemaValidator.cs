@@ -118,9 +118,10 @@ public sealed class SchemaValidator
     }
 
     // The one error worth telling. The list output has every failing node; most are noise: the
-    // six oneOf branches whose `type` did not match, and the subschemas under a `not`, which
-    // read backwards. What is kept: the errors outside the oneOf (a bad field of the common
-    // envelope), or, when the branch whose `type` matched is itself invalid, that branch's
+    // six oneOf branches whose `type` did not match, the subschemas under a `not`, which read
+    // backwards, and an `if` that did not match (BoxConfig's "kind wifi needs wifi"), which is a
+    // condition, not an error. What is kept: the errors outside the oneOf (a bad field of the
+    // common envelope), or, when the branch whose `type` matched is itself invalid, that branch's
     // errors. Of those, the deepest instance location wins; a `required` message names the
     // missing property, which becomes the pointer's last segment.
     // Also used by the HTTP layer for the API's request bodies (sync-api.openapi.yaml shapes).
@@ -133,7 +134,7 @@ public sealed class SchemaValidator
         {
             return ("", "does not match the schema");
         }
-        var outsideNot = errors.Where(d => !PathOf(d).Contains("/not", StringComparison.Ordinal)).ToList();
+        var outsideNot = errors.Where(d => !PathOf(d).Contains("/not", StringComparison.Ordinal) && !PathOf(d).Contains("/if", StringComparison.Ordinal)).ToList();
         if (outsideNot.Count > 0)
         {
             errors = outsideNot;

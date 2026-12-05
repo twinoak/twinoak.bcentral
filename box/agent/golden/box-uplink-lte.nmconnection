@@ -1,0 +1,16 @@
+# Rendered by box-agent from /data/box.json: the uplink as an LTE modem (ModemManager).
+# Replaced whole on every apply; the root is an overlay, so it is rendered again at boot.
+[connection]
+id=box-uplink-lte
+type=gsm
+autoconnect=true
+autoconnect-priority=20
+
+[gsm]
+apn=internet
+
+[ipv4]
+method=auto
+
+[ipv6]
+method=disabled

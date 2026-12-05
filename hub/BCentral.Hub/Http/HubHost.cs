@@ -1,5 +1,6 @@
 using System.Net;
 using BCentral.Hub.Auth;
+using BCentral.Hub.Box;
 using BCentral.Hub.Contract;
 using BCentral.Hub.Core.Radio;
 using BCentral.Hub.Core.Store;
@@ -64,6 +65,11 @@ public static class HubHost
         builder.Services.AddSingleton(sp => new RadioService(sp.GetRequiredService<RadioSupervisor>(), store, home.AssociationId, radioOptions, time, sp.GetRequiredService<ILogger<RadioService>>()));
         builder.Services.AddHostedService(sp => sp.GetRequiredService<RadioService>());
         builder.Services.AddSingleton<RadioFanout>();
+        // The box portal (P4-09): the files shared with the agent, the merged status, and the
+        // watcher that turns the agent's status.json into the `box` event (a box only).
+        builder.Services.AddSingleton<BoxFiles>();
+        builder.Services.AddSingleton<BoxStatusReader>();
+        builder.Services.AddHostedService<BoxStatusWatcher>();
 
         var app = builder.Build();
         var peers = app.Services.GetRequiredService<PeerDirectory>();

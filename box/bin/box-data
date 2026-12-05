@@ -44,8 +44,9 @@ if [ ! -f "$DATA/box.env" ]; then
 	umask 077
 	{
 		echo "# Created by box-data on first boot ($(date -u +%Y-%m-%dT%H:%M:%SZ)). Mode 600, root only."
-		echo "# The wizard's secrets (wifi passphrase, the certificate's DNS token) are added by the"
-		echo "# agent (P4-09); the staff and admin passwords live in the hub's store, never here."
+		echo "# The certificate's DNS token (DESEC_TOKEN) is added by the agent (box/agent) from the"
+		echo "# wizard; the staff and admin passwords live in the hub's store, never here."
+		echo "# BOX_POWER_OFF_PERCENT=10 is the battery level at which the agent powers the box off."
 		echo "BOX_SETUP_PASSPHRASE=$SETUP_PASSPHRASE"
 		echo "BOX_DOMAIN=$BOX_DOMAIN"
 	} > "$DATA/box.env.tmp"
@@ -67,9 +68,11 @@ if [ ! -f "$DATA/box/mode.env" ]; then
 	log "wrote $DATA/box/mode.env (setup)"
 fi
 
-# The agent writes status.json where the hub reads it (the hub's /data is /data/hub); the host's
-# readers (the LED) take the short path.
+# The agent writes status.json where the hub reads it (the hub's /data is /data/hub) and the hub
+# writes box.json where the agent reads it; the host's readers (the LED, a human) take the short
+# paths the task names.
 ln -sfn hub/status.json "$DATA/status.json"
+ln -sfn hub/box.json "$DATA/box.json"
 
 # The box resolves through its own dnsmasq. The root is an overlay and pi-gen's export step ships
 # its own resolv.conf, so the box's own is written at every boot.

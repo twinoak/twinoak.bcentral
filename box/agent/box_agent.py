@@ -1,0 +1,781 @@
+"""box-agent (P4-09): turns the desired configuration (/data/box.json, written by the hub from the
+portal) into reality on the host and reports the box's state in /data/status.json.
+
+The hub container never touches the host; this process runs as root under systemd and is the
+trust boundary (tasks/CONVENTIONS.md, Box): every field of box.json is validated against the
+contract's patterns (box_agent_config) before anything is rendered (box_agent_render), every
+program is called with an argument list, every file is written whole and renamed into place.
+
+The loop, every 2 s:
+  - a reboot or factory-reset flag from the hub is honoured;
+  - an apply flag makes the agent validate box.json, apply every item and write the per-item
+    result the hub is waiting for (ApplyResult in the contract); the applied file is kept as
+    /data/box/applied.json and re-applied at every boot (the root is an overlay);
+  - a changed certificate reloads Caddy and re-decides the mode (setup → operational when the
+    certificate is for the box name);
+  - every 10 s status.json is written with every block the hardware allows, each with its time.
+
+Python 3 standard library only (nothing is installed with pip on the box).
+"""
+
+import glob
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+
+try:
+    import fcntl
+except ImportError:  # not Linux: the tests run the agent against a fake system
+    fcntl = None
+
+import box_agent_config as config
+import box_agent_parse as parse
+import box_agent_render as render
+
+# --- where things are (the hub's /data is the host's /data/hub) ---------------------------------
+DATA = "/data"
+HUB_DATA = "/data/hub"
+BOX_JSON = HUB_DATA + "/box.json"
+STATUS_JSON = HUB_DATA + "/status.json"
+APPLY_FLAG = HUB_DATA + "/apply.flag"
+APPLY_RESULT = HUB_DATA + "/apply-result.json"
+REBOOT_FLAG = HUB_DATA + "/reboot.flag"
+FACTORY_RESET_FLAG = HUB_DATA + "/factory-reset.flag"
+BACKUPS_DIR = HUB_DATA + "/backups"
+APPLIED_JSON = DATA + "/box/applied.json"
+MODE_ENV = DATA + "/box/mode.env"
+HOSTAPD_CONF = DATA + "/box/hostapd.conf"
+BOX_ENV = DATA + "/box.env"
+PRESENCE_FILE = DATA + "/presence"
+POWER_LOG = DATA + "/power.log"
+CERT_DIR = DATA + "/cert"
+CERT_FULLCHAIN = CERT_DIR + "/fullchain.pem"
+CERT_PRIVKEY = CERT_DIR + "/privkey.pem"
+CERT_RENEWAL = CERT_DIR + "/renewal.json"
+AUTHORIZED_KEYS = DATA + "/ssh/authorized_keys"
+IMAGE_ENV = "/etc/bcentral/image.env"
+ETC_HOSTS = "/etc/hosts"
+NM_DIR = "/etc/NetworkManager/system-connections"
+RUN = "/run/bcentral"
+UPLINK_FILE = RUN + "/uplink"
+RESOLV_FILE = RUN + "/resolv.conf"
+HOSTS_D_NAME = RUN + "/hosts.d/box"
+UPLINK_NFT = RUN + "/uplink.nft"
+LEASES_FILE = RUN + "/dnsmasq.leases"
+FALLBACK_FLAG = RUN + "/fallback"
+I2C_BUS = "/dev/i2c-1"
+MESHCORE_DEVICE = "/dev/meshcore"
+LIB = "/usr/lib/bcentral"
+SYS_NET = "/sys/class/net"
+UPTIME_FILE = "/proc/uptime"
+MEMINFO_FILE = "/proc/meminfo"
+CMDLINE_FILE = "/proc/cmdline"
+SOC_TEMP_FILE = "/sys/class/thermal/thermal_zone0/temp"
+WATCHDOG_DEVICE = "/dev/watchdog"
+
+TICK_SECONDS = 2
+STATUS_SECONDS = 10
+PRESENCE_WINDOW_SECONDS = 600
+POWER_LOG_SECONDS = 24 * 3600
+POWER_LOG_REWRITE_EVERY = 60
+DEFAULT_POWER_OFF_PERCENT = 10
+SHUTDOWN_GRACE_SECONDS = 20
+DEFAULT_DOMAIN = "bcentral.dk"
+I2C_SLAVE = 0x0703
+
+
+class Result:
+    def __init__(self, code: int, out: str, err: str):
+        self.code = code
+        self.out = out
+        self.err = err
+
+    @property
+    def first_line(self) -> str:
+        for text in (self.err, self.out):
+            for line in text.splitlines():
+                if line.strip():
+                    return line.strip()
+        return f"exit {self.code}"
+
+
+class System:
+    """Every side effect of the agent, so the tests can replace it (FakeSystem)."""
+
+    def now(self) -> float:
+        return time.time()
+
+    def sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
+
+    def hostname(self) -> str:
+        return socket.gethostname()
+
+    def read_text(self, path: str) -> str | None:
+        try:
+            with open(path, encoding="utf-8") as f:
+                return f.read()
+        except OSError:
+            return None
+
+    def write_text(self, path: str, text: str, mode: int) -> None:
+        """Whole file to a temporary name beside it, fsync, rename into place."""
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+
+    def append_text(self, path: str, text: str, mode: int) -> None:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, mode)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            f.write(text)
+
+    def remove(self, path: str) -> bool:
+        try:
+            os.remove(path)
+            return True
+        except FileNotFoundError:
+            return False
+
+    def exists(self, path: str) -> bool:
+        return os.path.exists(path)
+
+    def mtime(self, path: str) -> float | None:
+        try:
+            return os.stat(path).st_mtime
+        except OSError:
+            return None
+
+    def size(self, path: str) -> int | None:
+        try:
+            return os.stat(path).st_size
+        except OSError:
+            return None
+
+    def listdir(self, path: str) -> list:
+        try:
+            return sorted(os.listdir(path))
+        except OSError:
+            return []
+
+    def glob(self, pattern: str) -> list:
+        return sorted(glob.glob(pattern))
+
+    def statvfs(self, path: str):
+        try:
+            return os.statvfs(path)
+        except OSError:
+            return None
+
+    def loadavg(self) -> tuple | None:
+        try:
+            return os.getloadavg()
+        except (OSError, AttributeError):
+            return None
+
+    def run(self, argv: list, timeout: float = 20) -> Result:
+        """An argument list, never a shell string (tasks/CONVENTIONS.md)."""
+        try:
+            completed = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
+            return Result(completed.returncode, completed.stdout, completed.stderr)
+        except FileNotFoundError:
+            return Result(127, "", f"{argv[0]}: not found")
+        except subprocess.TimeoutExpired:
+            return Result(124, "", f"{argv[0]}: timed out after {timeout} s")
+
+    def i2c_read_words(self, bus: str, address: int, registers: list) -> list | None:
+        """Big-endian 16-bit registers over the I2C bus device; None when there is no bus or no
+        chip answers (the HAT is not fitted)."""
+        if fcntl is None:
+            return None
+        try:
+            fd = os.open(bus, os.O_RDWR)
+        except OSError:
+            return None
+        try:
+            fcntl.ioctl(fd, I2C_SLAVE, address)
+            words = []
+            for register in registers:
+                os.write(fd, bytes([register]))
+                data = os.read(fd, 2)
+                if len(data) != 2:
+                    return None
+                words.append((data[0] << 8) | data[1])
+            return words
+        except OSError:
+            return None
+        finally:
+            os.close(fd)
+
+
+class Agent:
+    def __init__(self, system: System, log=None):
+        self.system = system
+        self.log = log or (lambda text: print(f"box-agent: {text}", flush=True))
+        self.applied = None
+        self.last_apply = None
+        self.last_status_at = 0.0
+        self.last_presence_open = None
+        self.cert_mtime = None
+        self.power_samples = None
+        self.power_appended = 0
+        self.shutdown = None
+        self.powered_off = False
+
+    # --- files ---------------------------------------------------------------------------------
+
+    def read_json(self, path: str):
+        text = self.system.read_text(path)
+        if text is None:
+            return None
+        try:
+            return json.loads(text)
+        except ValueError as error:
+            self.log(f"{path} is not JSON: {error}")
+            return None
+
+    def write_json(self, path: str, doc, mode: int = 0o644) -> None:
+        self.system.write_text(path, json.dumps(doc, ensure_ascii=False, separators=(",", ":")) + "\n", mode)
+
+    def write_if_changed(self, path: str, text: str, mode: int) -> bool:
+        if self.system.read_text(path) == text:
+            return False
+        self.system.write_text(path, text, mode)
+        return True
+
+    def env(self, path: str) -> dict:
+        return parse.parse_env(self.system.read_text(path) or "")
+
+    def domain(self) -> str:
+        return self.env(BOX_ENV).get("BOX_DOMAIN") or self.env(IMAGE_ENV).get("BOX_DOMAIN") or DEFAULT_DOMAIN
+
+    def take_flag(self, path: str) -> str | None:
+        """The flag's content when it exists (removed here, so a second request is a new one)."""
+        text = self.system.read_text(path)
+        if text is None:
+            return None
+        self.system.remove(path)
+        return text.strip()
+
+    # --- apply ---------------------------------------------------------------------------------
+
+    def apply(self, raw, cause: str) -> dict:
+        """Every item of the contract's ApplyResult, in its order. The whole file is refused on the
+        first failing field: that item is `failed` with the reason, nothing is rendered."""
+        at = parse.iso(self.system.now())
+        try:
+            cfg = config.validate(raw)
+        except config.ConfigError as error:
+            self.log(f"apply ({cause}): refused, {error}")
+            items = [
+                {"item": item, "result": "failed" if item == error.item else "unchanged",
+                 "reason": f"{error.pointer}: {error.message}; nothing was applied" if item == error.item else None}
+                for item in config.ITEMS
+            ]
+            return {"at": at, "items": items, "needsReboot": False}
+
+        steps = {
+            "association": self.apply_association,
+            "wifi": self.apply_wifi,
+            "uplink": self.apply_uplink,
+            "passwords": self.apply_passwords,
+            "certificate": self.apply_certificate,
+            "timezone": self.apply_timezone,
+            "ssh": self.apply_ssh,
+            "mode": self.apply_mode,
+        }
+        items = []
+        for item in config.ITEMS:
+            try:
+                result, reason = steps[item](cfg)
+            except Exception as error:  # one failing item must not stop the others
+                result, reason = "failed", str(error)
+            items.append({"item": item, "result": result, "reason": reason})
+            self.log(f"apply ({cause}): {item} {result}" + (f": {reason}" if reason else ""))
+        # The desired state is now the applied state: re-applied at every boot.
+        if cause != "boot":
+            self.write_json(APPLIED_JSON, cfg, 0o600)
+        self.applied = cfg
+        result = {"at": at, "items": items, "needsReboot": any(i["result"] == "needs_reboot" for i in items)}
+        self.last_apply = result
+        return result
+
+    def apply_association(self, cfg) -> tuple:
+        name = cfg["association"]["boxName"]
+        changed = False
+        if self.system.hostname() != name:
+            self.run_or_raise(["hostnamectl", "set-hostname", name])
+            changed = True
+        hosts = self.system.read_text(ETC_HOSTS) or ""
+        changed |= self.write_if_changed(ETC_HOSTS, render.hosts_file(hosts, name), 0o644)
+        # dnsmasq watches hostsdir and picks the file up by itself.
+        changed |= self.write_if_changed(HOSTS_D_NAME, render.hosts_name(name, self.domain()), 0o644)
+        return ("applied" if changed else "unchanged"), None
+
+    def ap_band(self) -> str:
+        """5 GHz when the AP adapter's phy lists channel 36, else 2.4 GHz; 5 GHz (the hardware
+        document's choice) when the adapter is not there to ask."""
+        phy = (self.system.read_text(f"{SYS_NET}/{render.AP_INTERFACE}/phy80211/name") or "").strip()
+        if not phy:
+            return render.BAND_5GHZ
+        info = self.system.run(["iw", "phy", phy, "info"])
+        if info.code != 0:
+            return render.BAND_5GHZ
+        return render.BAND_5GHZ if parse.phy_has_5ghz(info.out) else render.BAND_2GHZ
+
+    def apply_wifi(self, cfg) -> tuple:
+        text = render.hostapd_conf(cfg["wifi"]["ssid"], cfg["wifi"]["passphrase"], self.ap_band())
+        if not self.write_if_changed(HOSTAPD_CONF, text, 0o600):
+            return "unchanged", None
+        self.run_or_raise(["systemctl", "restart", "box-hostapd.service"])
+        self.system.sleep(2)
+        if self.system.run(["systemctl", "is-active", "--quiet", "box-hostapd.service"]).code != 0:
+            return "failed", "hostapd did not start with the new configuration (journalctl -u box-hostapd)"
+        return "applied", None
+
+    def wifi_uplink_interface(self) -> str:
+        """The wifi interface that is not the AP; the udev name when the dongle is not plugged in."""
+        others = [
+            name for name in self.system.listdir(SYS_NET)
+            if name != render.AP_INTERFACE and self.system.exists(f"{SYS_NET}/{name}/phy80211")
+        ]
+        if "wlan-up" in others:
+            return "wlan-up"
+        return others[0] if others else "wlan-up"
+
+    def apply_uplink(self, cfg) -> tuple:
+        uplink = cfg["uplink"]
+        kind = uplink["kind"]
+        changed = False
+        wanted = {}
+        expected_device = None
+        if kind == "wifi":
+            expected_device = self.wifi_uplink_interface()
+            wanted[render.NM_WIFI_ID] = render.nm_wifi(uplink["wifi"]["ssid"], uplink["wifi"]["passphrase"], expected_device)
+        elif kind == "tether":
+            wanted[render.NM_TETHER_ID] = render.nm_tether()
+        elif kind == "lte":
+            wanted[render.NM_LTE_ID] = render.nm_lte(uplink["lte"]["apn"])
+        elif kind == "ethernet":
+            expected_device = "eth0"
+        for profile in (render.NM_WIFI_ID, render.NM_TETHER_ID, render.NM_LTE_ID):
+            path = f"{NM_DIR}/{profile}.nmconnection"
+            if profile in wanted:
+                changed |= self.write_if_changed(path, wanted[profile], 0o600)
+            else:
+                changed |= self.system.remove(path)
+        if changed:
+            self.run_or_raise(["nmcli", "connection", "reload"])
+
+        # Exactly one profile active: the Ethernet port autoconnects only as the chosen uplink —
+        # unless the portal fallback runs on it (no AP adapter), which the agent leaves alone.
+        fallback = self.system.exists(FALLBACK_FLAG)
+        if not fallback:
+            auto = "yes" if kind == "ethernet" else "no"
+            current = self.system.run(["nmcli", "-g", "connection.autoconnect", "connection", "show", render.NM_ETHERNET_ID])
+            if current.code == 0 and current.out.strip() != auto:
+                self.run_or_raise(["nmcli", "connection", "modify", render.NM_ETHERNET_ID, "connection.autoconnect", auto])
+                changed = True
+        chosen = {"wifi": render.NM_WIFI_ID, "tether": render.NM_TETHER_ID, "lte": render.NM_LTE_ID, "ethernet": render.NM_ETHERNET_ID}.get(kind)
+        active = set(self.system.run(["nmcli", "-g", "NAME", "connection", "show", "--active"]).out.splitlines())
+        for profile in (render.NM_WIFI_ID, render.NM_TETHER_ID, render.NM_LTE_ID, render.NM_ETHERNET_ID):
+            if profile != chosen and profile in active and not (profile == render.NM_ETHERNET_ID and fallback):
+                self.system.run(["nmcli", "connection", "down", profile])
+                changed = True
+        failure = None
+        if chosen is not None and chosen not in active:
+            up = self.system.run(["nmcli", "--wait", "20", "connection", "up", chosen], timeout=40)
+            changed = True
+            if up.code != 0:
+                failure = up.first_line
+        device = expected_device
+        if chosen is not None and failure is None:
+            shown = self.system.run(["nmcli", "-g", "GENERAL.DEVICES", "connection", "show", chosen])
+            if shown.code == 0 and shown.out.strip():
+                device = shown.out.strip()
+        # The forwarding and NAT set of the firewall: the one active uplink, or nothing.
+        if self.write_if_changed(UPLINK_NFT, render.uplink_nft(device), 0o644):
+            self.run_or_raise(["nft", "-f", UPLINK_NFT])
+            changed = True
+        if failure is not None:
+            return "failed", f"{chosen}: {failure}"
+        return ("applied" if changed else "unchanged"), None
+
+    def apply_passwords(self, cfg) -> tuple:
+        # Pairing, peers and the password hashes live in the hub's own store; the agent never
+        # sees a password. The hub replaces this item with its own outcome.
+        return "unchanged", None
+
+    def apply_certificate(self, cfg) -> tuple:
+        existing = self.system.read_text(BOX_ENV) or ""
+        text = render.cert_env(existing, cfg["certificate"]["provider"], cfg["certificate"].get("token"))
+        if text == existing:
+            return "unchanged", None
+        self.system.write_text(BOX_ENV, text, 0o600)
+        return "applied", None
+
+    def apply_timezone(self, cfg) -> tuple:
+        zone = cfg["timezone"]
+        current = self.system.run(["timedatectl", "show", "-p", "Timezone", "--value"])
+        if current.code == 0 and current.out.strip() == zone:
+            return "unchanged", None
+        self.run_or_raise(["timedatectl", "set-timezone", zone])
+        return "applied", None
+
+    def apply_ssh(self, cfg) -> tuple:
+        ssh = cfg.get("ssh", {"enabled": False})
+        was_active = self.system.run(["systemctl", "is-active", "--quiet", "ssh.service"]).code == 0
+        if ssh["enabled"]:
+            changed = self.write_if_changed(AUTHORIZED_KEYS, render.authorized_keys(ssh["authorizedKey"]), 0o644)
+            argv = [LIB + "/box-ssh", "enable"]
+            if cfg["uplink"]["kind"] != "ethernet":
+                # The Ethernet port is not the uplink: the portal may open SSH on it too.
+                argv.append("--eth0")
+            self.run_or_raise(argv)
+            return ("applied" if changed or not was_active else "unchanged"), None
+        if was_active or self.system.exists(AUTHORIZED_KEYS):
+            self.run_or_raise([LIB + "/box-ssh", "disable"])
+            self.system.remove(AUTHORIZED_KEYS)
+            return "applied", None
+        return "unchanged", None
+
+    def certificate(self, now: float) -> dict | None:
+        """What /data/cert holds, or None when there is no certificate."""
+        if not self.system.exists(CERT_FULLCHAIN) or not self.system.exists(CERT_PRIVKEY):
+            return None
+        shown = self.system.run(["openssl", "x509", "-in", CERT_FULLCHAIN, "-noout", "-subject", "-issuer", "-enddate", "-ext", "subjectAltName"])
+        if shown.code != 0:
+            return None
+        return parse.x509_summary(shown.out, now)
+
+    def desired_mode(self, cfg, now: float) -> str:
+        fqdn = f"{cfg['association']['boxName']}.box.{self.domain()}"
+        cert = self.certificate(now)
+        if cert is not None and (fqdn in cert["names"] or cert["name"] == fqdn):
+            return "operational"
+        return "setup"
+
+    def apply_mode(self, cfg) -> tuple:
+        mode = self.desired_mode(cfg, self.system.now())
+        text = render.mode_env(mode, cfg["association"]["boxName"], self.domain())
+        current = self.env(MODE_ENV)
+        wanted = parse.parse_env(text)
+        if all(current.get(key) == value for key, value in wanted.items()):
+            return "unchanged", None
+        self.system.write_text(MODE_ENV, text, 0o644)
+        self.log(f"mode {current.get('BOX_MODE', '?')} -> {mode}: reloading caddy, restarting the hub")
+        # Caddy's reload runs box-caddy-config first (the unit's ExecReload); the hub reads the
+        # mode from its environment, so compose recreates the container.
+        self.run_or_raise(["systemctl", "reload", "caddy.service"])
+        self.run_or_raise(["systemctl", "restart", "box-hub.service"])
+        return "applied", None
+
+    def run_or_raise(self, argv: list, timeout: float = 60) -> Result:
+        result = self.system.run(argv, timeout=timeout)
+        if result.code != 0:
+            raise RuntimeError(f"{' '.join(argv[:3])}: {result.first_line}")
+        return result
+
+    # --- status --------------------------------------------------------------------------------
+
+    def status(self, now: float) -> dict:
+        """The BoxStatus object as far as the hardware allows: every block guarded, omitted when its
+        source is not there, each with the time it was read."""
+        cfg = self.applied
+        mode = self.env(MODE_ENV).get("BOX_MODE", "setup")
+        doc = {
+            "mode": mode if mode in ("setup", "operational") else "setup",
+            "at": parse.iso(now),
+            "presence": self.presence(now),
+        }
+        uplink_line = parse.uplink_line(self.system.read_text(UPLINK_FILE))
+        blocks = (
+            ("interfaces", lambda: self.interfaces(now, uplink_line)),
+            ("ap", lambda: self.ap_block(now)),
+            ("uplink", lambda: self.uplink_block(now, cfg, uplink_line)),
+            ("power", lambda: self.power_block(now)),
+            ("time", lambda: self.time_block(now)),
+            ("disk", lambda: self.disk_block(now)),
+            ("system", lambda: self.system_block(now)),
+            ("radio", lambda: {"devicePresent": self.system.exists(MESHCORE_DEVICE), "at": parse.iso(now)}),
+            ("cert", lambda: self.cert_block(now, cfg)),
+        )
+        for name, read in blocks:
+            try:
+                block = read()
+            except Exception as error:  # a block that cannot be read is omitted, never faked
+                self.log(f"status: {name} not read: {error}")
+                block = None
+            if block is not None:
+                doc[name] = block
+        if self.last_apply is not None:
+            doc["lastApply"] = self.last_apply
+        return doc
+
+    def presence(self, now: float) -> dict:
+        text = self.system.read_text(PRESENCE_FILE)
+        try:
+            pressed_at = float(text.strip()) if text else None
+        except ValueError:
+            pressed_at = None
+        if pressed_at is None:
+            return {"open": False, "until": None}
+        until = pressed_at + PRESENCE_WINDOW_SECONDS
+        if pressed_at <= now < until:
+            return {"open": True, "until": parse.iso(until)}
+        return {"open": False, "until": None}
+
+    def interfaces(self, now: float, uplink_line) -> list | None:
+        shown = self.system.run(["ip", "-j", "addr", "show"])
+        if shown.code != 0:
+            return None
+        uplink = uplink_line["interface"] if uplink_line else None
+        out = []
+        for entry in parse.ip_addr(shown.out):
+            role = parse.interface_role(entry["name"], render.AP_INTERFACE, uplink)
+            if role is None:
+                continue
+            out.append({"name": entry["name"], "role": role, "mac": entry["mac"], "ipv4": entry["ipv4"], "state": entry["state"], "at": parse.iso(now)})
+        return out
+
+    def ap_block(self, now: float) -> dict | None:
+        status = self.system.run(["hostapd_cli", "-i", render.AP_INTERFACE, "status"])
+        if status.code != 0:
+            return None
+        block = parse.hostapd_status(status.out)
+        if "ssid" not in block:
+            return None
+        stations = self.system.run(["hostapd_cli", "-i", render.AP_INTERFACE, "all_sta"])
+        leases = parse.dnsmasq_leases(self.system.read_text(LEASES_FILE) or "")
+        block["clients"] = parse.ap_clients(parse.hostapd_stations(stations.out if stations.code == 0 else "", now), leases)
+        block["at"] = parse.iso(now)
+        return block
+
+    def uplink_block(self, now: float, cfg, uplink_line) -> dict:
+        kind = cfg["uplink"]["kind"] if cfg else "none"
+        block = {"kind": kind, "up": False, "interface": None, "ip": None, "ssid": None, "signal": None,
+                 "gateway": None, "dns": [], "since": None, "at": parse.iso(now)}
+        if uplink_line is None or not uplink_line["up"]:
+            return block
+        iface = uplink_line["interface"]
+        block["up"] = True
+        block["interface"] = iface
+        route = self.system.run(["ip", "-j", "-4", "route", "show", "default"])
+        default = parse.ip_default_route(route.out) if route.code == 0 else None
+        if default:
+            block["gateway"] = default.get("gateway")
+        addr = self.system.run(["ip", "-j", "-4", "addr", "show", "dev", iface])
+        if addr.code == 0:
+            entries = parse.ip_addr(addr.out)
+            block["ip"] = entries[0]["ipv4"] if entries else None
+        block["dns"] = parse.nameservers(self.system.read_text(RESOLV_FILE) or "")
+        since = self.system.mtime(UPLINK_FILE)
+        block["since"] = parse.iso(since) if since else None
+        if self.system.exists(f"{SYS_NET}/{iface}/phy80211"):
+            link = self.system.run(["iw", "dev", iface, "link"])
+            if link.code == 0:
+                parsed = parse.iw_link(link.out)
+                block["ssid"] = parsed.get("ssid")
+                block["signal"] = parsed.get("signal")
+        return block
+
+    def power_block(self, now: float) -> dict | None:
+        words = self.system.i2c_read_words(I2C_BUS, parse.MAX17043_ADDRESS, [parse.MAX17043_VERSION, parse.MAX17043_VCELL, parse.MAX17043_SOC])
+        if words is None or words[0] == 0:
+            return None
+        sample = {"at": now, "voltage": parse.max17043_voltage(words[1]), "percent": parse.max17043_percent(words[2]), "soc": words[2]}
+        if self.power_samples is None:
+            self.power_samples = parse.power_log_parse(self.system.read_text(POWER_LOG) or "", now - POWER_LOG_SECONDS)
+        self.power_samples.append(sample)
+        self.power_samples = [s for s in self.power_samples if s["at"] >= now - POWER_LOG_SECONDS]
+        self.power_appended += 1
+        if self.power_appended >= POWER_LOG_REWRITE_EVERY or not self.system.exists(POWER_LOG):
+            self.system.write_text(POWER_LOG, parse.power_log_lines(self.power_samples), 0o644)
+            self.power_appended = 0
+        else:
+            self.system.append_text(POWER_LOG, parse.power_log_lines([sample]), 0o644)
+        source = parse.power_source(self.power_samples, now)
+        block = {
+            "source": source,
+            "percent": int(round(sample["percent"])),
+            "voltage": sample["voltage"],
+            "minutesLeft": parse.minutes_left(self.power_samples) if source == "battery" else None,
+            "powerOffPercent": self.power_off_percent(),
+            "at": parse.iso(now),
+        }
+        if self.shutdown is None and source == "battery" and sample["percent"] <= block["powerOffPercent"]:
+            self.shutdown = {"at": parse.iso(now), "percent": block["percent"], "reason": f"battery at {block['percent']} %, below {block['powerOffPercent']} %: clean power-off"}
+            self.log(self.shutdown["reason"])
+        if self.shutdown is not None:
+            block["shutdown"] = self.shutdown
+        return block
+
+    def power_off_percent(self) -> int:
+        value = self.env(BOX_ENV).get("BOX_POWER_OFF_PERCENT", "")
+        return int(value) if value.isdigit() and 0 < int(value) < 100 else DEFAULT_POWER_OFF_PERCENT
+
+    def time_block(self, now: float) -> dict | None:
+        tracking = self.system.run(["chronyc", "-c", "tracking"])
+        if tracking.code != 0:
+            return None
+        block = parse.chrony_tracking(tracking.out)
+        if block is None:
+            return None
+        block["at"] = parse.iso(now)
+        return block
+
+    def disk_block(self, now: float) -> dict | None:
+        stat = self.system.statvfs(DATA)
+        if stat is None:
+            return None
+        block = {
+            "dataUsedBytes": (stat.f_blocks - stat.f_bfree) * stat.f_frsize,
+            "dataFreeBytes": stat.f_bavail * stat.f_frsize,
+            "nvmeTempC": None,
+            "smartHealthy": None,
+            "lastBackupAt": None,
+            "lastBackupBytes": None,
+            "at": parse.iso(now),
+        }
+        for name_file in self.system.glob("/sys/class/hwmon/hwmon*/name"):
+            if (self.system.read_text(name_file) or "").strip() == "nvme":
+                temp = self.system.read_text(os.path.dirname(name_file) + "/temp1_input")
+                if temp and temp.strip().lstrip("-").isdigit():
+                    block["nvmeTempC"] = round(int(temp.strip()) / 1000, 1)
+        smart = self.system.run(["nvme", "smart-log", "-o", "json", "/dev/nvme0"])
+        if smart.code == 0:
+            try:
+                block.update(parse.nvme_smart_log(smart.out))
+            except (ValueError, KeyError):
+                pass
+        backups = [p for p in self.system.glob(BACKUPS_DIR + "/*.sqlite")]
+        if backups:
+            newest = max(backups, key=lambda p: self.system.mtime(p) or 0)
+            block["lastBackupAt"] = parse.iso(self.system.mtime(newest) or 0)
+            block["lastBackupBytes"] = self.system.size(newest)
+        return block
+
+    def system_block(self, now: float) -> dict | None:
+        image = self.env(IMAGE_ENV)
+        hub_image = image.get("BCENTRAL_HUB_IMAGE", "")
+        hub_version = hub_image.rsplit(":", 1)[1] if ":" in hub_image.rsplit("/", 1)[-1] else None
+        if not image.get("BOX_IMAGE_VERSION") or not hub_version:
+            return None
+        block = {"imageVersion": image["BOX_IMAGE_VERSION"], "hubVersion": hub_version, "hostname": self.system.hostname(), "at": parse.iso(now)}
+        uptime = self.system.read_text(UPTIME_FILE)
+        if uptime:
+            block["uptimeSeconds"] = int(float(uptime.split()[0]))
+        temp = self.system.read_text(SOC_TEMP_FILE)
+        if temp and temp.strip().isdigit():
+            block["socTempC"] = round(int(temp.strip()) / 1000, 1)
+        vc = self.system.run(["vcgencmd", "get_throttled"])
+        if vc.code == 0:
+            block["throttled"] = parse.throttled(vc.out)
+        load = self.system.loadavg()
+        if load:
+            block["load"] = [round(x, 2) for x in load]
+        mem = parse.meminfo(self.system.read_text(MEMINFO_FILE) or "")
+        if "MemAvailable" in mem:
+            block["memFreeBytes"] = mem["MemAvailable"]
+            block["memTotalBytes"] = mem.get("MemTotal")
+        block["overlayRoot"] = "overlayroot=tmpfs" in (self.system.read_text(CMDLINE_FILE) or "")
+        block["watchdog"] = self.system.exists(WATCHDOG_DEVICE)
+        return block
+
+    def cert_block(self, now: float, cfg) -> dict | None:
+        if cfg is None:
+            return None
+        name = f"{cfg['association']['boxName']}.box.{self.domain()}"
+        block = {"name": name, "daysLeft": None, "notAfter": None, "issuer": None, "lastRenewalAt": None, "lastRenewalResult": None, "at": parse.iso(now)}
+        cert = self.certificate(now)
+        if cert is not None and (name in cert["names"] or cert["name"] == name):
+            block["daysLeft"] = cert["daysLeft"]
+            block["notAfter"] = cert["notAfter"]
+            block["issuer"] = cert["issuer"]
+        renewal = self.read_json(CERT_RENEWAL)
+        if isinstance(renewal, dict):
+            block["lastRenewalAt"] = renewal.get("at")
+            block["lastRenewalResult"] = renewal.get("result")
+        return block
+
+    def write_status(self, now: float) -> dict:
+        doc = self.status(now)
+        self.write_json(STATUS_JSON, doc, 0o644)
+        self.last_status_at = now
+        if doc["presence"]["open"] != self.last_presence_open:
+            self.last_presence_open = doc["presence"]["open"]
+            self.log("presence window " + ("open" if self.last_presence_open else "closed"))
+        return doc
+
+    # --- the loop ------------------------------------------------------------------------------
+
+    def start(self) -> None:
+        """What a boot does: re-apply the configuration last applied, then report."""
+        applied = self.read_json(APPLIED_JSON)
+        if applied is not None:
+            self.apply(applied, "boot")
+        else:
+            self.log("no configuration applied yet (setup mode until the wizard applies one)")
+        self.cert_mtime = self.system.mtime(CERT_FULLCHAIN)
+        self.write_status(self.system.now())
+
+    def tick(self, now: float) -> None:
+        if self.take_flag(REBOOT_FLAG) is not None:
+            self.log("reboot requested by the hub")
+            self.system.run(["systemctl", "reboot"])
+            return
+        if self.take_flag(FACTORY_RESET_FLAG) is not None:
+            self.log("factory reset requested by the hub: wiping /data and rebooting into setup mode")
+            self.system.run([LIB + "/box-factory-reset", "--yes"], timeout=120)
+            return
+        request = self.take_flag(APPLY_FLAG)
+        if request is not None:
+            result = self.apply(self.read_json(BOX_JSON), "portal")
+            result = dict(result, requestId=request)
+            self.write_json(APPLY_RESULT, result, 0o644)
+            self.write_status(now)
+        cert_mtime = self.system.mtime(CERT_FULLCHAIN)
+        if cert_mtime != self.cert_mtime:
+            self.cert_mtime = cert_mtime
+            self.log("certificate changed under /data/cert")
+            if self.applied is not None:
+                self.apply(self.applied, "certificate")
+            self.system.run(["systemctl", "reload", "caddy.service"])
+            self.write_status(now)
+        if now - self.last_status_at >= STATUS_SECONDS:
+            self.write_status(now)
+        if self.shutdown is not None and not self.powered_off:
+            # The hub reads status.json within 2 s and journals the warning; then a clean halt.
+            self.powered_off = True
+            self.system.sleep(SHUTDOWN_GRACE_SECONDS)
+            self.system.run(["systemctl", "poweroff"])
+
+    def run(self, once: bool = False) -> int:
+        self.log(f"starting; status every {STATUS_SECONDS} s, flags every {TICK_SECONDS} s")
+        self.start()
+        if once:
+            self.tick(self.system.now())
+            return 0
+        while True:
+            try:
+                self.tick(self.system.now())
+            except Exception as error:  # the agent must outlive any one bad tick
+                self.log(f"tick failed: {error}")
+            self.system.sleep(TICK_SECONDS)
+
+
+def main(argv: list) -> int:
+    once = "--once" in argv
+    return Agent(System()).run(once=once)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

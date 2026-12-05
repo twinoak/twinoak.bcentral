@@ -14,9 +14,10 @@
 #     opened it (chain ssh, filled by box-ssh); everything else dropped and counted;
 #   - on an uplink: nothing but established traffic and the DHCP answers the box asked for;
 #   - the Ethernet port carries the portal only when box-fallback opened it (chain portal_eth);
-#   - forwarding: AP → uplink to the default route only, never into RFC 1918 / link-local /
-#     multicast ranges behind the uplink; the hub container → uplink on 443 only, same exclusion;
-#     no forwarding into the AP network or between containers and the AP;
+#   - forwarding: AP → the active uplink only (the set `uplink`, filled by the agent from
+#     /data/box.json with the one interface of the configured kind; empty until then), never into
+#     RFC 1918 / link-local / multicast ranges behind it; the hub container → the active uplink on
+#     443 only, same exclusion; no forwarding into the AP network or between containers and the AP;
 #   - the box's own outbound: DNS, NTP and HTTPS, plus HTTP for the OS package mirrors
 #     (deb.debian.org, archive.raspberrypi.com, download.docker.com — apt runs only when an admin
 #     runs it; nft cannot match names, so port 80 is open on uplinks and nothing else is);
@@ -25,6 +26,8 @@
 # box/check.sh runs `nft -c -f` on this file and greps the invariants below.
 
 define ap = "wlan-ap"
+# Every interface an uplink can be on: hostile networks, treated alike on input and output. Which
+# one the AP network is forwarded to is the set `uplink` below, not this list.
 define uplinks = { "wlan-up", "eth0", "usb0", "wwan0" }
 define containers = { "bcentral0", "docker0" }
 define ap_net = 192.168.4.0/24
@@ -46,6 +49,13 @@ table inet bcentral {
 	# Filled at runtime by box-fallback when no AP adapter is present: the portal on the Ethernet
 	# port, link-local peers only.
 	chain portal_eth {
+	}
+
+	# The active uplink: the one interface the AP network and the hub container are forwarded to
+	# and masqueraded behind. Empty at boot (no forwarding, no NAT); box-agent regenerates it on
+	# every apply from the configured uplink kind (box/agent/golden/uplink-wifi.nft is the shape).
+	set uplink {
+		type ifname
 	}
 
 	chain input {
@@ -81,13 +91,13 @@ table inet bcentral {
 		ct state established,related accept
 		ct state invalid counter drop
 
-		# AP → uplink: to the internet, never to what is behind the uplink.
-		iifname $ap oifname $uplinks ip daddr $never_forward counter drop
-		iifname $ap oifname $uplinks accept
+		# AP → the active uplink: to the internet, never to what is behind the uplink.
+		iifname $ap oifname @uplink ip daddr $never_forward counter drop
+		iifname $ap oifname @uplink accept
 
-		# Hub container → uplink: the peer hub over HTTPS, nothing else; same exclusion.
-		iifname $containers oifname $uplinks ip daddr $never_forward counter drop
-		iifname $containers oifname $uplinks tcp dport 443 accept
+		# Hub container → the active uplink: the peer hub over HTTPS, nothing else; same exclusion.
+		iifname $containers oifname @uplink ip daddr $never_forward counter drop
+		iifname $containers oifname @uplink tcp dport 443 accept
 
 		counter drop
 	}
@@ -119,7 +129,7 @@ table inet bcentral {
 
 	chain postrouting {
 		type nat hook postrouting priority srcnat; policy accept;
-		# The AP network behind the uplink's address. Docker masquerades its own containers.
-		ip saddr $ap_net oifname $uplinks masquerade
+		# The AP network behind the active uplink's address. Docker masquerades its own containers.
+		ip saddr $ap_net oifname @uplink masquerade
 	}
 }

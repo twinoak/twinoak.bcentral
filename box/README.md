@@ -6,7 +6,8 @@ partition, the hardware watchdog, hostapd (the staff wifi), dnsmasq (DHCP, the l
 captive-portal probes while the uplink is down), nftables (the firewall and NAT to whichever
 uplink is up), Caddy (plain HTTP in setup mode, TLS for the box name afterwards), Docker with the
 hub image preloaded, the status LED, the presence button, and the scripts that hold it together.
-The box agent that applies the portal's configuration is P4-09; certificates are P4-11.
+The box agent (`agent/`, P4-09) applies what the portal saves and reports the box's state;
+certificates are P4-11.
 
 See `docs/architecture-v2.md` ("The box, as a system"), `docs/box-hardware.md` (the parts and
 the settings that follow from them), `docs/security.md` ("On the box"),
@@ -17,19 +18,19 @@ the settings that follow from them), `docs/security.md` ("On the box"),
 | Path | Holds |
 | --- | --- |
 | `build.sh`, `build.md`, `pi-gen/` | the image build: pi-gen (`bookworm-arm64`, pinned) in Docker, the custom stage, the post-run step that adds the `data` partition and compresses; how to build, flash, check the EEPROM and maintain a box |
-| `check.sh`, `check/` | every check that runs without a Pi (shellcheck, `hostapd`, `dnsmasq --test`, `nft -c`, `caddy validate`, `docker compose config`, `chronyd -p`, `systemd-analyze verify`, the Python unit tests, and one line per hardware setting); `check/Dockerfile` is the pinned toolchain it runs in |
+| `check.sh`, `check/` | every check that runs without a Pi (shellcheck, `hostapd` on the configurations and the agent's goldens, `dnsmasq --test`, `nft -c` on the ruleset with the agent's set file applied, `caddy validate`, `docker compose config`, `chronyd -p`, `systemd-analyze verify`, the Python unit tests, and one line per hardware setting); `check/Dockerfile` is the pinned toolchain it runs in |
 | `provision.sh`, `packages.txt` | the one idempotent script that turns a Pi OS Lite root into the box — run by the pi-gen stage, or by hand on a live Pi |
 | `boot/` | `bcentral.txt` (included from `config.txt`) and the kernel command-line additions |
 | `udev/` | `wlan-ap` / `wlan-up` by USB port path, `/dev/meshcore` by USB vendor id, ModemManager told to leave the companion alone |
-| `hostapd/` | the setup AP (`BCentral-setup`, 2.4 GHz channel 6) and the operational AP as a complete sample (5 GHz channel 36, 20 MHz) that P4-09 renders |
+| `hostapd/` | the setup AP (`BCentral-setup`, 2.4 GHz channel 6) and the operational AP as a complete sample (5 GHz channel 36, 20 MHz) — byte for byte what the agent renders for the contract's example (`agent/golden/hostapd-5ghz.conf`) |
 | `dnsmasq/` | DHCP on the AP network, local name answers from `/run/bcentral/hosts.d`, rebind protection, upstream only while the uplink is up |
 | `captive/` | the connectivity-probe hosts answered locally while the uplink is down, and the body each OS expects |
-| `nftables/` | the whole firewall as one `inet` table (AP in, uplinks hostile, the box's own outbound limited, no forwarding into private ranges) |
+| `nftables/` | the whole firewall as one `inet` table (AP in, uplinks hostile, the box's own outbound limited, no forwarding into private ranges); the set `uplink` holds the one interface the AP network is forwarded to and masqueraded behind, filled by the agent |
 | `caddy/` | `Caddyfile.setup` (HTTP, any host, proxy to the hub), `Caddyfile.operational` (HTTPS for the box name with the certificate under `/data/cert`), the shared captive-probe sites |
 | `compose/` | the hub container, hardened (read-only, no capabilities, non-root, `/data/hub` its only writable mount, the companion device by its stable name), the image never pulled |
-| `systemd/` | the units and drop-ins: first boot, data, hub image, hub, hostapd, uplink, LED, presence, the stub agent, the Docker forward hook, watchdog, journald, logind |
-| `networkmanager/` | `wlan-ap` unmanaged, the uplink dispatcher (DNS upstream, captive answers), the Ethernet profile with link-local fallback |
-| `agent/` | `box-agent-stub` (writes `status.json`, replaced by P4-09) and `box-presence` (the power button) in Python, with unit tests |
+| `systemd/` | the units and drop-ins: first boot, data, hub image, hub, hostapd, uplink, LED, presence, the agent, the Docker forward hook, watchdog, journald, logind |
+| `networkmanager/` | `wlan-ap` unmanaged, the uplink dispatcher (DNS upstream, captive answers), the Ethernet profile with link-local fallback; the agent adds the wifi, tethering or LTE uplink profile it renders |
+| `agent/` | `box-agent` (below) and `box-presence` (the power button) in Python, standard library only, with unit tests; `golden/` holds one expected output per rendered file and the full `status.json` the hub's tests validate against the contract |
 | `bin/` | the scripts installed under `/usr/lib/bcentral/`: `box-firstboot`, `box-data`, `box-hub-image`, `box-hub`, `box-hostapd`, `box-fallback`, `box-uplink`, `box-caddy-config`, `box-led`, `box-ssh`, `box-overlay`, `box-eeprom`, `box-factory-reset`, `box-docker-forward` |
 | `ssh/`, `sudoers/`, `sysctl/`, `tmpfiles/`, `docker/`, `chrony/`, `resolv.conf`, `fstab` | the rest of the configuration, one file per target |
 
@@ -40,7 +41,47 @@ partition to the disk, pins the machine id, creates `/data/box.env` with the set
 the kit label, loads the hub image from the archive baked into the root (no internet needed),
 hashes the setup passphrase for the hub and starts it in setup mode. `box-hostapd` brings up
 `BCentral-setup` on `wlan-ap`; dnsmasq hands out `192.168.4.0/24`; Caddy proxies
-`http://192.168.4.1` to the hub. Everything else is the portal's (P4-10) through the agent (P4-09).
+`http://192.168.4.1` to the hub. Everything else is the portal's (P4-10) through the agent (below).
+
+**The agent** (`box-agent`, root, `box-agent.service`) is the trust boundary between the hub container
+and the host. Every 2 s it looks for the hub's flags under `/data/hub` (the hub's `/data`): an apply
+flag makes it read `/data/box.json`, validate **every field against the contract's patterns itself**
+(the hub validated too; the agent does not trust the container) plus its own rule that nothing it
+renders may need escaping (`" # \ ;` and edge spaces in an SSID or passphrase, an SSID over 32 bytes),
+refuse the whole file on the first failing field, and otherwise apply item by item — the contract's
+`ApplyItem` list, each `applied`, `unchanged` or `failed` with the reason the portal shows:
+
+| Item | What the agent does |
+| --- | --- |
+| `association` | hostname and `/etc/hosts` from `boxName`; the box's name answered locally by dnsmasq (`/run/bcentral/hosts.d/box`) |
+| `wifi` | renders `/data/box/hostapd.conf` — 5 GHz channel 36 when the AP adapter's phy lists it, else 2.4 GHz channel 6 — and restarts `box-hostapd` only when the file changed |
+| `uplink` | renders the NetworkManager profile of the chosen kind (`wifi` on the wifi interface that is not the AP, `tether` on `usb*`/`eth1`/`enx*`, `lte` with the APN through ModemManager; `ethernet` is P4-08's `box-eth0`), removes the others, keeps exactly one active, and fills the firewall's `uplink` set with the active interface (`/run/bcentral/uplink.nft`) — none: an empty set, no forwarding, no NAT. dnsmasq's upstream stays `box-uplink`'s, written from the default route on every interface event |
+| `passwords` | nothing: the hashes are the hub's (the item is the hub's own outcome) |
+| `certificate` | the provider and lego's token variable into `/data/box.env` (`DESEC_TOKEN`, `CLOUDFLARE_DNS_API_TOKEN`; `manual` keeps none) |
+| `timezone` | `timedatectl set-timezone` |
+| `ssh` | `/data/ssh/authorized_keys` and `box-ssh enable` (`--eth0` whenever the Ethernet port is not the uplink) or `box-ssh disable` |
+| `mode` | `operational` when `/data/cert` holds a certificate whose name is `<boxName>.box.<domain>`, else `setup`; a change rewrites `/data/box/mode.env`, reloads Caddy and restarts the hub |
+
+Every program is called with an argument list, never a shell; every file is written whole and
+renamed into place. The applied file is kept as `/data/box/applied.json` and re-applied at every
+boot (the root is an overlay, so `/etc` is fresh each time); a saved but unapplied `box.json` waits
+for the portal's apply. A changed certificate reloads Caddy and re-decides the mode. The reboot and
+factory-reset flags are honoured within 2 s (`box-factory-reset --yes`).
+
+**status.json** (`/data/hub/status.json`, every 10 s, each block with the time it was read, a block
+omitted when its source is not there): `mode`, `presence`, `interfaces[]` (name, role, MAC, IPv4,
+state), `ap` (SSID, channel, band, clients from `hostapd_cli all_sta` and the dnsmasq leases),
+`uplink` (kind, up, interface, IP, SSID and signal, gateway, DNS, since), `power` (the DFRobot UPS
+HAT's MAX17043 fuel gauge on I2C 0x36: voltage, percent, `source` by the discharge rule — the state
+of charge lower than a minute ago means battery — `minutesLeft` from the last hour of the 24-hour
+ring buffer `/data/power.log`; at `BOX_POWER_OFF_PERCENT` from `/data/box.env`, default 10, on battery
+the agent writes `power.shutdown`, waits 20 s for the hub to journal the warning, and runs a clean
+`systemctl poweroff`), `time` (`chronyc tracking`: gnss / ntp / rtc / none, stratum, offset), `disk`
+(`/data` used and free, the NVMe's temperature and SMART health, the newest backup), `system` (image
+and hub version, uptime, SoC temperature, throttling flags, load, memory, overlay root, watchdog),
+`radio` (`/dev/meshcore` present), `cert` (name, issuer, days left, the last renewal from
+`/data/cert/renewal.json`, P4-11), `lastApply`. The hub merges its own facts in for `GET /box/status`
+and the `box` event.
 
 **No AP adapter**: when `wlan-ap` has not appeared within 30 s, `box-fallback` opens the portal on
 the Ethernet port (link-local address, `http://169.254.x.y`) and the LED shows the error pattern.
@@ -60,10 +101,11 @@ root partition while `/data` and `/boot/firmware` mount normally. `box-overlay d
 off for maintenance (then `box-overlay enable`), `overlayroot-chroot` edits the lower root without
 a reboot.
 
-**SSH** is installed and off. `box-ssh enable` (the portal's toggle, P4-09/P4-10) needs a public
+**SSH** is installed and off. `box-ssh enable` (the portal's toggle, run by the agent) needs a public
 key in `/data/ssh/authorized_keys`, generates the host key under `/data/ssh/host`, and opens port 22
 on `wlan-ap` only (`--eth0` adds the Ethernet port when it is not the uplink); never on an uplink.
 No password works anywhere: the `box` user has none, `sudo` is by that key.
 
 **Factory reset** (`box-factory-reset --yes`): stops the hub, wipes `/data`, reboots into setup
-mode. Wired to the portal in P4-09 (the hub writes the flag, the agent runs this).
+mode. Wired to the portal: the hub writes `/data/hub/factory-reset.flag` (admin, typed confirmation,
+presence window), the agent runs this.

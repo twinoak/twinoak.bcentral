@@ -42,6 +42,12 @@ public static class Limits
     public const int EventRing = 10_000;
     public const int ReplayPage = 500;
 
+    // The box agent (P4-09): how long POST /box/apply waits for the agent's result, how often it
+    // looks, and how often the hub reads status.json for the `box` event.
+    public static readonly TimeSpan BoxApplyTimeout = TimeSpan.FromSeconds(30);
+    public static readonly TimeSpan BoxApplyPoll = TimeSpan.FromMilliseconds(250);
+    public static readonly TimeSpan BoxStatusPoll = TimeSpan.FromSeconds(2);
+
     // CORS preflight cache.
     public static readonly TimeSpan PreflightMaxAge = TimeSpan.FromHours(1);
 

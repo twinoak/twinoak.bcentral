@@ -2573,8 +2573,10 @@ components:
       description: |
         Facts from the agent's `status.json` plus the hub's own. A block is absent when the
         hardware is not fitted or the agent has not reported it yet; `at` is the time of the
-        agent's last write. The blocks' inner shapes are the agent's (P4-09) and may grow;
-        the fields named here are the ones the portal and the chips depend on.
+        agent's last write, and every block carries its own `at` (the time it was read). The
+        blocks' inner shapes are the agent's (P4-09) and may grow; the fields named here are
+        the ones the portal and the chips depend on. `interfaces` and `lastApply` were added
+        by P4-09 (every other block the agent writes was already named here).
       properties:
         mode:
           $ref: "#/components/schemas/HubMode"
@@ -2583,6 +2585,27 @@ components:
           format: date-time
         presence:
           $ref: "#/components/schemas/Presence"
+        interfaces:
+          type: array
+          description: Every network interface of the box, by name, with the role the box gave it.
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              role:
+                type: string
+                enum: [ap, uplink, ethernet, wifi, tether, lte, container, other]
+              mac:
+                type: ["string", "null"]
+              ipv4:
+                type: ["string", "null"]
+              state:
+                type: string
+            required: [name, role, state]
+            additionalProperties: true
+        lastApply:
+          $ref: "#/components/schemas/ApplyResult"
         uplink:
           type: object
           properties:

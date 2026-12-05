@@ -8,7 +8,7 @@ two deployments: the box in the kit (with radio) and the internet hub (without).
 See `docs/architecture-v2.md`, `docs/security.md`, `contract/sync-protocol.md`, `spec/ROADMAP.md`
 phase 4 and `tasks/CONVENTIONS.md` (Hub).
 
-## What is here (P4-02, P4-03, P4-04, P4-05)
+## What is here (P4-02, P4-03, P4-04, P4-05, P4-09)
 
 The core (P4-02): a SQLite store of entries that are never changed, schema validation at the
 door, union merge, the derivations the radio logic needs, the hub's own identity. The HTTP server
@@ -17,12 +17,12 @@ admin, audit), the sync routes, the event stream, peers and pairing, the app ser
 the Dockerfile. The companion link (P4-04): the MeshCore companion protocol in C#, the link over
 USB serial or TCP, the radio supervisor, and a fake companion. The radio logic (P4-05): the hub as
 the single writer of every radio fact — the outbox, the inbox, the send queue, the companion's
-contact table kept equal to the register, and `/radio/*` with the `radio` event. The box agent is
-P4-09 (the box routes answer 501).
+contact table kept equal to the register, and `/radio/*` with the `radio` event. The box portal's
+API (P4-09): `/box/*` on a box, talking to the host-side agent through files (below).
 
 | Project | Holds |
 | --- | --- |
-| `BCentral.Hub` | the executable: `serve` (default) and the CLI (`backup`, `identity`, `hash-password`, `box add`); `Http/` (host, options, limits, middleware, errors, static app), `Contract/` (the OpenAPI document, request validation, route metadata), `Auth/`, `Sync/`, `Events/`, `Peers/`, `Radio/` (the `/radio/*` routes and the fan-out of radio facts to `/events`) |
+| `BCentral.Hub` | the executable: `serve` (default) and the CLI (`backup`, `identity`, `hash-password`, `box add`); `Http/` (host, options, limits, middleware, errors, static app), `Contract/` (the OpenAPI document, request validation, route metadata), `Auth/`, `Sync/`, `Events/`, `Peers/`, `Radio/` (the `/radio/*` routes and the fan-out of radio facts to `/events`), `Box/` (the `/box/*` routes, the files shared with the agent, the merged status and the `box` event) |
 | `BCentral.Hub.Core` | `Store/` (migrations, `SqliteStore`, `Migrator`), `Validation/` (`SchemaValidator` over `contract/journal.schema.json`), `Merge/` (`Union`, `NewestWins`, RFC 8785 `Canonical`), `Derive/` (status chain, points, undelivered, corrections), `Journal/` (the contract's words and field readers), `Radio/` (`Protocol/` — every constant, frame helper, parser and payload builder of the companion protocol —, `CompanionLink`, `Transports/` serial and TCP, `RadioSupervisor`, `RadioOptions`, `RadioState`; P4-05: `Compose`, `RadioJournal`, `CompanionContacts`, `Outbox`, `Inbox`, `SendQueue`, `RadioService`, `RadioStateJson`) |
 | `BCentral.Hub.Tests` | xunit: the store, the merge rules, a property test for union, tenancy, the derivations; `Http/` hosts the hub in process and tests every route against the contract, the radio routes against the fake companion; `Radio/` the protocol with the app's fixtures, the link over an in-memory transport and over TCP against the fake companion, the supervisor, the compose and contact-policy rules |
 | `BCentral.Hub.FakeCompanion` | a TCP companion for tests and demos: `FakeCompanionServer` and `CompanionScript` in process, and a console app (`dotnet run --project BCentral.Hub.FakeCompanion -- --port 5000`) that takes `silent`, `resume`, `drop`, `down`, `up` and `msg <text>` on stdin and, with `--control-port`, over TCP (P4-07's harness) |
@@ -160,6 +160,26 @@ drain), `contacts`, `sends`, `quit`. With `--control-port <n>` the same commands
 are taken over TCP, one per connection, answered with the command's output and a last line `ok` —
 how the e2e harness (`e2e/`, P4-07) drives the fake in its container, where stdin is one `docker
 attach` per run. In tests the same thing is `FakeCompanionServer` on a free port.
+
+## The box portal's API (P4-09)
+
+On a box (`BCENTRAL_ROLE=box`) the `/box/*` routes serve the portal; on an internet hub they answer
+501 `not_a_box`. The hub container never touches the host: it shares a directory with the box agent
+(`box/agent/`, root on the host) — the hub's `/data`, the host's `/data/hub` — and everything goes
+through files written whole and renamed into place:
+
+| File | Written by | Read by |
+| --- | --- | --- |
+| `box.json` | the hub on `PUT /box/config`, after validating every field against the contract's `BoxConfig` (a failing pattern, length or enum is 400 `invalid_field` with the pointer; a wrong shape 400 `invalid_body`) and the agent's own rules (an SSID of at most 32 bytes; nothing a hostapd or NetworkManager file would need escaped: `" # \ ;`, a leading or trailing space). The passwords are hashed into the store as *pending* and never written; the certificate token is written for the agent and never read back | the agent, on apply |
+| `apply.flag` | `POST /box/apply`: a request id | the agent, which removes it |
+| `apply-result.json` | the agent: the contract's `ApplyResult` plus the request id | the hub, which waits up to 30 s (`BCENTRAL_APPLY_TIMEOUT_SECONDS`) for the result naming its request — else 504 `agent_timeout` and the flag is removed; a flag already there is 409 `apply_running`. The `passwords` item is the hub's own: pending hashes become the association's passwords (that role's sessions end) and the item reads `applied` |
+| `status.json` | the agent, every 10 s | `GET /box/status` (the agent's blocks with the hub's merged in: `radio.state`, `peers`), `Presence` (the button window for setup login and factory reset), and `BoxStatusWatcher`, which publishes the merged status as the `box` event whenever the file changes |
+| `reboot.flag`, `factory-reset.flag` | `POST /box/reboot` (admin) and `POST /box/factory-reset` (admin, the typed confirmation **and** the presence window, else 403 `presence_required`; an audit row) | the agent, which reboots or runs `box-factory-reset --yes` |
+
+The agent's low-battery warning (`power.shutdown` in `status.json`, written once before its clean
+power-off) becomes one `note` entry under the hub's own device in every open incident, so the
+journal says why the box went down. `GET /box/config` answers 404 `not_found` on a box that has
+nothing saved yet.
 
 ## The store
 
