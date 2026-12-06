@@ -75,7 +75,7 @@ public sealed class StoreTests : IDisposable
         Assert.Equal(SchemaShape.JournalEntry, error.Shape);
         Assert.Equal("/text", error.Pointer);
         Assert.Equal(0, temp.Store.HubDeviceSeq());
-        Assert.Equal(11, temp.Store.AllEntries(Fixtures.Tenant).Count);
+        Assert.Equal(13, temp.Store.AllEntries(Fixtures.Tenant).Count);
 
         // An unknown incident is refused too, not stored under a lie.
         Assert.Throws<InvalidOperationException>(() => temp.Store.AppendHubEntry(Fixtures.Tenant, Draft(EntryTypes.Note, e =>
@@ -120,7 +120,7 @@ public sealed class StoreTests : IDisposable
 
         var copy = SqliteStore.Open(path, Fixtures.Validator);
         Assert.Equal(temp.Store.Identity.DeviceId, copy.Identity.DeviceId);
-        Assert.Equal(11, copy.AllEntries(Fixtures.Tenant).Count);
+        Assert.Equal(13, copy.AllEntries(Fixtures.Tenant).Count);
         Assert.Equal(
             temp.Store.AllEntries(Fixtures.Tenant).Select(Canonical.Serialize),
             copy.AllEntries(Fixtures.Tenant).Select(Canonical.Serialize));

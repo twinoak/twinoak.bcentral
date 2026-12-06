@@ -20,6 +20,8 @@ const W = {
   courier2: "01JB8ZK3QX9V2M4N6P8R0T2W59",
   noteCorrection: "01JB8ZK3QX9V2M4N6P8R0T2W62",
   incidentClosed: "01JB8ZK3QX9V2M4N6P8R0T2W63",
+  // P4-14: Hans's message of 19:12, tagged with the courier point.
+  taggedIn: "01JB8ZK3QX9V2M4N6P8R0T2W65",
 };
 
 function id(n: number): string {
@@ -51,6 +53,7 @@ describe("printRows on the walkthrough", () => {
       ["entry", W.freeTextIn],
       ["entry", W.note],
       ["message", W.courier2],
+      ["entry", W.taggedIn],
       ["entry", W.incidentClosed],
     ]);
     const order1 = rows[0];
@@ -78,7 +81,13 @@ describe("printRows on the walkthrough", () => {
       since: "2026-10-28T19:05:00Z",
       oldestFirst: true,
     });
-    expect(rows.map((row) => row.id)).toEqual([W.freeTextIn, W.note, W.courier2, W.incidentClosed]);
+    expect(rows.map((row) => row.id)).toEqual([
+      W.freeTextIn,
+      W.note,
+      W.courier2,
+      W.taggedIn,
+      W.incidentClosed,
+    ]);
   });
 
   it("a row stamped exactly at the stored time is printed; one a second older is not", () => {
@@ -107,6 +116,7 @@ describe("printRows on the walkthrough", () => {
       W.freeTextIn,
       W.note,
       W.courier2,
+      W.taggedIn,
       W.incidentClosed,
     ]);
     const order1 = rows[0];

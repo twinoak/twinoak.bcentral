@@ -177,6 +177,10 @@ describe("the other screens (P2-04)", () => {
     expect(page).toContain("{#each RADIO_FILTERS as option (option)}");
     expect(page).toContain('t("register.field.phone")');
     expect(page).toContain('t("register.field.radio")');
+    // P4-14: the "Assigned to" column after the radio.
+    expect(page.indexOf('t("register.field.assignedTo")')).toBeGreaterThan(
+      page.indexOf('t("register.field.radio")'),
+    );
     expect(page).toContain('aria-label={t("register.radio.none")}>—</span>');
     expect(page).toContain("entry.publicKey.slice(0, 12)");
     expect(page).not.toContain('t("register.field.origin")');

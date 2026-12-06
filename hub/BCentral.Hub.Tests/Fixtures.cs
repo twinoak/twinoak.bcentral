@@ -37,6 +37,11 @@ public static class Fixtures
         public const string Courier2PointClosed = "01JB8ZK3QX9V2M4N6P8R0T2W61";
         public const string NoteCorrection = "01JB8ZK3QX9V2M4N6P8R0T2W62";
         public const string IncidentClosed = "01JB8ZK3QX9V2M4N6P8R0T2W63";
+        // P4-14: Hans assigned to the courier record's point (19:10:30), and his message at
+        // 19:12 tagged with it. Appended after the closing (deviceSeq 12 and 13) so the ids
+        // above stand.
+        public const string HansAssigned = "01JB8ZK3QX9V2M4N6P8R0T2W64";
+        public const string TaggedIn = "01JB8ZK3QX9V2M4N6P8R0T2W65";
     }
 
     public static string WalkthroughPath => Path.Combine(ContractDirectory, "examples", "walkthrough.json");

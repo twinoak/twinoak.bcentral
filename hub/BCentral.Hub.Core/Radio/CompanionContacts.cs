@@ -287,29 +287,17 @@ public sealed class CompanionContacts
             .ToList();
     }
 
-    // The register entries whose latest assignment entry for an open point says assigned.
+    // The register entries whose latest assignment entry for an open point says assigned
+    // (Derive/Assignments.cs holds the rule since P4-14).
     public static IReadOnlySet<string> AssignedToOpenPoints(IReadOnlyList<Entry> entries)
     {
         var openPoints = Points.OpenPoints(Points.PointsFor(entries)).Select(view => view.Point.Id).ToHashSet(StringComparer.Ordinal);
-        var latest = new Dictionary<(string Point, string Counterparty), Entry>();
-        foreach (var entry in entries)
-        {
-            if (entry.Type != EntryTypes.Assignment || entry.RefersTo is null || entry.CounterpartyId is null)
-            {
-                continue;
-            }
-            var pair = (entry.RefersTo, entry.CounterpartyId);
-            if (!latest.TryGetValue(pair, out var current) || StatusChain.IsLater(entry, current))
-            {
-                latest[pair] = entry;
-            }
-        }
         var result = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var pair in latest)
+        foreach (var pair in Assignments.Latest(entries, null))
         {
-            if (openPoints.Contains(pair.Key.Point) && (Fields.Boolean(pair.Value.Json, "assigned") ?? false))
+            if (openPoints.Contains(pair.Key.PointId) && pair.Value.Assigned == true)
             {
-                result.Add(pair.Key.Counterparty);
+                result.Add(pair.Key.RegisterEntryId);
             }
         }
         return result;

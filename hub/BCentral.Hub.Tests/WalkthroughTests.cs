@@ -17,19 +17,19 @@ public sealed class WalkthroughTests : IDisposable
     }
 
     [Fact]
-    public void Importing_the_walkthrough_twice_accepts_13_then_knows_13()
+    public void Importing_the_walkthrough_twice_accepts_15_then_knows_15()
     {
         var first = Union.Import(temp.Store, Fixtures.Tenant, Fixtures.Walkthrough());
-        Assert.Equal(13, first.Accepted);
+        Assert.Equal(15, first.Accepted);
         Assert.Equal(0, first.Known);
         Assert.Empty(first.Rejected);
         Assert.Single(first.AcceptedIncidents);
         Assert.Single(first.AcceptedRegister);
-        Assert.Equal(11, first.AcceptedEntries.Count);
+        Assert.Equal(13, first.AcceptedEntries.Count);
 
         var second = Union.Import(temp.Store, Fixtures.Tenant, Fixtures.Walkthrough());
         Assert.Equal(0, second.Accepted);
-        Assert.Equal(13, second.Known);
+        Assert.Equal(15, second.Known);
         Assert.Empty(second.Rejected);
     }
 
@@ -42,7 +42,7 @@ public sealed class WalkthroughTests : IDisposable
         var summary = temp.Store.Summary(Fixtures.Tenant);
         var watermark = Assert.Single(summary.Devices);
         Assert.Equal(Fixtures.Device, watermark.DeviceId);
-        Assert.Equal(11, watermark.MaxSeq);
+        Assert.Equal(13, watermark.MaxSeq);
         Assert.Equal("2026-10-28T18:00:00Z", summary.IncidentsUpdatedAt);
         Assert.Equal("2026-10-28T18:05:00Z", summary.RegisterUpdatedAt);
         Assert.Null(summary.DevicesUpdatedAt);
@@ -76,11 +76,14 @@ public sealed class WalkthroughTests : IDisposable
         var second = temp.Store.Since(Fixtures.Tenant, Fixtures.Device, first.NextSeq!.Value, 4)!;
         Assert.Equal([5L, 6L, 7L, 8L], second.Entries.Select(e => Fields.RequireInteger(e, "deviceSeq")));
         var third = temp.Store.Since(Fixtures.Tenant, Fixtures.Device, second.NextSeq!.Value, 4)!;
-        Assert.Equal([9L, 10L, 11L], third.Entries.Select(e => Fields.RequireInteger(e, "deviceSeq")));
-        Assert.Null(third.NextSeq);
+        Assert.Equal([9L, 10L, 11L, 12L], third.Entries.Select(e => Fields.RequireInteger(e, "deviceSeq")));
+        Assert.Equal(12, third.NextSeq);
+        var fourth = temp.Store.Since(Fixtures.Tenant, Fixtures.Device, third.NextSeq!.Value, 4)!;
+        Assert.Equal([13L], fourth.Entries.Select(e => Fields.RequireInteger(e, "deviceSeq")));
+        Assert.Null(fourth.NextSeq);
 
         // Exactly a page's worth: the end, no phantom next page.
-        var exact = temp.Store.Since(Fixtures.Tenant, Fixtures.Device, 8, 3)!;
+        var exact = temp.Store.Since(Fixtures.Tenant, Fixtures.Device, 10, 3)!;
         Assert.Equal(3, exact.Entries.Count);
         Assert.Null(exact.NextSeq);
 
@@ -104,11 +107,12 @@ public sealed class WalkthroughTests : IDisposable
     public void Reads_by_incident_refersTo_counterparty_and_dedupeKey()
     {
         Union.Import(temp.Store, Fixtures.Tenant, Fixtures.Walkthrough());
-        Assert.Equal(11, temp.Store.EntriesForIncident(Fixtures.Tenant, Fixtures.Incident).Count);
+        Assert.Equal(13, temp.Store.EntriesForIncident(Fixtures.Tenant, Fixtures.Incident).Count);
         Assert.Equal(
             [Fixtures.W.Order1Pending, Fixtures.W.Order1Sent, Fixtures.W.Order1Delivered],
             temp.Store.EntriesReferringTo(Fixtures.Tenant, Fixtures.W.Order1).Select(e => Fields.String(e, "id")));
-        Assert.Equal(3, temp.Store.EntriesForCounterparty(Fixtures.Tenant, Fixtures.Hans).Count);
+        // The order, the reply, the courier record, the assignment (P4-14) and the tagged message.
+        Assert.Equal(5, temp.Store.EntriesForCounterparty(Fixtures.Tenant, Fixtures.Hans).Count);
         Assert.Equal(5, temp.Store.EntriesByType(Fixtures.Tenant, EntryTypes.StatusChange).Count);
         var incoming = Fixtures.WalkthroughEntry(Fixtures.W.FreeTextIn);
         var byKey = temp.Store.EntryByDedupeKey(Fixtures.Tenant, Fields.RequireString(incoming, "dedupeKey"));

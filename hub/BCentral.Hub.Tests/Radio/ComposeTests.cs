@@ -78,10 +78,17 @@ public sealed class ComposeTests
         Assert.Null(Fixtures.Validator.Check(Core.Validation.SchemaShape.JournalEntry, status));
         Assert.Null(status["text"]);
 
-        var incoming = Compose.MessageIn(Fixtures.Incident, at, ClockTrusts.Unknown, Fixtures.Hans, "R1", Compose.DedupeKey(HansKey, Epoch, "R1"));
+        var incoming = Compose.MessageIn(Fixtures.Incident, at, ClockTrusts.Unknown, Fixtures.Hans, "R1", Compose.DedupeKey(HansKey, Epoch, "R1"), null);
         Stamp(incoming);
         Assert.Null(Fixtures.Validator.Check(Core.Validation.SchemaShape.JournalEntry, incoming));
         Assert.Equal(Compose.HubOperator, Fields.String(incoming, "operator"));
+        Assert.Null(incoming["pointIds"]);
+        // Tagged (P4-14): the sender's assignments as pointIds; an empty list is absent.
+        var tagged = Compose.MessageIn(Fixtures.Incident, at, ClockTrusts.Unknown, Fixtures.Hans, "R1", Compose.DedupeKey(HansKey, Epoch, "R1"), [Fixtures.W.Courier2Point]);
+        Stamp(tagged);
+        Assert.Null(Fixtures.Validator.Check(Core.Validation.SchemaShape.JournalEntry, tagged));
+        Assert.Equal([Fixtures.W.Courier2Point], Entry.From(tagged).PointIds);
+        Assert.Null(Compose.MessageIn(Fixtures.Incident, at, ClockTrusts.Unknown, Fixtures.Hans, "R1", Compose.DedupeKey(HansKey, Epoch, "R1"), [])["pointIds"]);
 
         var unknown = Compose.UnknownRegisterEntry(PeterKey, PeterKey[..12], at, Fixtures.Device);
         Assert.Null(Fixtures.Validator.Check(Core.Validation.SchemaShape.RegisterEntry, unknown));

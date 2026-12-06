@@ -23,7 +23,11 @@ export type EntryType =
   | "correction"
   // Something to follow up on, opened from any entry (P3-05); refersTo is the origin entry,
   // text the title. Open until a status_change closed refers to it, reopened by reopened.
-  | "point";
+  | "point"
+  // A register entry assigned to a point, or released from it (P4-14): refersTo is the point,
+  // counterpartyId the register entry, `assigned` true or false. Append-only like everything
+  // else; the current assignments are the latest entry per pair (store/assignments.ts).
+  | "assignment";
 
 // A radio message is pending → sent → delivered, or given_up (text-protocol.md v2); closed and
 // reopened are the incident's and a point's. Text protocol v1's roger — the `R` / `Rn` parsing,
@@ -83,6 +87,12 @@ export interface JournalEntry {
   counterpartyId?: string;
   // Set on every message_out one send-to-all created (P1-01); absent on a single send.
   batchId?: string;
+  // The points this entry is tagged with (P4-14), set at creation and never changed: on a
+  // message_out the point the operator was in, on a message_in the sender's assignments at
+  // arrival, on a note what the operator chose. Absent = untagged, which is normal.
+  pointIds?: string[];
+  // assignment only: true = assigned to the point from this entry on, false = released.
+  assigned?: boolean;
   text?: string;
   refersTo?: string;
   newStatus?: Status;

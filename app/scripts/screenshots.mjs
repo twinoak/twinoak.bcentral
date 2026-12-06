@@ -15,7 +15,9 @@
 // (P3-08: Give up and Correct, no Send, and the side card's "n waiting — no radio" line),
 // with a sent message whose receipt is still out open on the Give up form (P4-00: the two-slot
 // column — sent · delivered — and the "Undelivered messages" card that a delivered message
-// leaves), the handover with a given-up row open, the register as its list, with the Add contact
+// leaves), filtered to the open point with the chip in the bar and the point's assigned radios
+// (P4-14; the seed assigns Ole and Peter to it and tags a message of Ole's with it), the
+// handover with a given-up row open, the register as its list, with the Add contact
 // form open and filtered to the contacts without a radio (P3-06), the journal at the largest
 // size and in high contrast, the two long pages whole, the three print pages as A4 PDFs too, and
 // (P4-06) the enrol card a browser that is not yet a device sees, and (P4-13) the board at
@@ -370,13 +372,40 @@ function seedEnvelope() {
     text: "Ringede: pumpen er fremme 20:30",
   });
   // The open point (P3-05): the phone call means something has to be done.
-  add({
+  const openPoint = add({
     id: id(),
     incidentId: real.id,
     timestamp: at("19:44:00"),
     type: "point",
     refersTo: phoneCall.id,
     text: "Tjek kælderen i nr 4, når pumpen er fremme 20:30",
+  });
+  // Assignments (P4-14): Hans is released from the walkthrough's closed point (its closing at
+  // 19:40 left him on it), Ole and Peter are put on the open one, and Ole's next message is
+  // tagged with it — the filter capture and the board's chips.
+  const assignment = (pointId, label, timestamp, assigned) =>
+    add({
+      id: id(),
+      incidentId: real.id,
+      timestamp,
+      type: "assignment",
+      refersTo: pointId,
+      counterpartyId: byLabel(label),
+      assigned,
+    });
+  assignment("01JB8ZK3QX9V2M4N6P8R0T2W60", "Hans", at("19:40:30"), false);
+  assignment(openPoint.id, "Ole", at("19:44:20"), true);
+  assignment(openPoint.id, "Peter", at("19:44:25"), true);
+  add({
+    id: id(),
+    incidentId: real.id,
+    timestamp: at("19:44:40"),
+    type: "message_in",
+    transport: "mesh",
+    counterpartyId: byLabel("Ole"),
+    text: "Går ned i kælderen i nr 4 nu",
+    dedupeKey: dedupeKey(),
+    pointIds: [openPoint.id],
   });
 
   return {
@@ -391,6 +420,9 @@ function seedEnvelope() {
     },
     realId: real.id,
     drillId: drill.id,
+    // The open point's origin: the row the P3-05 capture opens (Ole's tagged message is the
+    // newer incoming row since P4-14).
+    phoneCallId: phoneCall.id,
   };
 }
 
@@ -433,13 +465,13 @@ async function run() {
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(outDir, { recursive: true });
 
-  const { envelope, realId, drillId } = seedEnvelope();
+  const { envelope, realId, drillId, phoneCallId } = seedEnvelope();
   const browser = await launch();
   console.log(`browser ${browser.version()}`);
 
   try {
     for (const [width, height] of SIZES) {
-      await captureSize(browser, base, { envelope, realId, drillId }, width, height);
+      await captureSize(browser, base, { envelope, realId, drillId, phoneCallId }, width, height);
       await captureBox(browser, base, width, height);
     }
     await captureBoard(browser, base, { envelope, realId });
@@ -709,10 +741,12 @@ async function captureSize(browser, base, data, width, height) {
   await page.keyboard.press("Escape");
   await courierRecord.locator(".row-area").waitFor({ state: "hidden" });
 
-  // Points (P3-05): the phone call (the newest incoming row) open on its point line and
-  // "Luk punkt"; then the newest note open on the Open point form, the title prefilled.
+  // Points (P3-05): the phone call (the open point's origin; Ole's tagged message is the newer
+  // incoming row since P4-14) open on its point line and "Luk punkt"; then the newest note
+  // open on the Open point form, the title prefilled.
   await page.locator(".rows-box").evaluate((box) => box.scrollTo(0, 0));
-  const phoneCall = page.locator('.rows-box .rows > li[data-type="message_in"]').first();
+  const phoneCall = page.locator(`.rows-box .rows > li[data-entry-id="${data.phoneCallId}"]`);
+  await phoneCall.scrollIntoViewIfNeeded();
   await line(phoneCall).click();
   await phoneCall.locator('[data-point-action="closePoint"]').waitFor();
   await shot("journal-point");
@@ -726,6 +760,18 @@ async function captureSize(browser, base, data, width, height) {
   await page.locator("#point-title").waitFor({ state: "hidden" });
   await page.keyboard.press("Escape");
   await newestNote.locator(".row-area").waitFor({ state: "hidden" });
+
+  // The point view as a filter (P4-14): "Vis kun" on the open point in the Points card — the
+  // chip in the bar, the rows cut to the point's origin and Ole's tagged message, Ole and Peter
+  // as its chips; then ✕ on the chip for All again.
+  await page.locator("[data-points] [data-point-filter]").first().click();
+  await page.locator(".shell [data-point-filter]").waitFor();
+  await page.locator("[data-points] [data-assigned]").first().waitFor();
+  await page.locator('.rows-box .rows > li[data-type="message_in"]').first().waitFor();
+  await shot("journal-filter");
+  await page.locator(".shell [data-point-filter] .chip-remove").click();
+  await page.locator(".shell [data-point-filter]").waitFor({ state: "hidden" });
+  await page.locator('.rows-box .rows > li[data-type="batch"]').first().waitFor();
 
   // Every row is one line at rest and stays one line hovered and focused (P3-04). Last on
   // this page: the focus walks the rows, and the cursor it leaves goes with the navigation.
@@ -1359,6 +1405,8 @@ async function captureBoard(browser, base, data) {
   await page.locator('[data-board-clock="hub"]').waitFor();
   await page.locator("[data-board-latest] > li").first().waitFor();
   await page.locator("[data-board-undelivered] > li").first().waitFor();
+  // The open point's assigned contacts as chips (P4-14).
+  await page.locator("[data-board-assigned]").first().waitFor();
   await shot("board");
   // The extra-large size for a big room: the hash's query is re-read on the change.
   await page.goto(`${base}?seed${BOARD_XL}`);

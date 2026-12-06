@@ -166,6 +166,34 @@
       "refersTo": "01JB8ZK3QX9V2M4N6P8R0T2W4Z",
       "newStatus": "closed",
       "text": "Strømmen tilbage 20:52"
+    },
+    {
+      "deviceId": "01JB8ZK3QX9V2M4N6P8R0T2W4Y",
+      "timestamp": "2026-10-28T19:10:30Z",
+      "clockTrust": "manual",
+      "operator": "Thomas",
+      "incidentId": "01JB8ZK3QX9V2M4N6P8R0T2W4Z",
+      "id": "01JB8ZK3QX9V2M4N6P8R0T2W64",
+      "deviceSeq": 12,
+      "type": "assignment",
+      "refersTo": "01JB8ZK3QX9V2M4N6P8R0T2W60",
+      "counterpartyId": "01JB8ZK3QX9V2M4N6P8R0T2W50",
+      "assigned": true
+    },
+    {
+      "deviceId": "01JB8ZK3QX9V2M4N6P8R0T2W4Y",
+      "timestamp": "2026-10-28T19:12:00Z",
+      "clockTrust": "manual",
+      "operator": "Thomas",
+      "incidentId": "01JB8ZK3QX9V2M4N6P8R0T2W4Z",
+      "id": "01JB8ZK3QX9V2M4N6P8R0T2W65",
+      "deviceSeq": 13,
+      "type": "message_in",
+      "transport": "mesh",
+      "counterpartyId": "01JB8ZK3QX9V2M4N6P8R0T2W50",
+      "text": "Peter er her med pumpen",
+      "dedupeKey": "afda14b212f7981131452a8ea209ed2b6ad76f29545e33a2bebfccc9162cce46",
+      "pointIds": ["01JB8ZK3QX9V2M4N6P8R0T2W60"]
     }
   ]
 }

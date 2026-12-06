@@ -22,10 +22,13 @@
     entry?: RegisterEntry;
     // Everything in the register, for the duplicate-key check before the store is asked.
     existing: readonly RegisterEntry[];
+    // The titles of the points this contact is assigned to in the current operation (P4-14),
+    // listed on the edit view; assigned and released on the point itself.
+    assignedPoints?: readonly string[];
     onsaved: (message: string) => void;
     oncancel: () => void;
   }
-  let { entry, existing, onsaved, oncancel }: Props = $props();
+  let { entry, existing, assignedPoints = [], onsaved, oncancel }: Props = $props();
 
   // The entry as it was when the form opened. An edit form works on that snapshot on
   // purpose: the drafts below are seeded from it once, and RegisterPage re-creates the form
@@ -221,6 +224,23 @@
         <span class="field-error" role="alert"><Icon name="warning" />{radioError}</span>
       {/if}
     </div>
+
+    <!-- The points the contact is on (P4-14): read here, changed on the point. -->
+    {#if entry !== undefined}
+      <div class="field" data-register-assigned>
+        <span class="field-label">{t("register.field.assignedTo")}</span>
+        {#if assignedPoints.length === 0}
+          <span class="field-help">{t("register.assignedTo.empty")}</span>
+        {:else}
+          <span class="chips">
+            {#each assignedPoints as title (title)}
+              <span class="chip">{title}</span>
+            {/each}
+          </span>
+        {/if}
+        <span class="field-help">{t("register.assignedTo.help")}</span>
+      </div>
+    {/if}
   </div>
 
   <div class="form-actions">
@@ -259,6 +279,12 @@
 
   .radio > .field-help {
     margin: 0;
+  }
+
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s-1);
   }
 
   .msg {

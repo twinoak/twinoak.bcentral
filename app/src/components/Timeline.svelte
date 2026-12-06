@@ -33,8 +33,9 @@
   // the Close point form (a required reason) replace the action row while they are open;
   // cancelling brings it back. A line that has a point shows a small glyph after the time
   // (filled and accent while open, hollow and ink-2 once closed) with the title as its
-  // tooltip. Nothing appears on hover, and there is no history toggle: the click is the
-  // whole interface.
+  // tooltip, and its open area shows who is on the point (P4-14, PointAssignments.svelte:
+  // chips with ✕ to release, Assign with the register picker). Nothing appears on hover, and
+  // there is no history toggle: the click is the whole interface.
   //
   // Keyboard (P1-09): one row is the current row (accent-weak); J / K move it (and the
   // focus) down and up, Enter or Space opens or closes it (Row.svelte), R replies to it when
@@ -83,8 +84,9 @@
     type TimelineRow,
   } from "../store/journalView.ts";
   import { MANUAL_STATUSES } from "../store/outgoing.ts";
-  import type { JournalEntry, Status } from "../store/types.ts";
+  import type { JournalEntry, RegisterEntry, Status } from "../store/types.ts";
   import Icon from "./Icon.svelte";
+  import PointAssignments from "./PointAssignments.svelte";
   import Row from "./Row.svelte";
   import RowHistory from "./RowHistory.svelte";
   import StatusColumnHead from "./StatusColumnHead.svelte";
@@ -99,6 +101,12 @@
     byId: ReadonlyMap<string, JournalEntry>;
     // The point opened from each entry, by the origin entry's id (P3-05).
     points: ReadonlyMap<string, PointView>;
+    // The register, sorted as the page shows it, and each point's assigned contacts (P4-14):
+    // the origin row's open area shows who is on the point and takes an assignment.
+    register: readonly RegisterEntry[];
+    assignments: ReadonlyMap<string, readonly RegisterEntry[]>;
+    onassign: (point: JournalEntry, registerEntryId: string) => Promise<void>;
+    onrelease: (point: JournalEntry, registerEntryId: string) => Promise<void>;
     // What the outbox or the queue is doing with a message right now (the column's words),
     // or null when neither holds it.
     inflight: (messageId: string) => string | null;
@@ -129,6 +137,10 @@
     labels,
     byId,
     points,
+    register,
+    assignments,
+    onassign,
+    onrelease,
     inflight,
     sendState,
     canRetry,
@@ -679,7 +691,8 @@
 {/snippet}
 
 <!-- The point line of an open row that has a point (P3-05): the glyph, the title, when it
-     was opened — or closed, by whom and why. -->
+     was opened — or closed, by whom and why; under it who is on the point (P4-14), with ✕
+     to release and Assign. -->
 {#snippet pointLine(point: PointView)}
   <p class="row-point-line" data-point-state={point.state}>
     <span class="row-point" data-state={point.state} aria-hidden="true"
@@ -700,6 +713,14 @@
       })}
     {/if}
   </p>
+  <PointAssignments
+    {point}
+    assigned={assignments.get(point.point.id) ?? []}
+    {register}
+    {readOnly}
+    {onassign}
+    {onrelease}
+  />
 {/snippet}
 
 <!-- The row's one point action, first on the action line: Open point while the entry has no

@@ -6,7 +6,9 @@
 // (P3-07; contract/text-protocol.md, "Non-mesh transports have no status chain") — the
 // phone call was the delivery; what needs following up gets a point. Nothing here goes near
 // the radio: mesh is refused on both message kinds (a mesh message_in comes from the inbox
-// with a dedupe key, a mesh message_out from the MeshCore tab).
+// with a dedupe key, a mesh message_out from the MeshCore tab). A note and an outgoing record
+// carry the point the operator chose (P4-14); an incoming one is tagged by the rule in
+// manual.ts, whatever the form holds.
 
 import type { JournalStore } from "./journalStore.ts";
 import { ManualEntryError, NON_MESH_TRANSPORTS, appendMessageIn, appendNote } from "./manual.ts";
@@ -31,6 +33,9 @@ export interface RecordInput {
   // The message_in an outgoing record answers (Reply from the row, P1-02); not read for the
   // other kinds.
   refersTo?: string;
+  // The point chosen in the compose card (P4-14): the tag of a note or an outgoing record.
+  // Not read for an incoming message, which is tagged with its sender's assignments by rule.
+  pointId?: string | null;
 }
 
 export async function recordByHand(store: JournalStore, input: RecordInput): Promise<JournalEntry> {
@@ -39,6 +44,7 @@ export async function recordByHand(store: JournalStore, input: RecordInput): Pro
       incidentId: input.incidentId,
       operator: input.operator,
       text: input.text,
+      pointId: input.pointId,
     });
   }
   if (input.counterpartyId === undefined || input.counterpartyId === "") {
@@ -68,6 +74,7 @@ export async function recordByHand(store: JournalStore, input: RecordInput): Pro
     transport: input.transport,
     body: input.text,
     refersTo: input.refersTo,
+    pointId: input.pointId,
   });
   return message;
 }

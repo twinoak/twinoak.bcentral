@@ -57,7 +57,11 @@ every minute while its uplink is up, at once when the uplink comes up, nothing w
 the "Last synced" chip says "Internet hub: 40 s ago" or "waiting for uplink". The board (P4-13)
 is the projector in the staff room: `#/board` on any enrolled browser shows the open points, the
 undelivered messages, the latest lines, the quiet radios and the radio and box state, live over
-the box's event stream, large, with nothing to click. The browser radio
+the box's event stream, large, with nothing to click. Since P4-14 one operation (*indsats*) is
+open per hub at a time, radios are assigned to the points inside it and every message is tagged
+with its point by a rule that never guesses: an incoming radio message with its sender's current
+assignments, an outgoing one with the point the operator stood in; a point is a filter over the
+journal, and the board shows who is on each point. The browser radio
 layer of phases 0–3 is retired to the branch `archive/browser-radio`.
 Start with [docs/brainstorm-2026-10-28.md](docs/brainstorm-2026-10-28.md), then [contract/](contract/),
 then [spec/ROADMAP.md](spec/ROADMAP.md) and [tasks/](tasks/).

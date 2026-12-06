@@ -51,16 +51,17 @@ public sealed class SyncTests : IClassFixture<HubFixture>
             [client.Id(Fixtures.W.Order1Sent)] = RejectReasons.HubOnly,
             [client.Id(Fixtures.W.Order1Delivered)] = RejectReasons.HubOnly,
             [client.Id(Fixtures.W.FreeTextIn)] = RejectReasons.HubOnly,
+            [client.Id(Fixtures.W.TaggedIn)] = RejectReasons.HubOnly,
         }, rejected);
-        // 1 incident + 1 register entry + 8 entries.
-        Assert.Equal(10, result["accepted"]!.GetValue<long>());
+        // 1 incident + 1 register entry + 9 entries (the assignment is the device's, P4-14).
+        Assert.Equal(11, result["accepted"]!.GetValue<long>());
         Assert.Equal(0, result["known"]!.GetValue<long>());
 
-        // Pushed again: everything known, the same three rejected.
+        // Pushed again: everything known, the same four rejected.
         var again = await client.Push(client.OwnWalkthrough());
         Assert.Equal(0, again["accepted"]!.GetValue<long>());
-        Assert.Equal(10, again["known"]!.GetValue<long>());
-        Assert.Equal(3, again["rejected"]!.AsArray().Count);
+        Assert.Equal(11, again["known"]!.GetValue<long>());
+        Assert.Equal(4, again["rejected"]!.AsArray().Count);
 
         // Audit rows name the rejections, never the entry's text.
         var audit = await HubClient.Json(await client.Get("/admin/audit?limit=100"));
@@ -125,7 +126,7 @@ public sealed class SyncTests : IClassFixture<HubFixture>
         var summary = await HubClient.Json(await client.Get("/sync/summary"));
         Assert.Equal(hub.HubId, Fields.String(summary, "hubId"));
         var mine = summary["devices"]!.AsArray().Select(d => (JsonObject)d!).Single(d => Fields.String(d, "deviceId") == client.DeviceId);
-        Assert.Equal(11, mine["maxSeq"]!.GetValue<long>());
+        Assert.Equal(12, mine["maxSeq"]!.GetValue<long>());
         Assert.Equal("2026-10-28T18:00:00Z", Fields.String(summary, "incidentsUpdatedAt"));
         Assert.Equal("2026-10-28T18:05:00Z", Fields.String(summary, "registerUpdatedAt"));
         Assert.NotNull(Fields.String(summary, "devicesUpdatedAt"));
@@ -136,7 +137,8 @@ public sealed class SyncTests : IClassFixture<HubFixture>
         // The page holds deviceSeq 1, 2, 6, 7, 8 (3–5 were hub_only); nextSeq is the last one.
         Assert.Equal(8, page1["nextSeq"]!.GetValue<long>());
         var page2 = await HubClient.Json(await client.Get($"/sync/since?device={client.DeviceId}&seq=8&limit=5"));
-        Assert.Equal(3, page2["entries"]!.AsArray().Count);
+        // 9, 10, 11, 12: the tagged message_in (13) is hub_only too.
+        Assert.Equal(4, page2["entries"]!.AsArray().Count);
         Assert.Null(page2["nextSeq"]);
         Assert.Equal(client.Id(Fixtures.W.IncidentClosed), Fields.String((JsonObject)page2["entries"]![2]!, "id"));
 
@@ -201,7 +203,7 @@ public sealed class SyncTests : IClassFixture<HubFixture>
         push["incidents"] = new JsonArray();
         var result = await b.Push(push);
         Assert.All(result["rejected"]!.AsArray(), r => Assert.NotEqual(RejectReasons.NotYourDevice, Fields.String((JsonObject)r!, "reason")));
-        Assert.Equal(8, hub.Store.AllEntries(hub.HomeAssociationId).Count(e => Fields.String(e, "deviceId") == a.DeviceId));
+        Assert.Equal(9, hub.Store.AllEntries(hub.HomeAssociationId).Count(e => Fields.String(e, "deviceId") == a.DeviceId));
         Assert.DoesNotContain(hub.Store.AllEntries(tenantB), e => Fields.String(e, "deviceId") == a.DeviceId);
         // Admin and peers: B's staff cannot read A's devices (403 is the role, and the list
         // would be B's anyway); A's admin cannot revoke B's device (404).
@@ -228,12 +230,12 @@ public sealed class SyncTests : IClassFixture<HubFixture>
         await b.EnrollWithCode(await admin.Invite(), "laptop B");
 
         var pushed = await a.Push(a.OwnWalkthrough());
-        Assert.Equal(10, pushed["accepted"]!.GetValue<long>());
+        Assert.Equal(11, pushed["accepted"]!.GetValue<long>());
 
         // B's round: summary, the mutable shapes, then entries per device above its watermark.
         var summary = await HubClient.Json(await b.Get("/sync/summary"));
         var aMark = summary["devices"]!.AsArray().Select(d => (JsonObject)d!).Single(d => Fields.String(d, "deviceId") == a.DeviceId);
-        Assert.Equal(11, aMark["maxSeq"]!.GetValue<long>());
+        Assert.Equal(12, aMark["maxSeq"]!.GetValue<long>());
         var register = await HubClient.Json(await b.Get("/sync/register"));
         Assert.Contains(register["register"]!.AsArray(), r => Fields.String((JsonObject)r!, "id") == a.Id(Fixtures.Hans));
         var incidents = await HubClient.Json(await b.Get("/sync/incidents"));
@@ -250,8 +252,8 @@ public sealed class SyncTests : IClassFixture<HubFixture>
             }
             seq = page["nextSeq"]!.GetValue<long>();
         }
-        Assert.Equal(8, entries.Count);
-        Assert.Equal(new[] { 1L, 2, 6, 7, 8, 9, 10, 11 }, entries.Select(e => Fields.RequireInteger(e, "deviceSeq")));
+        Assert.Equal(9, entries.Count);
+        Assert.Equal(new[] { 1L, 2, 6, 7, 8, 9, 10, 11, 12 }, entries.Select(e => Fields.RequireInteger(e, "deviceSeq")));
         // Exactly as stored: the entry B reads equals the entry A pushed.
         var expected = a.OwnWalkthrough()["entries"]!.AsArray().Select(e => (JsonObject)e!).First(e => Fields.String(e, "id") == a.Id(Fixtures.W.Note));
         Assert.Equal(Canonical.Serialize(expected), Canonical.Serialize(entries.First(e => Fields.String(e, "id") == a.Id(Fixtures.W.Note))));
@@ -341,8 +343,8 @@ public sealed class SyncTests : IClassFixture<HubFixture>
         // admin's device is not a hub, so those are hub_only even from a peer).
         var envelope = admin.OwnWalkthrough();
         var result = await peer.Push(envelope);
-        Assert.Equal(10, result["accepted"]!.GetValue<long>());
-        Assert.Equal(3, result["rejected"]!.AsArray().Count);
+        Assert.Equal(11, result["accepted"]!.GetValue<long>());
+        Assert.Equal(4, result["rejected"]!.AsArray().Count);
 
         // Under the hub's own device id, the radio facts pass: the hub writes them.
         var hubs = Fixtures.Walkthrough();
@@ -356,6 +358,9 @@ public sealed class SyncTests : IClassFixture<HubFixture>
                 entry.AsObject().Remove("refersTo");
                 entry["type"] = EntryTypes.Note;
                 entry.AsObject().Remove("newStatus");
+                // The assignment (P4-14) turned into a note loses what only an assignment has.
+                entry.AsObject().Remove("counterpartyId");
+                entry.AsObject().Remove("assigned");
                 entry["text"] = "x";
             }
         }

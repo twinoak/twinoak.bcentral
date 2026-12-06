@@ -78,10 +78,10 @@ describe("round trip of contract/examples/walkthrough.json", () => {
     const walkthrough = loadWalkthrough();
     const store = await openTestStore({ deviceId: walkthrough.deviceId });
     await store.importEnvelope(walkthrough);
-    expect(await store.lastDeviceSeq()).toBe(11);
+    expect(await store.lastDeviceSeq()).toBe(13);
 
     const next = await store.appendEntry(note("after import"));
-    expect(next.deviceSeq).toBe(12);
+    expect(next.deviceSeq).toBe(14);
     store.close();
   });
 
@@ -90,7 +90,7 @@ describe("round trip of contract/examples/walkthrough.json", () => {
     const store = await openTestStore({ deviceId: "01JB8ZK3QX9V2M4N6P8R0T2W00" });
     await store.importEnvelope(walkthrough);
     expect(await store.lastDeviceSeq()).toBe(0);
-    expect((await store.allEntries()).length).toBe(11);
+    expect((await store.allEntries()).length).toBe(13);
     store.close();
   });
 
@@ -99,8 +99,8 @@ describe("round trip of contract/examples/walkthrough.json", () => {
     const store = await openTestStore({ deviceId: walkthrough.deviceId });
     await store.importEnvelope(walkthrough);
     await expect(store.importEnvelope(walkthrough)).rejects.toThrow();
-    expect((await store.allEntries()).length).toBe(11);
-    expect(await store.lastDeviceSeq()).toBe(11);
+    expect((await store.allEntries()).length).toBe(13);
+    expect(await store.lastDeviceSeq()).toBe(13);
     store.close();
   });
 
@@ -132,7 +132,12 @@ describe("appendEntry", () => {
     expect(first.timestamp).toBe(new Date(TEST_CLOCK_START).toISOString());
     expect(second.timestamp).toBe(new Date(TEST_CLOCK_START + 1000).toISOString());
     expect(first.clockTrust).toBe("manual");
-    expect(first).toMatchObject({ incidentId: INCIDENT, operator: "Thomas", type: "note", text: "one" });
+    expect(first).toMatchObject({
+      incidentId: INCIDENT,
+      operator: "Thomas",
+      type: "note",
+      text: "one",
+    });
 
     expect(await store.getEntry(first.id)).toStrictEqual(first);
     expect(await store.allEntries()).toStrictEqual([first, second]);
@@ -148,7 +153,11 @@ describe("appendEntry", () => {
 
   it("does not store optional fields passed as undefined", async () => {
     const store = await openTestStore();
-    const entry = await store.appendEntry({ ...note("x"), refersTo: undefined, counterpartyId: undefined });
+    const entry = await store.appendEntry({
+      ...note("x"),
+      refersTo: undefined,
+      counterpartyId: undefined,
+    });
     expect("refersTo" in entry).toBe(false);
     expect("counterpartyId" in entry).toBe(false);
     const stored = await store.getEntry(entry.id);
@@ -190,7 +199,9 @@ describe("appendEntry", () => {
     for (const entry of pending) {
       seqs.push((await entry).deviceSeq);
     }
-    expect([...seqs].sort((a, b) => a - b)).toStrictEqual(Array.from({ length: 25 }, (_, i) => i + 1));
+    expect([...seqs].sort((a, b) => a - b)).toStrictEqual(
+      Array.from({ length: 25 }, (_, i) => i + 1),
+    );
     store.close();
   });
 
@@ -200,12 +211,39 @@ describe("appendEntry", () => {
 
     const invalid: NewJournalEntry[] = [
       // message_out without a counterparty, and one without a text
-      { incidentId: INCIDENT, operator: "Thomas", type: "message_out", transport: "mesh", text: "x" },
-      { incidentId: INCIDENT, operator: "Thomas", type: "message_out", transport: "mesh", counterpartyId: HANS },
+      {
+        incidentId: INCIDENT,
+        operator: "Thomas",
+        type: "message_out",
+        transport: "mesh",
+        text: "x",
+      },
+      {
+        incidentId: INCIDENT,
+        operator: "Thomas",
+        type: "message_out",
+        transport: "mesh",
+        counterpartyId: HANS,
+      },
       // a phone message_out with a batchId (P3-07: a plain record has none)
-      { incidentId: INCIDENT, operator: "Thomas", type: "message_out", transport: "phone", counterpartyId: HANS, batchId: "01JB8ZK3QX9V2M4N6P8R0T2X10", text: "x" },
+      {
+        incidentId: INCIDENT,
+        operator: "Thomas",
+        type: "message_out",
+        transport: "phone",
+        counterpartyId: HANS,
+        batchId: "01JB8ZK3QX9V2M4N6P8R0T2X10",
+        text: "x",
+      },
       // message_in over mesh without dedupeKey
-      { incidentId: INCIDENT, operator: "Thomas", type: "message_in", transport: "mesh", counterpartyId: HANS, text: "R1" },
+      {
+        incidentId: INCIDENT,
+        operator: "Thomas",
+        type: "message_in",
+        transport: "mesh",
+        counterpartyId: HANS,
+        text: "R1",
+      },
       // status_change with a counterparty
       { ...statusChange(INCIDENT, "closed"), counterpartyId: HANS },
       // note with a status
@@ -241,7 +279,9 @@ describe("appendEntry", () => {
     expect(await store.lastDeviceSeq()).toBe(1);
     expect(await store.entryByDedupeKey(key)).toStrictEqual(first);
 
-    const other = await store.appendEntry(messageIn("R1", await dedupeKey(HANS_KEY, 1793214221, "R1")));
+    const other = await store.appendEntry(
+      messageIn("R1", await dedupeKey(HANS_KEY, 1793214221, "R1")),
+    );
     expect(other.id).not.toBe(first.id);
     expect(other.deviceSeq).toBe(2);
     store.close();
@@ -271,7 +311,9 @@ describe("queries", () => {
     expect(await store.statusOf(out.id)).toBe("sent");
     const delivered = await store.appendEntry(statusChange(out.id, "delivered"));
     expect(await store.statusOf(out.id)).toBe("delivered");
-    const inbound = await store.appendEntry(messageIn("Alle ok", await dedupeKey(HANS_KEY, 1793214220, "Alle ok")));
+    const inbound = await store.appendEntry(
+      messageIn("Alle ok", await dedupeKey(HANS_KEY, 1793214220, "Alle ok")),
+    );
     expect(await store.statusOf(out.id)).toBe("delivered");
     const aside = await store.appendEntry(note("phone call"));
     // A courier record: a message_out whose status is null, not pending (P3-07).
@@ -286,7 +328,14 @@ describe("queries", () => {
     expect(await store.statusOf(courier.id)).toBeNull();
     await expect(store.statusOf("01JB8ZK3QX9V2M4N6P8R0T2X99")).rejects.toThrow(RangeError);
 
-    expect(await store.entriesForIncident(INCIDENT)).toStrictEqual([out, sent, delivered, inbound, aside, courier]);
+    expect(await store.entriesForIncident(INCIDENT)).toStrictEqual([
+      out,
+      sent,
+      delivered,
+      inbound,
+      aside,
+      courier,
+    ]);
     expect(await store.entriesForIncident("01JB8ZK3QX9V2M4N6P8R0T2W99")).toStrictEqual([]);
     expect(await store.entriesForCounterparty(HANS)).toStrictEqual([out, inbound, courier]);
     expect(await store.entriesReferringTo(out.id)).toStrictEqual([sent, delivered]);
@@ -321,23 +370,37 @@ describe("incidents and register", () => {
       updatedAt: new Date(TEST_CLOCK_START + 1000).toISOString(),
     });
     await expect(store.putIncident({ ...incident, name: "" })).rejects.toThrow(ValidationError);
-    await expect(store.createIncident({ name: "", createdBy: "Thomas" })).rejects.toThrow(ValidationError);
+    await expect(store.createIncident({ name: "", createdBy: "Thomas" })).rejects.toThrow(
+      ValidationError,
+    );
     expect((await store.allIncidents()).length).toBe(1);
     store.close();
   });
 
   it("a drill is created with drill: true, a real incident without the key, and neither can become the other (P1-05)", async () => {
     const store = await openTestStore();
-    const drill = await store.createIncident({ name: "Øvelse 2. november", createdBy: "Thomas", drill: true });
+    const drill = await store.createIncident({
+      name: "Øvelse 2. november",
+      createdBy: "Thomas",
+      drill: true,
+    });
     expect(drill.drill).toBe(true);
-    const real = await store.createIncident({ name: "Strømsvigt", createdBy: "Thomas", drill: false });
+    const real = await store.createIncident({
+      name: "Strømsvigt",
+      createdBy: "Thomas",
+      drill: false,
+    });
     expect("drill" in real).toBe(false);
     expect(await store.getIncident(drill.id)).toStrictEqual(drill);
     expect(await store.getIncident(real.id)).toStrictEqual(real);
 
     // The flag is fixed at creation: a real incident cannot be converted to a drill or back.
-    await expect(store.putIncident({ ...real, drill: true })).rejects.toBeInstanceOf(DrillChangeError);
-    await expect(store.putIncident({ ...drill, drill: false })).rejects.toBeInstanceOf(DrillChangeError);
+    await expect(store.putIncident({ ...real, drill: true })).rejects.toBeInstanceOf(
+      DrillChangeError,
+    );
+    await expect(store.putIncident({ ...drill, drill: false })).rejects.toBeInstanceOf(
+      DrillChangeError,
+    );
     const { drill: _dropped, ...withoutFlag } = drill;
     void _dropped;
     await expect(store.putIncident(withoutFlag)).rejects.toBeInstanceOf(DrillChangeError);
@@ -349,7 +412,11 @@ describe("incidents and register", () => {
     // Every put stamps a new updatedAt (the refused ones above consumed clock readings too).
     await store.putIncident({ ...drill, name: "Øvelse, efterår" });
     const renamedDrill = await store.getIncident(drill.id);
-    expect(renamedDrill).toStrictEqual({ ...drill, name: "Øvelse, efterår", updatedAt: renamedDrill?.updatedAt });
+    expect(renamedDrill).toStrictEqual({
+      ...drill,
+      name: "Øvelse, efterår",
+      updatedAt: renamedDrill?.updatedAt,
+    });
     expect((renamedDrill?.updatedAt ?? "") > drill.updatedAt).toBe(true);
     await store.putIncident({ ...real, name: "Strømsvigt 28. oktober", drill: false });
     const renamedReal = await store.getIncident(real.id);
@@ -385,9 +452,9 @@ describe("incidents and register", () => {
       updatedAt: new Date(TEST_CLOCK_START + 1000).toISOString(),
     });
 
-    await expect(store.putRegisterEntry({ ...entry, publicKey: HANS_KEY.toUpperCase() })).rejects.toThrow(
-      ValidationError,
-    );
+    await expect(
+      store.putRegisterEntry({ ...entry, publicKey: HANS_KEY.toUpperCase() }),
+    ).rejects.toThrow(ValidationError);
     await expect(
       store.createRegisterEntry({ publicKey: "7a", label: "x", origin: "issued" }),
     ).rejects.toThrow(ValidationError);
@@ -411,7 +478,11 @@ describe("incidents and register", () => {
 
   it("exportEnvelope keeps drills and real incidents apart when scoped, and the drill file is named -drill (P1-05)", async () => {
     const store = await openTestStore();
-    const hans = await store.createRegisterEntry({ publicKey: HANS_KEY, label: "Hans", origin: "adhoc" });
+    const hans = await store.createRegisterEntry({
+      publicKey: HANS_KEY,
+      label: "Hans",
+      origin: "adhoc",
+    });
     const real = await store.createIncident({ name: "Strømsvigt", createdBy: "Thomas" });
     const drill = await store.createIncident({ name: "Øvelse", createdBy: "Thomas", drill: true });
     const realNote = await store.appendEntry({ ...note("rigtig"), incidentId: real.id });

@@ -9,7 +9,7 @@ validate against it, and nothing is inferred that is not in it.
 | `journal.schema.json` | JSON Schema (2020-12) for incidents, the register and journal entries; also the export file format and the body of `POST /sync/entries` |
 | `sync-api.openapi.yaml` | OpenAPI 3.1: the hub API every peer speaks (browser ↔ box, browser ↔ internet hub, box ↔ internet hub) — auth, sync, events, radio, peers, the box portal; every journal shape a `$ref` into the schema (P4-01) |
 | `sync-protocol.md` | the sync algorithm in words, the authorization model (device keys, three roles, the ownership rule, the single-writer rule, signatures), client failover, the box lifecycle, one full round as an example |
-| `examples/walkthrough.json` | a valid journal: an order, delivery, a free-text reply, a note, a courier record with a point opened and closed on it, a correction, incident closed |
+| `examples/walkthrough.json` | a valid journal: an order, delivery, a free-text reply, a note, a courier record with a point opened and closed on it, a correction, incident closed; then (P4-14) Hans assigned to the point and a message from him tagged with it |
 | `package.json`, `redocly.yaml` | the pinned OpenAPI validator: `npm install` once, then `npm run lint` |
 
 Rules the schema encodes:
@@ -20,6 +20,8 @@ Rules the schema encodes:
 - every timestamp carries a clock trust (`ntp` / `manual` / `unknown`)
 - a register entry is a *contact* — a person the staff talk to; `publicKey` (and with it `origin`) only when they have a radio; `phone` optional
 - a `point` (da: *punkt*) is something to follow up on, opened from any entry (`refersTo`), open until a `status_change` `closed` refers to it, reopened by `reopened`; one point per origin entry
+- an `assignment` puts a register entry on a point (`refersTo` the point, `counterpartyId` the contact, `assigned` true) or releases it (false); the current assignments are the latest entry per pair; a `message_in` is tagged (`pointIds`) with its sender's current assignments at arrival, a `message_out` and a `note` with the point the operator chose — set at creation, never changed (P4-14)
+- one incident (da: *indsats*, the operation) is open per hub at a time; what goes on at once are points inside it
 - a send-to-all stamps one `batchId` on every `message_out` it creates; a single send has none
 - an incident and a register entry are the two mutable shapes: each carries `updatedAt`, set by the writer at every write, and a peer keeps the newest version (`sync-protocol.md`)
 - incoming mesh messages carry a dedupe key (sender key + sender timestamp + text) so a radio retry or a sync replay never produces two entries

@@ -99,6 +99,52 @@ public sealed class DeriveTests
         Assert.Single(Points.OpenPoints(again));
     }
 
+    private static Entry Assignment(int seq, string at, string pointId, string registerEntryId, bool assigned)
+    {
+        return Entry.From(new JsonObject
+        {
+            ["id"] = Fixtures.Id(seq),
+            ["incidentId"] = Fixtures.Incident,
+            ["deviceId"] = Fixtures.Device,
+            ["deviceSeq"] = seq,
+            ["timestamp"] = at,
+            ["clockTrust"] = ClockTrusts.Manual,
+            ["operator"] = "Thomas",
+            ["type"] = EntryTypes.Assignment,
+            ["refersTo"] = pointId,
+            ["counterpartyId"] = registerEntryId,
+            ["assigned"] = assigned,
+        });
+    }
+
+    [Fact]
+    public void The_walkthrough_assigns_Hans_to_the_point_and_tags_his_message_with_it()
+    {
+        // The current assignments: the latest entry per pair says true; before it, nothing.
+        Assert.Equal([Fixtures.W.Courier2Point], Assignments.CurrentAssignments(Walkthrough, Fixtures.Hans, null));
+        Assert.Equal([Fixtures.W.Courier2Point], Assignments.CurrentAssignments(Walkthrough, Fixtures.Hans, Timestamps.Parse("2026-10-28T19:10:30Z")));
+        Assert.Empty(Assignments.CurrentAssignments(Walkthrough, Fixtures.Hans, Timestamps.Parse("2026-10-28T19:10:00Z")));
+        Assert.Empty(Assignments.CurrentAssignments(Walkthrough, Fixtures.Id(60), null));
+        Assert.Equal([Fixtures.Hans], Assignments.AssignedContacts(Walkthrough, Fixtures.W.Courier2Point));
+        var tagged = Find(Fixtures.W.TaggedIn);
+        Assert.Equal([Fixtures.W.Courier2Point], tagged.PointIds);
+        Assert.Equal(tagged.PointIds, Assignments.IncomingTags(Walkthrough, Fixtures.Hans, tagged.Timestamp));
+        Assert.Null(Assignments.IncomingTags(Walkthrough, Fixtures.Id(60), tagged.Timestamp));
+        Assert.Empty(Find(Fixtures.W.Order1).PointIds);
+        Assert.True(Find(Fixtures.W.HansAssigned).Assigned);
+        Assert.Null(Find(Fixtures.W.Order1).Assigned);
+
+        // Released at 19:45: untagged from then on; assigned to a second point too: both, in id
+        // order; the latest entry per pair wins whatever the order read.
+        var released = Assignment(90, "2026-10-28T19:45:00Z", Fixtures.W.Courier2Point, Fixtures.Hans, false);
+        Assert.Empty(Assignments.CurrentAssignments([.. Walkthrough, released], Fixtures.Hans, null));
+        Assert.Equal([Fixtures.W.Courier2Point], Assignments.CurrentAssignments([.. Walkthrough, released], Fixtures.Hans, Timestamps.Parse("2026-10-28T19:44:59Z")));
+        var second = Assignment(91, "2026-10-28T19:46:00Z", Fixtures.Id(70), Fixtures.Hans, true);
+        var again = Assignment(92, "2026-10-28T19:47:00Z", Fixtures.W.Courier2Point, Fixtures.Hans, true);
+        Assert.Equal([Fixtures.W.Courier2Point, Fixtures.Id(70)], Assignments.CurrentAssignments([again, second, released, .. Walkthrough], Fixtures.Hans, null));
+        Assert.Equal([Fixtures.Hans], Assignments.AssignedContacts([again, second, released, .. Walkthrough], Fixtures.Id(70)));
+    }
+
     [Fact]
     public void Nothing_in_the_walkthrough_is_undelivered_and_a_waiting_order_is()
     {
@@ -234,14 +280,16 @@ public sealed class DeriveTests
     public void Last_heard_from_is_the_latest_message_in_per_contact()
     {
         var heard = Undelivered.LastHeardFrom(Walkthrough);
-        Assert.Equal("2026-10-28T19:05:12Z", heard[Fixtures.Hans]);
+        Assert.Equal("2026-10-28T19:12:00Z", heard[Fixtures.Hans]);
         Assert.Single(heard);
     }
 
     [Fact]
     public void Sorted_oldest_first_is_the_walkthrough_order()
     {
+        // By timestamp, not by deviceSeq: the two P4-14 entries (12, 13) were appended to the file
+        // but happened at 19:10:30 and 19:12, between the point (8) and its closing (9).
         var shuffled = Enumerable.Reverse(Walkthrough).ToList();
-        Assert.Equal(Walkthrough.Select(e => e.DeviceSeq), StatusChain.SortedOldestFirst(shuffled).Select(e => e.DeviceSeq));
+        Assert.Equal([1L, 2, 3, 4, 5, 6, 7, 8, 12, 13, 9, 10, 11], StatusChain.SortedOldestFirst(shuffled).Select(e => e.DeviceSeq));
     }
 }

@@ -162,6 +162,24 @@ describe("the board (P4-13)", () => {
     expect(en["board.undelivered.progress"]).toBe("{delivered}/{total} delivered");
   });
 
+  it("shows who is on each open point as chips, the quiet ones marked, and keeps the latest column unfiltered (P4-14)", () => {
+    expect(page).toContain("assignmentsByPoint(entries)");
+    expect(page).toContain("data-board-assigned={row.view.point.id}");
+    expect(page).toContain("data-assigned={entry.id}");
+    expect(page).toContain('data-quiet={quietIds.has(entry.id) ? "true" : undefined}');
+    expect(page).toContain(
+      'return never === undefined ? "" : never ? "chip-danger" : "chip-warn";',
+    );
+    // The board reads nothing of the journal's point filter: the wall shows the operation.
+    expect(page).not.toContain("pointFilter");
+    expect(page).not.toContain("entriesForPoint");
+    expect(page).toContain("const rows = $derived(buildTimeline(entries));");
+    const css = read("styles/components.css");
+    expect(css).toMatch(/^\.board-assigned \{\s*grid-column: 1 \/ -1;/m);
+    const script = readFileSync(join(appDir, "scripts", "screenshots.mjs"), "utf8");
+    expect(script).toContain('"[data-board-assigned]"');
+  });
+
   it("is in the screenshot set at 1920 × 1080, at both sizes", () => {
     const script = readFileSync(join(appDir, "scripts", "screenshots.mjs"), "utf8");
     expect(script).toContain("[1920, 1080]");
