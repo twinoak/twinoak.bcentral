@@ -39,7 +39,7 @@ RUN dotnet publish BCentral.Hub/BCentral.Hub.csproj -a $TARGETARCH -c Release --
 
 # ---- the runtime: non-root, /data for the store, /contract and /app read-only -----------------
 # mcr.microsoft.com/dotnet/aspnet:10.0
-FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:446dbac5f41166b69462c29c109999b5bfc893993c4fe112cfe4a25e953272c5 AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:11.0@sha256:529e320c926237e4e65460db697c580d8f83c0c573bb340e6846a7e8d46cb8bf AS runtime
 ARG VERSION=0.0.0-dev
 LABEL org.opencontainers.image.title="BCentral hub" \
       org.opencontainers.image.source="https://github.com/twinoak/twinoak.bcentral" \
