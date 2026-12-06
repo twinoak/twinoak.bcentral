@@ -24,7 +24,7 @@ RUN npm run build -- --base=/ \
 
 # ---- the hub: the SDK restores and publishes for the target architecture ----------------------
 # mcr.microsoft.com/dotnet/sdk:10.0
-FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0@sha256:cf3f65c82e25016f002204a1940137934f5a368b4fa7084b6b744b08a4832eff AS hub
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:11.0@sha256:df45bb838cf806ad4436aac1bf2246187824dd6b87c7c6d08b35238a33a57112 AS hub
 ARG TARGETARCH
 ARG VERSION=0.0.0-dev
 WORKDIR /src/hub
