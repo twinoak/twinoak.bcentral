@@ -125,12 +125,14 @@ describe("the box portal", () => {
     expect(box.auditKinds).toContain("factory_reset");
   });
 
-  it("pairs with the internet hub, lists the peers, says sync-now is not there yet, and probes another hub", async () => {
+  it("pairs with the internet hub, lists the peers, asks for a round when the uplink is up, and probes another hub", async () => {
     const rig = await boxRig({ mode: "operational" });
     const { auth, portal, box, net } = rig;
     await auth.start();
     await auth.enrolWithAdminPassword(ADMIN_PASSWORD, "Admin laptop");
+    expect(portal.peers()).toBeNull();
     expect(await portal.listPeers()).toEqual([]);
+    expect(portal.peers()).toEqual([]);
     const unreachable = await portal
       .pair("https://nowhere.example", "ABCDEFGHIJKLMNOP")
       .catch((error: unknown) => error);
@@ -139,9 +141,32 @@ describe("the box portal", () => {
     const peer = await portal.pair(NET, "ABCDEFGHIJKLMNOP");
     expect(peer.name).toBe("hub");
     expect((await portal.listPeers()).map((row) => row.url)).toEqual([NET]);
-    const syncNow = await portal.syncPeerNow(peer.id).catch((error: unknown) => error);
-    expect((syncNow as BoxActionError).code).toBe("not_implemented");
-    expect((syncNow as BoxActionError).status).toBe(501);
+    // The round runs only while the box's uplink is up (P4-12): 409 uplink_down before.
+    const down = await portal.syncPeerNow(peer.id).catch((error: unknown) => error);
+    expect((down as BoxActionError).code).toBe("uplink_down");
+    expect((down as BoxActionError).status).toBe(409);
+    box.boxStatus = {
+      mode: "operational",
+      at: "2026-12-06T10:00:00Z",
+      presence: { open: false, until: null },
+      uplink: { kind: "ethernet", up: true },
+    };
+    const started = await portal.syncPeerNow(peer.id);
+    expect(started.syncing).toBe(true);
+    // The status carries the peers, and a `peer` event replaces the row by id.
+    await portal.refreshStatus();
+    expect(portal.peers()?.map((row) => row.syncing)).toEqual([true]);
+    portal.applyPeer({
+      ...peer,
+      syncing: false,
+      lastSuccessAt: "2026-12-06T10:01:00Z",
+      lastAttempt: { at: "2026-12-06T10:01:00Z", ok: true, pulled: 3, pushed: 1, error: null },
+    });
+    expect(portal.peers()).toHaveLength(1);
+    expect(portal.peers()?.[0]?.lastSuccessAt).toBe("2026-12-06T10:01:00Z");
+    expect(portal.peers()?.[0]?.syncing).toBe(false);
+    portal.reset();
+    expect(portal.peers()).toBeNull();
     expect(await portal.probe(NET)).toBe(true);
     net.reachable = false;
     expect(await portal.probe(NET)).toBe(false);

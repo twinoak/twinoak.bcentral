@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import {
   certChipModel,
   clockChip,
+  peerLine,
   radioChip,
   statusChips,
   storageChip,
@@ -15,6 +16,7 @@ import {
   viaText,
   type BoxInput,
   type ChipInputs,
+  type PeerLineInput,
   type RadioInput,
   type StorageInput,
   type SyncInput,
@@ -122,6 +124,45 @@ describe("the sync chip", () => {
     expect(syncChip({ ...syncLive, phase: "syncing" }).action).toBeNull();
     expect(syncChip({ ...syncLive, phase: "syncing" }).label).toEqual({ key: "sync.syncing" });
     expect(syncChip({ ...syncLive, phase: "setup" }).tint).toBe("warn");
+  });
+
+  // The box's own round with the internet hub (P4-12).
+  const peerFine: PeerLineInput = {
+    uplinkUp: true,
+    sinceText: "40 s",
+    lastError: null,
+    syncing: false,
+  };
+
+  it("on a box the popover gains the peer line: 'Internet hub: 40 s ago' before the numbers", () => {
+    const chip = syncChip({ ...syncLive, peer: peerFine });
+    expect(chip.sentences[1]).toEqual({ key: "sync.peer.synced", params: { elapsed: "40 s" } });
+    expect(chip.sentences[2]?.key).toBe("sync.numbers");
+    // The line is there whatever the chip's own phase; nowhere off a box.
+    expect(syncChip({ ...syncLive, phase: "unreachable", peer: peerFine }).sentences[1]).toEqual({
+      key: "sync.peer.synced",
+      params: { elapsed: "40 s" },
+    });
+    expect(syncChip({ ...syncLive, peer: null }).sentences[1]?.key).toBe("sync.numbers");
+    expect(syncChip(syncLive).sentences[1]?.key).toBe("sync.numbers");
+  });
+
+  it("the peer line: waiting for uplink while it is down, syncing, never, and the failed attempt", () => {
+    expect(peerLine({ ...peerFine, uplinkUp: false })).toEqual({ key: "sync.peer.waiting" });
+    // Down wins over everything: nothing is tried while the uplink is down.
+    expect(peerLine({ ...peerFine, uplinkUp: false, lastError: "peer_unreachable" })).toEqual({
+      key: "sync.peer.waiting",
+    });
+    expect(peerLine({ ...peerFine, syncing: true })).toEqual({ key: "sync.peer.syncing" });
+    expect(peerLine({ ...peerFine, sinceText: null })).toEqual({ key: "sync.peer.never" });
+    expect(peerLine({ ...peerFine, sinceText: null, lastError: "device_revoked" })).toEqual({
+      key: "sync.peer.failed",
+      params: { error: "device_revoked" },
+    });
+    expect(peerLine({ ...peerFine, lastError: "peer_unreachable" })).toEqual({
+      key: "sync.peer.failedAfter",
+      params: { elapsed: "40 s", error: "peer_unreachable" },
+    });
   });
 });
 

@@ -74,7 +74,7 @@ public static class Peering
     }
 }
 
-// /peers: list, pair, remove, sync-now (the scheduler is P4-12).
+// /peers: list, pair, remove, sync-now (the scheduler is PeerSyncService, P4-12).
 public static class PeerRoutes
 {
     public const string HttpClientName = "peer";
@@ -245,7 +245,12 @@ public static class PeerRoutes
         return Results.NoContent();
     }
 
-    private static IResult SyncNow(HttpContext context, string peerId, SqliteStore store)
+    // The round starts at the scheduler's next tick and the answer is the row as it now reads
+    // (syncing: true); the outcome arrives as a `peer` event and on GET /peers. 409 sync_running
+    // while a round with this peer is under way, 409 uplink_down on a box whose uplink is down,
+    // and 409 not_initiator on the internet hub, which never calls a box (the P4-12 report names
+    // that code as a contract gap).
+    private static IResult SyncNow(HttpContext context, string peerId, SqliteStore store, PeerSyncService scheduler)
     {
         var (session, error) = Guard.Admin(context);
         if (error is not null)
@@ -256,6 +261,16 @@ public static class PeerRoutes
         {
             return Errors.NotFound();
         }
-        return Errors.NotImplemented("the peer sync round (P4-12)");
+        var refused = scheduler.RequestNow(peerId);
+        if (refused is not null)
+        {
+            return Errors.Conflict(refused, refused switch
+            {
+                ErrorCodes.SyncRunning => "A round with this peer is under way.",
+                ErrorCodes.UplinkDown => "The box's uplink is down; the round runs when it is back.",
+                _ => "The internet hub initiates no round; the box's round syncs both ways.",
+            });
+        }
+        return Wire.Ok(store.Peer(session.AssociationId, peerId)!, 202);
     }
 }

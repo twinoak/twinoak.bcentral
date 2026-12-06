@@ -3,3 +3,5 @@
 node_modules/
 e2e/test-results/
 e2e/playwright-report/
+# The internet hub's self-signed certificate, written by e2e/run.mjs for each run (P4-12).
+e2e/.certs/

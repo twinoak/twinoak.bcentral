@@ -79,8 +79,19 @@ public sealed class HubFixture : WebApplicationFactory<Program>
     public string Origin => settings["BCENTRAL_PUBLIC_URL"];
     public TestClock Clock { get; } = new();
     public LogSink Logs { get; } = new();
-    // Another hub whose TestServer answers this hub's outgoing peer calls (pairing).
+    // Another hub whose TestServer answers this hub's outgoing peer calls (pairing, the round).
     public HubFixture? PeerTarget { get; set; }
+    // Every outgoing peer call counted (the "no call while the uplink is down" rule), a hook
+    // that may hold a call (a round under way), and a fault that fails one (a round interrupted).
+    public int PeerRequests => Volatile.Read(ref peerRequests);
+    public Func<HttpRequestMessage, Task>? PeerHook { get; set; }
+    public Func<HttpRequestMessage, Exception?>? PeerFault { get; set; }
+    private int peerRequests;
+
+    public void ResetPeerRequests()
+    {
+        Volatile.Write(ref peerRequests, 0);
+    }
 
     public SqliteStore Store => Services.GetRequiredService<SqliteStore>();
     public string HomeAssociationId => Services.GetRequiredService<HomeAssociation>().AssociationId;
@@ -101,7 +112,9 @@ public sealed class HubFixture : WebApplicationFactory<Program>
             if (PeerTarget is not null)
             {
                 var target = PeerTarget;
-                b.Services.AddHttpClient(Peers.PeerRoutes.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => target.Server.CreateHandler());
+                b.Services.AddHttpClient(Peers.PeerRoutes.HttpClientName)
+                    .ConfigurePrimaryHttpMessageHandler(() => target.Server.CreateHandler())
+                    .AddHttpMessageHandler(() => new PeerHandler(this));
             }
         }, Clock);
         app.Start();
@@ -125,6 +138,47 @@ public sealed class HubFixture : WebApplicationFactory<Program>
         File.WriteAllText(Path.Combine(directory, "manifest.webmanifest"), "{\"name\":\"BCentral\"}\n");
         File.WriteAllText(Path.Combine(directory, "version.txt"), "0.4.0-test\n");
         return directory;
+    }
+
+    // Writes the agent's status.json of a box fixture with the uplink up or down (the peer sync
+    // scheduler and the presence window read it).
+    public void SetUplink(bool up)
+    {
+        var status = new JsonObject
+        {
+            ["mode"] = HubOptions.ModeOperational,
+            ["at"] = Timestamps.Wire(Clock.Now),
+            ["presence"] = new JsonObject { ["open"] = false, ["until"] = null },
+            ["uplink"] = new JsonObject { ["kind"] = "ethernet", ["up"] = up, ["interface"] = "eth0", ["at"] = Timestamps.Wire(Clock.Now) },
+        };
+        var path = Path.Combine(DataDirectory, "status.json");
+        File.WriteAllText(path + ".tmp", Fields.Serialize(status));
+        File.Move(path + ".tmp", path, overwrite: true);
+    }
+
+    // Sits between this hub's peer client and the target's TestServer.
+    private sealed class PeerHandler : DelegatingHandler
+    {
+        private readonly HubFixture hub;
+
+        public PeerHandler(HubFixture hub)
+        {
+            this.hub = hub;
+        }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref hub.peerRequests);
+            if (hub.PeerHook is { } hook)
+            {
+                await hook(request);
+            }
+            if (hub.PeerFault?.Invoke(request) is { } fault)
+            {
+                throw fault;
+            }
+            return await base.SendAsync(request, cancellationToken);
+        }
     }
 
     protected override void Dispose(bool disposing)

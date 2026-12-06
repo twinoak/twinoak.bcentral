@@ -1,8 +1,17 @@
-# The stack the end-to-end harness runs against (P4-07): a box-role hub built from this
+# The stack the end-to-end harness runs against (P4-07, P4-12): a box-role hub built from this
 # repository, serving the app on http://localhost:8080 and talking to the fake companion over
 # TCP; the fake with a control port the test drives (inject a message, drop and restore the
-# link, read what it was asked to send). No TLS and no Caddy: BCENTRAL_PUBLIC_URL is the origin
-# the browser opens, because the devices sign it at login.
+# link, read what it was asked to send); and an internet-role hub of the same image on
+# https://internet:8443, which the box pairs with and syncs to over its "uplink" (P4-12). No
+# Caddy: BCENTRAL_PUBLIC_URL is the origin the browser opens, because the devices sign it at
+# login — plain HTTP for the box, and for the internet hub HTTPS served by Kestrel itself with
+# the self-signed certificate e2e/run.mjs writes into e2e/.certs (pairing is https-only by
+# contract). The box trusts that certificate through OpenSSL's SSL_CERT_FILE; the browser is told
+# to ignore it and to resolve `internet` to 127.0.0.1 (e2e/playwright.config.ts).
+#
+# The two hubs serve one association (BCENTRAL_ASSOCIATION_ID on both, as deploy/README.md says
+# for a real pair); the box's uplink flag is the agent's status.json under the box's /data, which
+# the test writes (there is no agent here).
 #
 # The two passwords are seeded as their hashes (`hash-password` output of the hub image), so the
 # stack needs no environment: staff `stab-kaffe-lygte-9-nord`, admin `admin-regn-kort-4-vest` —
@@ -11,7 +20,8 @@
 # The fake's timings are the harness's parameters: E2E_ACK_DELAY_MS (the receipt after SENT,
 # default 1000) and E2E_GAP_SECONDS (the hub's gap between two transmissions, default 0.5).
 # E2E_HUB_PORT and E2E_CONTROL_PORT move the two published ports (8080, 5001), both on
-# 127.0.0.1 only.
+# 127.0.0.1 only; the internet hub's 8443 is fixed, because it is part of the origin the box
+# pairs with and the browser opens.
 #
 #   docker compose -f e2e/docker-compose.e2e.yml -p bcentral-e2e up --build -d
 #   docker compose -f e2e/docker-compose.e2e.yml -p bcentral-e2e down -v
@@ -29,20 +39,47 @@ services:
     container_name: bcentral-e2e-hub
     depends_on:
       - fake
+      - internet
     ports:
       - "127.0.0.1:${E2E_HUB_PORT:-8080}:8080"
     environment:
       BCENTRAL_ROLE: box
       BCENTRAL_NAME: e2e
       BCENTRAL_PUBLIC_URL: http://localhost:${E2E_HUB_PORT:-8080}
+      BCENTRAL_ASSOCIATION_ID: 01JEJ00000000000000000E2E1
       BCENTRAL_STAFF_PASSWORD_HASH: pbkdf2-sha256$$600000$$JnYLEdn/WXqsnq7feRJxSA==$$SXW59MZfheAWiFEakOEbhAHWmZnSh3JB2e6D2H9fblg=
       BCENTRAL_ADMIN_PASSWORD_HASH: pbkdf2-sha256$$600000$$b5YCMvwzk4FJyHZrjMZLqw==$$TpQzi5lUdB62nuqb5QwmAs8SbmIprivsCekjftslmlA=
       BCENTRAL_RADIO: tcp:fake:5000
       BCENTRAL_RADIO_GAP_SECONDS: ${E2E_GAP_SECONDS:-0.5}
       BCENTRAL_RADIO_ACK_MIN_SECONDS: "2"
       BCENTRAL_RADIO_ACK_MAX_SECONDS: "5"
+      # The internet hub's self-signed certificate is the box's trust anchor for its peer calls.
+      SSL_CERT_FILE: /certs/internet.pem
     volumes:
       - hub-e2e-data:/data
+      - ./.certs:/certs:ro
+
+  # The internet hub (P4-12): the same image, role internet, no radio, HTTPS from Kestrel with
+  # the harness's certificate; reached by the box as https://internet:8443 on the compose
+  # network and by the browser on the same origin through the host's 127.0.0.1:8443.
+  internet:
+    image: bcentral-hub:e2e
+    container_name: bcentral-e2e-internet
+    ports:
+      - "127.0.0.1:8443:8443"
+    environment:
+      BCENTRAL_ROLE: internet
+      BCENTRAL_NAME: hub
+      BCENTRAL_PUBLIC_URL: https://internet:8443
+      BCENTRAL_ASSOCIATION_ID: 01JEJ00000000000000000E2E1
+      BCENTRAL_STAFF_PASSWORD_HASH: pbkdf2-sha256$$600000$$JnYLEdn/WXqsnq7feRJxSA==$$SXW59MZfheAWiFEakOEbhAHWmZnSh3JB2e6D2H9fblg=
+      BCENTRAL_ADMIN_PASSWORD_HASH: pbkdf2-sha256$$600000$$b5YCMvwzk4FJyHZrjMZLqw==$$TpQzi5lUdB62nuqb5QwmAs8SbmIprivsCekjftslmlA=
+      ASPNETCORE_URLS: https://+:8443
+      ASPNETCORE_Kestrel__Certificates__Default__Path: /certs/internet.pem
+      ASPNETCORE_Kestrel__Certificates__Default__KeyPath: /certs/internet-key.pem
+    volumes:
+      - internet-e2e-data:/data
+      - ./.certs:/certs:ro
 
   fake:
     build:
@@ -68,3 +105,4 @@ services:
 
 volumes:
   hub-e2e-data:
+  internet-e2e-data:

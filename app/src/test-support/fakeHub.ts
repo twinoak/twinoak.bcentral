@@ -684,7 +684,20 @@ export class FakeHub {
       if (device.role !== "admin") {
         return this.error(403, "admin_role_required", "An admin session is required here.");
       }
-      return this.error(501, "not_implemented", "the peer sync round (P4-12)");
+      // P4-12: the round starts when the agent says the uplink is up; the row says syncing
+      // and goes out as a `peer` event. The round itself is the real hub's.
+      const peer = this.peerRows.find((row) => row["id"] === path.split("/")[2]);
+      if (peer === undefined) {
+        return this.error(404, "not_found", "No such id in this association.");
+      }
+      const uplink = this.boxStatus?.["uplink"] as { up?: boolean } | undefined;
+      if (uplink?.up !== true) {
+        return this.error(409, "uplink_down", "The box's uplink is down.");
+      }
+      peer["syncing"] = true;
+      peer["updatedAt"] = new Date(this.now()).toISOString();
+      this.publish("peer", peer);
+      return { status: 202, body: peer };
     }
     return this.error(404, "not_found", `no route ${method} ${path}`);
   }

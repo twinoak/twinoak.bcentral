@@ -69,6 +69,11 @@ export interface BoxPortal {
   // Bumped on every `device` and `peer` event, so the portal's lists reload.
   listRevision(): number;
   noteListChange(): void;
+  // The peer rows as last read — from the status, GET /peers, or a `peer` event (P4-12); null
+  // before any of them. The sync chip's peer line reads the internet hub's row here.
+  peers(): Peer[] | null;
+  // A `peer` event from the stream: the row replaces the one with its id, or is added.
+  applyPeer(peer: Peer): void;
   // GET /box/status; null when the hub is not a box (501) or cannot be asked.
   refreshStatus(): Promise<BoxStatus | null>;
   // A `box` event from the stream.
@@ -102,6 +107,17 @@ export function isBoxStatus(value: unknown): value is BoxStatus {
   );
 }
 
+export function isPeer(value: unknown): value is Peer {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as Peer).id === "string" &&
+    typeof (value as Peer).url === "string" &&
+    typeof (value as Peer).role === "string" &&
+    typeof (value as Peer).syncing === "boolean"
+  );
+}
+
 // The one error path of every call: a refusal keeps its code, a hub that is away is `offline`.
 export function translateBoxError(error: unknown): BoxActionError {
   if (error instanceof BoxActionError) {
@@ -121,11 +137,21 @@ export function createBoxPortal(deps: BoxPortalDeps): BoxPortal {
   let statusAt: number | null = $state(null);
   let revision = $state(0);
   let listRevision = $state(0);
+  let peers: Peer[] | null = $state.raw(null);
 
   function set(next: BoxStatus) {
     status = next;
     statusAt = deps.now();
     revision += 1;
+    if (next.peers !== undefined) {
+      peers = next.peers;
+    }
+  }
+
+  function applyPeer(peer: Peer) {
+    const rest = (peers ?? []).filter((row) => row.id !== peer.id);
+    peers = [...rest, peer].sort((a, b) => a.pairedAt.localeCompare(b.pairedAt));
+    listRevision += 1;
   }
 
   function require(): HubClient {
@@ -197,12 +223,15 @@ export function createBoxPortal(deps: BoxPortalDeps): BoxPortal {
     noteListChange: () => {
       listRevision += 1;
     },
+    peers: () => peers,
+    applyPeer,
     refreshStatus,
     applyStatus: set,
     startPolling,
     reset: () => {
       status = null;
       statusAt = null;
+      peers = null;
       revision += 1;
     },
     identity: () => call<HubIdentity>((client) => client.get("/.well-known/bcentral-hub.json")),
@@ -222,7 +251,11 @@ export function createBoxPortal(deps: BoxPortalDeps): BoxPortal {
     changePassword: async (role, newPassword) => {
       await call<null>((client) => client.post("/admin/password", { role, newPassword }));
     },
-    listPeers: () => call<Peer[]>((client) => client.get("/peers")),
+    listPeers: async () => {
+      const rows = await call<Peer[]>((client) => client.get("/peers"));
+      peers = rows;
+      return rows;
+    },
     pair: (url, code) => call<Peer>((client) => client.post("/peers/pair", { url, code })),
     syncPeerNow: (peerId) => call<Peer>((client) => client.post(`/peers/${peerId}/sync-now`)),
     probe: async (origin) => {

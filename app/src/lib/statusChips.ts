@@ -58,6 +58,18 @@ export interface ChipModel {
   action: ChipAction | null;
 }
 
+// The box's own round with the internet hub (P4-12), as the peer row and the uplink read; null
+// off a box or before the box has named its peer.
+export interface PeerLineInput {
+  // Whether the box's agent reports the uplink up; the box syncs with the internet hub only then.
+  uplinkUp: boolean;
+  // "40 s", formatted by the caller, since the last round that succeeded; null before one.
+  sinceText: string | null;
+  // The last attempt's error code when it failed; null when it succeeded or none was made.
+  lastError: string | null;
+  syncing: boolean;
+}
+
 export interface SyncInput {
   phase: SyncPhase;
   // The active hub's role, or null while none; "via box" / "via internet hub".
@@ -68,6 +80,7 @@ export interface SyncInput {
   // Seconds to the next attempt while retrying; null otherwise.
   nextAttemptInSeconds: number | null;
   stats: SyncStats;
+  peer?: PeerLineInput | null;
 }
 
 export interface RadioInput {
@@ -133,16 +146,41 @@ export function viaText(role: HubRole | null): Text | null {
   return text(role === "box" ? "sync.via.box" : "sync.via.internet");
 }
 
+// The peer line of the sync popover on a box (P4-12): what the box's own round with the internet
+// hub says — "Internet hub: 40 s ago" while the uplink is up and the rounds succeed, "waiting
+// for uplink" while it is down (nothing is tried then), the error of a failed attempt otherwise.
+export function peerLine(peer: PeerLineInput): Text {
+  if (!peer.uplinkUp) {
+    return text("sync.peer.waiting");
+  }
+  if (peer.syncing) {
+    return text("sync.peer.syncing");
+  }
+  if (peer.lastError !== null) {
+    return peer.sinceText === null
+      ? text("sync.peer.failed", { error: peer.lastError })
+      : text("sync.peer.failedAfter", { elapsed: peer.sinceText, error: peer.lastError });
+  }
+  if (peer.sinceText !== null) {
+    return text("sync.peer.synced", { elapsed: peer.sinceText });
+  }
+  return text("sync.peer.never");
+}
+
 export function syncChip(sync: SyncInput): ChipModel {
   const title = text("sync.title");
   const via = viaText(sync.hubRole);
-  const numbers: Text[] = [
+  const numbers: Text[] = [];
+  if (sync.peer !== undefined && sync.peer !== null) {
+    numbers.push(peerLine(sync.peer));
+  }
+  numbers.push(
     text("sync.numbers", {
       pulled: sync.stats.pulled,
       pushed: sync.stats.pushed,
       pending: sync.stats.pendingPush,
     }),
-  ];
+  );
   if (sync.stats.rejected > 0) {
     numbers.push(text("sync.rejected", { n: sync.stats.rejected }));
   }

@@ -83,6 +83,43 @@ row `peer_sync_failed` is written, and P4-12's round pushes again. Only a hub-ro
 call `/sync/passwords` (403 `hub_role_required`); the body is the hashes as the hubs store them
 (`pbkdf2-sha256$…`), never a password.
 
+## Peer sync (P4-12)
+
+`Peers/PeerSyncService` is the scheduler, hosted on every hub and active on a box: every second
+it reads the agent's `status.json` for `uplink.up`, and while the uplink is up it runs one round
+(`Peers/PeerRound`) with every internet peer whose last round is 60 s old — at once when the
+uplink comes up, at once on `POST /peers/{id}/sync-now` (202 with the row, `syncing: true`), and
+never while the uplink is down: not one call leaves the box then, and `sync-now` answers 409
+`uplink_down`; 409 `sync_running` while a round with that peer is under way. On the internet hub
+the service does nothing — the internet hub never calls anyone; it syncs back to a box when the
+box calls — and `sync-now` there answers 409 `not_initiator`.
+
+A round is the contract's (`sync-protocol.md`, "One round between hubs"), with the hub-role
+session of P4-11 (`PeerSession`: the challenge-response login with the hub's own key; a 401 logs
+in again once, a second refusal is the round's error): `GET /sync/summary`; the register, the
+devices and the incidents the box has not seen (`since` per shape, per peer), applied newest-wins
+and fanned out as `register` / `device` / `incident` events; every device's entries above the
+box's watermark for (peer, device), page by page through the same union merge and ownership rule
+as a push from a hub session; then `POST /sync/devices`, `POST /sync/passwords`, and envelopes
+of up to 1000 entries of every device the peer lacks or is behind on, the first one carrying the
+incidents and register entries newer than the push watermark. The watermarks live in `meta`
+under `peer.<peerId>.since.<shape>`, `peer.<peerId>.seq.<deviceId>` and
+`peer.<peerId>.pushed.<shape>` and move as soon as the page they stand for is stored, so a round
+that dies halfway leaves both stores valid and the next round finishes it. The outcome goes on
+the peer row — `lastAttempt` (`SyncOutcome`: `pulled` and `pushed` count every object taken,
+entries and mutable shapes alike), `lastSuccessAt`, `syncing` — for `GET /peers` and out as the
+`peer` event; a failed round is also an audit row `peer_sync_failed` with the step's error code.
+A box whose hub device the internet hub has revoked is refused from that moment (`device_revoked`
+at the session and at the one new login), whatever its entries' timestamps: the unsynced tail of
+a lost box is lost by design.
+
+Two hubs of one association must share `BCENTRAL_ASSOCIATION_ID` (deploy/README.md): a device row
+names its association, and a peer rejects another tenant's devices, so with different ids the
+box's entries would be `unknown_device` at the internet hub. A box without an agent — the dev
+compose, a hub run from source — has no `status.json` and so no uplink: write one by hand with
+`{"uplink": {"kind": "ethernet", "up": true}}` (plus `mode`, `at`, `presence`) to let the rounds
+run, as `e2e/walkthrough.spec.ts` does.
+
 ## The contract is the law
 
 `Contract/OpenApiContract` reads `contract/sync-api.openapi.yaml` at start. Every route declares
