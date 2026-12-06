@@ -179,6 +179,14 @@ paths:
         by challenge-response like everyone else). Codes are single use and allow 5 wrong
         guesses; 10 wrong guesses per association within 15 minutes invalidate every open code
         and pause minting for 15 minutes.
+
+        **Re-enrolment** (P4-16, key rotation): a body that names `deviceId` asks to keep that
+        device's id with a new key — a browser whose key store was lost but whose id survived.
+        The proof is the same as for a new device and must open the device's own association;
+        the device must be enrolled here (else 403 `device_not_enrolled`), not revoked (403
+        `device_revoked`) and of the role the proof gives (403 `role_not_claimable`). The key it
+        had goes to `Device.previousKeys`, so the entries it signed still verify; the new key
+        signs from now on. Audited as `enrolled` with the detail `re-enrolled`.
       security:
         - {}
         - setupCookie: []
@@ -668,11 +676,18 @@ paths:
         - an entry whose `(deviceId, deviceSeq)` is already held under another id →
           `device_seq_conflict` (a device that forked);
         - an entry from a revoked device, whatever its timestamp → `device_revoked`;
-        - a `signature` that does not verify → `bad_signature`; an unsigned entry is accepted
-          until P4-16 turns verification on (`requireSignatures`), then `signature_required`.
+        - a `signature` that does not verify against the named device's keys (its current key
+          and the ones a re-enrolment replaced, `Device.previousKeys`) → `bad_signature`; an
+          unsigned entry → `signature_required` while the association requires signatures
+          (every association does since P4-16). The signature is judged right after the
+          device is found and before the questions of who pushes, so an entry that claims
+          another device's id and carries a signature that device never made is
+          `bad_signature`, whoever pushes it.
 
         Anything that names another tenant's id is `unknown_incident` / `unknown_device` in the
         rejected list — never a 403 and never a hint of what exists. Bodies above 1 MiB → 413.
+        An envelope's `devices` array (an export's keys, P4-16) is ignored by a push: device
+        rows travel by `POST /sync/devices` only.
       parameters:
         - $ref: "#/components/parameters/csrfHeader"
       requestBody:
@@ -1377,6 +1392,32 @@ paths:
         "501":
           $ref: "#/components/responses/NotABox"
 
+  /box/verify-journal:
+    get:
+      tags: [box]
+      operationId: verifyJournal
+      summary: Check every entry's signature
+      description: |
+        The box status page's "Verify journal" (P4-16): every entry the hub holds for the
+        caller's association is checked against the keys of the device it names (the device's
+        current key and `previousKeys`), as `bcentral verify` does on an export — plus the
+        gap-free `deviceSeq` run per device. Read-only; staff or admin. The report names ids and
+        reasons, never a text or a signature. 501 `not_a_box` on the internet hub (there the
+        CLI's `verify --store` is the same check).
+      responses:
+        "200":
+          description: The report.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JournalVerification"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "501":
+          $ref: "#/components/responses/NotABox"
+
 # ===============================================================================================
 components:
   securitySchemes:
@@ -1531,21 +1572,9 @@ components:
       $ref: "./journal.schema.json#/$defs/publicKey"
 
     DevicePublicKey:
-      type: object
-      description: An ECDSA P-256 public key as a JWK (RFC 7517); the only key format of the API.
-      properties:
-        kty:
-          const: EC
-        crv:
-          const: P-256
-        x:
-          type: string
-          pattern: "^[A-Za-z0-9_-]{43}$"
-        "y":
-          type: string
-          pattern: "^[A-Za-z0-9_-]{43}$"
-      required: [kty, crv, x, "y"]
-      additionalProperties: false
+      # An ECDSA P-256 public key as a JWK (RFC 7517); the only key format of the API. Defined in
+      # the journal schema since P4-16, where an export's `devices` carry it.
+      $ref: "./journal.schema.json#/$defs/devicePublicKey"
 
     Role:
       type: string
@@ -1663,6 +1692,9 @@ components:
           maxLength: 64
         publicKey:
           $ref: "#/components/schemas/DevicePublicKey"
+        deviceId:
+          $ref: "#/components/schemas/Ulid"
+          description: A re-enrolment (P4-16) — keep this known device's id with the new key; the old key goes to `previousKeys`. Absent for a new device.
       required: [deviceName, publicKey]
       additionalProperties: false
       not:
@@ -2906,6 +2938,118 @@ components:
           const: "factory reset"
           description: Typed by the admin, exactly.
       required: [confirm]
+      additionalProperties: false
+
+    # ---- signed entries (P4-16) --------------------------------------------------------------
+    JournalVerification:
+      type: object
+      description: |
+        What `GET /box/verify-journal` and `bcentral verify` report: the counts, the entries
+        that fail and why, the gaps in each device's `deviceSeq` run, and a line per device.
+        `ok` is true when every entry carries a signature that verifies against a known
+        device's key.
+      properties:
+        at:
+          type: string
+          format: date-time
+        ok:
+          type: boolean
+        entries:
+          type: integer
+          minimum: 0
+        verified:
+          type: integer
+          minimum: 0
+          description: Entries whose signature verifies against the named device's current or previous key.
+        failed:
+          type: integer
+          minimum: 0
+          description: Entries whose signature does not verify (`bad_signature`).
+        unsigned:
+          type: integer
+          minimum: 0
+        unknownDevices:
+          type: integer
+          minimum: 0
+          description: Devices named by entries for which the verifier holds no key.
+        failures:
+          type: array
+          items:
+            $ref: "#/components/schemas/VerificationFailure"
+        gaps:
+          type: array
+          items:
+            $ref: "#/components/schemas/SequenceGap"
+        devices:
+          type: array
+          items:
+            $ref: "#/components/schemas/DeviceVerification"
+      required: [at, ok, entries, verified, failed, unsigned, unknownDevices, failures, gaps, devices]
+      additionalProperties: false
+
+    VerificationFailure:
+      type: object
+      properties:
+        id:
+          $ref: "#/components/schemas/Ulid"
+        deviceId:
+          $ref: "#/components/schemas/Ulid"
+        deviceSeq:
+          type: integer
+          minimum: 0
+        reason:
+          type: string
+          enum: [bad_signature, unsigned, unknown_device]
+      required: [id, deviceId, deviceSeq, reason]
+      additionalProperties: false
+
+    SequenceGap:
+      type: object
+      description: "`afterSeq` is followed by `beforeSeq` in a device's run: the numbers between are missing here."
+      properties:
+        deviceId:
+          $ref: "#/components/schemas/Ulid"
+        afterSeq:
+          type: integer
+          minimum: 0
+        beforeSeq:
+          type: integer
+          minimum: 1
+      required: [deviceId, afterSeq, beforeSeq]
+      additionalProperties: false
+
+    DeviceVerification:
+      type: object
+      properties:
+        deviceId:
+          $ref: "#/components/schemas/Ulid"
+        name:
+          type: string
+          description: The device's name when the verifier knows it, else its id.
+        role:
+          type: string
+          description: "`staff`, `admin`, `hub`, or empty for a device the verifier does not know."
+        known:
+          type: boolean
+          description: Whether the verifier holds a key for this device.
+        revoked:
+          type: boolean
+        entries:
+          type: integer
+          minimum: 0
+        verified:
+          type: integer
+          minimum: 0
+        failed:
+          type: integer
+          minimum: 0
+        unsigned:
+          type: integer
+          minimum: 0
+        maxSeq:
+          type: integer
+          minimum: 0
+      required: [deviceId, name, role, known, revoked, entries, verified, failed, unsigned, maxSeq]
       additionalProperties: false
 
   examples:

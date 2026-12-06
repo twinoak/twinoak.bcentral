@@ -65,7 +65,11 @@ export async function boxRig(
   box.pairTarget = net;
   const browser = new FakeBrowser([box, net]);
   let deviceId = "";
-  const store = await openTestStore({ deviceId: () => deviceId, clock: steppingClock(now()) });
+  const store = await openTestStore({
+    deviceId: () => deviceId,
+    clock: steppingClock(now()),
+    sign: true,
+  });
   const fetch = browser.fetch();
   const clients = new Map<string, HubClient>();
   const client = (origin: string): HubClient => {

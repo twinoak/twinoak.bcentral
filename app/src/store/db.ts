@@ -23,6 +23,10 @@ export const META_DEVICE_KEY = "deviceKey";
 // The sync client's watermarks for one hub origin (P4-06, sync/watermarks.ts), as JSON under
 // `sync.<origin>`: they belong to the store they describe, so a wiped store loses them too.
 export const META_SYNC_PREFIX = "sync.";
+// The association's devices as the hub last listed them (P4-16), as JSON: a map from deviceId
+// to the export's device shape (types.ts ExportDevice), so an export carries the keys a reader
+// verifies its signatures with.
+export const META_DEVICES = "devices";
 
 // The device key as `meta` holds it: the pair, and the device id the hub minted at enrolment.
 export interface StoredDeviceKey {

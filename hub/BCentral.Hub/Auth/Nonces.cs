@@ -1,3 +1,4 @@
+using BCentral.Hub.Core.Journal;
 using BCentral.Hub.Http;
 
 namespace BCentral.Hub.Auth;

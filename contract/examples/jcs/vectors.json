@@ -1,0 +1,120 @@
+{
+  "description": "RFC 8785 (JSON Canonicalization Scheme) test vectors shared by the app (lib/jcs.ts) and the hub (Merge/Jcs.cs), P4-16: for each vector, the canonical form of `input` is `expected`. Written by app/dev-dist/p4-16-fixtures.mjs from JavaScript's JSON.stringify, which is the RFC's reference serialisation; the RFC's own examples are checked against the RFC's text in the tests.",
+  "vectors": [
+    {
+      "name": "rfc8785-3.2.3-sorting",
+      "note": "RFC 8785 §3.2.3: property names sorted by UTF-16 code units; a supplementary character (the smiley, a surrogate pair) sorts before U+FB33; U+007F and U+0080 are written literally.",
+      "input": {
+        "1": "One",
+        "€": "Euro Sign",
+        "\r": "Carriage Return",
+        "\n": "Newline",
+        "": "Control",
+        "😂": "Smiley",
+        "ö": "Latin Small Letter O With Diaeresis",
+        "דּ": "Hebrew Letter Dalet With Dagesh",
+        "</script>": "Browser Challenge"
+      },
+      "expected": "{\"\\n\":\"Newline\",\"\\r\":\"Carriage Return\",\"1\":\"One\",\"</script>\":\"Browser Challenge\",\"\":\"Control\",\"ö\":\"Latin Small Letter O With Diaeresis\",\"€\":\"Euro Sign\",\"😂\":\"Smiley\",\"דּ\":\"Hebrew Letter Dalet With Dagesh\"}"
+    },
+    {
+      "name": "rfc8785-3.2.4-sample",
+      "note": "RFC 8785 §3.2.4's sample input: numbers in ES6 shortest form, the string with only the control characters, the quote and the backslash escaped.",
+      "input": {
+        "numbers": [
+          333333333.3333333,
+          1e+30,
+          4.5,
+          0.002,
+          1e-27
+        ],
+        "string": "€$\u000f\nA'B\"\\\\\"/",
+        "literals": [
+          null,
+          true,
+          false
+        ]
+      },
+      "expected": "{\"literals\":[null,true,false],\"numbers\":[333333333.3333333,1e+30,4.5,0.002,1e-27],\"string\":\"€$\\u000f\\nA'B\\\"\\\\\\\\\\\"/\"}"
+    },
+    {
+      "name": "numbers",
+      "note": "ES6 Number::toString: integers as they are, -0 as 0, 1.0 as 1, plain notation up to 1e21, exponent notation from 1e21 and below 1e-6, the extremes of a double.",
+      "input": {
+        "ints": [
+          0,
+          0,
+          1,
+          -3,
+          100,
+          1,
+          9007199254740991,
+          9007199254740992
+        ],
+        "fractions": [
+          0.1,
+          1.5,
+          123456.789,
+          0.000001,
+          1e-7
+        ],
+        "large": [
+          100000000000000000000,
+          1e+21,
+          -1.5e+22,
+          1.7976931348623157e+308
+        ],
+        "small": [
+          5e-324,
+          1e-7
+        ]
+      },
+      "expected": "{\"fractions\":[0.1,1.5,123456.789,0.000001,1e-7],\"ints\":[0,0,1,-3,100,1,9007199254740991,9007199254740992],\"large\":[100000000000000000000,1e+21,-1.5e+22,1.7976931348623157e+308],\"small\":[5e-324,1e-7]}"
+    },
+    {
+      "name": "nesting-and-empties",
+      "note": "Empty objects and arrays, nesting, null, and keys that are digits or empty.",
+      "input": {
+        "2": "two",
+        "10": [
+          1,
+          [
+            2,
+            [
+              3,
+              {}
+            ]
+          ]
+        ],
+        "b": {},
+        "a": [],
+        "": null,
+        "A": false,
+        "z": {
+          "y": {
+            "x": [
+              null
+            ]
+          }
+        }
+      },
+      "expected": "{\"\":null,\"10\":[1,[2,[3,{}]]],\"2\":\"two\",\"A\":false,\"a\":[],\"b\":{},\"z\":{\"y\":{\"x\":[null]}}}"
+    },
+    {
+      "name": "walkthrough-note-entry",
+      "note": "The walkthrough's note entry (contract/examples/walkthrough.json): what a signature of it covers.",
+      "input": {
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T2W4Y",
+        "timestamp": "2026-10-28T19:06:00Z",
+        "clockTrust": "manual",
+        "operator": "Thomas",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T2W4Z",
+        "id": "01JB8ZK3QX9V2M4N6P8R0T2W58",
+        "deviceSeq": 6,
+        "type": "note",
+        "text": "Ringede til forsyningen, kø, ingen svar"
+      },
+      "expected": "{\"clockTrust\":\"manual\",\"deviceId\":\"01JB8ZK3QX9V2M4N6P8R0T2W4Y\",\"deviceSeq\":6,\"id\":\"01JB8ZK3QX9V2M4N6P8R0T2W58\",\"incidentId\":\"01JB8ZK3QX9V2M4N6P8R0T2W4Z\",\"operator\":\"Thomas\",\"text\":\"Ringede til forsyningen, kø, ingen svar\",\"timestamp\":\"2026-10-28T19:06:00Z\",\"type\":\"note\"}"
+    }
+  ]
+}

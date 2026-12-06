@@ -21,20 +21,109 @@ public sealed class SyncTests : IClassFixture<HubFixture>
     }
 
     [Fact]
-    public async Task A_staff_push_of_another_device_is_not_your_device_entry_by_entry()
+    public async Task A_staff_push_of_another_device_s_entry_is_not_your_device_or_bad_signature_entry_by_entry()
     {
         var client = hub.NewClient();
         await client.EnrollWithAdminPassword();
+        var other = hub.NewClient();
+        await other.EnrollWithCode(await client.Invite(), "the other laptop");
         var envelope = client.OwnWalkthrough();
-        // One entry under another device id.
-        envelope["entries"]![0]!["deviceId"] = Fixtures.Device;
+        // The first entry claims the other device's id and carries that device's own, valid
+        // signature (a relayed entry): the signature holds, but a staff session pushes only its
+        // own device's entries.
+        var relayed = (JsonObject)envelope["entries"]![0]!;
+        relayed["deviceId"] = other.DeviceId;
+        relayed["signature"] = other.Sign(relayed);
+        // The second claims the other device's id and is signed by this device's key: the claimed
+        // device never made that signature (P4-16; the acceptance's "an entry claiming another
+        // device's id is rejected with bad_signature").
+        var forged = (JsonObject)envelope["entries"]![1]!;
+        forged["deviceId"] = other.DeviceId;
+        forged["signature"] = client.Sign(forged);
+        // The sixth claims a device nobody enrolled: there is no key to check, unknown_device.
+        var stranger = (JsonObject)envelope["entries"]![5]!;
+        stranger["deviceId"] = Fixtures.Device;
         var result = await client.Push(envelope);
-        var rejected = result["rejected"]!.AsArray().Select(r => (JsonObject)r!).ToList();
-        var foreign = Assert.Single(rejected, r => Fields.String(r, "id") == client.Id(Fixtures.W.Order1));
-        Assert.Equal(RejectReasons.NotYourDevice, Fields.String(foreign, "reason"));
-        Assert.Equal(RejectKinds.Entry, Fields.String(foreign, "kind"));
+        var rejected = result["rejected"]!.AsArray().Select(r => (JsonObject)r!).ToDictionary(r => Fields.RequireString(r, "id"), r => Fields.RequireString(r, "reason"));
+        Assert.Equal(RejectReasons.NotYourDevice, rejected[client.Id(Fixtures.W.Order1)]);
+        Assert.Equal(RejectReasons.BadSignature, rejected[client.Id(Fixtures.W.Order1Pending)]);
+        Assert.Equal(RejectReasons.UnknownDevice, rejected[client.Id(Fixtures.W.Note)]);
+        Assert.All(result["rejected"]!.AsArray(), r => Assert.Equal(RejectKinds.Entry, Fields.String((JsonObject)r!, "kind")));
         // The rest was stored: the batch is never rejected for one bad object.
-        Assert.True(result["accepted"]!.GetValue<long>() >= 7);
+        Assert.True(result["accepted"]!.GetValue<long>() >= 6);
+        Assert.Null(hub.Store.Entry(hub.HomeAssociationId, client.Id(Fixtures.W.Order1Pending)));
+        // Every rejection is an audit row naming the reason and the id, never the entry.
+        var audit = await HubClient.Json(await client.Get("/admin/audit?limit=100"));
+        Assert.Contains(audit["rows"]!.AsArray(), r => Fields.String((JsonObject)r!, "event") == AuditEvents.EntryRejected && Fields.String((JsonObject)r!, "detail") == RejectReasons.BadSignature + " " + client.Id(Fixtures.W.Order1Pending));
+    }
+
+    [Fact]
+    public async Task A_modified_or_unsigned_entry_is_refused_and_the_flag_lets_an_unsigned_one_through()
+    {
+        var association = Ulids.New();
+        using var own = new HubFixture(HubOptions.RoleInternet, associationId: association, name: "sig");
+        var client = own.NewClient();
+        await client.EnrollWithAdminPassword();
+        var envelope = client.OwnWalkthrough();
+        // Signed, then changed: the signature no longer covers the bytes.
+        var changed = (JsonObject)envelope["entries"]![5]!;
+        changed["text"] = Fields.RequireString(changed, "text") + " (edited after signing)";
+        // Never signed.
+        var unsigned = (JsonObject)envelope["entries"]![6]!;
+        unsigned.Remove("signature");
+        var result = await client.Post("/sync/entries", envelope);
+        Assert.Equal(HttpStatusCode.OK, result.StatusCode);
+        var body = await HubClient.Json(result);
+        var rejected = body["rejected"]!.AsArray().Select(r => (JsonObject)r!).ToDictionary(r => Fields.RequireString(r, "id"), r => Fields.RequireString(r, "reason"));
+        Assert.Equal(RejectReasons.BadSignature, rejected[client.Id(Fixtures.W.Note)]);
+        Assert.Equal(RejectReasons.SignatureRequired, rejected[client.Id(Fixtures.W.Courier2)]);
+        Assert.Null(own.Store.Entry(association, client.Id(Fixtures.W.Note)));
+        Assert.Null(own.Store.Entry(association, client.Id(Fixtures.W.Courier2)));
+        // The signed, unchanged entries went in.
+        Assert.NotNull(own.Store.Entry(association, client.Id(Fixtures.W.Order1)));
+        Assert.True(own.Store.Association(association)!.RequireSignatures);
+
+        // The flag off: the unsigned entry is taken, the modified one is still refused — a
+        // signature that is there must verify.
+        own.Store.SetRequireSignatures(association, false);
+        var again = await HubClient.Json(await client.Post("/sync/entries", envelope));
+        var rejectedAgain = again["rejected"]!.AsArray().Select(r => (JsonObject)r!).ToDictionary(r => Fields.RequireString(r, "id"), r => Fields.RequireString(r, "reason"));
+        Assert.Equal(RejectReasons.BadSignature, rejectedAgain[client.Id(Fixtures.W.Note)]);
+        Assert.False(rejectedAgain.ContainsKey(client.Id(Fixtures.W.Courier2)));
+        Assert.NotNull(own.Store.Entry(association, client.Id(Fixtures.W.Courier2)));
+        own.Store.SetRequireSignatures(association, true);
+        Assert.True(own.Store.Association(association)!.RequireSignatures);
+    }
+
+    [Fact]
+    public async Task The_hub_s_own_entries_carry_its_signature_and_verify_against_its_published_key()
+    {
+        // A hub of its own: the shared fixture's deviceSeq run under the hub's id is taken by the
+        // peer test above.
+        using var hub = new HubFixture(HubOptions.RoleInternet, name: "own");
+        var client = hub.NewClient();
+        await client.EnrollWithAdminPassword();
+        await client.Push(client.OwnWalkthrough());
+        var stored = hub.Store.AppendHubEntry(hub.HomeAssociationId, new JsonObject
+        {
+            ["incidentId"] = client.Id(Fixtures.Incident),
+            ["timestamp"] = Timestamps.Wire(hub.Clock.Now),
+            ["clockTrust"] = ClockTrusts.Unknown,
+            ["operator"] = "hub",
+            ["type"] = EntryTypes.Note,
+            ["text"] = "the hub's own",
+        });
+        var identity = await HubClient.Json(await hub.NewClient().Get("/.well-known/bcentral-hub.json"));
+        using var key = DeviceKeys.FromJwk((JsonObject)identity["publicKey"]!)!;
+        Assert.True(Signing.VerifyEntry(stored, [key]));
+        // Read back through /sync/since exactly as stored, signature included.
+        var page = await HubClient.Json(await client.Get($"/sync/since?device={hub.HubId}&seq=0"));
+        var read = page["entries"]!.AsArray().Select(e => (JsonObject)e!).Single(e => Fields.String(e, "id") == Fields.String(stored, "id"));
+        Assert.Equal(Fields.String(stored, "signature"), Fields.String(read, "signature"));
+        // And the hub's device row carries the same key, so a peer verifies them too.
+        var devices = await HubClient.Json(await client.Get("/sync/devices"));
+        var self = devices["devices"]!.AsArray().Select(d => (JsonObject)d!).Single(d => Fields.String(d, "deviceId") == hub.HubId);
+        Assert.Equal(Fields.Serialize(identity["publicKey"]!), Fields.Serialize(self["publicKey"]!));
     }
 
     [Fact]
@@ -256,7 +345,7 @@ public sealed class SyncTests : IClassFixture<HubFixture>
         Assert.Equal(new[] { 1L, 2, 6, 7, 8, 9, 10, 11, 12 }, entries.Select(e => Fields.RequireInteger(e, "deviceSeq")));
         // Exactly as stored: the entry B reads equals the entry A pushed.
         var expected = a.OwnWalkthrough()["entries"]!.AsArray().Select(e => (JsonObject)e!).First(e => Fields.String(e, "id") == a.Id(Fixtures.W.Note));
-        Assert.Equal(Canonical.Serialize(expected), Canonical.Serialize(entries.First(e => Fields.String(e, "id") == a.Id(Fixtures.W.Note))));
+        Assert.Equal(Jcs.Serialize(expected), Jcs.Serialize(entries.First(e => Fields.String(e, "id") == a.Id(Fixtures.W.Note))));
     }
 
     [Fact]
@@ -346,7 +435,8 @@ public sealed class SyncTests : IClassFixture<HubFixture>
         Assert.Equal(11, result["accepted"]!.GetValue<long>());
         Assert.Equal(4, result["rejected"]!.AsArray().Count);
 
-        // Under the hub's own device id, the radio facts pass: the hub writes them.
+        // Under the hub's own device id and signed with the hub's key, the radio facts pass: the
+        // hub writes them.
         var hubs = Fixtures.Walkthrough();
         hubs["deviceId"] = hub.HubId;
         foreach (var entry in hubs["entries"]!.AsArray())
@@ -364,8 +454,24 @@ public sealed class SyncTests : IClassFixture<HubFixture>
                 entry["text"] = "x";
             }
         }
+        using var hubKey = DeviceKeys.FromPkcs8(hub.Store.HubKey().Pkcs8PrivateKey);
+        HubClient.SignAll(hubs, hubKey);
         var ownResult = await peer.Push(hubs);
         Assert.Empty(ownResult["rejected"]!.AsArray());
+
+        // The same facts under the hub's id but signed by the peer's own key: bad_signature,
+        // every one — a peer cannot write in the hub's name.
+        var forged = Fixtures.Walkthrough();
+        forged["deviceId"] = hub.HubId;
+        foreach (var entry in forged["entries"]!.AsArray())
+        {
+            entry!["deviceId"] = hub.HubId;
+            entry["id"] = Ulids.New();
+        }
+        HubClient.SignAll(forged, peer.Key);
+        var forgedResult = await peer.Push(forged);
+        Assert.Equal(13, forgedResult["rejected"]!.AsArray().Count);
+        Assert.All(forgedResult["rejected"]!.AsArray(), r => Assert.Equal(RejectReasons.BadSignature, Fields.String((JsonObject)r!, "reason")));
 
         var unknown = admin.OwnWalkthrough();
         var strangerId = Ulids.New();
@@ -392,6 +498,8 @@ public sealed class SyncTests : IClassFixture<HubFixture>
         Assert.Equal(HttpStatusCode.NotImplemented, status.StatusCode);
         Assert.Equal(ErrorCodes.NotABox, await HubClient.Code(status));
         Assert.Equal(HttpStatusCode.NotImplemented, (await client.Post("/box/reboot")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotImplemented, (await client.Get("/box/verify-journal")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await hub.NewClient().Get("/box/status")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await hub.NewClient().Get("/box/verify-journal")).StatusCode);
     }
 }

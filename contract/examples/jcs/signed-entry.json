@@ -1,0 +1,29 @@
+{
+  "description": "One journal entry signed by WebCrypto in a browser-like runtime (node), P4-16: `entry.signature` is ECDSA P-256 / SHA-256, r||s, base64url without padding, over `canonical` (RFC 8785 of the entry without `signature`, as UTF-8), by the key `privateKey` (a test key; `publicKey` is its public part as the API carries it). The hub's tests verify it and sign with the same key; the app's tests verify the hub's way round. Written by app/dev-dist/p4-16-fixtures.mjs.",
+  "privateKey": {
+    "kty": "EC",
+    "crv": "P-256",
+    "x": "dla-z4yf6vsok01V13PJDp6Jh441uaymm2JQrq2VhgA",
+    "y": "BZodNLnfBJ6SXkHEt97Hw2u2Pi-colJC7w9UXG4o_7Q",
+    "d": "ahi5403ZBJykp0xSKFA-xQQ593iVjgX2GtB26_-Oxkk"
+  },
+  "publicKey": {
+    "kty": "EC",
+    "crv": "P-256",
+    "x": "dla-z4yf6vsok01V13PJDp6Jh441uaymm2JQrq2VhgA",
+    "y": "BZodNLnfBJ6SXkHEt97Hw2u2Pi-colJC7w9UXG4o_7Q"
+  },
+  "canonical": "{\"clockTrust\":\"manual\",\"deviceId\":\"01JB8ZK3QX9V2M4N6P8R0T2W4Y\",\"deviceSeq\":6,\"id\":\"01JB8ZK3QX9V2M4N6P8R0T2W58\",\"incidentId\":\"01JB8ZK3QX9V2M4N6P8R0T2W4Z\",\"operator\":\"Thomas\",\"text\":\"Ringede til forsyningen, kø, ingen svar\",\"timestamp\":\"2026-10-28T19:06:00Z\",\"type\":\"note\"}",
+  "entry": {
+    "deviceId": "01JB8ZK3QX9V2M4N6P8R0T2W4Y",
+    "timestamp": "2026-10-28T19:06:00Z",
+    "clockTrust": "manual",
+    "operator": "Thomas",
+    "incidentId": "01JB8ZK3QX9V2M4N6P8R0T2W4Z",
+    "id": "01JB8ZK3QX9V2M4N6P8R0T2W58",
+    "deviceSeq": 6,
+    "type": "note",
+    "text": "Ringede til forsyningen, kø, ingen svar",
+    "signature": "-GiX6VUigqr34GjiKsKSyVn7Uix0a3cibbvh8QuPm_gOlTBPXqF-XxZSB2ZGRsGuseyn7EU5twicSncSojMNkQ"
+  }
+}

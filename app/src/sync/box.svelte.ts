@@ -24,6 +24,7 @@ import type {
   Device,
   HubIdentity,
   HubVersion,
+  JournalVerification,
   Peer,
 } from "./boxTypes.ts";
 
@@ -96,6 +97,8 @@ export interface BoxPortal {
   syncPeerNow(peerId: string): Promise<Peer>;
   // GET <origin>/healthz on another hub (the "test internet" button): true when it answers.
   probe(origin: string): Promise<boolean>;
+  // GET /box/verify-journal (P4-16): every entry's signature checked on the box.
+  verifyJournal(): Promise<JournalVerification>;
 }
 
 export function isBoxStatus(value: unknown): value is BoxStatus {
@@ -258,6 +261,7 @@ export function createBoxPortal(deps: BoxPortalDeps): BoxPortal {
     },
     pair: (url, code) => call<Peer>((client) => client.post("/peers/pair", { url, code })),
     syncPeerNow: (peerId) => call<Peer>((client) => client.post(`/peers/${peerId}/sync-now`)),
+    verifyJournal: () => call<JournalVerification>((client) => client.get("/box/verify-journal")),
     probe: async (origin) => {
       try {
         const response = await (deps.fetch ?? fetch)(`${origin.replace(/\/+$/, "")}/healthz`, {

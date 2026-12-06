@@ -43,10 +43,15 @@ public sealed partial class SqliteStore
     }
 
     // The hub's ECDSA P-256 key pair, minted on first start; the private key lives in the store
-    // (the store is the hub's) and signs the hub's own entries from P4-16.
+    // (the store is the hub's) and signs the hub's own entries (P4-16, Writer.AppendHubEntry).
     public HubKey HubKey()
     {
         using var connection = Connect();
+        return HubKey(connection);
+    }
+
+    private static HubKey HubKey(SqliteConnection connection)
+    {
         var stored = MetaGet(connection, null, MetaHubSigningKey);
         if (stored is not null)
         {
@@ -56,6 +61,19 @@ public sealed partial class SqliteStore
         var pkcs8 = key.ExportPkcs8PrivateKey();
         MetaPut(connection, null, MetaHubSigningKey, Convert.ToBase64String(pkcs8));
         return new HubKey(pkcs8);
+    }
+
+    // The flag of sync-protocol.md "Signatures": while on, an unsigned entry is refused
+    // (signature_required). On for every association (migration 0003, the insert); the store
+    // method exists for a test, and for an operator who must take an unsigned client's entries.
+    public void SetRequireSignatures(string associationId, bool required)
+    {
+        using var connection = Connect();
+        Execute(connection, null, Sql.AssociationSetRequireSignatures, p =>
+        {
+            Tenant(p, associationId);
+            p.AddWithValue("@require_signatures", required ? 1 : 0);
+        });
     }
 
     // The hub's own facts under a key of the caller's (peer login identities, P4-12's cursors).

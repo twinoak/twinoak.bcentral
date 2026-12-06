@@ -7,7 +7,9 @@
 // EventSources open on it, and two hubs can run a mocked peer sync (the union of what they
 // hold, both ways).
 
+import { entrySigningMessage } from "../lib/entrySignature.ts";
 import type { Envelope, Incident, JournalEntry, RegisterEntry } from "../store/types.ts";
+import type { JournalVerification, VerificationFailure } from "../sync/boxTypes.ts";
 import type { FetchLike } from "../sync/hubClient.ts";
 import type { HubLink, HubRole } from "../sync/hubs.ts";
 import type { RadioState } from "../sync/radioTypes.ts";
@@ -16,10 +18,15 @@ import type { StreamLike } from "../sync/syncClient.svelte.ts";
 export interface FakeDevice {
   deviceId: string;
   publicKey: JsonWebKey;
+  // The keys a re-enrolment replaced (P4-16): old entries verify against them.
+  previousKeys?: JsonWebKey[];
   role: "staff" | "admin";
   revoked: boolean;
   enrolledBy?: "invitation" | "setup" | "admin" | "pairing";
+  updatedAt?: string;
 }
+
+const DEVICE_UPDATED_AT = "2026-12-05T10:00:00Z";
 
 interface Request {
   method: string;
@@ -150,13 +157,125 @@ export class FakeHub {
       name: this.deviceNames.get(device.deviceId) ?? "test device",
       role: device.role,
       publicKey: device.publicKey,
+      ...(device.previousKeys !== undefined && device.previousKeys.length > 0
+        ? { previousKeys: device.previousKeys }
+        : {}),
       enrolledAt: "2026-12-05T10:00:00Z",
       enrolledBy: { kind: device.enrolledBy ?? "invitation" },
       enrolledOnHub: this.hubId,
       revoked: device.revoked,
       ...(device.revoked ? { revokedAt: new Date(this.now()).toISOString() } : {}),
-      updatedAt: "2026-12-05T10:00:00Z",
+      updatedAt: device.updatedAt ?? DEVICE_UPDATED_AT,
       lastSeenAt: new Date(this.now()).toISOString(),
+    };
+  }
+
+  // The keys an entry of `device` may be signed with: the current one, then the previous.
+  private static keysOf(device: FakeDevice): JsonWebKey[] {
+    return [device.publicKey, ...(device.previousKeys ?? [])];
+  }
+
+  // The ingest rule's signature step (P4-16), as the hub judges it: an unsigned entry is
+  // signature_required (every fake association requires signatures), a signature that verifies
+  // against none of the device's keys is bad_signature, else null.
+  private async judgeSignature(entry: JournalEntry, device: FakeDevice): Promise<string | null> {
+    if (entry.signature === undefined) {
+      return "signature_required";
+    }
+    const message = entrySigningMessage(entry as unknown as Record<string, unknown>);
+    for (const jwk of FakeHub.keysOf(device)) {
+      if (await verify(jwk, message, entry.signature)) {
+        return null;
+      }
+    }
+    return "bad_signature";
+  }
+
+  // GET /box/verify-journal as the hub computes it: every held entry against the devices.
+  async verifyJournal(): Promise<JournalVerification> {
+    const failures: VerificationFailure[] = [];
+    const perDevice = new Map<
+      string,
+      { entries: number; verified: number; failed: number; unsigned: number; maxSeq: number }
+    >();
+    const unknown = new Set<string>();
+    let verified = 0;
+    let unsigned = 0;
+    const seqs = new Map<string, number[]>();
+    for (const entry of this.entries.values()) {
+      const counts = perDevice.get(entry.deviceId) ?? {
+        entries: 0,
+        verified: 0,
+        failed: 0,
+        unsigned: 0,
+        maxSeq: 0,
+      };
+      perDevice.set(entry.deviceId, counts);
+      counts.entries += 1;
+      counts.maxSeq = Math.max(counts.maxSeq, entry.deviceSeq);
+      seqs.set(entry.deviceId, [...(seqs.get(entry.deviceId) ?? []), entry.deviceSeq]);
+      const device = this.devices.get(entry.deviceId);
+      const failure = (reason: VerificationFailure["reason"]) =>
+        failures.push({
+          id: entry.id,
+          deviceId: entry.deviceId,
+          deviceSeq: entry.deviceSeq,
+          reason,
+        });
+      if (device === undefined) {
+        unknown.add(entry.deviceId);
+        counts.failed += 1;
+        failure("unknown_device");
+        continue;
+      }
+      const verdict = await this.judgeSignature(entry, device);
+      if (verdict === "signature_required") {
+        unsigned += 1;
+        counts.unsigned += 1;
+        failure("unsigned");
+      } else if (verdict === "bad_signature") {
+        counts.failed += 1;
+        failure("bad_signature");
+      } else {
+        verified += 1;
+        counts.verified += 1;
+      }
+    }
+    const gaps: JournalVerification["gaps"] = [];
+    for (const [deviceId, list] of seqs) {
+      let previous = 0;
+      for (const seq of [...list].sort((a, b) => a - b)) {
+        if (seq > previous + 1) {
+          gaps.push({ deviceId, afterSeq: previous, beforeSeq: seq });
+        }
+        previous = seq;
+      }
+    }
+    const failed = failures.filter((f) => f.reason === "bad_signature").length;
+    return {
+      at: new Date(this.now()).toISOString(),
+      ok: failed === 0 && unsigned === 0 && unknown.size === 0,
+      entries: this.entries.size,
+      verified,
+      failed,
+      unsigned,
+      unknownDevices: unknown.size,
+      failures,
+      gaps,
+      devices: [...perDevice.entries()]
+        .sort(([a], [b]) => (a < b ? -1 : 1))
+        .map(([deviceId, counts]) => {
+          const device = this.devices.get(deviceId);
+          return {
+            deviceId,
+            name:
+              device === undefined ? deviceId : (this.deviceNames.get(deviceId) ?? "test device"),
+            role: device?.role ?? "",
+            known: device !== undefined,
+            revoked: device?.revoked ?? false,
+            ...counts,
+          };
+        }),
     };
   }
 
@@ -266,7 +385,8 @@ export class FakeHub {
 
   // --- the routes ------------------------------------------------------------------------
 
-  private summary() {
+  // GET /sync/summary as the hub answers it (public: a test reads the hub's watermarks).
+  summary() {
     const marks = new Map<string, number>();
     for (const entry of this.entries.values()) {
       marks.set(entry.deviceId, Math.max(marks.get(entry.deviceId) ?? 0, entry.deviceSeq));
@@ -285,7 +405,9 @@ export class FakeHub {
       devices: [...marks.entries()].map(([deviceId, maxSeq]) => ({ deviceId, maxSeq })),
       incidentsUpdatedAt: newest(this.incidents.values()),
       registerUpdatedAt: newest(this.register.values()),
-      devicesUpdatedAt: null,
+      devicesUpdatedAt: newest(
+        [...this.devices.values()].map((d) => ({ updatedAt: d.updatedAt ?? DEVICE_UPDATED_AT })),
+      ),
       eventSeq: this.eventSeq,
     };
   }
@@ -414,7 +536,7 @@ export class FakeHub {
         setCookie: token,
       };
     }
-    const boxAnswer = this.boxRoutes(method, path, body, device, setupSession, adminOrSetup);
+    const boxAnswer = await this.boxRoutes(method, path, body, device, setupSession, adminOrSetup);
     if (boxAnswer !== null) {
       return boxAnswer;
     }
@@ -432,12 +554,14 @@ export class FakeHub {
         adminPassword?: string;
         deviceName: string;
         publicKey: JsonWebKey;
+        deviceId?: string;
       };
       // The three proofs (P4-10): a code, the admin password, a setup session.
       let role: "staff" | "admin" = "staff";
       let enrolledBy: FakeDevice["enrolledBy"] = "invitation";
+      let invitation: { expiresAt: string; used: boolean } | undefined;
       if (request.code !== undefined) {
-        const invitation = this.invitations.get(request.code);
+        invitation = this.invitations.get(request.code);
         if (invitation === undefined) {
           return this.error(403, "bad_code", "Wrong code.");
         }
@@ -447,7 +571,6 @@ export class FakeHub {
         if (Date.parse(invitation.expiresAt) <= this.now()) {
           return this.error(410, "code_expired", "This code has expired.");
         }
-        invitation.used = true;
       } else if (request.adminPassword !== undefined) {
         if (request.adminPassword !== this.adminPassword) {
           return this.error(403, "bad_password", "Wrong admin password.");
@@ -467,6 +590,38 @@ export class FakeHub {
         if (JSON.stringify([known.publicKey.x, known.publicKey.y]) === thumbprint) {
           return this.error(409, "public_key_in_use", "This key is already an enrolled device.");
         }
+      }
+      // A re-enrolment (P4-16): the known device keeps its id, its key goes to previousKeys.
+      if (request.deviceId !== undefined) {
+        const held = this.devices.get(request.deviceId);
+        if (held === undefined) {
+          return this.error(403, "device_not_enrolled", "No device with this id is enrolled here.");
+        }
+        if (held.revoked) {
+          return this.error(403, "device_revoked", "This device has been revoked.");
+        }
+        if (held.role !== role) {
+          return this.error(403, "role_not_claimable", "The proof gives another role.");
+        }
+        if (invitation !== undefined) {
+          invitation.used = true;
+        }
+        held.previousKeys = [...(held.previousKeys ?? []), held.publicKey];
+        held.publicKey = request.publicKey;
+        held.updatedAt = new Date(this.now()).toISOString();
+        this.deviceNames.set(held.deviceId, request.deviceName);
+        this.knownDevices.add(held.deviceId);
+        this.auditKinds.push(`enrolled:${enrolledBy} re-enrolled`);
+        const token = `t${++this.counter}`;
+        this.sessions.set(token, held.deviceId);
+        return {
+          status: 201,
+          body: { deviceId: held.deviceId, role, associationId: "01JEJ00000000000000000GVF1" },
+          setCookie: token,
+        };
+      }
+      if (invitation !== undefined) {
+        invitation.used = true;
       }
       const minted = this.mintId();
       this.devices.set(minted, {
@@ -584,12 +739,45 @@ export class FakeHub {
         );
       return { status: 200, body: { [field]: items, next: null } };
     }
+    if (path === "/sync/devices" && method === "GET") {
+      const since = url.searchParams.get("since");
+      const rows = [...this.devices.values()]
+        .map((row) => this.deviceRow(row))
+        .filter(
+          (row) => since === null || Date.parse(row["updatedAt"] as string) > Date.parse(since),
+        )
+        .map((row) => {
+          const synced = { ...row };
+          delete synced["lastSeenAt"];
+          return synced;
+        })
+        .sort((a, b) =>
+          (a["updatedAt"] as string) < (b["updatedAt"] as string)
+            ? -1
+            : (a["deviceId"] as string) < (b["deviceId"] as string)
+              ? -1
+              : 1,
+        );
+      return { status: 200, body: { devices: rows, next: null } };
+    }
     if (path === "/sync/entries" && method === "POST") {
       const envelope = body as Envelope;
       let accepted = 0;
       let known = 0;
       const rejected: { id: string; kind: string; reason: string }[] = [];
       for (const entry of envelope.entries) {
+        // The hub's order (P4-16): the device must be known, the signature must verify, then
+        // the questions of who pushes.
+        const named = this.devices.get(entry.deviceId);
+        if (named === undefined) {
+          rejected.push({ id: entry.id, kind: "entry", reason: "unknown_device" });
+          continue;
+        }
+        const verdict = await this.judgeSignature(entry, named);
+        if (verdict !== null) {
+          rejected.push({ id: entry.id, kind: "entry", reason: verdict });
+          continue;
+        }
         if (entry.deviceId !== device.deviceId) {
           rejected.push({ id: entry.id, kind: "entry", reason: "not_your_device" });
           continue;
@@ -711,14 +899,14 @@ export class FakeHub {
 
   // /box/* and /peers/pair, for an admin device or the wizard's setup session (P4-10). Null
   // when the path is not one of these.
-  private boxRoutes(
+  private async boxRoutes(
     method: string,
     path: string,
     body: unknown,
     device: FakeDevice | undefined,
     setupSession: boolean,
     adminOrSetup: boolean,
-  ): { status: number; body: unknown } | null {
+  ): Promise<{ status: number; body: unknown } | null> {
     if (!path.startsWith("/box/") && path !== "/peers/pair") {
       return null;
     }
@@ -730,6 +918,12 @@ export class FakeHub {
     }
     if (path === "/box/status") {
       return { status: 200, body: this.status() };
+    }
+    if (path === "/box/verify-journal" && method === "GET") {
+      if (device === undefined) {
+        return this.error(401, "session_required", "A device session is required here.");
+      }
+      return { status: 200, body: await this.verifyJournal() };
     }
     if (!adminOrSetup) {
       return this.error(403, "admin_role_required", "An admin session is required here.");

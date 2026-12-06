@@ -262,7 +262,7 @@ public static class SyncRoutes
             return Errors.InvalidBody("", "The body must be the export envelope.");
         }
         var associationId = session!.AssociationId;
-        var rule = new Ownership(session, store.AllDevices(associationId));
+        using var rule = new Ownership(session, store.AllDevices(associationId), store.Association(associationId)?.RequireSignatures ?? true);
         PushResult result;
         try
         {

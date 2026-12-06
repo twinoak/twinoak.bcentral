@@ -13,7 +13,7 @@
 // The stack is e2e/docker-compose.e2e.yml, brought up by e2e/run.mjs (`npm run e2e`); this file
 // can also be run against a stack that is already up with `npm run e2e:test`.
 import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import net from "node:net";
@@ -116,6 +116,21 @@ function setUplink(up: boolean): void {
     "-c",
     `printf '%s' '${status}' > /data/status.json.tmp && mv /data/status.json.tmp /data/status.json`,
   );
+}
+
+// `bcentral verify …` inside a hub container (P4-16): the CLI's exit code and its lines; `input`
+// goes to its stdin (`verify -`).
+function hubVerify(
+  service: "hub" | "internet",
+  args: string[],
+  input?: string,
+): { status: number; output: string } {
+  const result = spawnSync(
+    "docker",
+    [...COMPOSE, "exec", "-T", service, "dotnet", "bcentral.dll", "verify", ...args],
+    { cwd: repo, encoding: "utf8", input: input ?? "" },
+  );
+  return { status: result.status ?? 1, output: `${result.stdout}${result.stderr}` };
 }
 
 // POST /peers/pair from the box's admin device (A): the box enrols its key on the internet hub.
@@ -681,6 +696,154 @@ test("12. a note typed at home is on both screens at the table within 90 s", asy
   await expect(timelineRow(b, NOTE_FROM_INTERNET)).toBeVisible({ timeout: 90_000 });
   await expect(timelineRow(a, NOTE_FROM_INTERNET)).toHaveAttribute("data-type", "note");
   timings.push(`step 12: C's note on A and B after ${Date.now() - started} ms`);
+});
+
+// Signed entries (P4-16): what the two browsers and the box wrote verifies on both hubs and in
+// A's export; the CLI catches one changed byte; an entry claiming another device's id is refused.
+test("12b. every entry verifies on both hubs and in the export; a tampered export fails; a claimed device id is bad_signature", async () => {
+  // The box checks its own journal for the portal (GET /box/verify-journal): every entry of A, B
+  // and the box's radio facts carries a signature that verifies.
+  await a.goto("/#/journal");
+  await expectSyncLive(a);
+  const report = (await a.evaluate(async () => {
+    const response = await fetch("/box/verify-journal", { credentials: "include" });
+    return (await response.json()) as unknown;
+  })) as {
+    ok: boolean;
+    entries: number;
+    verified: number;
+    failures: unknown[];
+    devices: { deviceId: string; role: string; entries: number; verified: number }[];
+  };
+  expect(report.failures).toEqual([]);
+  expect(report.ok).toBe(true);
+  expect(report.entries).toBeGreaterThanOrEqual(10);
+  expect(report.verified).toBe(report.entries);
+  // The box's own radio facts (message_out, sent, delivered, message_in) are among them.
+  expect(
+    report.devices.some((d) => d.role === "hub" && d.entries >= 4 && d.verified === d.entries),
+  ).toBe(true);
+  // The box status page says the same with its button.
+  await a.goto("/#/box/status");
+  await a.locator("[data-verify-journal]").click();
+  await expect(a.locator('[data-verify-result="ok"]')).toBeVisible();
+  // Both hubs' stores, through the CLI: the internet hub holds the table's entries by peer sync.
+  const boxStore = hubVerify("hub", ["--store"]);
+  expect(boxStore.output).toMatch(/^ok {6}\d+ entries/m);
+  expect(boxStore.status).toBe(0);
+  const internetStore = hubVerify("internet", ["--store"]);
+  expect(internetStore.output).toMatch(/^ok {6}\d+ entries/m);
+  expect(internetStore.status).toBe(0);
+  expect(internetStore.output).toMatch(
+    new RegExp(`${report.entries} entries, ${report.entries} verified|ok {6}(\\d+) entries`),
+  );
+
+  // A's export: the file carries the devices' keys, so the CLI verifies it on its own.
+  await a.goto("/#/journal");
+  await expectSyncLive(a);
+  await a.locator("[data-incident-state] button.chip").click();
+  const downloading = a.waitForEvent("download");
+  await a.getByRole("button", { name: da["journal.export"]!, exact: true }).click();
+  const download = await downloading;
+  const exportPath = await download.path();
+  const exportText = readFileSync(exportPath, "utf8");
+  const exported = JSON.parse(exportText) as {
+    entries: { text?: string; signature?: string }[];
+    devices?: { deviceId: string; role: string }[];
+  };
+  expect(exported.entries.length).toBeGreaterThanOrEqual(10);
+  expect(exported.entries.every((entry) => entry.signature !== undefined)).toBe(true);
+  expect(exported.devices?.length ?? 0).toBeGreaterThanOrEqual(3);
+  expect(exported.devices?.some((d) => d.role === "hub")).toBe(true);
+  const verified = hubVerify("hub", ["-"], exportText);
+  expect(verified.output).toMatch(/^ok {6}\d+ entries, every signature verifies/m);
+  expect(verified.status).toBe(0);
+  // One byte of B's note changed: that entry fails and the exit code says so.
+  const tampered = exportText.replace(NOTE_B, NOTE_B.slice(0, -1) + "k");
+  expect(tampered).not.toBe(exportText);
+  const failed = hubVerify("hub", ["-"], tampered);
+  expect(failed.status).toBe(1);
+  expect(failed.output).toMatch(/^FAIL {4}\S+ {2}device \S+ deviceSeq \d+: bad_signature/m);
+  expect(failed.output).toMatch(/^FAILED {2}\d+ entries: 1 bad signature\(s\)/m);
+  expect(failed.output).not.toContain(NOTE_B.slice(0, -1) + "k");
+
+  // B pushes an entry that claims A's device id, signed with B's own key: bad_signature.
+  const aId = await a.evaluate(
+    () =>
+      (JSON.parse(localStorage.getItem("bcentral.settings") ?? "{}") as { deviceId: string })
+        .deviceId,
+  );
+  const claim = await b.evaluate(
+    async ({ aId, incidentName }) => {
+      const settings = JSON.parse(localStorage.getItem("bcentral.settings") ?? "{}") as {
+        deviceId: string;
+      };
+      const incidents = (await (
+        await fetch("/sync/incidents", { credentials: "include" })
+      ).json()) as {
+        incidents: { id: string; name: string }[];
+      };
+      const incidentId = incidents.incidents.find((i) => i.name === incidentName)!.id;
+      const open = indexedDB.open("bcentral", 2);
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        open.onsuccess = () => resolve(open.result);
+        open.onerror = () => reject(open.error);
+      });
+      const stored = await new Promise<{ privateKey: CryptoKey }>((resolve, reject) => {
+        const request = db.transaction("meta").objectStore("meta").get("deviceKey");
+        request.onsuccess = () => resolve(request.result as { privateKey: CryptoKey });
+        request.onerror = () => reject(request.error);
+      });
+      const entry: Record<string, unknown> = {
+        id: "01JEJ0000000000000000CA1MX",
+        incidentId,
+        deviceId: aId,
+        deviceSeq: 999,
+        timestamp: new Date().toISOString(),
+        clockTrust: "manual",
+        operator: "Bo",
+        type: "note",
+        text: "i A's navn",
+      };
+      // RFC 8785 of the entry: the members sorted, JSON.stringify's primitives.
+      const canonical = JSON.stringify(
+        Object.fromEntries(Object.entries(entry).sort(([x], [y]) => (x < y ? -1 : 1))),
+      );
+      const signature = await crypto.subtle.sign(
+        { name: "ECDSA", hash: "SHA-256" },
+        stored.privateKey,
+        new TextEncoder().encode(canonical),
+      );
+      entry["signature"] = btoa(String.fromCharCode(...new Uint8Array(signature)))
+        .replace(/\+/g, "-")
+        .replace(/\//g, "_")
+        .replace(/=+$/, "");
+      const response = await fetch("/sync/entries", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-BCentral-Request": "1" },
+        credentials: "include",
+        body: JSON.stringify({
+          format: "bcentral-journal",
+          version: 1,
+          deviceId: settings.deviceId,
+          exportedAt: new Date().toISOString(),
+          incidents: [],
+          register: [],
+          entries: [entry],
+        }),
+      });
+      return { status: response.status, body: (await response.json()) as unknown };
+    },
+    { aId, incidentName: INCIDENT },
+  );
+  expect(claim.status).toBe(200);
+  expect(claim.body).toEqual({
+    accepted: 0,
+    known: 0,
+    rejected: [{ id: "01JEJ0000000000000000CA1MX", kind: "entry", reason: "bad_signature" }],
+  });
+  // Nothing of it reached any screen.
+  await expect(timelineRow(a, "i A's navn")).toHaveCount(0);
 });
 
 test("13. no page error on any screen", async () => {

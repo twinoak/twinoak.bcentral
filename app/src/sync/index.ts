@@ -49,6 +49,7 @@ export const auth = createAuth({
   client: hubClient,
   store: journalStore,
   deviceId: () => settings.deviceId,
+  enrolledOn: () => settings.enrolledOn,
   setEnrolled,
   now: () => Date.now(),
   readHubs: () => readStorage(HUBS_KEY),

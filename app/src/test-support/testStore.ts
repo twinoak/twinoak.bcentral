@@ -3,7 +3,8 @@
 // Importing this module installs the fake IndexedDB globals.
 
 import "fake-indexeddb/auto";
-import { openJournalStore, type JournalStore } from "../store/journalStore.ts";
+import { loadDeviceKey } from "../lib/deviceKey.ts";
+import { openJournalStore, type EntrySigner, type JournalStore } from "../store/journalStore.ts";
 import type { Clock, ClockReading, ClockTrust } from "../store/types.ts";
 
 // The device in contract/examples/walkthrough.json.
@@ -32,12 +33,25 @@ export interface TestStoreOptions {
   // A string, or a function read at every write (the sync rig enrols mid-test).
   deviceId?: string | (() => string);
   clock?: Clock;
+  // The entry signer (P4-16): `true` signs with the device key the store's meta holds, as the
+  // app does (null while there is none); a function is used as given; absent, entries are
+  // stored unsigned.
+  sign?: EntrySigner | true;
 }
 
 export async function openTestStore(options: TestStoreOptions = {}): Promise<JournalStore> {
-  return await openJournalStore({
+  let store: JournalStore | null = null;
+  const withDeviceKey: EntrySigner = async (message) => {
+    const key = store === null ? null : await loadDeviceKey(store, crypto.subtle);
+    return key === null ? null : await key.sign(message);
+  };
+  store = await openJournalStore({
     name: options.name ?? uniqueDatabaseName(),
     deviceId: options.deviceId ?? TEST_DEVICE_ID,
     clock: options.clock ?? steppingClock(),
+    ...(options.sign === undefined
+      ? {}
+      : { sign: options.sign === true ? withDeviceKey : options.sign }),
   });
+  return store;
 }

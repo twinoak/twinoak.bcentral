@@ -4,6 +4,7 @@
 // peer sync, the return to the primary, the login gate, the heartbeat watchdog.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { loadDeviceKey } from "../lib/deviceKey.ts";
 import { FakeHub, STAFF_PASSWORD } from "../test-support/fakeHub.ts";
 import {
   BOX,
@@ -14,6 +15,9 @@ import {
   syncRig,
   type SyncRig,
 } from "../test-support/syncRig.ts";
+import { openTestStore, steppingClock } from "../test-support/testStore.ts";
+import { hubList } from "./hubs.ts";
+import { createSyncClient } from "./syncClient.svelte.ts";
 import { loadWatermarks } from "./watermarks.ts";
 
 const START = Date.parse("2026-10-28T19:00:00Z");
@@ -74,6 +78,7 @@ describe("the sync client", () => {
     expect(paths).toEqual([
       "GET /sync/summary",
       "GET /sync/register",
+      "GET /sync/devices",
       "GET /sync/since",
       "POST /sync/entries",
     ]);
@@ -323,5 +328,137 @@ describe("the sync client", () => {
     await rig.settle();
     expect(rig.sync.phase()).toBe("live");
     expect(rig.sync.activeHub()?.origin).toBe(NET);
+  });
+
+  it("signed entries (P4-16): the push carries this device's signatures and the hub takes them; the devices are pulled into the store and the export carries their keys", async () => {
+    const incident = await rig.store.createIncident({ name: "Strømsvigt", createdBy: "Thomas" });
+    const note = await rig.store.appendEntry({
+      incidentId: incident.id,
+      operator: "Thomas",
+      type: "note",
+      text: "signeret",
+    });
+    expect(note.signature).toMatch(/^[A-Za-z0-9_-]{86}$/);
+    rig.sync.start();
+    await rig.settle();
+    expect(rig.sync.phase()).toBe("live");
+    // The fake verifies every pushed entry against the device's key: accepted, none rejected.
+    expect(rig.sync.stats()).toMatchObject({ pushed: 2, rejected: 0 });
+    expect(rig.box.entries.get(note.id)?.signature).toBe(note.signature);
+    // The devices came in the same round, in the export's shape: this browser with its key.
+    const devices = await rig.store.devices();
+    const me = rig.box.devices.get(rig.deviceId())!;
+    expect(devices).toEqual([
+      { deviceId: rig.deviceId(), name: "Test browser", role: "staff", publicKey: me.publicKey },
+    ]);
+    const exported = await rig.store.exportEnvelope();
+    expect(exported.devices).toEqual(devices);
+    expect(exported.entries.find((e) => e.id === note.id)?.signature).toBe(note.signature);
+    expect((await loadWatermarks(rig.store, BOX)).devicesSince).toBe("2026-12-05T10:00:00Z");
+    // Nothing new about the devices: the next round does not ask for them again.
+    await rig.sync.syncNow();
+    await rig.settle();
+    expect(rig.box.requestsTo("/sync/devices")).toHaveLength(1);
+    // A hub-side change to the row (a re-enrolment moved the key) is pulled on the next round.
+    me.previousKeys = [me.publicKey];
+    me.publicKey = { kty: "EC", crv: "P-256", x: "n".repeat(43), y: "k".repeat(43) };
+    // Later than the fake's enrolment stamp (2026-12-05T10:00:00Z), so the pull sees it.
+    me.updatedAt = "2026-12-05T10:10:00Z";
+    await rig.sync.syncNow();
+    await rig.settle();
+    expect(rig.box.requestsTo("/sync/devices")).toHaveLength(2);
+    expect((await rig.store.devices())[0]?.previousKeys).toHaveLength(1);
+    // A device row over the stream (a peer brought it, someone enrolled) lands in the list too,
+    // without a round: the export has its key.
+    rig.box.publish("device", {
+      deviceId: "01JEJ00000000000000000N3T1",
+      associationId: "01JEJ00000000000000000GVF1",
+      name: "hub",
+      role: "hub",
+      publicKey: { kty: "EC", crv: "P-256", x: "h".repeat(43), y: "u".repeat(43) },
+      enrolledAt: "2026-12-05T10:00:00Z",
+      enrolledBy: { kind: "setup" },
+      enrolledOnHub: "01JEJ00000000000000000N3T1",
+      revoked: false,
+      updatedAt: "2026-12-05T10:20:00Z",
+      lastSeenAt: "2026-12-05T10:21:00Z",
+    });
+    await rig.settle();
+    const streamed = (await rig.store.devices()).find(
+      (d) => d.deviceId === "01JEJ00000000000000000N3T1",
+    );
+    expect(streamed).toEqual({
+      deviceId: "01JEJ00000000000000000N3T1",
+      name: "hub",
+      role: "hub",
+      publicKey: { kty: "EC", crv: "P-256", x: "h".repeat(43), y: "u".repeat(43) },
+    });
+  });
+
+  it("a wiped store under a kept device id pulls its own entries back, so the next write continues the run (P4-16)", async () => {
+    const incident = await rig.store.createIncident({ name: "Strømsvigt", createdBy: "Thomas" });
+    await rig.store.appendEntry({
+      incidentId: incident.id,
+      operator: "Thomas",
+      type: "note",
+      text: "1",
+    });
+    await rig.store.appendEntry({
+      incidentId: incident.id,
+      operator: "Thomas",
+      type: "note",
+      text: "2",
+    });
+    rig.sync.start();
+    await rig.settle();
+    expect(rig.box.summary().devices).toEqual([{ deviceId: rig.deviceId(), maxSeq: 2 }]);
+    rig.sync.stop();
+    await rig.settle();
+
+    // The browser's storage was wiped; the device id survived and the hub kept it (a
+    // re-enrolment with the same key here, for the test's sake: the old store still signs).
+    const wiped = await openTestStore({
+      deviceId: () => rig.deviceId(),
+      clock: steppingClock(START),
+      sign: async (message) => {
+        const key = await loadDeviceKey(rig.store, crypto.subtle);
+        return key === null ? null : await key.sign(message);
+      },
+    });
+    expect(await wiped.lastDeviceSeq()).toBe(0);
+    const again = createSyncClient({
+      store: async () => wiped,
+      deviceId: () => rig.deviceId(),
+      hubs: () => hubList(BOX, rig.auth.announcedHubs(), []),
+      client: rig.client,
+      ensureSession: rig.auth.ensureSession,
+      openStream: rig.browser.openStream(),
+      now: () => Date.now(),
+      onRadio: () => {},
+      log: (line) => rig.log.push(line),
+    });
+    again.start();
+    await rig.settle();
+    expect(again.phase()).toBe("live");
+    // Its own two entries were pulled and the counter caught up …
+    expect((await wiped.allEntries()).map((e) => e.deviceSeq).sort()).toEqual([1, 2]);
+    expect(await wiped.lastDeviceSeq()).toBe(2);
+    expect(rig.log.some((line) => line.includes("own device: the hub holds up to 2"))).toBe(true);
+    // … so the next write is number 3, signed, and the hub takes it.
+    const next = await wiped.appendEntry({
+      incidentId: incident.id,
+      operator: "Thomas",
+      type: "note",
+      text: "3",
+    });
+    expect(next.deviceSeq).toBe(3);
+    again.localWrite();
+    await vi.advanceTimersByTimeAsync(300);
+    await rig.settle();
+    expect(rig.box.entries.has(next.id)).toBe(true);
+    expect(rig.box.summary().devices).toEqual([{ deviceId: rig.deviceId(), maxSeq: 3 }]);
+    again.stop();
+    await rig.settle();
+    wiped.close();
   });
 });

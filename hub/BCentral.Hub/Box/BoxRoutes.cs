@@ -32,6 +32,27 @@ public static class BoxRoutes
             .Operation("rebootBox", [(202, null), (401, "Error"), (403, "Error"), (501, "Error")]);
         app.MapPost("/box/factory-reset", FactoryReset)
             .Operation("factoryResetBox", [(202, null), (400, "Error"), (401, "Error"), (403, "Error"), (501, "Error")], body: "FactoryResetRequest");
+        app.MapGet("/box/verify-journal", VerifyJournal)
+            .Operation("verifyJournal", [(200, "JournalVerification"), (401, "Error"), (403, "Error"), (501, "Error")]);
+    }
+
+    // The box status page's "Verify journal" (P4-16): every entry of the association checked
+    // against the devices the hub holds, the same check `bcentral verify` runs on an export.
+    // Staff or admin; read-only.
+    private static IResult VerifyJournal(HttpContext context, HubOptions options, SqliteStore store, IClock clock)
+    {
+        var (session, error) = Guard.StaffOrAdmin(context);
+        if (error is not null)
+        {
+            return error;
+        }
+        if (!options.IsBox)
+        {
+            return Errors.NotABox();
+        }
+        var associationId = session!.AssociationId;
+        var report = JournalVerifier.Verify(store.AllEntries(associationId), store.AllDevices(associationId).Select(row => row.Device));
+        return Wire.Ok(report.ToJson(clock.Now));
     }
 
     // Staff, admin or the wizard's setup session (the wizard polls presence).

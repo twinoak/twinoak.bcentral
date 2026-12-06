@@ -114,7 +114,7 @@ public sealed class TenancyTests : IDisposable
     public void The_migrations_put_association_id_on_every_tenant_table()
     {
         var migrations = Migrator.All();
-        Assert.Equal(new[] { 1, 2 }, migrations.Select(m => m.Version));
+        Assert.Equal(new[] { 1, 2, 3 }, migrations.Select(m => m.Version));
         var all = string.Join("\n", migrations.Select(m => m.Sql));
         foreach (var table in Sql.TenantTables)
         {

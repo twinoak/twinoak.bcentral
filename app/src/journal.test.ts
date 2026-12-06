@@ -811,6 +811,8 @@ describe("the journal screen", () => {
       if (
         file.endsWith("deviceKey.ts") ||
         file.endsWith("deviceKey.test.ts") ||
+        // P4-16: signs with the shared fixture's test key to prove the hub's signature verifies here.
+        file.endsWith("entrySignature.test.ts") ||
         file.endsWith("journal.test.ts")
       ) {
         continue;
@@ -1107,6 +1109,52 @@ describe("the journal screen", () => {
     const app = read("App.svelte");
     expect(app).toContain(': "journal",');
     expect(app).not.toContain(': "settings");');
+  });
+
+  // P4-16: every entry this device writes is signed over its RFC 8785 form, the hub's device list
+  // is pulled for the export's keys, and the box status page verifies the journal.
+  it("entries are signed by the store with the device key, the export carries the devices, the box verifies the journal (P4-16)", () => {
+    expect(existsSync(join(srcDir, "lib/jcs.ts"))).toBe(true);
+    expect(read("lib/canonical.ts")).toContain('import { canonicalize } from "./jcs.ts"');
+    const signing = read("lib/entrySignature.ts");
+    expect(signing).toContain("export function entrySigningMessage(");
+    expect(signing).toContain('delete unsigned["signature"]');
+    // The store signs in its one write path, before validating; nothing else signs an entry.
+    const store = read("store/journalStore.ts");
+    expect(store).toContain("await this.sign(entrySigningMessage(entry))");
+    expect(store).toContain("entry.signature = signature;");
+    expect(read("store/index.ts")).toContain("sign: signWithDeviceKey,");
+    for (const file of sourceFiles(srcDir)) {
+      if (/journalStore\.ts$|entrySignature\.ts$|\.test\.ts$|test-support/.test(file)) {
+        continue;
+      }
+      expect(readFileSync(file, "utf8"), file).not.toMatch(/signEntry\(|entrySigningMessage\(/);
+    }
+    // The sync client pulls the devices and the export carries them.
+    const sync = read("sync/syncClient.svelte.ts");
+    expect(sync).toContain('"/sync/devices"');
+    expect(sync).toContain("store.mergeDevices([exportDevice(device)])");
+    expect(store).toContain("...(devices.length > 0 ? { devices } : {}),");
+    // The box status page: one button, the verdict, the devices, what fails.
+    const page = read("pages/BoxStatusPage.svelte");
+    expect(page).toContain("boxPortal.verifyJournal()");
+    expect(page).toContain("data-verify-journal");
+    expect(page).toContain('data-verify-result="ok"');
+    expect(page).toContain('data-verify-result="failed"');
+    expect(read("sync/box.svelte.ts")).toContain('client.get("/box/verify-journal")');
+    const en = JSON.parse(read("i18n/en.json")) as Record<string, string>;
+    const da = JSON.parse(read("i18n/da.json")) as Record<string, string>;
+    for (const key of [
+      "box.status.verify.action",
+      "box.status.verify.ok",
+      "box.status.verify.failed",
+      "box.status.verify.reason.bad_signature",
+      "box.status.verify.reason.unsigned",
+      "box.status.verify.reason.unknown_device",
+    ]) {
+      expect(en[key], key).toBeDefined();
+      expect(da[key], key).toBeDefined();
+    }
   });
 
   it("the forms are on the components, not the transition rules", () => {

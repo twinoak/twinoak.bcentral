@@ -54,7 +54,12 @@ export async function syncRig(options: { now?: () => number } = {}): Promise<Syn
   net.peers = [{ url: BOX, role: "box", name: "gvf", hubId: BOX_ID }];
   const browser = new FakeBrowser([box, net]);
   let deviceId = "";
-  const store = await openTestStore({ deviceId: () => deviceId, clock: steppingClock(now()) });
+  // Signed with the device key, as the app's store is (P4-16): the fake hubs verify.
+  const store = await openTestStore({
+    deviceId: () => deviceId,
+    clock: steppingClock(now()),
+    sign: true,
+  });
   const fetch = browser.fetch();
   const clients = new Map<string, HubClient>();
   const client = (origin: string): HubClient => {

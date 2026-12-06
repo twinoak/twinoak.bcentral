@@ -120,6 +120,74 @@ public sealed class CliTests : IDisposable
         Assert.DoesNotContain("active", listed.ToString(), StringComparison.Ordinal);
     }
 
+    // `bcentral verify <export.json>` (P4-16): the walkthrough as a device's own journal, pushed
+    // to a hub, exported with the devices the hub lists, passes; one changed byte fails it; the
+    // hub's store supplies a key the export lacks; `verify --store` checks the hub's own journal.
+    [Fact]
+    public async Task Verify_passes_a_signed_export_and_catches_one_changed_byte()
+    {
+        using var hub = new HubFixture(HubOptions.RoleInternet, name: "hub");
+        var client = hub.NewClient();
+        await client.EnrollWithAdminPassword("Thomas' laptop");
+        await client.Push(client.OwnWalkthrough());
+        var devices = (await HubClient.Json(await client.Get("/sync/devices")))["devices"]!.AsArray().Select(d => (JsonObject)d!).ToList();
+
+        // The export as the app writes it: the envelope with the devices in the export's shape.
+        var export = client.OwnWalkthrough();
+        export["devices"] = new JsonArray(devices.Select(d => (JsonNode)new JsonObject
+        {
+            ["deviceId"] = Fields.RequireString(d, "deviceId"),
+            ["name"] = Fields.RequireString(d, "name"),
+            ["role"] = Fields.RequireString(d, "role"),
+            ["publicKey"] = d["publicKey"]!.DeepClone(),
+            ["revoked"] = Devices.IsRevoked(d),
+        }).ToArray());
+        var file = Path.Combine(temp.Directory, "export.json");
+        File.WriteAllText(file, Fields.Serialize(export));
+
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        var code = Cli.Run(["verify", file, "--contract", Fixtures.ContractDirectory], stdout, stderr, new StringReader(""));
+        Assert.Equal(0, code);
+        Assert.Contains("ok      13 entries", stdout.ToString(), StringComparison.Ordinal);
+        Assert.Contains("Thomas' laptop (admin, known): 13 entries, 13 verified", stdout.ToString(), StringComparison.Ordinal);
+        Assert.Contains("2 device keys", stderr.ToString(), StringComparison.Ordinal);
+
+        // One byte changed in one entry's text: that entry fails and the exit code says so.
+        var text = File.ReadAllText(file);
+        var target = "Ringede til forsyningen";
+        Assert.Contains(target, text, StringComparison.Ordinal);
+        File.WriteAllText(file, text.Replace(target, "Ringede til forsyningem", StringComparison.Ordinal));
+        stdout = new StringWriter();
+        Assert.Equal(1, Cli.Run(["verify", file, "--contract", Fixtures.ContractDirectory], stdout, new StringWriter(), new StringReader("")));
+        Assert.Contains("FAIL    " + client.Id(Fixtures.W.Note), stdout.ToString(), StringComparison.Ordinal);
+        Assert.Contains("bad_signature", stdout.ToString(), StringComparison.Ordinal);
+        Assert.Contains("FAILED  13 entries: 1 bad signature(s)", stdout.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("forsyningem", stdout.ToString(), StringComparison.Ordinal);
+
+        // From stdin, without the devices: nobody is known — unless the hub's store is asked.
+        export.Remove("devices");
+        stdout = new StringWriter();
+        Assert.Equal(1, Cli.Run(["verify", "-", "--contract", Fixtures.ContractDirectory], stdout, new StringWriter(), new StringReader(Fields.Serialize(export))));
+        Assert.Contains("1 from unknown device(s)", stdout.ToString(), StringComparison.Ordinal);
+        stdout = new StringWriter();
+        Assert.Equal(0, Cli.Run(["verify", "-", "--data", hub.DataDirectory, "--contract", Fixtures.ContractDirectory], stdout, new StringWriter(), new StringReader(Fields.Serialize(export))));
+        Assert.Contains("ok      13 entries", stdout.ToString(), StringComparison.Ordinal);
+
+        // The hub's own journal: the nine entries the push took (the radio facts were hub_only).
+        stdout = new StringWriter();
+        stderr = new StringWriter();
+        Assert.Equal(0, Cli.Run(["verify", "--store", "--data", hub.DataDirectory, "--contract", Fixtures.ContractDirectory], stdout, stderr, new StringReader("")));
+        Assert.Contains("ok      9 entries", stdout.ToString(), StringComparison.Ordinal);
+        Assert.Contains("9 entries", stderr.ToString(), StringComparison.Ordinal);
+
+        // Not an export, not JSON, no file: 1 with a reason; no target: 2.
+        Assert.Equal(1, Cli.Run(["verify", "-", "--contract", Fixtures.ContractDirectory], new StringWriter(), new StringWriter(), new StringReader("{\"format\":\"x\"}")));
+        Assert.Equal(1, Cli.Run(["verify", "-", "--contract", Fixtures.ContractDirectory], new StringWriter(), new StringWriter(), new StringReader("not json")));
+        Assert.Equal(1, Cli.Run(["verify", Path.Combine(temp.Directory, "missing.json"), "--contract", Fixtures.ContractDirectory], new StringWriter(), new StringWriter(), new StringReader("")));
+        Assert.Equal(2, Cli.Run(["verify"], new StringWriter(), new StringWriter(), new StringReader("")));
+    }
+
     [Fact]
     public void Help_and_unknown_commands()
     {

@@ -97,12 +97,16 @@ export interface JournalEntry {
   refersTo?: string;
   newStatus?: Status;
   dedupeKey?: string;
+  // ECDSA P-256 by the creating device's enrolment key over the entry's RFC 8785 canonical form
+  // without this field (P4-16, lib/entrySignature.ts): the store stamps it on every write this
+  // device makes; the hub verifies it on ingest and the export carries it.
+  signature?: string;
 }
 
 // What a caller hands to appendEntry: everything the store does not assign itself.
 export type NewJournalEntry = Omit<
   JournalEntry,
-  "id" | "deviceId" | "deviceSeq" | "timestamp" | "clockTrust"
+  "id" | "deviceId" | "deviceSeq" | "timestamp" | "clockTrust" | "signature"
 >;
 
 export type NewIncident = Omit<
@@ -115,7 +119,30 @@ export type NewRegisterEntry = Omit<
   "id" | "createdAt" | "createdOnDevice" | "updatedAt"
 >;
 
-// The export file and the sync batch.
+// An ECDSA P-256 public key as a JWK: a device's enrolment key as the hub publishes it
+// (contract: $defs/devicePublicKey).
+export interface DevicePublicKey {
+  kty: "EC";
+  crv: "P-256";
+  x: string;
+  y: string;
+}
+
+// A device as an export carries it (P4-16, contract: $defs/device): what a reader needs to verify
+// the entries that name it — its current key and the keys earlier enrolments used, its name and
+// role for the report, whether it was revoked. The store keeps the hub's device list in this
+// shape (synced by the sync client) and writes it into the export.
+export interface ExportDevice {
+  deviceId: string;
+  name: string;
+  role: "staff" | "admin" | "hub";
+  publicKey: DevicePublicKey;
+  previousKeys?: DevicePublicKey[];
+  revoked?: boolean;
+}
+
+// The export file and the sync batch. `devices` is the export's (the keys to verify it with);
+// a sync push never carries it.
 export interface Envelope {
   format: "bcentral-journal";
   version: 1;
@@ -124,6 +151,7 @@ export interface Envelope {
   incidents: Incident[];
   register: RegisterEntry[];
   entries: JournalEntry[];
+  devices?: ExportDevice[];
 }
 
 export const ENVELOPE_FORMAT = "bcentral-journal";

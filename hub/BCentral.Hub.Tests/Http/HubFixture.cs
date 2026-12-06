@@ -492,8 +492,12 @@ public sealed class HubClient
         return hub.NewClient();
     }
 
+    // A push as the app does it (P4-16): every entry of this device that carries no signature yet
+    // is signed with this device's key first. An entry of another device, or one already signed,
+    // goes as it is — the tests of the rules build those by hand.
     public async Task<JsonObject> Push(JsonObject envelope)
     {
+        SignOwn(envelope);
         var response = await Post("/sync/entries", envelope);
         var body = await Json(response);
         if (response.StatusCode != HttpStatusCode.OK)
@@ -503,10 +507,48 @@ public sealed class HubClient
         return body;
     }
 
+    public void SignOwn(JsonObject envelope)
+    {
+        if (envelope["entries"] is not JsonArray entries)
+        {
+            return;
+        }
+        foreach (var node in entries)
+        {
+            if (node is JsonObject entry && Fields.String(entry, "deviceId") == DeviceId && Fields.String(entry, "signature") is null)
+            {
+                entry["signature"] = Signing.SignEntry(Key, entry);
+            }
+        }
+    }
+
+    // The signature of `entry` by this device's key (the entry is not changed).
+    public string Sign(JsonObject entry)
+    {
+        return Signing.SignEntry(Key, entry);
+    }
+
+    // Every entry of `envelope` signed by `key`, as the device `deviceId` would (its own entries
+    // only when `deviceId` is given).
+    public static void SignAll(JsonObject envelope, ECDsa key, string? deviceId = null)
+    {
+        foreach (var node in envelope["entries"]!.AsArray())
+        {
+            var entry = (JsonObject)node!;
+            if (deviceId is null || Fields.String(entry, "deviceId") == deviceId)
+            {
+                entry["signature"] = Signing.SignEntry(key, entry);
+            }
+        }
+    }
+
     // The walkthrough as this device's own journal: every entry re-stamped with its deviceId and
     // every id minted afresh (the hub treats a known id as a known fact, so two devices of one
-    // fixture must not push the same ids). Id(original) translates the walkthrough's ids; the
-    // map is fixed on the first call so later calls push the same journal again.
+    // fixture must not push the same ids), and signed with this device's key — the signature of
+    // an entry is kept with its id, so a later call carries the same bytes (ECDSA signatures are
+    // randomised; a test that compares what it pushed with what the hub holds needs them equal).
+    // Id(original) translates the walkthrough's ids; the map is fixed on the first call so later
+    // calls push the same journal again.
     public JsonObject OwnWalkthrough()
     {
         var envelope = Fixtures.Walkthrough();
@@ -548,10 +590,22 @@ public sealed class HubClient
                 }
             }
         }
+        foreach (var node in envelope["entries"]!.AsArray())
+        {
+            var entry = (JsonObject)node!;
+            var id = Fields.RequireString(entry, "id");
+            if (!signatures.TryGetValue(id, out var signature))
+            {
+                signature = Signing.SignEntry(Key, entry);
+                signatures[id] = signature;
+            }
+            entry["signature"] = signature;
+        }
         return envelope;
     }
 
     private readonly Dictionary<string, string> idMap = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> signatures = new(StringComparer.Ordinal);
 
     // This device's id for one of the walkthrough's ids (after OwnWalkthrough).
     public string Id(string original)

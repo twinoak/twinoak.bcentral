@@ -46,9 +46,9 @@ public sealed class PropertyTests
     {
         var store = temp.Store;
         var parts = new List<string>();
-        parts.AddRange(store.AllIncidents(Fixtures.Tenant).Select(Canonical.Serialize));
-        parts.AddRange(store.AllRegisterEntries(Fixtures.Tenant).Select(Canonical.Serialize));
-        parts.AddRange(store.AllEntries(Fixtures.Tenant).Select(Canonical.Serialize));
+        parts.AddRange(store.AllIncidents(Fixtures.Tenant).Select(Jcs.Serialize));
+        parts.AddRange(store.AllRegisterEntries(Fixtures.Tenant).Select(Jcs.Serialize));
+        parts.AddRange(store.AllEntries(Fixtures.Tenant).Select(Jcs.Serialize));
         var summary = store.Summary(Fixtures.Tenant);
         parts.Add(string.Join(",", summary.Devices.Select(d => d.DeviceId + ":" + d.MaxSeq)));
         parts.Add(summary.IncidentsUpdatedAt ?? "-");

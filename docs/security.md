@@ -64,12 +64,21 @@ on every state-changing call (CSRF); session lifetime 30 days, sliding; sessions
 revocable per device; SSE carries the same cookie. The app serves no third-party script and
 runs under a strict CSP.
 
-**Signed entries.** The same key signs every journal entry the device creates (an optional
-`signature` field in the contract, over the RFC 8785 canonical form). The hub verifies on
-ingest and refuses an entry whose signature does not match the claimed device; the export
-carries the signatures, so a journal can be shown afterwards to be the work of those devices
-and nothing else. Entries the hub itself creates (radio facts) are signed by the hub's key.
-Turned on by its own task once the clients and the hub exist (P4-16).
+**Signed entries** (P4-16, since 2026-12-06). The same key signs every journal entry the device
+creates (the `signature` field in the contract, over the RFC 8785 canonical form of the entry
+without it), offline or online alike. The hub verifies on ingest — on a push and on a peer's
+page — and refuses an entry whose signature does not verify against the claimed device's key
+(`bad_signature`) and an unsigned one (`signature_required`); the check comes before the
+question of who pushes, so an entry claiming another device's id is refused whoever offers it.
+Entries the hub itself creates (radio facts) are signed by the hub's key, the one it publishes
+and syncs as its own device. The export carries the signatures and the devices' keys, so a
+journal can be shown afterwards to be the work of those devices and nothing else: `bcentral
+verify <export.json>` on any machine with the hub binary, or "Verify journal" on the box status
+page for the box's own store. A device whose key store is lost re-enrols under its old id with a
+new key; the old key stays on its device row as a previous key, so what it signed still
+verifies, and a revoked device's key is kept for the same reason. What this does not prove: who
+sat at the keyboard (the operator name is typed), or when (the timestamp is the device's clock,
+`clockTrust` says how far to trust it).
 
 ## On the box
 
