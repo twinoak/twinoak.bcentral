@@ -46,7 +46,10 @@ radio, so iPads and laptops alike send and receive through it — see
 [docs/architecture-v2.md](docs/architecture-v2.md). The hub runs (P4-02 … P4-05) and the app
 is its client (P4-06): login by device key and a code from a colleague, the journal synced both
 ways with live updates, radio messages sent through the box, the cached journal when the box is
-away. The browser radio layer of phases 0–3 is retired to the branch `archive/browser-radio`.
+away. The box image (P4-08) and its agent (P4-09) exist, and the app is the box's portal too
+(P4-10): the first-boot wizard in setup mode, Settings → Box and the box status page in
+operational mode, the printable kit label. The browser radio layer of phases 0–3 is retired to
+the branch `archive/browser-radio`.
 Start with [docs/brainstorm-2026-10-28.md](docs/brainstorm-2026-10-28.md), then [contract/](contract/),
 then [spec/ROADMAP.md](spec/ROADMAP.md) and [tasks/](tasks/).
 

@@ -21,7 +21,8 @@
   import { navigate } from "../lib/router.svelte.ts";
   import { statusChips, type ChipAction, type ChipId, type Text } from "../lib/statusChips.ts";
   import { updater } from "../lib/updates.svelte.ts";
-  import { hubRadio, sync } from "../sync/index.ts";
+  import { certChip, uplinkChip } from "../lib/boxStatus.ts";
+  import { boxPortal, hubRadio, onBox, sync } from "../sync/index.ts";
   import Icon from "./Icon.svelte";
   import Popover from "./Popover.svelte";
 
@@ -56,6 +57,8 @@
   const syncPhase = $derived(sync.freshness(nowMs));
   const since = $derived(sync.lastHeardAt() ?? sync.lastSyncedAt());
   const nextAttempt = $derived(sync.nextAttemptAt());
+  // The box's status (P4-10): the uplink and the certificate chips read it on a box.
+  const boxStatus = $derived(boxPortal.status());
   const chips = $derived(
     statusChips({
       sync: {
@@ -78,6 +81,11 @@
         blindAfterMinutes:
           radioState === null ? null : Math.round(radioState.blindAfterSeconds / 60),
         radioHubUrl: hubRadio.radioHubUrl(),
+      },
+      box: {
+        onBox: onBox(),
+        uplink: boxStatus === null ? null : uplinkChip(boxStatus.uplink),
+        cert: boxStatus === null ? null : certChip(boxStatus.cert),
       },
       clock: { trust: clockTrust(), timeText: clockNow },
       storage: { persisted: persistence.persisted() },
@@ -105,9 +113,19 @@
   // The one action of a popover: the navigations and Sync now close the popover first; the
   // update's reload swaps the page (lib/updates.svelte.ts).
   async function act(id: ChipId, action: ChipAction) {
-    if (action.kind === "openRadio" || action.kind === "openSettings") {
+    if (
+      action.kind === "openRadio" ||
+      action.kind === "openSettings" ||
+      action.kind === "openBoxStatus"
+    ) {
       close(id);
-      navigate(action.kind === "openRadio" ? "radio" : "settings");
+      navigate(
+        action.kind === "openRadio"
+          ? "radio"
+          : action.kind === "openBoxStatus"
+            ? "boxStatus"
+            : "settings",
+      );
       return;
     }
     if (action.kind === "syncNow" || action.kind === "login") {

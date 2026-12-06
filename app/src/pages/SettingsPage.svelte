@@ -20,7 +20,7 @@
   import { builtAt, versionLabel } from "../lib/version.ts";
   import { updater } from "../lib/updates.svelte.ts";
   import { formatBytes, persistence } from "../lib/persistence.svelte.ts";
-  import { auth, hubRadio, ownOrigin, sync } from "../sync/index.ts";
+  import { auth, hubRadio, isAdmin, onBox, ownOrigin, sync } from "../sync/index.ts";
   import { hubList, normalizeOrigin } from "../sync/hubs.ts";
   import Icon from "../components/Icon.svelte";
   import LanguageSelect from "../components/LanguageSelect.svelte";
@@ -314,6 +314,22 @@
       {/if}
     </div>
   </form>
+
+  <!-- Box (P4-10): on a box in operational mode, the way to the portal — the box status page
+       first, Settings → Box for the admin. -->
+  {#if onBox()}
+    <section class="card" aria-labelledby="settings-box-heading" data-settings-box>
+      <h2 id="settings-box-heading" class="card-title">{t("box.title")}</h2>
+      <p class="msg">{t(isAdmin() ? "settings.box.help" : "settings.box.helpStaff")}</p>
+      <div class="form-actions">
+        <a class="btn" href={hashFor("boxStatus")}><Icon name="storage" />{t("box.status.title")}</a
+        >
+        {#if isAdmin()}
+          <a class="btn btn-primary" href={hashFor("box")}>{t("settings.box.open")}</a>
+        {/if}
+      </div>
+    </section>
+  {/if}
 
   <!-- Text & contrast (P1-09): applied at once and kept; nothing here waits for Save. -->
   <section class="card" aria-labelledby="text-heading">

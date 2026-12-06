@@ -1,9 +1,10 @@
 // Hash routing by hand: ten screens, no library. "#/settings", "#/journal", "#/queue",
 // "#/register", "#/register/print" (the register's print view, P1-06), "#/radio",
 // "#/print" (the journal's print view, P1-04), "#/handover" (the shift handover, P1-08),
-// "#/styleguide" (the design language's style guide, P2-01; not in the navigation) and
-// "#/portal" (the box portal, P4-06's placeholder for P4-10; the only screen in setup mode) are
-// routes; anything else — "#/", no hash, an unknown one — is the journal (P2-02: there is no
+// "#/styleguide" (the design language's style guide, P2-01; not in the navigation), "#/portal"
+// (the setup wizard, P4-10; the only screen in setup mode), "#/box" (Settings → Box), "#/box/status"
+// (the box status page) and "#/box/label" (the printable kit label) are routes; anything else —
+// "#/", no hash, an unknown one — is the journal (P2-02: there is no
 // home page; the journal is where the work is). "#/send" (P0-05's stand-in screen, absorbed
 // into the journal screen in P0-07) opens the journal too, so an old bookmark still lands
 // right. Later tasks add their screen to `Route`, `parseHash` and `hashFor`.
@@ -18,9 +19,15 @@ export type Route =
   | "print"
   | "handover"
   | "styleguide"
-  | "portal";
+  | "portal"
+  | "box"
+  | "boxStatus"
+  | "label";
 
 const PRINT_REGISTER_HASH = "#/register/print";
+// The box portal (P4-10): Settings → Box, the box status page, the printable kit label.
+const BOX_STATUS_HASH = "#/box/status";
+const LABEL_HASH = "#/box/label";
 
 export function parseHash(hash: string): Route {
   if (hash === "#/settings") {
@@ -50,12 +57,27 @@ export function parseHash(hash: string): Route {
   if (hash === "#/portal") {
     return "portal";
   }
+  if (hash === "#/box") {
+    return "box";
+  }
+  if (hash === BOX_STATUS_HASH) {
+    return "boxStatus";
+  }
+  if (hash === LABEL_HASH) {
+    return "label";
+  }
   return "journal";
 }
 
 export function hashFor(route: Route): string {
   if (route === "printRegister") {
     return PRINT_REGISTER_HASH;
+  }
+  if (route === "boxStatus") {
+    return BOX_STATUS_HASH;
+  }
+  if (route === "label") {
+    return LABEL_HASH;
   }
   return `#/${route}`;
 }

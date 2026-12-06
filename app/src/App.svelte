@@ -4,9 +4,12 @@
   import TopBar from "./components/TopBar.svelte";
   import EnrolCard from "./components/EnrolCard.svelte";
   import LoginCard from "./components/LoginCard.svelte";
+  import BoxPage from "./pages/BoxPage.svelte";
+  import BoxStatusPage from "./pages/BoxStatusPage.svelte";
   import HandoverPage from "./pages/HandoverPage.svelte";
   import JournalPage from "./pages/JournalPage.svelte";
   import PortalPage from "./pages/PortalPage.svelte";
+  import PrintLabelPage from "./pages/PrintLabelPage.svelte";
   import PrintPage from "./pages/PrintPage.svelte";
   import PrintRegisterPage from "./pages/PrintRegisterPage.svelte";
   import QueuePage from "./pages/QueuePage.svelte";
@@ -25,13 +28,21 @@
 
   // Until an operator name is set, every route shows the journal, where the setup card asks
   // for it (P2-03) — except settings, which can set it too, and the style guide (P2-01),
-  // which is for the reviewer and records nothing. A box in setup mode (P4-06) shows the
-  // portal and nothing else.
+  // which is for the reviewer and records nothing. A box in setup mode (P4-06, P4-10) shows the
+  // setup wizard and nothing else — the kit label it prints excepted; the box's own pages
+  // (P4-10) need no operator name: they are the admin's, not the journal's.
   const authPhase = $derived(auth.phase());
   const shown = $derived(
     authPhase === "setup"
-      ? "portal"
-      : hasOperatorName() || route() === "styleguide" || route() === "settings"
+      ? route() === "label"
+        ? "label"
+        : "portal"
+      : hasOperatorName() ||
+          route() === "styleguide" ||
+          route() === "settings" ||
+          route() === "box" ||
+          route() === "boxStatus" ||
+          route() === "label"
         ? route()
         : "journal",
   );
@@ -139,6 +150,12 @@
   {/if}
   {#if shown === "portal"}
     <PortalPage />
+  {:else if shown === "box"}
+    <BoxPage />
+  {:else if shown === "boxStatus"}
+    <BoxStatusPage />
+  {:else if shown === "label"}
+    <PrintLabelPage />
   {:else if shown === "settings"}
     <SettingsPage />
   {:else if shown === "handover"}

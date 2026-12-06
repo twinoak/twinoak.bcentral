@@ -4,13 +4,16 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  certChipModel,
   clockChip,
   radioChip,
   statusChips,
   storageChip,
   syncChip,
   updateChip,
+  uplinkChipModel,
   viaText,
+  type BoxInput,
   type ChipInputs,
   type RadioInput,
   type StorageInput,
@@ -37,9 +40,17 @@ const radioFine: RadioInput = {
 
 const storageFine: StorageInput = { persisted: true };
 
+// On a box in operational mode with the uplink up and a certificate with months left.
+const boxFine: BoxInput = {
+  onBox: true,
+  uplink: { state: "ok", tint: "neutral", detail: "wifi Hjemmenet" },
+  cert: { state: "fine", daysLeft: 89 },
+};
+
 const allFine: ChipInputs = {
   sync: syncLive,
   radio: radioFine,
+  box: boxFine,
   clock: { trust: "manual", timeText: "12:00:00" },
   storage: storageFine,
   update: { available: false },
@@ -195,6 +206,55 @@ describe("the radio chip (the hub's radio)", () => {
   });
 });
 
+describe("the box's two chips (P4-10)", () => {
+  it("the uplink chip: grey with the kind and the name while up, warn while down, grey 'No uplink' when none; hidden off a box", () => {
+    const up = uplinkChipModel(boxFine);
+    expect(up.visible).toBe(true);
+    expect(up.tint).toBe("neutral");
+    expect(up.label).toEqual({ key: "box.uplink.title" });
+    expect(up.detail).toEqual({ key: "box.uplink.detail", params: { detail: "wifi Hjemmenet" } });
+    expect(up.sentences).toEqual([{ key: "popover.uplink.up" }]);
+    expect(up.action?.kind).toBe("openBoxStatus");
+    const down = uplinkChipModel({
+      ...boxFine,
+      uplink: { state: "warn", tint: "warn", detail: "wifi Hjemmenet" },
+    });
+    expect(down.tint).toBe("warn");
+    expect(down.label).toEqual({ key: "box.uplink.down" });
+    const none = uplinkChipModel({
+      ...boxFine,
+      uplink: { state: "off", tint: "neutral", detail: null },
+    });
+    expect(none.visible).toBe(true);
+    expect(none.tint).toBe("neutral");
+    expect(none.label).toEqual({ key: "box.uplink.none" });
+    expect(none.detail).toBeNull();
+    expect(uplinkChipModel({ ...boxFine, onBox: false }).visible).toBe(false);
+    expect(uplinkChipModel({ ...boxFine, uplink: null }).visible).toBe(false);
+  });
+
+  it("the certificate chip folds into the clock-like pattern: hidden while fine, warn under 14 days, danger expired or absent", () => {
+    expect(certChipModel(boxFine).visible).toBe(false);
+    const soon = certChipModel({ ...boxFine, cert: { state: "warn", daysLeft: 9 } });
+    expect(soon.visible).toBe(true);
+    expect(soon.tint).toBe("warn");
+    expect(soon.icon).toBe("clock");
+    expect(soon.label).toEqual({ key: "box.cert.days", params: { n: 9 } });
+    expect(soon.sentences).toEqual([{ key: "popover.cert.warn", params: { n: 9 } }]);
+    const expired = certChipModel({ ...boxFine, cert: { state: "danger", daysLeft: 0 } });
+    expect(expired.tint).toBe("danger");
+    expect(expired.label).toEqual({ key: "box.cert.expired" });
+    const absent = certChipModel({ ...boxFine, cert: { state: "danger", daysLeft: null } });
+    expect(absent.label).toEqual({ key: "box.cert.absent" });
+    expect(absent.action?.kind).toBe("openBoxStatus");
+    expect(
+      certChipModel({ ...boxFine, onBox: false, cert: { state: "danger", daysLeft: null } })
+        .visible,
+    ).toBe(false);
+    expect(certChipModel({ ...boxFine, cert: null }).visible).toBe(false);
+  });
+});
+
 describe("the clock chip", () => {
   it("unconfirmed: warn with the clock icon, the time and the trust sentence, no action button", () => {
     const chip = clockChip({ trust: "unknown", timeText: "12:00:00" });
@@ -250,12 +310,21 @@ describe("the update chip", () => {
 });
 
 describe("the cluster", () => {
-  it("lists the five chips in the bar's order; the calm state shows sync, radio and clock only", () => {
+  it("lists the seven chips in the bar's order; the calm state on a box shows sync, radio, uplink and clock only", () => {
     const chips = statusChips(allFine);
-    expect(chips.map((chip) => chip.id)).toEqual(["sync", "radio", "clock", "storage", "update"]);
+    expect(chips.map((chip) => chip.id)).toEqual([
+      "sync",
+      "radio",
+      "uplink",
+      "cert",
+      "clock",
+      "storage",
+      "update",
+    ]);
     expect(chips.filter((chip) => chip.visible).map((chip) => chip.id)).toEqual([
       "sync",
       "radio",
+      "uplink",
       "clock",
     ]);
     expect(chips.filter((chip) => chip.visible).every((chip) => chip.tint === "neutral")).toBe(

@@ -82,6 +82,10 @@ export interface SyncDeps {
   openStream: (url: string) => StreamLike;
   now: () => number;
   onRadio: (hub: KnownHub, state: RadioState) => void;
+  // The portal's events (P4-10): the `box` status, a `device` as it now reads, a `peer` row.
+  onBox?: (hub: KnownHub, status: unknown) => void;
+  onDevice?: (hub: KnownHub, device: unknown) => void;
+  onPeer?: (hub: KnownHub, peer: unknown) => void;
   onNotice?: (notice: SyncNotice) => void;
   log?: (line: string) => void;
 }
@@ -256,6 +260,15 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
         }
         case "radio":
           deps.onRadio(hub, data as RadioState);
+          break;
+        case "box":
+          deps.onBox?.(hub, data);
+          break;
+        case "device":
+          deps.onDevice?.(hub, data);
+          break;
+        case "peer":
+          deps.onPeer?.(hub, data);
           break;
         case "reset":
           log("stream: reset; a full round before the stream is trusted");

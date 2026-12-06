@@ -1,0 +1,244 @@
+// The contract's box-portal shapes by hand (P4-10; contract/sync-api.openapi.yaml, "box" and
+// "admin"): BoxStatus as the agent writes it and the hub merges it, BoxConfig as the wizard
+// saves it, ApplyResult as the agent answers, Device and Peer for the portal's lists. The
+// agent's blocks may grow (additionalProperties: true), so every block is typed as what the
+// portal reads plus an index signature; a block that is absent means the hardware is not
+// fitted, never an error.
+
+export type UplinkKind = "none" | "wifi" | "ethernet" | "tether" | "lte";
+export type CertificateProvider = "desec" | "cloudflare" | "manual";
+export type HubMode = "setup" | "operational";
+
+export interface BoxConfig {
+  association: { name: string; boxName: string };
+  wifi: { ssid: string; passphrase: string };
+  uplink: {
+    kind: UplinkKind;
+    wifi?: { ssid: string; passphrase: string };
+    lte?: { apn: string };
+  };
+  staffPassword?: string;
+  adminPassword?: string;
+  certificate: { provider: CertificateProvider; token?: string };
+  timezone: string;
+  ssh?: { enabled: boolean; authorizedKey?: string };
+}
+
+export type ApplyItemName =
+  "association" | "wifi" | "uplink" | "passwords" | "certificate" | "timezone" | "ssh" | "mode";
+export type ApplyItemResult = "applied" | "failed" | "needs_reboot" | "unchanged";
+
+export interface ApplyItem {
+  item: ApplyItemName;
+  result: ApplyItemResult;
+  reason: string | null;
+}
+
+export interface ApplyResult {
+  at: string;
+  items: ApplyItem[];
+  needsReboot: boolean;
+}
+
+export interface Presence {
+  open: boolean;
+  until: string | null;
+}
+
+// Every block carries `at`, the time the agent read it (P4-09).
+export interface Timed {
+  at?: string;
+  [key: string]: unknown;
+}
+
+export interface InterfaceBlock extends Timed {
+  name: string;
+  role: "ap" | "uplink" | "ethernet" | "wifi" | "tether" | "lte" | "container" | "other";
+  mac?: string | null;
+  ipv4?: string | null;
+  state: string;
+}
+
+export interface ApClient extends Timed {
+  mac: string;
+  ip?: string | null;
+  hostname?: string | null;
+  signal?: number | null;
+  since?: string | null;
+}
+
+export interface ApBlock extends Timed {
+  ssid: string;
+  channel?: number | null;
+  band?: string | null;
+  state?: string | null;
+  clients: ApClient[];
+}
+
+// A network the uplink adapter can see; the agent writes the list into the uplink block
+// (`uplink.scan`, a P4-09 follow-up) and the wizard offers it.
+export interface WifiScanEntry {
+  ssid: string;
+  signal?: number | null;
+  band?: string | null;
+}
+
+export interface UplinkBlock extends Timed {
+  kind: UplinkKind;
+  up: boolean;
+  interface?: string;
+  ip?: string | null;
+  ssid?: string | null;
+  apn?: string | null;
+  signal?: number | null;
+  gateway?: string | null;
+  dns?: string[] | null;
+  publicIp?: string | null;
+  since?: string | null;
+  reason?: string | null;
+  scan?: WifiScanEntry[];
+}
+
+export interface PowerSample {
+  at: string;
+  percent: number;
+}
+
+export interface PowerBlock extends Timed {
+  source: "mains" | "battery";
+  percent?: number | null;
+  voltage?: number | null;
+  minutesLeft?: number | null;
+  powerOffPercent?: number | null;
+  inputCurrentA?: number | null;
+  history?: PowerSample[];
+  shutdown?: { at: string; percent: number; reason: string } | null;
+}
+
+export interface TimeBlock extends Timed {
+  source: "gnss" | "ntp" | "rtc" | "none";
+  stratum?: number | null;
+  offsetMs?: number | null;
+  gnssFix?: boolean | null;
+  companionOffsetSeconds?: number | null;
+}
+
+export interface DiskBlock extends Timed {
+  dataUsedBytes: number;
+  dataFreeBytes: number;
+  nvmeTempC?: number | null;
+  smartHealthy?: boolean | null;
+  lastBackupAt?: string | null;
+  lastBackupBytes?: number | null;
+}
+
+export interface ThrottledFlags {
+  raw?: string;
+  underVoltageNow?: boolean;
+  frequencyCappedNow?: boolean;
+  throttledNow?: boolean;
+  underVoltageOccurred?: boolean;
+  throttledOccurred?: boolean;
+}
+
+export interface SystemBlock extends Timed {
+  imageVersion: string;
+  hubVersion: string;
+  hostname?: string;
+  uptimeSeconds?: number;
+  socTempC?: number | null;
+  throttled?: ThrottledFlags | null;
+  load?: number[];
+  memFreeBytes?: number;
+  memTotalBytes?: number;
+  overlayRoot?: boolean;
+  watchdog?: boolean;
+}
+
+export interface RadioBlock extends Timed {
+  devicePresent: boolean;
+  state?: "disconnected" | "connecting" | "connected" | "blind";
+  board?: string | null;
+  firmware?: string | null;
+  publicKey?: string | null;
+  lastHeardAt?: string | null;
+  contacts?: { known: number; registered: number; max: number } | null;
+  queuePhase?: string | null;
+}
+
+export interface CertBlock extends Timed {
+  name: string;
+  daysLeft: number | null;
+  notAfter?: string | null;
+  issuer?: string | null;
+  lastRenewalAt?: string | null;
+  lastRenewalResult?: string | null;
+}
+
+export interface SyncOutcome {
+  at: string;
+  ok: boolean;
+  pulled: number;
+  pushed: number;
+  error: string | null;
+}
+
+export interface Peer {
+  id: string;
+  url: string;
+  hubId: string;
+  name: string;
+  role: "box" | "internet";
+  pairedAt: string;
+  lastAttempt: SyncOutcome | null;
+  lastSuccessAt: string | null;
+  syncing: boolean;
+  updatedAt: string;
+}
+
+export interface BoxStatus {
+  mode: HubMode;
+  at: string;
+  presence: Presence;
+  interfaces?: InterfaceBlock[];
+  lastApply?: ApplyResult;
+  ap?: ApBlock;
+  uplink?: UplinkBlock;
+  power?: PowerBlock;
+  time?: TimeBlock;
+  disk?: DiskBlock;
+  system?: SystemBlock;
+  radio?: RadioBlock;
+  cert?: CertBlock;
+  peers?: Peer[];
+}
+
+export interface Device {
+  deviceId: string;
+  associationId: string;
+  name: string;
+  role: "staff" | "admin" | "hub";
+  enrolledAt: string;
+  enrolledBy: { kind: "invitation" | "pairing" | "setup" | "admin"; deviceId?: string };
+  enrolledOnHub: string;
+  revoked: boolean;
+  revokedAt?: string;
+  updatedAt: string;
+  lastSeenAt?: string;
+}
+
+export interface HubIdentity {
+  hubId: string;
+  name: string;
+  hubRole: "box" | "internet";
+  domain?: string;
+  appVersion: string;
+  hubVersion: string;
+}
+
+export interface HubVersion {
+  hubVersion: string;
+  appVersion: string;
+  imageVersion?: string;
+  contractVersion: string;
+}

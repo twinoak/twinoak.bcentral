@@ -1,21 +1,607 @@
+<script module lang="ts">
+  // One wizard for the session (P4-10): it survives the trip to the label page and back, and a
+  // reload starts over (the box keeps what was saved; the secrets are shown once).
+  import { browserTimezone } from "../lib/boxConfig.ts";
+  import { defaultDeviceName } from "../lib/enrolCode.ts";
+  import { createWizard, type Wizard } from "../lib/wizard.svelte.ts";
+  import { auth, boxPortal } from "../sync/index.ts";
+
+  let instance: Wizard | null = null;
+
+  function wizardOf(): Wizard {
+    instance ??= createWizard({
+      auth,
+      box: boxPortal,
+      now: () => Date.now(),
+      deviceName:
+        typeof navigator === "undefined"
+          ? "iPad"
+          : defaultDeviceName(navigator.userAgent, navigator.maxTouchPoints),
+      timezone: browserTimezone(Intl.DateTimeFormat().resolvedOptions().timeZone),
+    });
+    return instance;
+  }
+</script>
+
 <script lang="ts">
-  // Setup mode (P4-06, contract/sync-protocol.md "Box lifecycle"): when `/auth/me` says the
-  // box is in setup mode the app shows the portal routes and nothing else — no journal, no
-  // sync, no radio. The wizard itself is P4-10's; this is its place, with what the box is
-  // and what comes next.
+  // The setup wizard (P4-10; contract/sync-protocol.md "Box lifecycle"): the only screen a box
+  // in setup mode serves — five numbered steps on one card, Back and Next under them, the
+  // faults of a field under it as it is typed (the contract's patterns, lib/boxConfig.ts), the
+  // generated secrets shown once in monospace with "generate again" and "print this" (the kit
+  // label). Apply shows the agent's per-item result (ApplyProgress), then the done screen:
+  // reconnect to the staff wifi and open the box's address, with the certificate's state and
+  // what to do when it does not arrive. The machine is lib/wizard.svelte.ts; this file lays it
+  // out.
+  import { onMount } from "svelte";
   import { t } from "../i18n/index.svelte.ts";
+  import { CERT_PROVIDERS, UPLINK_KINDS } from "../lib/boxConfig.ts";
+  import { WIZARD_STEPS } from "../lib/wizard.svelte.ts";
+  import { hashFor } from "../lib/router.svelte.ts";
+  import { setKitLabel } from "../lib/kitLabel.svelte.ts";
+  import { boxErrorText } from "../sync/index.ts";
+  import ApplyProgress from "../components/ApplyProgress.svelte";
   import Icon from "../components/Icon.svelte";
+
+  const wizard = wizardOf();
+  const drafts = wizard.drafts;
+  const pairing = wizard.pairing;
+
+  let setupPassword = $state("");
+  let showSecrets = $state(true);
+
+  const step = $derived(wizard.step());
+  const faults = $derived(wizard.faults());
+  const error = $derived(wizard.error());
+  const errorText = $derived(error === null ? null : boxErrorText(error));
+  const presenceOpen = $derived(wizard.presenceOpen());
+  const scan = $derived(wizard.wifiScan());
+  const applyPhase = $derived(wizard.applyPhase());
+  const certState = $derived(wizard.certState());
+
+  onMount(() => {
+    void wizard.start();
+    return () => wizard.stop();
+  });
+
+  function faultText(field: string): string | null {
+    const fault = (faults as Record<string, string | undefined>)[field];
+    return fault === undefined ? null : t(`box.invalid.${fault}`);
+  }
+
+  async function login(event: SubmitEvent) {
+    event.preventDefault();
+    if (await wizard.login(setupPassword)) {
+      setupPassword = "";
+    }
+  }
+
+  function submitStep(event: SubmitEvent) {
+    event.preventDefault();
+    if (step === "passwords") {
+      void wizard.apply();
+    } else {
+      wizard.next();
+    }
+  }
+
+  // The label page shows what the wizard has so far (the passphrase at step 3, the passwords
+  // at step 5); printing it is the operator's choice at either.
+  function printLabel() {
+    setKitLabel(wizard.label());
+    location.hash = hashFor("label");
+  }
+
+  function pickNetwork(ssid: string) {
+    drafts.uplinkSsid = ssid;
+  }
 </script>
 
 <h1 class="visually-hidden">{t("portal.title")}</h1>
 
 <div class="column">
-  <section class="card" aria-labelledby="portal-heading" data-portal>
-    <h2 id="portal-heading" class="card-title">{t("portal.title")}</h2>
-    <p class="msg msg-warn"><Icon name="warning" />{t("portal.setupMode")}</p>
-    <p class="msg">{t("portal.pending")}</p>
+  <section class="card wizard" aria-labelledby="portal-heading" data-portal data-wizard-step={step}>
+    <h2 id="portal-heading" class="card-title">
+      <span>{t("portal.title")}</span>
+      <span class="count"
+        >{t("box.wizard.stepOf", { n: wizard.stepNumber(), total: WIZARD_STEPS.length })}</span
+      >
+    </h2>
+
+    <!-- The five steps as a line of chips: the current one accent, the ones done grey with a
+         check, the ones ahead plain. -->
+    <ol class="steps" aria-label={t("box.wizard.steps")}>
+      {#each WIZARD_STEPS as name, index (name)}
+        {@const current = WIZARD_STEPS.indexOf(step)}
+        {@const state =
+          step === "apply" || step === "done"
+            ? "done"
+            : index < current
+              ? "done"
+              : index === current
+                ? "current"
+                : "ahead"}
+        <li
+          class="chip"
+          class:chip-accent={state === "current"}
+          aria-current={state === "current" ? "step" : undefined}
+          data-step-state={state}
+        >
+          {#if state === "done"}<Icon name="check" />{/if}
+          {index + 1} · {t(`box.wizard.step.${name}`)}
+        </li>
+      {/each}
+    </ol>
+
+    {#if step === "welcome"}
+      <!-- 1. What this box is; press the button; the kit label's setup password. -->
+      <form onsubmit={login} class="step">
+        <p class="msg">{t("box.wizard.welcome.intro")}</p>
+        <p class="msg">{t("box.wizard.welcome.what")}</p>
+        {#if wizard.loggedIn()}
+          <p
+            class="msg msg-ok"
+            role="status"
+            data-presence={presenceOpen === true ? "open" : "closed"}
+          >
+            <Icon name="check" />{t("box.wizard.welcome.loggedIn")}
+          </p>
+        {:else if error?.code === "presence_required"}
+          <!-- The hub's word on the button: the login was refused because it was not pressed. -->
+          <p class="msg msg-warn" role="alert" data-presence="closed">
+            <Icon name="warning" />{t("box.wizard.welcome.notPressed")}
+          </p>
+        {:else}
+          <p class="msg" role="status" data-presence="unknown">
+            <Icon name="warning" />{t("box.wizard.welcome.pressButton")}
+          </p>
+        {/if}
+        {#if !wizard.loggedIn()}
+          <div class="field">
+            <label for="setup-password">{t("box.wizard.welcome.setupPassword")}</label>
+            <input
+              id="setup-password"
+              type="password"
+              autocomplete="off"
+              minlength="8"
+              bind:value={setupPassword}
+              disabled={wizard.busy()}
+            />
+            <span class="field-help">{t("box.wizard.welcome.setupPasswordHelp")}</span>
+          </div>
+        {/if}
+        {#if errorText !== null && error?.code !== "presence_required"}
+          <p class="msg msg-danger" role="alert" data-wizard-error={error?.code}>
+            <Icon name="warning" />{errorText}
+          </p>
+        {/if}
+        <div class="form-actions actions">
+          {#if wizard.loggedIn()}
+            <button type="button" class="btn btn-primary" onclick={() => wizard.next()}>
+              {t("box.wizard.next")}
+            </button>
+          {:else}
+            <button
+              type="submit"
+              class="btn btn-primary"
+              disabled={setupPassword.length < 8 || wizard.busy()}
+            >
+              {t("box.wizard.welcome.login")}
+            </button>
+          {/if}
+        </div>
+      </form>
+    {:else if step === "association"}
+      <!-- 2. The association and the box name. -->
+      <form onsubmit={submitStep} class="step">
+        <p class="msg">{t("box.wizard.association.intro")}</p>
+        <div class="field">
+          <label for="association-name">{t("box.wizard.association.name")}</label>
+          <input
+            id="association-name"
+            type="text"
+            maxlength="64"
+            required
+            bind:value={drafts.associationName}
+            aria-invalid={faultText("associationName") !== null}
+          />
+          <span class="field-help">{t("box.wizard.association.nameHelp")}</span>
+          {#if faultText("associationName") !== null}
+            <span class="field-error"><Icon name="warning" />{faultText("associationName")}</span>
+          {/if}
+        </div>
+        <div class="field">
+          <label for="box-name">{t("box.wizard.association.boxName")}</label>
+          <div class="field-line">
+            <input
+              id="box-name"
+              type="text"
+              maxlength="32"
+              required
+              autocapitalize="off"
+              spellcheck="false"
+              bind:value={drafts.boxName}
+              aria-invalid={faultText("boxName") !== null}
+            />
+            <span class="row-meta host">.box.{wizard.domain()}</span>
+          </div>
+          <span class="field-help"
+            >{t("box.wizard.association.boxNameHelp", { url: wizard.boxUrl() })}</span
+          >
+          {#if faultText("boxName") !== null}
+            <span class="field-error"><Icon name="warning" />{faultText("boxName")}</span>
+          {:else if drafts.boxName !== ""}
+            <span class="msg" data-box-name-provisional
+              >{t("box.wizard.association.provisional")}</span
+            >
+          {/if}
+        </div>
+        {@render actions()}
+      </form>
+    {:else if step === "wifi"}
+      <!-- 3. The staff wifi: SSID and the generated passphrase, shown once. -->
+      <form onsubmit={submitStep} class="step">
+        <p class="msg">{t("box.wizard.wifi.intro")}</p>
+        <div class="field">
+          <label for="wifi-ssid">{t("box.wizard.wifi.ssid")}</label>
+          <input
+            id="wifi-ssid"
+            type="text"
+            maxlength="32"
+            required
+            bind:value={drafts.ssid}
+            aria-invalid={faultText("ssid") !== null}
+          />
+          <span class="field-help">{t("box.wizard.wifi.ssidHelp")}</span>
+          {#if faultText("ssid") !== null}
+            <span class="field-error"><Icon name="warning" />{faultText("ssid")}</span>
+          {/if}
+        </div>
+        <div class="field field-mono">
+          <label for="wifi-passphrase">{t("box.wizard.wifi.passphrase")}</label>
+          <div class="field-line">
+            <input
+              id="wifi-passphrase"
+              type="text"
+              class="secret"
+              readonly
+              value={drafts.passphrase}
+              data-secret="passphrase"
+            />
+            <button type="button" class="btn" onclick={() => wizard.generatePassphrase()}>
+              <Icon name="retry" />{t("box.wizard.generateAgain")}
+            </button>
+          </div>
+          <span class="field-help">{t("box.wizard.wifi.passphraseHelp")}</span>
+          {#if faultText("passphrase") !== null}
+            <span class="field-error"><Icon name="warning" />{faultText("passphrase")}</span>
+          {/if}
+        </div>
+        <p class="msg msg-warn"><Icon name="warning" />{t("box.wizard.shownOnce")}</p>
+        {@render actions(true)}
+      </form>
+    {:else if step === "uplink"}
+      <!-- 4. The uplink: none, wifi (the agent's scan or a typed SSID), Ethernet, tethering, LTE. -->
+      <form onsubmit={submitStep} class="step">
+        <p class="msg">{t("box.wizard.uplink.intro")}</p>
+        <div class="field" role="radiogroup" aria-labelledby="uplink-kind-label">
+          <span class="field-label" id="uplink-kind-label">{t("box.wizard.uplink.kind")}</span>
+          <div class="options">
+            {#each UPLINK_KINDS as kind (kind)}
+              <label class="check">
+                <input
+                  type="radio"
+                  name="uplink-kind"
+                  value={kind}
+                  bind:group={drafts.uplinkKind}
+                />
+                {t(`box.uplink.kind.${kind}`)}
+              </label>
+            {/each}
+          </div>
+          <span class="field-help">{t(`box.wizard.uplink.help.${drafts.uplinkKind}`)}</span>
+        </div>
+        {#if drafts.uplinkKind === "wifi"}
+          {#if scan.length > 0}
+            <div class="field">
+              <span class="field-label">{t("box.wizard.uplink.scan")}</span>
+              <ul class="scan" data-wifi-scan>
+                {#each scan as network (network.ssid)}
+                  <li>
+                    <button
+                      type="button"
+                      class="btn btn-compact"
+                      class:btn-primary={network.ssid === drafts.uplinkSsid}
+                      onclick={() => pickNetwork(network.ssid)}
+                    >
+                      {network.ssid}{#if network.signal !== null && network.signal !== undefined}
+                        <span class="row-meta">{network.signal} dBm</span>{/if}
+                    </button>
+                  </li>
+                {/each}
+              </ul>
+            </div>
+          {:else}
+            <p class="msg">{t("box.wizard.uplink.noScan")}</p>
+          {/if}
+          <div class="field">
+            <label for="uplink-ssid">{t("box.wizard.uplink.ssid")}</label>
+            <input
+              id="uplink-ssid"
+              type="text"
+              maxlength="32"
+              bind:value={drafts.uplinkSsid}
+              aria-invalid={faultText("uplinkSsid") !== null}
+            />
+            {#if faultText("uplinkSsid") !== null}
+              <span class="field-error"><Icon name="warning" />{faultText("uplinkSsid")}</span>
+            {/if}
+          </div>
+          <div class="field">
+            <label for="uplink-passphrase">{t("box.wizard.uplink.passphrase")}</label>
+            <input
+              id="uplink-passphrase"
+              type="password"
+              autocomplete="off"
+              maxlength="63"
+              bind:value={drafts.uplinkPassphrase}
+              aria-invalid={faultText("uplinkPassphrase") !== null}
+            />
+            {#if faultText("uplinkPassphrase") !== null}
+              <span class="field-error"><Icon name="warning" />{faultText("uplinkPassphrase")}</span
+              >
+            {/if}
+          </div>
+        {:else if drafts.uplinkKind === "lte"}
+          <div class="field">
+            <label for="uplink-apn">{t("box.wizard.uplink.apn")}</label>
+            <input
+              id="uplink-apn"
+              type="text"
+              maxlength="63"
+              autocapitalize="off"
+              bind:value={drafts.apn}
+              aria-invalid={faultText("apn") !== null}
+            />
+            <span class="field-help">{t("box.wizard.uplink.apnHelp")}</span>
+            {#if faultText("apn") !== null}
+              <span class="field-error"><Icon name="warning" />{faultText("apn")}</span>
+            {/if}
+          </div>
+        {/if}
+        {@render actions()}
+      </form>
+    {:else if step === "passwords"}
+      <!-- 5. The two passwords, shown once; the pairing code; the certificate. -->
+      <form onsubmit={submitStep} class="step">
+        <p class="msg">{t("box.wizard.passwords.intro")}</p>
+        <div class="fields">
+          <div class="field field-mono">
+            <label for="staff-password">{t("box.wizard.passwords.staff")}</label>
+            <input
+              id="staff-password"
+              type={showSecrets ? "text" : "password"}
+              class="secret"
+              readonly
+              value={drafts.staffPassword}
+              data-secret="staffPassword"
+            />
+            <span class="field-help">{t("box.wizard.passwords.staffHelp")}</span>
+          </div>
+          <div class="field field-mono">
+            <label for="admin-password">{t("box.wizard.passwords.admin")}</label>
+            <input
+              id="admin-password"
+              type={showSecrets ? "text" : "password"}
+              class="secret"
+              readonly
+              value={drafts.adminPassword}
+              data-secret="adminPassword"
+            />
+            <span class="field-help">{t("box.wizard.passwords.adminHelp")}</span>
+          </div>
+        </div>
+        <div class="form-actions">
+          <button type="button" class="btn" onclick={() => wizard.generatePasswords()}>
+            <Icon name="retry" />{t("box.wizard.generateAgain")}
+          </button>
+          <button
+            type="button"
+            class="btn"
+            aria-pressed={!showSecrets}
+            onclick={() => (showSecrets = !showSecrets)}
+          >
+            {t(showSecrets ? "box.wizard.hideSecrets" : "box.wizard.showSecrets")}
+          </button>
+          <button type="button" class="btn" onclick={printLabel}
+            ><Icon name="print" />{t("box.wizard.printLabel")}</button
+          >
+        </div>
+        <p class="msg msg-warn"><Icon name="warning" />{t("box.wizard.shownOnce")}</p>
+
+        <h3>{t("box.wizard.pairing.title")}</h3>
+        <p class="msg">{t("box.wizard.pairing.intro")}</p>
+        <div class="fields">
+          <div class="field">
+            <label for="pairing-url">{t("box.wizard.pairing.url")}</label>
+            <input
+              id="pairing-url"
+              type="url"
+              bind:value={pairing.url}
+              aria-invalid={faultText("pairingUrl") !== null}
+            />
+            {#if faultText("pairingUrl") !== null}
+              <span class="field-error"><Icon name="warning" />{faultText("pairingUrl")}</span>
+            {/if}
+          </div>
+          <div class="field field-mono">
+            <label for="pairing-code">{t("box.wizard.pairing.code")}</label>
+            <input
+              id="pairing-code"
+              type="text"
+              maxlength="16"
+              autocapitalize="characters"
+              spellcheck="false"
+              bind:value={pairing.code}
+              aria-invalid={faultText("pairingCode") !== null}
+            />
+            <span class="field-help">{t("box.wizard.pairing.codeHelp")}</span>
+            {#if faultText("pairingCode") !== null}
+              <span class="field-error"><Icon name="warning" />{faultText("pairingCode")}</span>
+            {/if}
+          </div>
+        </div>
+
+        <h3>{t("box.wizard.certificate.title")}</h3>
+        <p class="msg">{t("box.wizard.certificate.intro")}</p>
+        <div class="field" role="radiogroup" aria-labelledby="cert-provider-label">
+          <span class="field-label" id="cert-provider-label"
+            >{t("box.wizard.certificate.provider")}</span
+          >
+          <div class="options">
+            {#each CERT_PROVIDERS as provider (provider)}
+              <label class="check">
+                <input
+                  type="radio"
+                  name="cert-provider"
+                  value={provider}
+                  bind:group={drafts.certProvider}
+                />
+                {t(`box.cert.provider.${provider}`)}
+              </label>
+            {/each}
+          </div>
+          <span class="field-help">{t(`box.wizard.certificate.help.${drafts.certProvider}`)}</span>
+        </div>
+        {#if drafts.certProvider !== "manual"}
+          <div class="field field-mono">
+            <label for="cert-token">{t("box.wizard.certificate.token")}</label>
+            <input
+              id="cert-token"
+              type="password"
+              autocomplete="off"
+              maxlength="256"
+              bind:value={drafts.certToken}
+              aria-invalid={faultText("certToken") !== null}
+            />
+            <span class="field-help">{t("box.wizard.certificate.tokenHelp")}</span>
+            {#if faultText("certToken") !== null}
+              <span class="field-error"><Icon name="warning" />{faultText("certToken")}</span>
+            {/if}
+          </div>
+        {/if}
+        {@render actions(false, true)}
+      </form>
+    {:else}
+      <!-- Apply, then done: the per-item result, the pairing, the switch and the certificate. -->
+      <div class="step" data-wizard-apply>
+        <ApplyProgress phase={applyPhase} result={wizard.applyResult()} error={errorText} />
+        {#if applyPhase === "failed"}
+          <div class="form-actions actions">
+            <button type="button" class="btn" onclick={() => wizard.back()}
+              >{t("box.wizard.back")}</button
+            >
+            <button type="button" class="btn btn-primary" onclick={() => void wizard.apply()}
+              >{t("box.wizard.applyAgain")}</button
+            >
+          </div>
+        {/if}
+        {#if pairing.code !== "" && (applyPhase === "pairing" || step === "done")}
+          <h3>{t("box.wizard.pairing.title")}</h3>
+          {#if wizard.pairResult() !== null}
+            <p class="msg msg-ok" role="status" data-pairing="ok">
+              <Icon name="check" />{t("box.wizard.pairing.paired", {
+                name: wizard.pairResult()?.name ?? "",
+              })}
+            </p>
+          {:else if wizard.pairError() !== null}
+            <p class="msg msg-danger" role="alert" data-pairing="failed">
+              <Icon name="warning" />{boxErrorText(wizard.pairError())}
+            </p>
+            <div class="form-actions">
+              <button
+                type="button"
+                class="btn"
+                disabled={wizard.busy()}
+                onclick={() => void wizard.retryPairing()}
+              >
+                <Icon name="retry" />{t("box.wizard.pairing.retry")}
+              </button>
+            </div>
+          {:else}
+            <p class="msg" role="status" data-pairing="waiting">
+              <Icon name="update" />{t("box.wizard.pairing.waitingUplink")}
+            </p>
+          {/if}
+        {/if}
+        {#if step === "done"}
+          <h3>{t("box.wizard.done.title")}</h3>
+          <p class="msg msg-ok" data-wizard-done>
+            <Icon name="check" />{t("box.wizard.done.switching", {
+              ssid: drafts.ssid,
+              url: wizard.boxUrl(),
+            })}
+          </p>
+          <dl class="dl">
+            <dt>{t("box.wizard.done.uplink")}</dt>
+            <dd data-done-uplink={wizard.uplinkUp() ? "up" : "down"}>
+              {#if drafts.uplinkKind === "none"}
+                {t("box.wizard.done.uplinkNone")}
+              {:else if wizard.uplinkUp()}
+                {t("box.wizard.done.uplinkUp")}
+              {:else}
+                {t("box.wizard.done.uplinkDown")}
+              {/if}
+            </dd>
+            <dt>{t("box.wizard.done.certificate")}</dt>
+            <dd data-done-cert={certState}>{t(`box.wizard.done.cert.${certState}`)}</dd>
+            <dt>{t("box.wizard.done.mode")}</dt>
+            <dd data-done-mode={wizard.modeSwitched() ? "operational" : "setup"}>
+              {t(
+                wizard.modeSwitched()
+                  ? "box.wizard.done.modeOperational"
+                  : "box.wizard.done.modeSetup",
+              )}
+            </dd>
+          </dl>
+          {#if certState !== "issued"}
+            <p class="msg msg-warn"><Icon name="warning" />{t("box.wizard.done.certHelp")}</p>
+          {/if}
+          {#if wizard.enrolSkipped()}
+            <p class="msg msg-warn" data-enrol-skipped>
+              <Icon name="warning" />{t("box.wizard.done.enrolSkipped")}
+            </p>
+          {/if}
+          <p class="msg">{t("box.wizard.done.firstDevice")}</p>
+          <div class="form-actions actions">
+            <button type="button" class="btn" onclick={printLabel}
+              ><Icon name="print" />{t("box.wizard.printLabel")}</button
+            >
+          </div>
+        {/if}
+      </div>
+    {/if}
   </section>
 </div>
+
+{#snippet actions(withPrint = false, apply = false)}
+  {#if errorText !== null}
+    <p class="msg msg-danger" role="alert" data-wizard-error={error?.code}>
+      <Icon name="warning" />{errorText}
+    </p>
+  {/if}
+  <div class="form-actions actions">
+    <button type="button" class="btn" onclick={() => wizard.back()}>{t("box.wizard.back")}</button>
+    {#if withPrint}
+      <button type="button" class="btn" onclick={printLabel}
+        ><Icon name="print" />{t("box.wizard.printLabel")}</button
+      >
+    {/if}
+    <span class="toolbar-end"></span>
+    <button type="submit" class="btn btn-primary" disabled={!wizard.canProceed()} data-wizard-next>
+      {t(apply ? "box.wizard.apply" : "box.wizard.next")}
+    </button>
+  </div>
+{/snippet}
 
 <style>
   /* Layout only. */
@@ -26,7 +612,71 @@
     max-width: 44rem;
   }
 
+  .wizard {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-3);
+  }
+
+  .wizard .card-title {
+    margin-bottom: 0;
+  }
+
+  .steps {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s-2);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .step {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-3);
+  }
+
+  .step h3 {
+    margin: var(--s-3) 0 0;
+  }
+
+  .fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+    gap: var(--s-4);
+    align-items: start;
+  }
+
+  .field {
+    max-width: 32rem;
+  }
+
+  .options {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--s-5);
+  }
+
+  .host {
+    align-self: center;
+    white-space: nowrap;
+  }
+
+  .scan {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s-2);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
   .msg {
     margin: 0;
+  }
+
+  .actions {
+    margin-top: var(--s-2);
   }
 </style>

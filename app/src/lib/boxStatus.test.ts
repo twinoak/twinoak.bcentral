@@ -1,0 +1,279 @@
+// The box status as the staff read it (P4-10): the agent's full golden status.json
+// (box/agent/golden, written by the agent's tests and validated against the contract by the
+// hub's) fills every block; a status with the blocks missing — a box without UPS or GNSS —
+// reads "not fitted" and never throws; the two chips, the certificate's state after the wizard,
+// the power samples and the sparkline's path.
+
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { beforeAll, describe, expect, it } from "vitest";
+import { setLanguage } from "../i18n/index.svelte.ts";
+import type { BoxStatus } from "../sync/boxTypes.ts";
+import {
+  BLOCK_IDS,
+  blockText,
+  certChip,
+  certState,
+  formatUptime,
+  powerHistory,
+  sparklinePath,
+  statusBlocks,
+  uplinkChip,
+} from "./boxStatus.ts";
+
+const srcDir = fileURLToPath(new URL(".", import.meta.url));
+const golden = JSON.parse(
+  readFileSync(
+    join(srcDir, "..", "..", "..", "box", "agent", "golden", "status-full.json"),
+    "utf8",
+  ),
+) as BoxStatus;
+
+// The hub's little before the agent wrote anything (BoxStatusReader): mode, at, presence, peers.
+const bare: BoxStatus = {
+  mode: "operational",
+  at: "2026-12-05T10:00:00Z",
+  presence: { open: false, until: null },
+  peers: [],
+};
+
+beforeAll(() => {
+  setLanguage("en");
+});
+
+function rows(status: BoxStatus, id: string): Record<string, string> {
+  const block = statusBlocks(status).find((item) => item.id === id);
+  return Object.fromEntries((block?.rows ?? []).map((row) => [row.key, row.value]));
+}
+
+describe("the status blocks", () => {
+  it("the agent's full golden fills every block with its unit and its time", () => {
+    const blocks = statusBlocks({ ...golden, peers: [] });
+    expect(blocks.map((block) => block.id)).toEqual(BLOCK_IDS);
+    expect(blocks.every((block) => block.fitted)).toBe(true);
+    expect(blocks.every((block) => block.at !== null)).toBe(true);
+    const network = rows(golden, "network");
+    expect(network["apSsid"]).toBe("BCentral-GVF");
+    expect(network["apChannel"]).toBe("36 · 5 GHz");
+    expect(network["apClients"]).toBe("2");
+    expect(network["uplinkKind"]).toBe("wifi");
+    expect(network["uplinkUp"]).toBe("yes");
+    expect(network["uplinkSsid"]).toBe("Hjemmenet");
+    expect(network["uplinkSignal"]).toBe("-58 dBm");
+    expect(network["uplinkDns"]).toBe("10.0.0.1");
+    expect(network["uplinkPublicIp"]).toBe("—");
+    const tables = blocks[0]?.tables ?? [];
+    expect(tables.map((table) => table.key)).toEqual(["interfaces", "clients"]);
+    expect(tables[0]?.rows).toHaveLength(4);
+    expect(tables[0]?.rows[1]).toEqual([
+      "wlan-ap",
+      "staff wifi",
+      "00:c0:ca:11:22:33",
+      "192.168.4.1",
+      "up",
+    ]);
+    expect(tables[1]?.rows[0]?.slice(0, 4)).toEqual([
+      "thomas-laptop",
+      "192.168.4.23",
+      "aa:bb:cc:dd:ee:01",
+      "-48 dBm",
+    ]);
+    expect(tables[1]?.rows[1]?.[0]).toBe("—");
+    const power = rows(golden, "power");
+    expect(power["powerSource"]).toBe("mains");
+    expect(power["powerPercent"]).toBe("92 %");
+    expect(power["powerVoltage"]).toBe("4.03 V");
+    expect(power["powerMinutesLeft"]).toBe("—");
+    expect(power["powerOffPercent"]).toBe("10 %");
+    const time = rows(golden, "time");
+    expect(time["timeSource"]).toBe("NTP");
+    expect(time["timeStratum"]).toBe("3");
+    expect(time["timeOffset"]).toBe("-0.012 ms");
+    expect(time["timeGnssFix"]).toBe("not fitted");
+    const storage = rows(golden, "storage");
+    expect(storage["diskUsed"]).toMatch(/GB$/);
+    expect(storage["diskTemp"]).toBe("37.9 °C");
+    expect(storage["diskSmart"]).toBe("healthy");
+    expect(storage["diskBackupBytes"]).toMatch(/MB$/);
+    const system = rows(golden, "system");
+    expect(system["imageVersion"]).toBe("0.5.0");
+    expect(system["uptime"]).toBe("1 d 0 h");
+    expect(system["socTemp"]).toBe("48.1 °C");
+    expect(system["throttled"]).toBe("none");
+    expect(system["load"]).toBe("0.42 · 0.31 · 0.25");
+    expect(system["memory"]).toMatch(/free of/);
+    expect(system["watchdog"]).toBe("yes");
+    const radio = rows(golden, "radio");
+    expect(radio["radioPresent"]).toBe("yes");
+    expect(radio["radioState"]).toBe("—");
+    const cert = rows(golden, "certificate");
+    expect(cert["certName"]).toBe("gvf.box.bcentral.dk");
+    expect(cert["certDaysLeft"]).toBe("89 days left");
+    expect(cert["certRenewalResult"]).toBe("ok");
+  });
+
+  it("a box without UPS, GNSS, NVMe reports or a certificate says not fitted, never an error", () => {
+    const blocks = statusBlocks(bare);
+    expect(blocks.filter((block) => block.fitted).map((block) => block.id)).toEqual(["peers"]);
+    for (const block of blocks.filter((item) => !item.fitted)) {
+      expect(block.rows).toEqual([]);
+      expect(block.tables).toEqual([]);
+      expect(block.at).toBeNull();
+      expect(blockText(block)).toContain("not fitted");
+    }
+    expect(statusBlocks(null).every((block) => !block.fitted)).toBe(true);
+    // One block missing among many: the others stand.
+    const noPower: BoxStatus = { ...golden };
+    delete noPower.power;
+    const withoutPower = statusBlocks(noPower);
+    expect(withoutPower.find((block) => block.id === "power")?.fitted).toBe(false);
+    expect(withoutPower.find((block) => block.id === "time")?.fitted).toBe(true);
+    // The throttling flags read as words when set.
+    const throttled: BoxStatus = {
+      ...golden,
+      system: {
+        ...golden.system!,
+        throttled: { raw: "0x50005", underVoltageNow: true, throttledOccurred: true },
+      },
+    };
+    expect(rows(throttled, "system")["throttled"]).toBe("under-voltage now, throttling occurred");
+  });
+
+  it("copy as text carries the title, the time, every row and the tables", () => {
+    const block = statusBlocks(golden)[0]!;
+    const text = blockText(block);
+    expect(text.split("\n")[0]).toBe("Network");
+    expect(text).toContain("Staff wifi: BCentral-GVF");
+    expect(text).toContain("Interfaces");
+    expect(text).toContain("wlan-up | uplink | 00:c0:ca:44:55:66 | 10.0.0.17 | up");
+    expect(text).toContain("Wifi clients");
+    expect(text).toMatch(/^measured \d/m);
+  });
+
+  it("uptime reads in days and hours, hours and minutes, minutes or seconds", () => {
+    expect(formatUptime(86_400 + 7_200)).toBe("1 d 2 h");
+    expect(formatUptime(7_500)).toBe("2 h 5 min");
+    expect(formatUptime(300)).toBe("5 min");
+    expect(formatUptime(45)).toBe("45 s");
+    expect(formatUptime(null)).toBe("—");
+  });
+});
+
+describe("the uplink and certificate chips", () => {
+  it("the uplink chip is ok while up, warn while a configured uplink is down, off with none, and null without the block", () => {
+    expect(uplinkChip(golden.uplink)).toEqual({
+      state: "ok",
+      tint: "neutral",
+      detail: "wifi Hjemmenet",
+    });
+    expect(uplinkChip({ kind: "wifi", up: false, ssid: "Hjemmenet" })).toEqual({
+      state: "warn",
+      tint: "warn",
+      detail: "wifi Hjemmenet",
+    });
+    expect(uplinkChip({ kind: "lte", up: true, apn: "internet" })?.detail).toBe("LTE internet");
+    expect(uplinkChip({ kind: "ethernet", up: true })?.detail).toBe("Ethernet");
+    expect(uplinkChip({ kind: "none", up: false })).toEqual({
+      state: "off",
+      tint: "neutral",
+      detail: null,
+    });
+    expect(uplinkChip(undefined)).toBeNull();
+  });
+
+  it("the certificate chip: fine with months left, warn under 14 days, danger at zero or absent", () => {
+    expect(certChip(golden.cert)).toEqual({ state: "fine", daysLeft: 89 });
+    expect(certChip({ name: "x", daysLeft: 14 })).toEqual({ state: "fine", daysLeft: 14 });
+    expect(certChip({ name: "x", daysLeft: 13 })).toEqual({ state: "warn", daysLeft: 13 });
+    expect(certChip({ name: "x", daysLeft: 0 })).toEqual({ state: "danger", daysLeft: 0 });
+    expect(certChip({ name: "x", daysLeft: null })).toEqual({ state: "danger", daysLeft: null });
+    expect(certChip(undefined)).toEqual({ state: "danger", daysLeft: null });
+  });
+
+  it("the certificate's state after the wizard: issued, waiting for the uplink, waiting, manual", () => {
+    expect(certState(golden, false)).toBe("issued");
+    expect(certState(bare, false)).toBe("waitingUplink");
+    expect(certState({ ...bare, uplink: { kind: "wifi", up: false } }, false)).toBe(
+      "waitingUplink",
+    );
+    expect(certState({ ...bare, uplink: { kind: "wifi", up: true } }, false)).toBe("waiting");
+    expect(certState(bare, true)).toBe("manual");
+    expect(certState(golden, true)).toBe("issued");
+    expect(certState(null, false)).toBe("waitingUplink");
+  });
+});
+
+describe("the power sparkline", () => {
+  const now = Date.parse("2026-12-05T12:00:00Z");
+
+  it("collects one sample per status and keeps the last 24 hours; the agent's own history wins", () => {
+    let samples = powerHistory(
+      [],
+      { ...bare, power: { source: "mains", percent: 90, at: "2026-12-05T11:00:00Z" } },
+      now,
+    );
+    expect(samples).toEqual([{ at: "2026-12-05T11:00:00Z", percent: 90 }]);
+    // The same reading again (the agent rewrites every 10 s, the hub re-reads) is not a second sample.
+    samples = powerHistory(
+      samples,
+      { ...bare, power: { source: "mains", percent: 90, at: "2026-12-05T11:00:00Z" } },
+      now,
+    );
+    expect(samples).toHaveLength(1);
+    samples = powerHistory(
+      samples,
+      { ...bare, power: { source: "battery", percent: 88, at: "2026-12-05T11:30:00Z" } },
+      now,
+    );
+    expect(samples).toHaveLength(2);
+    // A sample older than 24 hours falls off.
+    const old = [{ at: "2026-12-04T11:00:00Z", percent: 50 }, ...samples];
+    expect(powerHistory(old, bare, now)).toEqual(old);
+    expect(
+      powerHistory(
+        old,
+        { ...bare, power: { source: "mains", percent: 87, at: "2026-12-05T11:40:00Z" } },
+        now,
+      ),
+    ).toHaveLength(3);
+    // The agent's history replaces what the browser collected.
+    const history = [
+      { at: "2026-12-05T10:00:00Z", percent: 95 },
+      { at: "2026-12-05T11:00:00Z", percent: 90 },
+    ];
+    expect(
+      powerHistory(samples, { ...bare, power: { source: "mains", percent: 90, history } }, now),
+    ).toEqual(history);
+    // No power block: what was there stays.
+    expect(powerHistory(samples, bare, now)).toBe(samples);
+  });
+
+  it("the path runs left to right over 24 hours with 100 % at the top; fewer than two samples draw nothing", () => {
+    expect(sparklinePath([], now, 240, 48)).toBe("");
+    expect(sparklinePath([{ at: "2026-12-05T11:00:00Z", percent: 90 }], now, 240, 48)).toBe("");
+    const path = sparklinePath(
+      [
+        { at: "2026-12-04T12:00:00Z", percent: 100 },
+        { at: "2026-12-05T00:00:00Z", percent: 50 },
+        { at: "2026-12-05T12:00:00Z", percent: 0 },
+      ],
+      now,
+      240,
+      48,
+    );
+    expect(path).toBe("M 0.0 0.0 L 120.0 24.0 L 240.0 48.0");
+    // A sample older than the window sits on the left edge; a percentage is clamped.
+    expect(
+      sparklinePath(
+        [
+          { at: "2026-12-03T12:00:00Z", percent: 120 },
+          { at: "2026-12-05T12:00:00Z", percent: -5 },
+        ],
+        now,
+        240,
+        48,
+      ),
+    ).toBe("M 0.0 0.0 L 240.0 48.0");
+  });
+});

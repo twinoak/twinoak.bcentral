@@ -350,6 +350,27 @@ from the text above, and why; the reports under `tasks/phase-2/reports/` have th
   this device and Log out; the setup card lost the radio connect. A `#/portal` placeholder is
   the only screen in setup mode. No colour or size entered a component: the two new text sizes
   are tokens in `components.css`.
+- The box portal (P4-10, 2026-12-05): a box in setup mode serves the setup wizard — one card,
+  five numbered steps as a line of chips (the current one accent, the ones done grey with a
+  check), Back and Next under the fields, every fault under its field as it is typed, the
+  generated secrets (the wifi passphrase, the two passwords) as read-only monospaced fields
+  with "Generate again" and "Print the kit label", one warn line saying they are shown once.
+  Apply lists the agent's per-item result as rows with a chip whose word carries the outcome
+  (applied ok, unchanged grey, failed danger with the agent's reason, needs a reboot warn), then
+  the done screen with the uplink, the certificate and the mode as a definition list. The kit
+  label is a `.doc` in a new `.doc-label` class (A6, 105 × 148 mm on screen and on paper with a
+  thin black edge to cut along; the secrets in monospace, a `.label-blank` line where a value is
+  to be written by hand). Settings → Box is one column of cards like Settings, an Apply per
+  card; the box status page is eight cards in two columns from 60 rem — network, power, time,
+  storage, system, radio, certificate, peers — each with its time of measurement in the title's
+  count slot, Copy as a compact button, "not fitted" as a grey chip when the agent did not
+  report the block, and a one-series 24-hour sparkline on the power card (`.sparkline`: a 2 px
+  line in the ink over a hairline base, the numbers in the rows beside it, nothing coloured).
+  The bar's cluster gains two chips on a box: Uplink (grey while up, grey "No uplink" when none
+  is configured, warn while a configured uplink is down; its popover opens the status page) and
+  the certificate chip, which folds into the clock-like pattern — hidden while fine, warn under
+  14 days, danger expired or absent. The enrol card carries the admin bootstrap ("Enrol this
+  device with the admin password") under a quiet toggle, so the code stays the ordinary way in.
 - The other screens: table rows are `--s-1` tall in padding (32 px) so fifteen register and
   twelve queue rows fit a 720 px screen; the send-to-all compose card folds once a batch is
   queued and reopens from the queue's title; the handover's row actions were always shown
