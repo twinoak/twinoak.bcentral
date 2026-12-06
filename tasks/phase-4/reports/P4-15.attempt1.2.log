@@ -1,0 +1,24 @@
+﻿# P4-15 attempt 1 - exit 0 - 31 min - session 12084287-065d-40ef-9f9e-5d244ef61561 - turns 282 - cost USD 18.637574750000002
+
+P4-15 is built, verified and committed as `8439bd1` on `task/P4-15-gnss-time`. The working tree is clean, the dotnet build servers are shut down, and nothing of mine is running (the one container up is a 29-hour-old database that predates this session).
+
+**What was built**
+
+- **Hub**: the supervisor reads the companion's clock on connect and every 60 s, exposes it as `companionClock` on `/radio/state`, and sets the companion's clock only when there is no GNSS fix and the box itself has NTP. A new `HostClock` reads the agent's `time` block and makes the hub's own `clockTrust` `ntp` while chrony is synchronised, `unknown` otherwise, including when the block goes stale. `/auth/me` announces it.
+- **Box agent**: each new reading from the hub's `companion-clock.json` is judged and, when believed, sent to chrony's SOCK reference clock as the 40-byte sample. The status `time` block gains the fix, the companion offset, the last feed time and chrony's measured GNSS offset. The chrony config line follows the task, plus `poll 6` to match the sampling period.
+- **Clients**: a browser whose hub says `ntp` takes its clock from the hub via the `Date` header offset, stamps entries `ntp`, and shows a green "Clock from the box" chip with nothing to confirm.
+- **Contract**: `RadioState.companionClock`, the `CompanionClock` schema, `Me.clockTrust`, the time block fields, and a Time section in the sync protocol. Redocly lint is clean.
+
+**Verify results**
+
+| Command | Result |
+| --- | --- |
+| hub format, build, test | clean, 0 warnings, 241 passed |
+| `box/check.sh` | all passed, exit 0 |
+| `npm run test` (app) | 728 passed |
+
+**One decision to read first in the report**: the firmware the hub speaks has no frame that reports a GNSS fix, so `gnssFix` is `unknown` everywhere and the task's 2 s agreement rule is the path in use. I read "a previously synced system clock" as "chrony has a reference", which includes the RTC-backed orphan source. The consequences, including the echo case and a dead RTC battery, are spelled out under Decisions taken and flagged for `docs/decisions.md`.
+
+**Open**: acceptance lines 1 to 3 need a real box, the T096 and the sky, and are listed as manual check pending. The first follow-up is finding the companion command that reports the fix.
+
+## stderr
