@@ -164,6 +164,7 @@ export function radioState(connection: RadioState["state"], at: string): RadioSt
     blindAfterSeconds: 900,
     selfInfo: null,
     clockDriftSeconds: null,
+    companionClock: null,
     contacts: null,
     queue: {
       phase: "idle",

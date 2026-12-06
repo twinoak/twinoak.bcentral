@@ -76,13 +76,30 @@ HAT's MAX17043 fuel gauge on I2C 0x36: voltage, percent, `source` by the dischar
 of charge lower than a minute ago means battery — `minutesLeft` from the last hour of the 24-hour
 ring buffer `/data/power.log`; at `BOX_POWER_OFF_PERCENT` from `/data/box.env`, default 10, on battery
 the agent writes `power.shutdown`, waits 20 s for the hub to journal the warning, and runs a clean
-`systemctl poweroff`), `time` (`chronyc tracking`: gnss / ntp / rtc / none, stratum, offset), `disk`
+`systemctl poweroff`), `time` (`chronyc tracking`: gnss / ntp / rtc / none, stratum, offset; the
+companion's reading, when it was last fed to chrony and the GNSS reference's offset from `chronyc
+sources`, P4-15 below), `disk`
 (`/data` used and free, the NVMe's temperature and SMART health, the newest backup), `system` (image
 and hub version, uptime, SoC temperature, throttling flags, load, memory, overlay root, watchdog),
 `radio` (`/dev/meshcore` present), `cert` (name, issuer, days left, the provider, the last renewal
 from `/data/cert/renewal.json`, and for the manual provider the TXT record waiting to be published,
 from `/data/cert/pending-challenge.json`), `lastApply`. The hub merges its own facts in for
 `GET /box/status` and the `box` event.
+
+**The companion's clock as the time source** (P4-15, `docs/box-hardware.md` "Time without an
+uplink"): the hub reads the companion radio's GNSS-disciplined clock once a minute and writes the
+reading to `/data/hub/companion-clock.json` (the contract's `CompanionClock`); every 2 s the agent
+takes a new reading (by its `sampledAt`) and, when it is believable, hands it to `chrony` as one
+sample on the `SOCK` reference clock `/run/chrony.meshcore.sock` (`box/chrony/bcentral.conf`,
+`refid GNSS`, precision a tenth, poll 6 to match the hub's period): the hub's time at the reading
+as the sample's time, the companion's offset as the sample's offset. Believable means the
+companion reports a GNSS fix, or — the firmware the hub speaks today reports no fix — the fix is
+`unknown` and the reading is within 2 s of a box clock `chronyc tracking` has a reference for (an
+NTP server, the GNSS clock itself, or the RTC-backed orphan source; never "not synchronised"), so
+a companion that lost its clock after a week without power is refused and nothing is claimed.
+`chrony` prefers NTP while the uplink is up and compares the two; without it the box runs on the
+GNSS reference; the hub reads `time.source` back from `status.json` and stamps its entries `ntp`
+while chrony is synchronised (`hub/README.md`). The verdict is logged when it changes.
 
 **The certificate** (`box-cert`, P4-11) is issued and renewed on the box, so its private key never
 leaves `/data/lego`: `lego` (Debian's package, 4.9.1) with `--dns desec` and the token the wizard

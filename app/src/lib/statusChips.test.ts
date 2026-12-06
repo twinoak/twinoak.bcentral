@@ -309,12 +309,21 @@ describe("the clock chip", () => {
     expect(chip.action).toBeNull();
   });
 
-  it("confirmed by hand or synced: grey with a check", () => {
+  it("confirmed by hand: grey with a check", () => {
     expect(clockChip({ trust: "manual", timeText: "x" }).tint).toBe("neutral");
     expect(clockChip({ trust: "manual", timeText: "x" }).icon).toBe("check");
-    expect(clockChip({ trust: "ntp", timeText: "x" }).label).toEqual({
+    expect(clockChip({ trust: "manual", timeText: "x" }).label).toEqual({
       key: "chip.clock.confirmed",
     });
+  });
+
+  it("taken from the box (P4-15): green with a check, nothing to confirm", () => {
+    const chip = clockChip({ trust: "ntp", timeText: "x" });
+    expect(chip.tint).toBe("ok");
+    expect(chip.icon).toBe("check");
+    expect(chip.label).toEqual({ key: "chip.clock.synced" });
+    expect(chip.sentences[1]).toEqual({ key: "settings.clockTrust.ntp" });
+    expect(chip.action).toBeNull();
   });
 });
 

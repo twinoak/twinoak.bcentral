@@ -71,6 +71,15 @@ export interface QueueState {
   errors: Record<string, string>;
 }
 
+// The hub's latest reading of the companion's clock (P4-15): companion minus hub in ms, the
+// companion's second at its middle; gnssFix is the word "unknown" while the firmware reports none.
+export interface CompanionClock {
+  epochSeconds: number;
+  sampledAt: string;
+  offsetMs: number;
+  gnssFix: boolean | "unknown";
+}
+
 export interface RadioState {
   connected: boolean;
   state: RadioConnection;
@@ -79,6 +88,7 @@ export interface RadioState {
   blindAfterSeconds: number;
   selfInfo: SelfInfo | null;
   clockDriftSeconds: number | null;
+  companionClock: CompanionClock | null;
   contacts: ContactsLoaded | null;
   queue: QueueState;
   at: string;

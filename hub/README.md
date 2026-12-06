@@ -141,11 +141,11 @@ tested with the fixtures of `app/src/radio/serial.test.ts`. `CompanionLink` runs
 time over a transport and keeps the pushes (delivery receipts, "message waiting") in an inbox;
 `SerialTransport` (`System.IO.Ports`, 115200 baud, DTR/RTS asserted, a 1.2 s boot wait) and
 `TcpTransport` carry the frames. `RadioSupervisor` is the background service that owns the link:
-it connects on start, reads the companion's identity, sets its clock (and logs the drift), reads
-the contact list, reconnects with the P1-07 backoff (2, 5, 10, 30 s, the last repeating) when the
-link is lost or an attempt fails, and reports `blind` when nothing has been heard for the
-configured time. Configuration (read by `RadioOptions.FromEnvironment` when the server starts;
-`deploy/README.md` has the same table):
+it connects on start, reads the companion's identity, reads its clock (and sets it, under the rule
+below), reads the contact list, reconnects with the P1-07 backoff (2, 5, 10, 30 s, the last
+repeating) when the link is lost or an attempt fails, and reports `blind` when nothing has been
+heard for the configured time. Configuration (read by `RadioOptions.FromEnvironment` when the
+server starts; `deploy/README.md` has the same table):
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -155,6 +155,29 @@ configured time. Configuration (read by `RadioOptions.FromEnvironment` when the 
 | `BCENTRAL_RADIO_GAP_SECONDS` | `10` | the send queue's gap between two transmissions (decimals allowed) |
 | `BCENTRAL_RADIO_ACK_MIN_SECONDS` / `_MAX_SECONDS` | `5` / `20` | the bounds of the receipt window: the companion's estimate plus 2 s, clamped |
 | `BCENTRAL_RADIO_CONTACT_POLICY` | `assigned-first` | which register radios go into a companion table smaller than the register: `assigned-first` (assigned to open points, then recently heard, then register order) or `sync-all` (register order) |
+
+### The companion's clock and the hub's own clockTrust (P4-15)
+
+A box with no uplink has no time source but its RTC; the companion (a board with GNSS) has a
+better one. The supervisor reads the companion's clock (`CMD_GET_DEVICE_TIME`, whole seconds) on
+connect and every 60 s against the hub's own, keeps the latest reading as
+`RadioState.CompanionClock` (`/radio/state` → `companionClock`: `epochSeconds`, `sampledAt`,
+`offsetMs` with the companion's second taken at its middle, `gnssFix`), and on a box
+`CompanionClockWriter` writes every new reading to `companion-clock.json` under `/data` for the
+box agent, which hands it to `chrony` as the GNSS reference clock (`box/README.md`). The
+firmware the hub speaks has no frame that reports whether the GNSS has a fix, so `gnssFix` is the
+word `unknown` for now; `CompanionClockSample.GnssFix` is a `bool?` so a later read of it only
+adds the frame. The hub sets the companion's clock from the box only while the companion reports
+no fix **and** the host's time source is NTP (`CompanionClockRules.ShouldSetCompanionClock`): a
+clock that is not synchronised is never pushed into a companion, whose firmware only moves its
+clock forward.
+
+The hub's own `clockTrust` on every entry it writes is `HostClock.ClockTrust`: `ntp` while the
+agent's `status.json` `time` block says `chrony` has a synchronised source (`ntp`, or `gnss` —
+the reference clock above), `unknown` for the RTC's orphan source, for "not synchronised", for
+no block, and for a block older than 60 s (`BoxStatusWatcher` reads it every 2 s). `GET /auth/me`
+announces it as `clockTrust`, and a client whose hub says `ntp` takes its clock from the hub
+(`contract/sync-protocol.md`, "Time"). The internet hub has no agent and says `unknown`.
 
 ## The radio logic (P4-05)
 

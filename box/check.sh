@@ -241,7 +241,10 @@ echo "chrony"
 check "box/chrony/bcentral.conf (chronyd -p)" chronyd -p -f box/chrony/bcentral.conf
 grep_check "chrony: RTC kept in step" '^rtcsync$' box/chrony/bcentral.conf
 grep_check "chrony: serves the AP network from the RTC when alone" '^local stratum 10 orphan$' box/chrony/bcentral.conf
-grep_check "chrony: the GNSS refclock socket prepared (P4-15)" '^refclock SOCK /run/chrony\.gnss\.sock .*noselect$' box/chrony/bcentral.conf
+grep_check "chrony: the companion's GNSS clock as a SOCK refclock (P4-15)" '^refclock SOCK /run/chrony\.meshcore\.sock refid GNSS precision 1e-1 offset 0 poll 6$' box/chrony/bcentral.conf
+absent_check "chrony: the GNSS refclock is selectable" 'noselect' box/chrony/bcentral.conf
+grep_check "agent: feeds the same socket" '^CHRONY_SOCK = "/run/chrony\.meshcore\.sock"$' box/agent/box_agent.py
+grep_check "agent: an unknown fix is believed within 2 s only" '^GNSS_AGREEMENT_SECONDS = 2\.0$' box/agent/box_agent.py
 
 echo "systemd"
 systemd_verify() {

@@ -23,6 +23,8 @@ public sealed class BoxFiles
     public string ApplyResult => Path.Combine(Directory, "apply-result.json");
     public string RebootFlag => Path.Combine(Directory, "reboot.flag");
     public string FactoryResetFlag => Path.Combine(Directory, "factory-reset.flag");
+    // The hub's latest reading of the companion's clock (P4-15), for the agent to feed to chrony.
+    public string CompanionClock => Path.Combine(Directory, "companion-clock.json");
 
     // The file as a JSON object, or null when it is missing or not an object (the agent's file
     // may be mid-rename only in theory; a torn read is treated as absent and read again later).

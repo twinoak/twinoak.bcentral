@@ -8,7 +8,7 @@ validate against it, and nothing is inferred that is not in it.
 | `text-protocol.md` | what goes on the air and what the status chain means (v2: nothing in a message is parsed; sent → delivered | given_up) |
 | `journal.schema.json` | JSON Schema (2020-12) for incidents, the register and journal entries; also the export file format and the body of `POST /sync/entries` |
 | `sync-api.openapi.yaml` | OpenAPI 3.1: the hub API every peer speaks (browser ↔ box, browser ↔ internet hub, box ↔ internet hub) — auth, sync, events, radio, peers, the box portal; every journal shape a `$ref` into the schema (P4-01) |
-| `sync-protocol.md` | the sync algorithm in words, the authorization model (device keys, three roles, the ownership rule, the single-writer rule, signatures), client failover, the box lifecycle, one full round as an example |
+| `sync-protocol.md` | the sync algorithm in words, the authorization model (device keys, three roles, the ownership rule, the single-writer rule, signatures), client failover, the box lifecycle, the box's time (the companion's GNSS clock through chrony, P4-15), one full round as an example |
 | `examples/walkthrough.json` | a valid journal: an order, delivery, a free-text reply, a note, a courier record with a point opened and closed on it, a correction, incident closed; then (P4-14) Hans assigned to the point and a message from him tagged with it |
 | `package.json`, `redocly.yaml` | the pinned OpenAPI validator: `npm install` once, then `npm run lint` |
 

@@ -16,6 +16,9 @@ The loop, every 2 s:
   - the certificate's first issuance (box-cert.service, P4-11) is started when the certificate
     item is applied with the uplink up, and again on every uplink-up until a certificate for the
     box name exists; renewals are box-cert.timer's;
+  - every new reading of the companion's clock the hub wrote (companion-clock.json, P4-15) is
+    handed to chrony through its SOCK reference clock when the reading is believable (a GNSS fix,
+    or an unknown fix within 2 s of a clock that was synchronised before);
   - every 10 s status.json is written with every block the hardware allows, each with its time.
 
 Python 3 standard library only (nothing is installed with pip on the box).
@@ -47,6 +50,9 @@ APPLY_FLAG = HUB_DATA + "/apply.flag"
 APPLY_RESULT = HUB_DATA + "/apply-result.json"
 REBOOT_FLAG = HUB_DATA + "/reboot.flag"
 FACTORY_RESET_FLAG = HUB_DATA + "/factory-reset.flag"
+COMPANION_CLOCK_JSON = HUB_DATA + "/companion-clock.json"
+# chrony's SOCK reference clock (box/chrony/bcentral.conf: refid GNSS); chronyd creates the socket.
+CHRONY_SOCK = "/run/chrony.meshcore.sock"
 BACKUPS_DIR = HUB_DATA + "/backups"
 APPLIED_JSON = DATA + "/box/applied.json"
 MODE_ENV = DATA + "/box/mode.env"
@@ -88,6 +94,8 @@ POWER_LOG_SECONDS = 24 * 3600
 POWER_LOG_REWRITE_EVERY = 60
 DEFAULT_POWER_OFF_PERCENT = 10
 SHUTDOWN_GRACE_SECONDS = 20
+# A companion reading with an unknown GNSS fix is believed only this close to the box's clock.
+GNSS_AGREEMENT_SECONDS = 2.0
 DEFAULT_DOMAIN = "bcentral.dk"
 I2C_SLAVE = 0x0703
 
@@ -196,6 +204,19 @@ class System:
         except subprocess.TimeoutExpired:
             return Result(124, "", f"{argv[0]}: timed out after {timeout} s")
 
+    def send_datagram(self, path: str, data: bytes) -> bool:
+        """One datagram to a Unix socket (chrony's SOCK reference clock); False when the socket is
+        not there or refuses (chronyd not running, or a workstation without Unix sockets)."""
+        family = getattr(socket, "AF_UNIX", None)
+        if family is None:
+            return False
+        try:
+            with socket.socket(family, socket.SOCK_DGRAM) as sock:
+                sock.sendto(data, path)
+            return True
+        except OSError:
+            return False
+
     def i2c_read_words(self, bus: str, address: int, registers: list) -> list | None:
         """Big-endian 16-bit registers over the I2C bus device; None when there is no bus or no
         chip answers (the HAT is not fitted)."""
@@ -236,6 +257,10 @@ class Agent:
         self.power_appended = 0
         self.shutdown = None
         self.powered_off = False
+        # The companion's clock (P4-15): the reading last handled, when one was last fed, the verdict.
+        self.gnss_sample = None
+        self.gnss_fed_at = None
+        self.gnss_verdict = None
 
     # --- files ---------------------------------------------------------------------------------
 
@@ -649,15 +674,58 @@ class Agent:
         value = self.env(BOX_ENV).get("BOX_POWER_OFF_PERCENT", "")
         return int(value) if value.isdigit() and 0 < int(value) < 100 else DEFAULT_POWER_OFF_PERCENT
 
-    def time_block(self, now: float) -> dict | None:
+    def chrony_tracking(self) -> dict | None:
         tracking = self.system.run(["chronyc", "-c", "tracking"])
         if tracking.code != 0:
             return None
-        block = parse.chrony_tracking(tracking.out)
+        return parse.chrony_tracking(tracking.out)
+
+    def time_block(self, now: float) -> dict | None:
+        block = self.chrony_tracking()
         if block is None:
             return None
+        # The companion's clock as the hub last read it (P4-15), what the agent did with it, and
+        # how chrony sees the GNSS reference clock it was fed as.
+        sample = parse.companion_clock(self.system.read_text(COMPANION_CLOCK_JSON))
+        block["gnssFix"] = sample["gnssFix"] if sample else None
+        block["companionOffsetSeconds"] = round(sample["offsetMs"] / 1000, 3) if sample else None
+        block["gnssFedAt"] = parse.iso(self.gnss_fed_at) if self.gnss_fed_at is not None else None
+        sources = self.system.run(["chronyc", "-c", "sources"])
+        block["gnssOffsetMs"] = parse.chrony_sources_gnss(sources.out) if sources.code == 0 else None
         block["at"] = parse.iso(now)
         return block
+
+    # --- the companion's clock (P4-15) ----------------------------------------------------------
+
+    def feed_gnss(self, now: float) -> None:
+        """A new reading in the hub's companion-clock.json (by its sampledAt) is judged
+        (parse.gnss_verdict) and, when believed, handed to chrony as one SOCK sample: the hub's
+        time at the reading as the sample's time, the companion's offset as the sample's offset.
+        A reading is handled once; the verdict is logged when it changes."""
+        sample = parse.companion_clock(self.system.read_text(COMPANION_CLOCK_JSON))
+        if sample is None:
+            if self.gnss_sample is not None:
+                self.gnss_sample = None
+                self.say_gnss("no companion clock reading (radio disconnected or the hub not running)")
+            return
+        if self.gnss_sample is not None and self.gnss_sample["sampledAt"] == sample["sampledAt"]:
+            return
+        self.gnss_sample = sample
+        fed, reason = parse.gnss_verdict(sample, self.chrony_tracking(), GNSS_AGREEMENT_SECONDS)
+        if not fed:
+            self.say_gnss(f"companion clock not fed to chrony: {reason}")
+            return
+        datagram = parse.sock_sample(sample["sampledAtUnix"], sample["offsetMs"] / 1000)
+        if not self.system.send_datagram(CHRONY_SOCK, datagram):
+            self.say_gnss(f"companion clock not fed: {CHRONY_SOCK} did not take the sample (is chronyd running?)")
+            return
+        self.gnss_fed_at = now
+        self.say_gnss(f"companion clock fed to chrony as GNSS: {reason}")
+
+    def say_gnss(self, verdict: str) -> None:
+        if verdict != self.gnss_verdict:
+            self.gnss_verdict = verdict
+            self.log(verdict)
 
     def disk_block(self, now: float) -> dict | None:
         stat = self.system.statvfs(DATA)
@@ -789,6 +857,7 @@ class Agent:
         if up and self.uplink_was_up is False and self.cert_wanted(now):
             self.start_cert_run("uplink up")
         self.uplink_was_up = up
+        self.feed_gnss(now)
         if now - self.last_status_at >= STATUS_SECONDS:
             self.write_status(now)
         if self.shutdown is not None and not self.powered_off:

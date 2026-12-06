@@ -39,6 +39,29 @@ describe("clock trust", () => {
     expect(second.clockTrust()).toBe("unknown");
   });
 
+  it("taken from the hub (P4-15): every reading is this PC's clock plus the hub's offset, stamped ntp", async () => {
+    const clock = await loadClock();
+    expect(clock.clockOffsetMs()).toBe(0);
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(Date.parse("2026-10-28T19:00:00.000Z"));
+      // The hub is 90 s ahead of this PC.
+      clock.markClockSynced(90_000);
+      expect(clock.clockTrust()).toBe("ntp");
+      expect(clock.clockOffsetMs()).toBe(90_000);
+      expect(clock.nowMs()).toBe(Date.parse("2026-10-28T19:01:30.000Z"));
+      expect(clock.now()).toEqual({ timestamp: "2026-10-28T19:01:30.000Z", clockTrust: "ntp" });
+      // Measured again: the new offset replaces the old one.
+      clock.markClockSynced(-250);
+      expect(clock.now().timestamp).toBe("2026-10-28T18:59:59.750Z");
+      // The operator's checkbox changes nothing once the clock is the hub's.
+      clock.setClockConfirmed(false);
+      expect(clock.now()).toEqual({ timestamp: "2026-10-28T18:59:59.750Z", clockTrust: "ntp" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("stamps the current time as an RFC 3339 UTC timestamp", async () => {
     const clock = await loadClock();
     const before = Date.now();

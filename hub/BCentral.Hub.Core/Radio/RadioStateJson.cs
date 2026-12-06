@@ -20,6 +20,7 @@ public static class RadioStateJson
             ["blindAfterSeconds"] = Math.Max(1, (int)Math.Round(state.BlindAfter.TotalSeconds)),
             ["selfInfo"] = state.SelfInfo is null ? null : SelfInfo(state.SelfInfo, state.DeviceInfo),
             ["clockDriftSeconds"] = state.ClockDriftSeconds,
+            ["companionClock"] = state.CompanionClock?.ToJson(),
             ["contacts"] = contacts is null ? null : new JsonObject { ["known"] = contacts.Known, ["registered"] = contacts.Registered, ["max"] = contacts.Max },
             ["queue"] = Queue(queue, active, options),
             ["at"] = Timestamps.Wire(state.At),

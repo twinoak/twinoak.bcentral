@@ -89,6 +89,9 @@
     "stratum": 3,
     "offsetMs": -0.012,
     "gnssFix": null,
+    "companionOffsetSeconds": 0.4,
+    "gnssFedAt": "2025-12-06T05:46:10Z",
+    "gnssOffsetMs": 0.312,
     "at": "2025-12-06T05:46:40Z"
   },
   "disk": {

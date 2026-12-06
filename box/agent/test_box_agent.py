@@ -23,7 +23,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 GOLDEN = os.path.join(HERE, "golden")
 REPO = os.path.dirname(os.path.dirname(HERE))
 CONTRACT = os.path.join(REPO, "contract", "sync-api.openapi.yaml")
-NOW = 1_765_000_000.0  # 2025-12-06T06:26:40Z
+NOW = 1_765_000_000.0  # 2025-12-06T05:46:40Z
 
 # The contract's boxConfig example (sync-api.openapi.yaml, examples/boxConfig) as the hub writes it:
 # the passwords hashed away, the token kept for the agent.
@@ -75,6 +75,14 @@ CHRONY_NTP = "A9FEA97B,169.254.169.123,3,1765000000.123456789,-0.000012345,0.000
 CHRONY_RTC = "7F7F0101,127.127.1.1,10,1765000000.000000000,0.000000000,0.000000000,0.000000000,0.000,0.000,0.000,0.000000,0.000000,0.0,Normal\n"
 CHRONY_GNSS = "474E5353,GNSS,1,1765000000.000000000,0.000500000,0.000400000,0.000100000,0.100,0.010,0.100,0.000000,0.000100,16.0,Normal\n"
 CHRONY_NONE = "00000000,,0,0.000000000,0.000000000,0.000000000,0.000000000,0.000,0.000,0.000,0.000000,0.000000,0.0,Not synchronised\n"
+CHRONY_SOURCES = (
+    "#,-,GNSS,0,6,377,41,0.000312000,0.000305000,0.050000000\n"
+    "^,*,169.254.169.123,2,6,377,35,-0.000012345,-0.000011000,0.000500000\n"
+)
+CHRONY_SOURCES_NO_GNSS = "^,*,169.254.169.123,2,6,377,35,-0.000012345,-0.000011000,0.000500000\n"
+# The hub's companion-clock.json (contract: CompanionClock): the companion 0.4 s ahead of the box,
+# the fix unknown (the firmware the hub speaks reports none).
+COMPANION_CLOCK = json.dumps({"epochSeconds": 1765000000, "sampledAt": "2025-12-06T05:46:40.100Z", "offsetMs": 400.0, "gnssFix": "unknown"})
 OPENSSL_X509 = (
     "subject=CN = gvf.box.bcentral.dk\n"
     "issuer=C = US, O = Let's Encrypt, CN = R11\n"
@@ -105,6 +113,9 @@ class FakeSystem:
         self.i2c = None
         self.statvfs_result = None
         self.load = None
+        # Every datagram sent to a Unix socket, as (path, bytes); `socket_open` is what sendto says.
+        self.datagrams = []
+        self.socket_open = True
 
     def respond(self, prefix, out="", code=0, err=""):
         self.responses.append((tuple(prefix), agent.Result(code, out, err)))
@@ -170,6 +181,12 @@ class FakeSystem:
 
     def i2c_read_words(self, bus, address, registers):
         return self.i2c(registers) if callable(self.i2c) else self.i2c
+
+    def send_datagram(self, path, data):
+        if not self.socket_open:
+            return False
+        self.datagrams.append((path, data))
+        return True
 
 
 def golden(name: str, actual: str) -> str:
@@ -410,6 +427,58 @@ class Parsers(unittest.TestCase):
         self.assertEqual("gnss", parse.chrony_tracking(CHRONY_GNSS)["source"])
         self.assertEqual({"source": "none", "stratum": None, "offsetMs": None, "gnssFix": None}, parse.chrony_tracking(CHRONY_NONE))
         self.assertIsNone(parse.chrony_tracking("506 Cannot talk to daemon\n"))
+
+    def test_chrony_sources_gnss_line(self):
+        self.assertEqual(0.312, parse.chrony_sources_gnss(CHRONY_SOURCES))
+        self.assertIsNone(parse.chrony_sources_gnss(CHRONY_SOURCES_NO_GNSS))
+        self.assertIsNone(parse.chrony_sources_gnss(""))
+        self.assertIsNone(parse.chrony_sources_gnss("#,-,GNSS,0,6,377,41,garbage,0,0\n"))
+
+    def test_companion_clock_file(self):
+        sample = parse.companion_clock(COMPANION_CLOCK)
+        self.assertEqual({"epochSeconds": 1765000000, "sampledAt": "2025-12-06T05:46:40.100Z", "sampledAtUnix": NOW + 0.1, "offsetMs": 400.0, "gnssFix": None}, sample)
+        self.assertIs(True, parse.companion_clock(json.dumps({"epochSeconds": 1, "sampledAt": "2025-12-06T06:26:40Z", "offsetMs": -1, "gnssFix": True}))["gnssFix"])
+        self.assertIs(False, parse.companion_clock(json.dumps({"epochSeconds": 1, "sampledAt": "2025-12-06T06:26:40Z", "offsetMs": 0, "gnssFix": False}))["gnssFix"])
+        for bad in (None, "", "garbage", "[]", json.dumps({"epochSeconds": "1", "sampledAt": "2025-12-06T06:26:40Z", "offsetMs": 0, "gnssFix": True}),
+                    json.dumps({"epochSeconds": 1, "sampledAt": "yesterday", "offsetMs": 0, "gnssFix": True}),
+                    json.dumps({"epochSeconds": 1, "sampledAt": "2025-12-06T06:26:40Z", "offsetMs": "0", "gnssFix": True}),
+                    json.dumps({"epochSeconds": 1, "sampledAt": "2025-12-06T06:26:40Z", "offsetMs": 0, "gnssFix": "maybe"}),
+                    json.dumps({"epochSeconds": True, "sampledAt": "2025-12-06T06:26:40Z", "offsetMs": 0, "gnssFix": True}),
+                    json.dumps({"epochSeconds": 1, "sampledAt": "2025-12-06T06:26:40", "offsetMs": 0, "gnssFix": True})):
+            self.assertIsNone(parse.companion_clock(bad), bad)
+        self.assertEqual(NOW, parse.parse_iso("2025-12-06T05:46:40Z"))
+        self.assertEqual(NOW, parse.parse_iso("2025-12-06T06:46:40+01:00"))
+        self.assertIsNone(parse.parse_iso(None))
+
+    def test_gnss_verdict_rules(self):
+        ntp = parse.chrony_tracking(CHRONY_NTP)
+        rtc = parse.chrony_tracking(CHRONY_RTC)
+        none = parse.chrony_tracking(CHRONY_NONE)
+
+        def sample(fix, offset_ms):
+            return {"epochSeconds": 1, "sampledAt": "x", "sampledAtUnix": NOW, "offsetMs": offset_ms, "gnssFix": fix}
+
+        # A fix is believed whatever the box's clock says; no fix never.
+        self.assertEqual(True, parse.gnss_verdict(sample(True, 86400_000), none, 2.0)[0])
+        self.assertEqual(False, parse.gnss_verdict(sample(False, 0.0), ntp, 2.0)[0])
+        # Unknown: within 2 s of a clock chrony has a reference for (NTP, or the RTC-backed orphan).
+        self.assertEqual((True, "fix unknown, within 2 s of the box's clock (source ntp)"), parse.gnss_verdict(sample(None, 1999.0), ntp, 2.0))
+        self.assertEqual((True, "fix unknown, within 2 s of the box's clock (source rtc)"), parse.gnss_verdict(sample(None, -1999.0), rtc, 2.0))
+        self.assertEqual((False, "fix unknown and the companion is +2.000 s from the box's clock (limit 2 s)"), parse.gnss_verdict(sample(None, 2000.0), ntp, 2.0))
+        self.assertEqual((False, "fix unknown and the companion is -2.500 s from the box's clock (limit 2 s)"), parse.gnss_verdict(sample(None, -2500.0), ntp, 2.0))
+        self.assertEqual((False, "fix unknown and the box's clock is not synchronised"), parse.gnss_verdict(sample(None, 0.0), none, 2.0))
+        self.assertEqual((False, "fix unknown and the box's clock is not synchronised"), parse.gnss_verdict(sample(None, 0.0), None, 2.0))
+
+    def test_sock_sample_is_chronys_40_byte_struct(self):
+        import struct
+        data = parse.sock_sample(NOW + 0.1, 0.4)
+        self.assertEqual(parse.SOCK_SAMPLE_SIZE, len(data))
+        seconds, micros, offset, pulse, leap, pad, magic = struct.unpack(parse.SOCK_SAMPLE_FORMAT, data)
+        self.assertEqual((1765000000, 100000, 0.4, 0, 0, 0, 0x534F434B), (seconds, micros, offset, pulse, leap, pad, magic))
+        self.assertEqual(data[-4:], b"KCOS", "the magic reads SOCK in memory, little-endian")
+        # A fraction that rounds up to the next second carries over.
+        seconds, micros = struct.unpack(parse.SOCK_SAMPLE_FORMAT, parse.sock_sample(NOW + 0.9999999, -1.5))[:2]
+        self.assertEqual((1765000001, 0), (seconds, micros))
 
     def test_x509_summary(self):
         summary = parse.x509_summary(OPENSSL_X509, NOW)
@@ -676,6 +745,8 @@ def box_with_everything(system: FakeSystem) -> None:
     system.respond(["hostapd_cli", "-i", "wlan-ap", "status"], HOSTAPD_STATUS)
     system.respond(["hostapd_cli", "-i", "wlan-ap", "all_sta"], HOSTAPD_ALL_STA)
     system.respond(["chronyc", "-c", "tracking"], CHRONY_NTP)
+    system.respond(["chronyc", "-c", "sources"], CHRONY_SOURCES)
+    system.files[agent.COMPANION_CLOCK_JSON] = COMPANION_CLOCK
     system.respond(["nvme", "smart-log", "-o", "json", "/dev/nvme0"], NVME_SMART)
     system.respond(["vcgencmd", "get_throttled"], "throttled=0x0\n")
     system.i2c = [0x0012, 0xC9A0, 0x5B80]
@@ -691,6 +762,9 @@ class Status(unittest.TestCase):
         box = agent.Agent(system, log=lambda text: None)
         box.applied = json.loads(json.dumps(EXAMPLE))
         box.last_apply = {"at": parse.iso(NOW - 600), "items": [{"item": i, "result": "unchanged", "reason": None} for i in config.ITEMS], "needsReboot": False}
+        # The companion's reading was fed to chrony half a minute ago (P4-15).
+        box.feed_gnss(NOW - 30)
+        self.assertEqual(1, len(system.datagrams))
         doc = box.status(NOW)
         text = json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
         self.assertEqual(json.loads(golden("status-full.json", text)), doc)
@@ -705,7 +779,7 @@ class Status(unittest.TestCase):
         self.assertEqual(2, len(doc["ap"]["clients"]))
         self.assertEqual({"kind": "wifi", "up": True, "interface": "wlan-up", "ip": "10.0.0.17", "ssid": "Hjemmenet", "signal": -58, "gateway": "10.0.0.1", "dns": ["10.0.0.1"], "since": parse.iso(NOW - 3000), "at": parse.iso(NOW)}, doc["uplink"])
         self.assertEqual({"source": "mains", "percent": 92, "voltage": 4.032, "minutesLeft": None, "powerOffPercent": 10, "at": parse.iso(NOW)}, doc["power"])
-        self.assertEqual("ntp", doc["time"]["source"])
+        self.assertEqual({"source": "ntp", "stratum": 3, "offsetMs": -0.012, "gnssFix": None, "companionOffsetSeconds": 0.4, "gnssFedAt": parse.iso(NOW - 30), "gnssOffsetMs": 0.312, "at": parse.iso(NOW)}, doc["time"])
         self.assertEqual({"dataUsedBytes": 40_960_000_000, "dataFreeBytes": 200_704_000_000, "nvmeTempC": 37.9, "smartHealthy": True, "lastBackupAt": parse.iso(NOW - 16000), "lastBackupBytes": 4096, "at": parse.iso(NOW)}, doc["disk"])
         self.assertEqual("0.5.0", doc["system"]["imageVersion"])
         self.assertEqual("0.5.0", doc["system"]["hubVersion"])
@@ -903,6 +977,90 @@ class Loop(unittest.TestCase):
         self.assertEqual("mains", power["source"])
         self.assertNotIn("shutdown", power)
         self.assertNotIn(["systemctl", "poweroff"], self.system.commands)
+
+    # --- the companion's clock into chrony (P4-15) ---
+
+    def companion_clock(self, sampled_at, offset_ms, fix="unknown"):
+        self.system.files[agent.COMPANION_CLOCK_JSON] = json.dumps({"epochSeconds": 1765000000, "sampledAt": sampled_at, "offsetMs": offset_ms, "gnssFix": fix})
+
+    def test_a_new_companion_reading_is_fed_to_chrony_once_as_a_sock_sample(self):
+        import struct
+        self.system.respond(["chronyc", "-c", "tracking"], CHRONY_NTP)
+        self.companion_clock("2025-12-06T05:46:40.100Z", 400.0)
+        self.agent.tick(NOW)
+        self.assertEqual(1, len(self.system.datagrams))
+        path, data = self.system.datagrams[0]
+        self.assertEqual(agent.CHRONY_SOCK, path)
+        seconds, micros, offset = struct.unpack(parse.SOCK_SAMPLE_FORMAT, data)[:3]
+        self.assertEqual((1765000000, 100000, 0.4), (seconds, micros, offset), "the hub's time at the reading, the companion's offset in seconds")
+        self.assertIn("companion clock fed to chrony as GNSS: fix unknown, within 2 s of the box's clock (source ntp)", self.logs)
+        # The same reading on the next ticks is not fed again; a new one (the hub reads every 60 s) is.
+        self.agent.tick(NOW + 2)
+        self.agent.tick(NOW + 4)
+        self.assertEqual(1, len(self.system.datagrams))
+        self.companion_clock("2025-12-06T05:47:40.100Z", 300.0)
+        self.agent.tick(NOW + 60)
+        self.assertEqual(2, len(self.system.datagrams))
+        self.assertEqual(1765000060, struct.unpack(parse.SOCK_SAMPLE_FORMAT, self.system.datagrams[1][1])[0])
+        status = json.loads(self.system.files[agent.STATUS_JSON])
+        self.assertEqual(parse.iso(NOW + 60), status["time"]["gnssFedAt"])
+        self.assertEqual(0.3, status["time"]["companionOffsetSeconds"])
+        self.assertIsNone(status["time"]["gnssFix"])
+
+    def test_a_reading_with_a_fix_is_fed_whatever_the_boxs_clock_a_reading_without_is_not(self):
+        self.system.respond(["chronyc", "-c", "tracking"], CHRONY_NONE)
+        self.companion_clock("2025-12-06T06:26:40Z", 3600_000.0, fix=True)
+        self.agent.tick(NOW)
+        self.assertEqual(1, len(self.system.datagrams), "a fix is the better clock, even an hour from an unsynchronised box")
+        self.assertIs(True, json.loads(self.system.files[agent.STATUS_JSON])["time"]["gnssFix"])
+        self.companion_clock("2025-12-06T06:27:40Z", 0.0, fix=False)
+        self.agent.tick(NOW + 60)
+        self.assertEqual(1, len(self.system.datagrams))
+        self.assertIn("companion clock not fed to chrony: no gnss fix", self.logs)
+        self.assertIs(False, json.loads(self.system.files[agent.STATUS_JSON])["time"]["gnssFix"])
+
+    def test_an_unknown_fix_is_believed_only_within_2_s_of_a_synchronised_clock(self):
+        # Indoors after a week without power: the companion's clock is nonsense, the RTC-backed box
+        # clock is what chrony serves — nothing is fed, nothing is claimed.
+        self.system.respond(["chronyc", "-c", "tracking"], CHRONY_RTC)
+        self.companion_clock("2025-12-06T06:26:40Z", -86400_000.0)
+        self.agent.tick(NOW)
+        self.assertEqual([], self.system.datagrams)
+        self.assertIn("companion clock not fed to chrony: fix unknown and the companion is -86400.000 s from the box's clock (limit 2 s)", self.logs)
+        # The companion with a fix the firmware does not report, within 2 s of the RTC: believed.
+        self.companion_clock("2025-12-06T06:27:40Z", 800.0)
+        self.agent.tick(NOW + 60)
+        self.assertEqual(1, len(self.system.datagrams))
+        # A box whose chrony has no reference at all believes nothing.
+        self.system.respond(["chronyc", "-c", "tracking"], CHRONY_NONE)
+        self.companion_clock("2025-12-06T06:28:40Z", 100.0)
+        self.agent.tick(NOW + 120)
+        self.assertEqual(1, len(self.system.datagrams))
+        self.assertIn("companion clock not fed to chrony: fix unknown and the box's clock is not synchronised", self.logs)
+        # chronyd not answering on the socket is said once, not every tick.
+        self.system.respond(["chronyc", "-c", "tracking"], CHRONY_NTP)
+        self.system.socket_open = False
+        self.companion_clock("2025-12-06T06:29:40Z", 100.0)
+        self.agent.tick(NOW + 180)
+        self.agent.tick(NOW + 182)
+        self.assertEqual(1, [line for line in self.logs if "did not take the sample" in line].__len__())
+
+    def test_a_removed_or_broken_reading_file_feeds_nothing(self):
+        self.system.respond(["chronyc", "-c", "tracking"], CHRONY_NTP)
+        self.companion_clock("2025-12-06T06:26:40Z", 100.0)
+        self.agent.tick(NOW)
+        self.assertEqual(1, len(self.system.datagrams))
+        # The hub removes the file when the radio disconnects.
+        del self.system.files[agent.COMPANION_CLOCK_JSON]
+        self.agent.tick(NOW + 2)
+        self.assertIn("no companion clock reading (radio disconnected or the hub not running)", self.logs)
+        self.system.files[agent.COMPANION_CLOCK_JSON] = "{not json"
+        self.agent.tick(NOW + 12)
+        self.assertEqual(1, len(self.system.datagrams))
+        status = json.loads(self.system.files[agent.STATUS_JSON])
+        self.assertIsNone(status["time"]["companionOffsetSeconds"])
+        self.assertIsNone(status["time"]["gnssFix"])
+        self.assertIsNone(status["time"]["gnssOffsetMs"], "no sources line without a response")
 
 
 # --- the presence reader ----------------------------------------------------------------------------------

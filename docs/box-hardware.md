@@ -67,8 +67,12 @@ load. For "a night and a day", a second bank or a 12 V LiFePO4 pack.
 
 A box with no internet has no time source but its RTC. The T096's GNSS disciplines the
 companion's clock, and the companion protocol exposes that clock (`CMD_GET_DEVICE_TIME`); the
-hub can feed it to `chrony` as a reference so the box's `clockTrust` stays `ntp`-class offline.
-Task P4-15.
+hub reads it once a minute and the box agent feeds it to `chrony` as a `SOCK` reference clock
+(`refid GNSS`), so the box's `clockTrust` stays `ntp`-class offline and the laptops at the table
+take their clock from the box (built by P4-15: `contract/sync-protocol.md` "Time",
+`box/README.md`, `hub/README.md`). The companion protocol the hub speaks reports no GNSS fix, so
+a reading is believed only within 2 s of the RTC-backed clock until a firmware frame says
+otherwise; the RTC battery is therefore what makes the GNSS clock usable after a long power cut.
 
 ## Open
 

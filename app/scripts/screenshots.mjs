@@ -925,6 +925,7 @@ function mockBoxHub(page, origin, state) {
     mode: state.mode,
     appVersion: "0.5.0",
     hasRadio: true,
+    clockTrust: "unknown",
     hubs: state.mode === "operational" ? [self, net] : [self],
   });
   return page.route(
@@ -1074,6 +1075,7 @@ function mockBoxHub(page, origin, state) {
           blindAfterSeconds: 900,
           selfInfo: null,
           clockDriftSeconds: null,
+          companionClock: null,
           contacts: { known: 27, registered: 27, max: 100 },
           queue: {
             phase: "idle",

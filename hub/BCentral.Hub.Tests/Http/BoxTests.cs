@@ -6,6 +6,7 @@ using BCentral.Hub.Contract;
 using BCentral.Hub.Core.Journal;
 using BCentral.Hub.Events;
 using BCentral.Hub.Http;
+using BCentral.Hub.Tests.Radio;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
@@ -386,5 +387,90 @@ public sealed class BoxTests
         var next = await events.Next(TimeSpan.FromSeconds(10));
         Assert.Equal(EventNames.Box, next!.Event);
         Assert.Single(box.Store.AllEntries(box.HomeAssociationId), e => Fields.String(e, "type") == EntryTypes.Note);
+    }
+
+    // P4-15: the hub's own clockTrust is what the agent's time block says chrony has — ntp for an
+    // NTP server or the GNSS reference clock, unknown for the RTC's orphan source, for no block,
+    // and for a block the agent stopped refreshing.
+    [Fact]
+    public async Task The_hubs_clock_trust_follows_the_agents_time_block_and_stamps_what_the_hub_writes()
+    {
+        using var box = new HubFixture(HubOptions.RoleBox, name: "gvf");
+        var admin = box.NewClient();
+        await admin.EnrollWithAdminPassword();
+        var hostClock = box.Services.GetRequiredService<HostClock>();
+        var files = box.Services.GetRequiredService<BoxFiles>();
+        Assert.Equal(ClockTrusts.Unknown, Fields.String(await HubClient.Json(await admin.Get("/auth/me")), "clockTrust"));
+
+        JsonObject Status(string source, DateTimeOffset at)
+        {
+            return new JsonObject
+            {
+                ["mode"] = HubOptions.ModeOperational,
+                ["at"] = Timestamps.Wire(at),
+                ["presence"] = new JsonObject { ["open"] = false, ["until"] = null },
+                ["time"] = new JsonObject { ["source"] = source, ["stratum"] = source == "gnss" ? 1 : source == "ntp" ? 3 : 10, ["offsetMs"] = 0.4, ["gnssFix"] = null, ["at"] = Timestamps.Wire(at) },
+            };
+        }
+
+        files.WriteJson(files.Status, Status("ntp", box.Clock.Now));
+        await Wait.Until(() => hostClock.ClockTrust == ClockTrusts.Ntp, "the host clock to read ntp");
+        Assert.Equal(HostTimeSource.Ntp, hostClock.Current.Source);
+        Assert.Equal(3, hostClock.Current.Stratum);
+        Assert.Equal(0.4, hostClock.Current.OffsetMs);
+        Assert.Equal(ClockTrusts.Ntp, Fields.String(await HubClient.Json(await admin.Get("/auth/me")), "clockTrust"));
+
+        // What the hub writes carries it: the low-battery note.
+        var incidentId = Ulids.New();
+        await admin.Push(Fixtures.Envelope(admin.DeviceId!, [new JsonObject
+        {
+            ["id"] = incidentId,
+            ["name"] = "Strømsvigt",
+            ["createdAt"] = "2026-12-05T10:00:00Z",
+            ["clockTrust"] = ClockTrusts.Manual,
+            ["createdOnDevice"] = admin.DeviceId,
+            ["updatedAt"] = "2026-12-05T10:00:00Z",
+            ["createdBy"] = "Thomas",
+        }], [], []));
+        var warning = Status("gnss", box.Clock.Now);
+        warning["power"] = new JsonObject { ["source"] = "battery", ["percent"] = 9, ["at"] = Timestamps.Wire(box.Clock.Now), ["shutdown"] = new JsonObject { ["at"] = Timestamps.Wire(box.Clock.Now), ["percent"] = 9, ["reason"] = "battery at 9 %" } };
+        files.WriteJson(files.Status, warning);
+        await Wait.Until(() => box.Store.AllEntries(box.HomeAssociationId).Any(e => Fields.String(e, "type") == EntryTypes.Note), "the note");
+        var note = box.Store.AllEntries(box.HomeAssociationId).Single(e => Fields.String(e, "type") == EntryTypes.Note);
+        Assert.Equal(ClockTrusts.Ntp, Fields.String(note, "clockTrust"));
+        Assert.Equal(HostTimeSource.Gnss, hostClock.Current.Source);
+
+        // The orphan RTC source is not a synchronised one.
+        files.WriteJson(files.Status, Status("rtc", box.Clock.Now));
+        await Wait.Until(() => hostClock.Current.Source == HostTimeSource.Rtc, "the rtc reading");
+        Assert.Equal(ClockTrusts.Unknown, hostClock.ClockTrust);
+
+        // A block the agent stopped refreshing is no reading: the hub does not claim ntp on the
+        // strength of an old file.
+        files.WriteJson(files.Status, Status("ntp", box.Clock.Now - HostClock.MaxAge - TimeSpan.FromSeconds(1)));
+        await Task.Delay(Limits.BoxStatusPoll * 2);
+        Assert.Equal(ClockTrusts.Unknown, hostClock.ClockTrust);
+        Assert.Equal(HostTimeSource.Unknown, hostClock.Current.Source);
+        files.WriteJson(files.Status, Status("ntp", box.Clock.Now));
+        await Wait.Until(() => hostClock.ClockTrust == ClockTrusts.Ntp, "ntp again on a fresh block");
+    }
+
+    [Fact]
+    public void The_time_block_is_read_as_the_agent_writes_it()
+    {
+        var status = Fields.ParseObject(File.ReadAllText(AgentGolden));
+        var reading = BoxStatusWatcher.TimeReading(status)!;
+        Assert.Equal(HostTimeSource.Ntp, reading.Source);
+        Assert.Equal(3, reading.Stratum);
+        Assert.Equal(-0.012, reading.OffsetMs);
+        Assert.Equal(Timestamps.Parse("2025-12-06T05:46:40Z"), reading.At);
+        Assert.Null(BoxStatusWatcher.TimeReading(new JsonObject { ["mode"] = "setup" }));
+        // A block without its own `at` takes the file's.
+        var bare = new JsonObject { ["at"] = "2026-12-06T12:00:00Z", ["time"] = new JsonObject { ["source"] = "none", ["stratum"] = null, ["offsetMs"] = null } };
+        var none = BoxStatusWatcher.TimeReading(bare)!;
+        Assert.Equal(HostTimeSource.None, none.Source);
+        Assert.Null(none.Stratum);
+        Assert.Null(none.OffsetMs);
+        Assert.Equal(Timestamps.Parse("2026-12-06T12:00:00Z"), none.At);
     }
 }

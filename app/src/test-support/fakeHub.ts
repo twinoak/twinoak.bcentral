@@ -33,6 +33,8 @@ export interface FakeHubOptions {
   name: string;
   hubId: string;
   hasRadio?: boolean;
+  // The hub's own clock trust as /auth/me announces it (P4-15); unknown unless a test says ntp.
+  clockTrust?: "ntp" | "unknown";
   staffPassword?: string;
   adminPassword?: string;
   setupPassword?: string;
@@ -63,6 +65,7 @@ export class FakeHub {
   readonly name: string;
   readonly hubId: string;
   hasRadio: boolean;
+  clockTrust: "ntp" | "unknown";
   reachable = true;
   mode: "setup" | "operational" = "operational";
   readonly staffPassword: string;
@@ -113,6 +116,7 @@ export class FakeHub {
     this.name = options.name;
     this.hubId = options.hubId;
     this.hasRadio = options.hasRadio ?? options.role === "box";
+    this.clockTrust = options.clockTrust ?? "unknown";
     this.staffPassword = options.staffPassword ?? STAFF_PASSWORD;
     this.adminPassword = options.adminPassword ?? ADMIN_PASSWORD;
     this.setupPassword = options.setupPassword ?? SETUP_PASSWORD;
@@ -296,6 +300,7 @@ export class FakeHub {
       mode: this.mode,
       appVersion: "test",
       hasRadio: this.hasRadio,
+      clockTrust: this.clockTrust,
       hubs: device === undefined ? [self] : [self, ...this.peers],
     };
     if (device !== undefined) {
@@ -914,12 +919,15 @@ export class FakeBrowser {
       if (answer.setCookie !== undefined) {
         this.jars.set(hub.origin, answer.setCookie);
       }
+      // Every answer carries the hub's Date header (whole seconds, as HTTP has it): the board's
+      // clock and the clock follower (P4-15) read the hub's time off it.
+      const date = new Date(hub.now()).toUTCString();
       if (answer.status === 204) {
-        return new Response(null, { status: 204 });
+        return new Response(null, { status: 204, headers: { Date: date } });
       }
       return new Response(JSON.stringify(answer.body), {
         status: answer.status,
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", Date: date },
       });
     };
   }

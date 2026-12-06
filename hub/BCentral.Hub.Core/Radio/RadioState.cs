@@ -41,8 +41,9 @@ public sealed record RadioState(
     TimeSpan BlindAfter,
     SelfInfo? SelfInfo,
     DeviceInfo? DeviceInfo,
-    // Companion clock minus hub clock at the last connect, in seconds; null before one.
-    int? ClockDriftSeconds,
+    // The latest reading of the companion's clock (on connect, then every ClockSamplePeriod);
+    // null before one and after a disconnect.
+    CompanionClockSample? CompanionClock,
     IReadOnlyList<Contact> Contacts,
     ReconnectStatus? Reconnecting,
     // "serial:/dev/ttyACM0", "tcp:localhost:5000" or "none".
@@ -50,6 +51,9 @@ public sealed record RadioState(
     DateTimeOffset At)
 {
     public bool IsConnected => Connection is RadioConnection.Connected or RadioConnection.Blind;
+
+    // Companion clock minus hub clock at the last reading, whole seconds; null before one.
+    public int? ClockDriftSeconds => CompanionClock?.DriftSeconds;
 }
 
 // The contract's words for the two enums, spelled once.

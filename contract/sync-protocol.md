@@ -374,6 +374,33 @@ Rules that follow from the table:
   revoked by `box-remove.sh` (P4-11); the staff and wifi passphrases are rotated from the
   remaining box's portal.
 
+## Time (P4-15)
+
+A box with no uplink has no time source but its RTC. The companion radio in the box (a board
+with GNSS) disciplines its own clock from the satellites, and the companion protocol exposes
+that clock (`CMD_GET_DEVICE_TIME`, whole seconds). The chain from there:
+
+- The **hub** reads the companion's clock on connect and every 60 s against its own, and shows
+  the latest reading as `RadioState.companionClock` (`epochSeconds`, `sampledAt`, `offsetMs`,
+  `gnssFix`). On a box it also writes the reading to the file the agent reads
+  (`/data/hub/companion-clock.json`, the same shape). The hub sets the companion's clock from
+  the box only while the companion reports no GNSS fix **and** the box's own clock is
+  NTP-synchronised; a companion with a fix is left alone.
+- The **box agent** hands every new reading to `chrony` through a `SOCK` reference clock
+  (`refid GNSS`) when `gnssFix` is `true`, or when it is `unknown` and the reading agrees with
+  the box's clock within 2 s (the firmware the hub speaks today reports no fix, so this is the
+  path in use). `chrony` prefers an NTP server while the uplink is up and compares the two;
+  without one it disciplines the box's clock from the GNSS reference; with neither it serves
+  the RTC-backed clock as its orphan local source. `BoxStatus.time` reports the outcome.
+- The **hub's own `clockTrust`** is `ntp` while `chrony` reports a synchronised source (NTP or
+  the GNSS reference clock), read off `status.json`'s `time` block, else `unknown`; it stamps
+  every entry the hub writes and is announced in `GET /auth/me` → `clockTrust`.
+- A **client** whose hub says `ntp` takes its clock from the hub: this PC's clock plus the
+  offset read off the `Date` header of `/auth/me` (the request's midpoint against the header's
+  second at its middle), measured again every ten minutes. Its entries then carry `ntp` for the
+  rest of the session, with nothing for the operator to confirm. A hub that says `unknown`
+  changes nothing: the client keeps the operator's confirmation rule.
+
 ## Errors and limits
 
 One error body: `{code, message, details?}`. `code` is stable and listed per route in the
