@@ -7,18 +7,22 @@
   .\tasks\run-all.ps1 -Phase 4                 # the whole phase, keep going, one retry per task
   .\tasks\run-all.ps1 -Phase 4 -From P4-05     # resume from a task
   .\tasks\run-all.ps1 -Phase 4 -Only P4-08     # one task
-  .\tasks\run-all.ps1 -Phase 4 -StopOnFailure  # the old behaviour
+  .\tasks\run-all.ps1 -Phase 4 -StopOnFailure  # stop at the first failure
   .\tasks\run-all.ps1 -Phase 4 -Retries 0      # no second attempt
 
 Per task: checks every id in the task file's "Depends on" line has a commit on main whose
 subject starts with that id (or a comma-joined list of ids) or is "Merge task/<id>-..."; starts
-one session with a short prompt naming the runbook and the task file; on exit 0 with a report
-that is not a stop report, merges the task's branch into main with --no-ff. On failure (non-zero
-exit, no report, stop report, no branch, merge conflict) it commits any leftover work on a
-task/<id>-failed-<stamp> branch, returns main to a clean state, writes the outcome to
-tasks/phase-N/RUN-LOG.md, retries once with the failure log in the prompt, and then goes on
-to the next task whose dependencies are all on main. Tasks whose dependencies failed or were
-skipped are skipped and logged. Session output goes to tasks/phase-N/reports/<id>.log.
+one session with a short prompt naming the runbook and the task file. A task passed when the
+session exited 0, left a clean working tree, and its task/<id>-* branch has at least one
+commit ahead of main that includes the report (and the report is not a stop report); then
+the branch is merged into main with --no-ff and the merge is verified. Anything else is a
+failure: leftover work is committed on a task/<id>-failed-<stamp> branch, main is returned
+to a clean state, the task is retried once with the failure log in the prompt, and the run
+goes on to the next task whose dependencies are all on main. Out-of-credits answers do not
+count as attempts: the run waits (-CreditWaitMinutes, up to -CreditWaitMaxHours in total)
+and tries the same task again. If git cannot return to main, the run stops at once so that
+nothing lands on a wrong branch. RUN-LOG.md and the attempt logs are committed on main after
+every outcome ("tasks: run log ..."), so sessions start from a clean tree.
 #>
 param(
   [Parameter(Mandatory = $true)][int]$Phase,
@@ -26,6 +30,8 @@ param(
   [string]$Only = "",
   [string]$Model = "",
   [int]$Retries = 1,
+  [int]$CreditWaitMinutes = 30,
+  [int]$CreditWaitMaxHours = 10,
   [switch]$StopOnFailure,
   [switch]$SkipDependencyCheck,
   [switch]$Force,
@@ -48,6 +54,34 @@ function Get-Dependencies([string]$taskFile) {
   return [regex]::Matches($line.Line, "P\d+-\d+") | ForEach-Object { $_.Value } | Select-Object -Unique
 }
 
+# Runs git in the repo with stderr folded into the text, without tripping $ErrorActionPreference.
+function Invoke-Git([string[]]$gitArgs) {
+  $prev = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  $out = & git -C $repo @gitArgs 2>&1 | ForEach-Object { "$_" }
+  $code = $LASTEXITCODE
+  $ErrorActionPreference = $prev
+  return @{ code = $code; out = (($out | Where-Object { $_ }) -join "`n") }
+}
+
+function Get-CurrentBranch { return [string](git -C $repo branch --show-current) }
+
+function Assert-OnMain([string]$context) {
+  $current = Get-CurrentBranch
+  if ($current -ne "main") {
+    throw "run-all: expected to be on main ($context) but the repository is on '$current'. Stopping so nothing lands on the wrong branch; fix git by hand, then resume with -From."
+  }
+}
+
+function Checkout-Main([string]$context) {
+  $r = Invoke-Git @("checkout", "-q", "main")
+  if ($r.code -ne 0) {
+    Write-RunLog "STOPPED: 'git checkout main' failed ($context): $($r.out)"
+    throw "run-all: 'git checkout main' failed ($context): $($r.out)"
+  }
+  Assert-OnMain $context
+}
+
 function Test-OnMain([string]$id) {
   $subjects = git -C $repo log main --format=%s
   foreach ($s in $subjects) {
@@ -59,54 +93,106 @@ function Test-OnMain([string]$id) {
 
 function Write-RunLog([string]$text) {
   $stamp = (Get-Date).ToString("yyyy-MM-dd HH:mm")
-  Add-Content -Path $runLog -Value "- $stamp $text"
+  Add-Content -Path $runLog -Value "- $stamp $text" -Encoding UTF8
   Write-Host "[run-log] $text"
+}
+
+# Commits RUN-LOG.md and the attempt logs on main, so the next session starts from a clean tree.
+function Commit-RunLog([string]$text) {
+  if ((Get-CurrentBranch) -ne "main") { return }
+  Invoke-Git @("add", "--", $runLog) | Out-Null
+  $logs = @(Get-ChildItem -Path $reportsDir -Filter "*.log" | ForEach-Object { $_.FullName })
+  if ($logs.Count -gt 0) { Invoke-Git (@("add", "--") + $logs) | Out-Null }
+  $staged = Invoke-Git @("diff", "--cached", "--quiet")
+  if ($staged.code -ne 0) { Invoke-Git @("commit", "-q", "-m", "tasks: run log - $text", "--no-verify") | Out-Null }
 }
 
 # Leaves main clean after a failed session: leftover work is kept on a branch, never lost,
 # never on main.
 function Reset-ToCleanMain([string]$id) {
-  $current = git -C $repo branch --show-current
+  $current = Get-CurrentBranch
   $dirty = [bool](git -C $repo status --porcelain)
   $stamp = (Get-Date).ToString("yyyyMMdd-HHmm")
   if ($dirty) {
     if ($current -eq "main") {
-      git -C $repo checkout -b "task/$id-failed-$stamp" | Out-Null
+      Invoke-Git @("checkout", "-b", "task/$id-failed-$stamp") | Out-Null
     }
-    git -C $repo add -A
-    git -C $repo commit -q -m "WIP $id (failed attempt $stamp, kept by run-all)" --no-verify
-    Write-RunLog "$id leftover work committed on $(git -C $repo branch --show-current)"
+    Invoke-Git @("add", "-A") | Out-Null
+    Invoke-Git @("commit", "-q", "-m", "WIP $id (failed attempt $stamp, kept by run-all)", "--no-verify") | Out-Null
+    Write-RunLog "$id leftover work committed on $(Get-CurrentBranch)"
   }
-  git -C $repo checkout -q main
+  Checkout-Main "reset after $id"
   if (git -C $repo status --porcelain) { git -C $repo reset -q --hard; git -C $repo clean -fdq }
+}
+
+# The failed attempt's task branch is kept, but out of the way, so the retry starts fresh.
+function Rename-StaleBranches([string]$id) {
+  $stale = git -C $repo branch --list "task/$id-*" --format "%(refname:short)" | Where-Object { $_ -notmatch "-failed-" }
+  foreach ($b in $stale) { Invoke-Git @("branch", "-m", $b, "$b-failed-$((Get-Date).ToString('yyyyMMdd-HHmm'))") | Out-Null }
+}
+
+function Fail([string]$why, [string]$log, [int]$minutes, [bool]$credits = $false) {
+  return @{ ok = $false; why = $why; log = $log; minutes = $minutes; credits = $credits }
 }
 
 function Invoke-Task([System.IO.FileInfo]$task, [string]$id, [int]$attempt, [string]$previousLog) {
   $taskRel = "tasks\phase-$Phase\$($task.Name)"
-  $prompt = "Carry out the task in $taskRel exactly as tasks/RUNBOOK.md says. Read tasks/RUNBOOK.md first, then the task file, in full. This is an unattended run: every dependency listed in the task is already merged on main."
-  if ($attempt -gt 1) {
-    $prompt += " This is attempt ${attempt}: the previous attempt failed. Read its session log at $previousLog and any branch named task/$id-* before you start, understand what went wrong, and finish the task; do not repeat the failed approach blindly."
+  $prompt = "Carry out the task in $taskRel exactly as tasks/RUNBOOK.md says. Read tasks/RUNBOOK.md first, then the task file, in full. This is an unattended run: every dependency listed in the task is already merged on main. Run every verify command in the foreground and wait for it; commit on the task branch before you finish; leave nothing running and nothing uncommitted."
+  if ($previousLog) {
+    $prompt += " A previous attempt at this task did not finish. Read its session log at $previousLog and any branch named task/$id-* before you start, understand what went wrong, reuse what is right, and finish the task; do not repeat a failed approach blindly."
   }
   $log = Join-Path $reportsDir "$id.attempt$attempt.log"
-  $claudeArgs = @("-p", $prompt, "--permission-mode", "acceptEdits", "--allowedTools") + $AllowedTools
+  $n = 1
+  while (Test-Path $log) { $n++; $log = Join-Path $reportsDir "$id.attempt$attempt.$n.log" }
+  $errFile = "$log.stderr.tmp"
+  $claudeArgs = @("-p", $prompt, "--permission-mode", "acceptEdits", "--output-format", "json", "--allowedTools") + $AllowedTools
   if ($Model) { $claudeArgs += @("--model", $Model) }
   $started = Get-Date
-  & claude @claudeArgs 2>&1 | Tee-Object -FilePath $log
+
+  $prev = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  $stdout = & claude @claudeArgs 2>$errFile | ForEach-Object { "$_" }
   $exit = $LASTEXITCODE
+  $ErrorActionPreference = $prev
+
   $minutes = [int]((Get-Date) - $started).TotalMinutes
-  $report = Join-Path $reportsDir "$id.md"
-  if ($exit -ne 0) { return @{ ok = $false; why = "session exited $exit"; log = $log; minutes = $minutes } }
-  if (-not (Test-Path $report)) { return @{ ok = $false; why = "no report"; log = $log; minutes = $minutes } }
-  if ((Get-Content $report -Raw) -match '\*\*Status: stopped') { return @{ ok = $false; why = "stop report"; log = $log; minutes = $minutes } }
-  $taskBranch = git -C $repo branch --list "task/$id-*" --format "%(refname:short)" | Where-Object { $_ -notmatch "-failed-" } | Select-Object -First 1
-  if (-not $taskBranch) { return @{ ok = $false; why = "no task branch"; log = $log; minutes = $minutes } }
-  git -C $repo checkout -q main
-  git -C $repo merge --no-ff $taskBranch -m "Merge $taskBranch" 2>&1 | Out-Null
-  if ($LASTEXITCODE -ne 0) {
-    git -C $repo merge --abort 2>$null
-    return @{ ok = $false; why = "merge conflict on $taskBranch"; log = $log; minutes = $minutes }
+  $raw = (($stdout | Where-Object { $null -ne $_ }) -join "`n")
+  $stderr = ""
+  if (Test-Path $errFile) { $stderr = [string](Get-Content $errFile -Raw); Remove-Item $errFile -ErrorAction SilentlyContinue }
+  $json = $null
+  try { if ($raw.Trim().StartsWith("{")) { $json = $raw | ConvertFrom-Json } } catch { $json = $null }
+  $text = $raw
+  $header = "# $id attempt $attempt - exit $exit - $minutes min"
+  if ($json) {
+    if ($null -ne $json.result) { $text = [string]$json.result }
+    $header += " - session $($json.session_id) - turns $($json.num_turns) - cost USD $($json.total_cost_usd)"
   }
-  return @{ ok = $true; why = "merged $taskBranch"; log = $log; minutes = $minutes }
+  Set-Content -Path $log -Value @($header, "", $text, "", "## stderr", $stderr) -Encoding UTF8
+  Write-Host $text
+
+  if (($raw + "`n" + $stderr) -match "out of usage credits|usage limit|rate limit") { return Fail "out of credits" $log $minutes $true }
+  if ($exit -ne 0) { return Fail "session exited $exit" $log $minutes }
+  $report = Join-Path $reportsDir "$id.md"
+  if (-not (Test-Path $report)) { return Fail "no report" $log $minutes }
+  if ((Get-Content $report -Raw) -match '\*\*Status: stopped') { return Fail "stop report" $log $minutes }
+  $taskBranch = git -C $repo branch --list "task/$id-*" --format "%(refname:short)" | Where-Object { $_ -notmatch "-failed-" } | Select-Object -First 1
+  if (-not $taskBranch) { return Fail "no task branch" $log $minutes }
+  if (git -C $repo status --porcelain) { return Fail "uncommitted work left in the tree" $log $minutes }
+  $ahead = [int](git -C $repo rev-list --count "main..$taskBranch")
+  if ($ahead -lt 1) { return Fail "task branch $taskBranch has no commit ahead of main" $log $minutes }
+  $reportRel = "tasks/phase-$Phase/reports/$id.md"
+  $tracked = git -C $repo ls-tree -r --name-only $taskBranch -- $reportRel
+  if (-not $tracked) { return Fail "report not committed on $taskBranch" $log $minutes }
+
+  Checkout-Main "before merging $taskBranch"
+  $m = Invoke-Git @("merge", "--no-ff", $taskBranch, "-m", "Merge $taskBranch")
+  if ($m.code -ne 0) {
+    Invoke-Git @("merge", "--abort") | Out-Null
+    return Fail "merge conflict on $taskBranch" $log $minutes
+  }
+  $landed = Invoke-Git @("merge-base", "--is-ancestor", $taskBranch, "main")
+  if ($landed.code -ne 0) { return Fail "merge of $taskBranch did not land on main" $log $minutes }
+  return @{ ok = $true; why = "merged $taskBranch"; log = $log; minutes = $minutes; credits = $false }
 }
 
 $tasks = Get-ChildItem -Path $phaseDir -Filter "P$Phase-*.md" | Sort-Object Name
@@ -121,9 +207,11 @@ try {
   if (git status --porcelain) { throw "Working tree is not clean; commit or stash first." }
 
   Write-RunLog "run started: phase $Phase, $($tasks.Count) task file(s), retries $Retries, $(if ($StopOnFailure) { 'stop on failure' } else { 'keep going' })"
+  Commit-RunLog "run started"
   $failed = @{}
   $skipped = @{}
   $done = @{}
+  $waitedMinutes = 0
 
   foreach ($task in $tasks) {
     $id = Get-TaskId $task
@@ -139,37 +227,60 @@ try {
       if ($blocked.Count -gt 0) {
         $skipped[$id] = $true
         Write-RunLog "$id SKIPPED: depends on $($blocked -join ', ') which is not on main"
+        Commit-RunLog "$id skipped"
         if ($StopOnFailure) { break }
         continue
       }
     }
 
     Write-Host "=== $($task.BaseName) ==="
+    Assert-OnMain "before $id"
     $result = $null
     $previousLog = ""
-    for ($attempt = 1; $attempt -le (1 + $Retries); $attempt++) {
+    $attempt = 1
+    $outOfCredits = $false
+    while ($attempt -le (1 + $Retries)) {
       $result = Invoke-Task $task $id $attempt $previousLog
       if ($result.ok) { break }
+      if ($result.credits) {
+        Write-RunLog "$id attempt $attempt paused: out of credits after $($result.minutes) min - log: $($result.log)"
+        Reset-ToCleanMain $id
+        Rename-StaleBranches $id
+        Commit-RunLog "$id paused"
+        if ($result.minutes -gt 0) { $previousLog = $result.log }
+        if ($waitedMinutes -ge ($CreditWaitMaxHours * 60)) { $outOfCredits = $true; break }
+        Write-RunLog "waiting $CreditWaitMinutes min for credits (waited $waitedMinutes min so far, limit $CreditWaitMaxHours h)"
+        Start-Sleep -Seconds ($CreditWaitMinutes * 60)
+        $waitedMinutes += $CreditWaitMinutes
+        continue
+      }
       Write-RunLog "$id attempt $attempt FAILED ($($result.why)) after $($result.minutes) min - log: $($result.log)"
       Reset-ToCleanMain $id
-      # The failed attempt's task branch is kept, but out of the way, so the retry starts fresh.
-      $stale = git -C $repo branch --list "task/$id-*" --format "%(refname:short)" | Where-Object { $_ -notmatch "-failed-" }
-      foreach ($b in $stale) { git -C $repo branch -m $b "$b-failed-$((Get-Date).ToString('yyyyMMdd-HHmm'))" | Out-Null }
+      Rename-StaleBranches $id
+      Commit-RunLog "$id attempt $attempt failed"
       $previousLog = $result.log
+      $attempt++
     }
 
     if ($result.ok) {
       $done[$id] = $true
       Write-RunLog "$id OK ($($result.why), $($result.minutes) min)"
+      Commit-RunLog "$id OK"
+    } elseif ($outOfCredits) {
+      Write-RunLog "STOPPED at ${id}: credits did not come back within $CreditWaitMaxHours h. Resume with -From $id."
+      Commit-RunLog "stopped, out of credits"
+      break
     } else {
       $failed[$id] = $true
       Write-RunLog "$id GIVEN UP after $(1 + $Retries) attempt(s)"
+      Commit-RunLog "$id given up"
       if ($StopOnFailure) { break }
     }
   }
 
   $summary = "run finished: ok $($done.Count), failed $($failed.Count) [$($failed.Keys -join ', ')], skipped $($skipped.Count) [$($skipped.Keys -join ', ')]"
   Write-RunLog $summary
+  Commit-RunLog "run finished"
   Write-Host ""
   Write-Host $summary
 } finally {

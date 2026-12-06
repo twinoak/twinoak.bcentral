@@ -38,8 +38,10 @@ In — `contract/sync-api.openapi.yaml` (OpenAPI 3.1), with `$ref`s into
   the table is recognised by the internet hub from home; sessions stay per hub origin. Codes are single-use,
   allow 5 wrong guesses, and 10 wrong guesses per association within 15 minutes invalidate
   all open codes and pause minting for 15 minutes (429 with `Retry-After`). The first device
-  of an association is enrolled by the setup wizard (box) or the `box add` CLI (internet hub)
-  with a one-time bootstrap token. Without a known device key `POST /auth/login` answers 403 `device_not_enrolled`; sessions
+  of an association is enrolled with the **admin password** on the HTTPS address right after
+  setup (the portal's "Enrol this device"; a browser on `http://192.168.4.1` has no
+  `SubtleCrypto`, so the wizard itself enrols nobody — found by P4-10, written into the
+  contract by P4-18) or by the `box add` CLI (internet hub). Without a known device key `POST /auth/login` answers 403 `device_not_enrolled`; sessions
   are server-side, keyed by device, 30 days sliding. Rate
   limits and lockout (per device, per IP) with the 429 shape and `Retry-After`. `GET /auth/me`
   → {authenticated, role, associationId, deviceId, hubId, hubRole, appVersion, hubs: [{url,

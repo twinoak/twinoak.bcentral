@@ -15,6 +15,15 @@ exists as the peer that pairs boxes and syncs.
 > The domain is still read from `BCENTRAL_DOMAIN` so another association or a fork can run
 > its own.
 
+> **A previous attempt exists.** The branch
+> `task/P4-11-certificates-and-internet-hub-failed-20261205-2334` holds 30 minutes of work
+> from 2026-12-05 (the session ran out of credits): `box/bin/box-cert`, `box-cert-hook`,
+> `box-cert-manual`, `box/systemd/box-cert.*`, `deploy/box-add.sh`, `deploy/box-remove.sh`,
+> `deploy/bcentral`, `hub/dev/pebble/*`, peer/CLI tests and store changes — 43 files, none
+> verified. Read its diff against `main` first (`git diff main...<branch>`), take what is
+> right file by file onto your own branch, and verify everything yourself; do not merge the
+> branch. Its later commits ("WIP P4-13", "WIP P4-15") are only run-log noise.
+
 ## Read first
 
 `docs/security.md` ("On the box", "On the internet hub", the lost-box row),

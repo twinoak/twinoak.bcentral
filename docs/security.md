@@ -36,8 +36,11 @@ box itself as a device on a network.
 - **Admin password**: the portal — box configuration, revocation, password changes, peers,
   factory reset. Held by the people who run the box, not by every operator. Also generated.
   Letting a new person in needs no admin: any staff device can vouch with a code. The admin
-  password is also the way back in when every enrolled device is gone (the portal's "Enrol
-  this device"), so the chain can always be restarted from the kit label.
+  password is also how the **first** device comes in — the setup wizard runs on
+  `http://192.168.4.1`, where a browser has no key store (`SubtleCrypto` needs a secure
+  context), so the wizard enrols nobody; the first browser to open `https://<name>` uses
+  "Enrol this device" with the admin password — and the way back in when every enrolled
+  device is gone, so the chain can always be restarted from the kit label.
 
 Per-person accounts are not needed for a staff of ten at a table; the operator name on each
 entry is who typed it, the enrolled device is where. If an association later wants

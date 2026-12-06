@@ -1,0 +1,26 @@
+- 2026-12-05 13:59 run started: phase 4, 18 task file(s), retries 1, keep going
+- 2026-12-05 15:03 P4-00 OK (merged task/P4-00-remove-roger, 64 min)
+- 2026-12-05 15:28 P4-01 OK (merged task/P4-01-sync-and-radio-contract, 26 min)
+- 2026-12-05 16:01 P4-02 OK (merged task/P4-02-hub-store-and-merge, 33 min)
+- 2026-12-05 17:08 P4-03 OK (merged task/P4-03-hub-http-auth-sync-events, 68 min)
+- 2026-12-05 17:44 P4-04 OK (merged task/P4-04-hub-companion-link, 36 min)
+- 2026-12-05 18:17 P4-05 OK (merged task/P4-05-hub-radio-logic-and-api, 33 min)
+- 2026-12-05 19:32 P4-06 OK (merged task/P4-06-app-as-hub-client, 74 min)
+- 2026-12-05 20:02 P4-07 OK (merged task/P4-07-e2e-harness, 30 min)
+- 2026-12-05 21:25 P4-08 OK (merged task/P4-08-box-image, 83 min)
+- 2026-12-05 22:08 P4-09 OK (merged task/P4-09-box-agent, 43 min)
+- 2026-12-05 23:04 P4-10 OK (merged task/P4-10-box-portal, 56 min)
+- 2026-12-05 23:34 P4-11 attempt 1 FAILED (session exited 1) after 30 min - log: C:\Users\Thomas\Documents\GitHub\twinoak.bcentral\tasks\phase-4\reports\P4-11.attempt1.log
+- 2026-12-05 23:34 P4-11 attempt 2 FAILED (session exited 1) after 0 min - log: C:\Users\Thomas\Documents\GitHub\twinoak.bcentral\tasks\phase-4\reports\P4-11.attempt2.log
+- 2026-12-05 23:34 P4-11 GIVEN UP after 2 attempt(s)
+- 2026-12-05 23:34 P4-12 SKIPPED: depends on P4-11 which is not on main
+- 2026-12-05 23:34 P4-13 attempt 1 FAILED (session exited 1) after 0 min - log: C:\Users\Thomas\Documents\GitHub\twinoak.bcentral\tasks\phase-4\reports\P4-13.attempt1.log
+- 2026-12-05 23:34 P4-13 attempt 2 FAILED (session exited 1) after 0 min - log: C:\Users\Thomas\Documents\GitHub\twinoak.bcentral\tasks\phase-4\reports\P4-13.attempt2.log
+- 2026-12-05 23:34 P4-13 GIVEN UP after 2 attempt(s)
+- 2026-12-05 23:34 P4-14 SKIPPED: depends on P4-13 which is not on main
+- 2026-12-05 23:34 P4-15 attempt 1 FAILED (session exited 1) after 0 min - log: C:\Users\Thomas\Documents\GitHub\twinoak.bcentral\tasks\phase-4\reports\P4-15.attempt1.log
+- 2026-12-05 23:34 P4-15 attempt 2 FAILED (session exited 1) after 0 min - log: C:\Users\Thomas\Documents\GitHub\twinoak.bcentral\tasks\phase-4\reports\P4-15.attempt2.log
+- 2026-12-05 23:34 P4-15 GIVEN UP after 2 attempt(s)
+- 2026-12-05 23:34 P4-16 SKIPPED: depends on P4-12 which is not on main
+- 2026-12-05 23:34 P4-17 SKIPPED: depends on P4-10, P4-16 which is not on main
+- 2026-12-05 23:34 run finished: ok 11, failed 3 [P4-15, P4-13, P4-11], skipped 4 [P4-17, P4-16, P4-14, P4-12]

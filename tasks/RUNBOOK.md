@@ -22,11 +22,19 @@ Claude Code session and the checklist for a human doing it by hand.
 6. Satisfy every line of **Acceptance** and run every command under **Verify**. A task is not
    done while a verify command fails. An acceptance line that starts with **Manual:** needs
    a real radio and is the reviewer's step, not the session's: list it under *Open questions*
-   in the report as "manual check pending" and carry on.
+   in the report as "manual check pending" and carry on. **Run every verify command in the
+   foreground and wait for it.** Nothing is left running in the background when you finish:
+   a session that ends with "I will pick up when the screenshots are done" has ended, there
+   is no later, and the task counts as failed (the run script checks that the branch has a
+   commit with the report and that the tree is clean). Long steps are run one at a time,
+   each waited for; a step that cannot finish is reported as such, with the reason.
 7. Write the report to `tasks/phase-N/reports/<task id>.md` (template below).
 8. Commit on the task branch with a message that starts with the task id, e.g.
    `P0-05 send to one recipient`. Do not merge: in an unattended run `run-all.ps1` merges
-   a passed task into `main`; otherwise the reviewer does. Leave the working tree clean.
+   a passed task into `main`; otherwise the reviewer does. Leave the working tree clean and
+   no process of yours running (dev servers, preview servers, headless browsers, Docker
+   containers you started): a lingering process can hold a file and make the run script's
+   `git checkout main` fail.
 
 ## Review (the reviewer, per task)
 
@@ -51,7 +59,12 @@ and goes on. A failure (non-zero exit, no report, stop report, no branch, merge 
 does not stop the run: leftover work is committed on a `task/<id>-failed-<stamp>` branch,
 `main` is returned to a clean state, the task is retried once with its session log in the
 prompt, and if it fails again it is given up; tasks that depend on it are skipped with a
-reason, every other task runs. The outcome of every attempt is one line in
+reason, every other task runs. A task passes only when the session exited 0, the tree is
+clean, and the task branch has a commit ahead of `main` that includes the report; an
+"out of credits" answer is not an attempt — the script waits and tries the same task again
+(up to a limit, then stops the run with a resume line). If the script cannot return to
+`main` it stops at once. `RUN-LOG.md` and the attempt logs are committed on `main` after
+every outcome as `tasks: run log - ...`, so a session never sees them as untracked files. The outcome of every attempt is one line in
 `tasks/phase-N/RUN-LOG.md` — the first thing the reviewer reads after an unattended run —
 and each attempt's full session output is `tasks/phase-N/reports/<id>.attemptN.log`. Reports land
 in `tasks/phase-N/reports/`. The reviewer then goes through the merged tasks one by one;

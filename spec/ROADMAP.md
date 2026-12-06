@@ -119,6 +119,8 @@ a peer. Tasks are written as the design settles; the first ones:
 | P4-15 | The T096's GNSS clock as the box's time source through chrony; `clockTrust: ntp` on the box and its clients with no uplink | P4-05, P4-09 |
 | P4-16 | Signed journal entries: device keys sign every entry, the hub verifies on ingest and peer sync, a verify CLI for exports; the journal becomes tamper-evident | P4-06, P4-12 |
 | P4-17 | Threat model and adversarial tests: `docs/threat-model.md`, a hub test suite that attacks every control, hostile `box.json` cases, e2e "the uninvited", a post-deployment header check | P4-10, P4-16 |
+| P4-18 | Portal follow-through: `/box/presence` before login, the first device with the admin password on HTTPS (contract + docs), "renew now", `name_mismatch`, agent scan and power history, the screenshot set restored | P4-10, P4-11 |
+| P4-19 | Box image on Raspberry Pi OS Trixie (kernel 6.18); AWUS036ACS (`rtw88_8821au`) supported beside AWUS036ACHM | P4-09, P4-11 |
 
 **Phase 4 walkthrough:** a freshly flashed box set up from an iPad in ten minutes; then two laptops and the iPad on the box's wifi, no uplink: a radio message
 sent from the iPad arrives on a phone and shows `delivered` on all three screens within a second; a

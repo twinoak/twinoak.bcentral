@@ -5,6 +5,11 @@ Decided 2026-12-05. What goes in the kit, why, and the settings that follow from
 
 ## Bill of materials
 
+> 2026-12-06: the adapters ordered are **2× ALFA AWUS036ACS** (Realtek RTL8811AU, in-tree
+> `rtw88_8821au` on kernel 6.14+, one RP-SMA, USB 2.0, 1T1R) rather than the AWUS036ACHM in
+> the table below; this needs the image on Raspberry Pi OS Trixie / kernel 6.18 (P4-19), which
+> rewrites this table. Check the chipset at delivery: `lsusb` shows `0bda:0811`.
+
 | Part | Choice | Why / notes |
 | --- | --- | --- |
 | Computer | Raspberry Pi 5, 8 GB | Runs Docker, the hub, TLS and two radios without strain; PCIe for NVMe |
