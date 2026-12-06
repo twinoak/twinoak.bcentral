@@ -1,6 +1,8 @@
 # Sync protocol
 
-Version 1, 2026-12-05 (P4-01). The words behind `sync-api.openapi.yaml`: how a journal gets
+Version 1, 2026-12-05 (P4-01); the first-device rule, `GET /box/presence`,
+`POST /box/certificate/renew` and `name_mismatch` since 2026-12-06 (P4-18). The words behind
+`sync-api.openapi.yaml`: how a journal gets
 from every device to every other device, who may write what, and what a client does when
 the hub is away. The shapes and status codes are in the OpenAPI file; the journal's shapes
 are in `journal.schema.json`. Where this document and the YAML disagree, the YAML is wrong
@@ -46,22 +48,28 @@ further from it — the browser calls the hub, the box calls the internet hub.
 
 A password alone gets nobody in. A browser is let in by **enrolment**: its app generates a key
 pair (WebCrypto, the private key non-extractable), and sends the public key together with one
-of three proofs to `POST /auth/enroll`:
+of two proofs to `POST /auth/enroll`:
 
 1. an **invitation code** — six digits a logged-in staff device minted with
    `POST /auth/invitations` and read out across the table (vouching; the voucher's device is
    in the audit row); valid five minutes, single use, five wrong guesses kill it, ten wrong
    guesses in the association within fifteen minutes kill every open code and pause minting
    for fifteen minutes;
-2. the **admin password** — the bootstrap when no enrolled device is left (`docs/security.md`,
-   "Enrol this device"); audited as enrolled by admin;
-3. a **setup session** — on a box in setup mode the wizard enrols the device it runs on as the
-   association's first; audited as enrolled by setup.
+2. the **admin password** — the way the association's **first** device comes in, and the
+   bootstrap when no enrolled device is left (`docs/security.md`, "Enrol this device");
+   audited as enrolled by admin.
+
+There is no third proof. The setup wizard enrols nobody: it runs on `http://192.168.4.1`, where
+a browser has no `SubtleCrypto` and so no key store, and a key made there would belong to the
+wrong origin anyway (P4-10 found it; P4-18 dropped the "setup session" proof). The first
+browser to open `https://<name>` chooses "Enrol this device" and types the admin password from
+the kit label; from then on vouching takes over.
 
 A hub is enrolled on another hub the same way, with a **pairing code** (16 base32 characters,
-24 hours, single use) minted by the internet hub's CLI and nothing else. The role of the new
-device comes from the code — `staff` for an invitation, `hub` for a pairing code — never from
-the body: an enrol body that names a role is refused.
+24 hours, single use) minted by the internet hub's CLI for one box name (`bcentral box add
+<short>`) and nothing else; a box of another name is refused `name_mismatch` and the code is
+kept. The role of the new device comes from the code — `staff` for an invitation, `hub` for a
+pairing code — never from the body: an enrol body that names a role is refused.
 
 Enrolment answers with the `deviceId` **and**, for a staff device, a session in the same step,
 so the newcomer is journaling the moment the code is accepted.
@@ -373,20 +381,29 @@ What a box serves, and to whom, in each state:
 | State | Reached by | Network | Hub serves | Session |
 | --- | --- | --- | --- | --- |
 | **flashed** | the image written to the NVMe | — | — | — |
-| **first boot / setup** | power on with no configuration | AP `BCentral-setup` (passphrase on the kit label), plain HTTP on `192.168.4.1` | `/auth/*`, `/box/*`, `POST /peers/pair`, `/healthz`, `/version`, `/.well-known/bcentral-hub.json`; every other route 503 `setup_mode`; no PWA, no sync, no radio | `bcentral_setup` (HttpOnly, SameSite=Strict, no `Secure` — impossible over HTTP), set by `POST /auth/login {setupPassword}` **only while the presence window is open** (a press on the box's button within the last 10 minutes); accepted only on those routes; every setup session is dropped when the mode switches |
+| **first boot / setup** | power on with no configuration | AP `BCentral-setup` (passphrase on the kit label), plain HTTP on `192.168.4.1` | `/auth/*`, `/box/*`, `POST /peers/pair`, `/healthz`, `/version`, `/.well-known/bcentral-hub.json`; `GET /box/presence` **without a session** (the window alone, so the wizard shows "the button was pressed" before the password is typed; 404 in every other state); every other route 503 `setup_mode`; no PWA, no sync, no radio | `bcentral_setup` (HttpOnly, SameSite=Strict, no `Secure` — impossible over HTTP), set by `POST /auth/login {setupPassword}` **only while the presence window is open** (a press on the box's button within the last 10 minutes); accepted only on those routes, never as an enrolment proof; every setup session is dropped when the mode switches |
 | **configured** | the wizard's `PUT /box/config` + `POST /box/apply` | staff AP up with the chosen SSID; uplink coming up | as setup, plus the agent's apply results in `/box/status` | setup |
 | **certificate fetched** | `lego` on the box, over the uplink, DNS-01 with the box's own token | as configured | as setup | setup |
-| **operational** | the agent sees a certificate for `boxName` under `/data/cert` and switches Caddy and the SSID | staff AP, HTTPS under `<boxName>.box.<domain>`, local DNS answers the name | **everything**: the PWA, sync, events, radio, peers, the portal under Settings → Box | `__Host-bcentral` (Secure, HttpOnly, SameSite=Strict); the first staff device is the one the wizard enrolled; the rest come in by vouching |
+| **operational** | the agent sees a certificate for `boxName` under `/data/cert` and switches Caddy and the SSID | staff AP, HTTPS under `<boxName>.box.<domain>`, local DNS answers the name | **everything**: the PWA, sync, events, radio, peers, the portal under Settings → Box (with `POST /box/certificate/renew`, admin) | `__Host-bcentral` (Secure, HttpOnly, SameSite=Strict); **the wizard enrolled nobody**: the first browser on `https://<boxName>.box.<domain>` enrols with the admin password ("Enrol this device"), then vouches the rest in with codes |
 | **factory reset** | `POST /box/factory-reset` with the typed confirmation **and** the presence window open (else 403 `presence_required`) | back to the setup AP | back to setup | every session gone; `/data` wiped — journal, keys, certificate, configuration |
 
 Rules that follow from the table:
 
 - The documented setup passphrase alone gets nobody in: setup login needs the button. A box
-  found in a cupboard cannot be reconfigured or reset by someone who has not touched it.
-- The certificate is the box's own; it is renewed whenever the box has an uplink, and the
-  drill checklist carries "the box has been online within 60 days". An expired certificate
-  means browsers refuse the box until it has been online again — the one operational rule
-  this design adds.
+  found in a cupboard cannot be reconfigured or reset by someone who has not touched it. The
+  window itself is public on the setup wifi (`GET /box/presence`): it says only that a button
+  was pressed, to someone who already holds the setup passphrase.
+- **The first device.** The wizard configures the box and enrols no device: a browser on
+  `http://192.168.4.1` has no key store, and the key would belong to the wrong origin. Once the
+  box is operational, the first browser to open `https://<boxName>.box.<domain>` enrols with
+  the admin password from the kit label ("Enrol this device"), is an admin, and lets the rest
+  in with codes; the same bootstrap is the way back in when every enrolled device is gone. The
+  devices list shows that device as let in by the admin password.
+- The certificate is the box's own; it is renewed whenever the box has an uplink (the daily
+  check, and `POST /box/certificate/renew` from the portal's certificate card for a renewal
+  now), and the drill checklist carries "the box has been online within 60 days". An expired
+  certificate means browsers refuse the box until it has been online again — the one
+  operational rule this design adds.
 - A box in setup mode is not a peer and holds no journal: pairing (`POST /peers/pair`) may be
   done from the wizard, but the first round runs when the box is operational and the uplink
   is up. Pairing itself already logs the box in on the internet hub once and pushes the
@@ -436,16 +453,16 @@ YAML; `message` is English for logs; `details` carries the facts (`bytes` and `m
 | --- | --- |
 | 400 | the body does not validate (`invalid_body`, `invalid_field`), or the text is too long |
 | 401 | no session, expired session, revoked device; login failures (`password_required`, `bad_signature`, `bad_nonce`, `stale_time`, `bad_password`) |
-| 403 | the role may not (`admin_role_required`, `hub_role_required`), the CSRF header is missing, the device is not enrolled or is revoked at login, the presence window is closed, a wrong code |
-| 404 | no such id **in this tenant** |
-| 409 | the state does not allow it (`transmitting`, `delivered_is_final`, `wrong_status`, `already_queued`, `not_queued`, `recipient_has_no_radio`, `incident_closed`, `already_paired`, `sync_running`, `apply_running`) |
+| 403 | the role may not (`admin_role_required`, `hub_role_required`), the CSRF header is missing, the device is not enrolled or is revoked at login, the presence window is closed, a wrong code, a pairing code minted for another box name (`name_mismatch`) |
+| 404 | no such id **in this tenant**; `GET /box/config` on a fresh box with nothing saved; `GET /box/presence` anywhere but a box in setup mode |
+| 409 | the state does not allow it (`transmitting`, `delivered_is_final`, `wrong_status`, `already_queued`, `not_queued`, `recipient_has_no_radio`, `incident_closed`, `already_paired`, `sync_running`, `apply_running`, `renewal_running`) |
 | 410 | a code that was used or has expired |
 | 413 | the body is too large: 1 MiB on `/sync/entries`, 16 KiB elsewhere |
 | 429 | a rate limit, with `Retry-After`: `rate_limited` (per device, per IP), `locked_out` (failed logins), `invitations_paused` |
 | 501 | a box route on a hub that is not a box (`not_a_box`) |
 | 502 | the peer did not answer or answered nonsense (`peer_unreachable`) |
 | 503 | the route is not served in setup mode (`setup_mode`); no radio on this hub (`no_radio_here`, with the url of the hub that has one — relaying is phase 5); the store is unavailable |
-| 504 | the box agent gave no result within 30 s (`agent_timeout`) |
+| 504 | the box agent gave no result within 30 s (`agent_timeout`: an apply, or a renewal request it did not take) |
 
 The 160-byte rule is the hub's: the text with the drill prefix is counted as UTF-8 at
 `/radio/send` and `/radio/send-all`, and refused with the count. A client may count too, for

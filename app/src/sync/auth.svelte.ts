@@ -108,11 +108,10 @@ export interface Auth {
   // enrolled by admin. True when enrolled and logged in.
   enrolWithAdminPassword(adminPassword: string, deviceName: string): Promise<boolean>;
   // The wizard's login on a box in setup mode (the kit label's setup password, accepted while
-  // the presence window is open): sets the setup cookie. Throws the hub's refusal.
+  // the presence window is open): sets the setup cookie. Throws the hub's refusal. The wizard
+  // enrols no device (P4-18): the first device comes in with enrolWithAdminPassword on the
+  // box's HTTPS address.
   setupLogin(setupPassword: string): Promise<Me>;
-  // The wizard enrols the device it runs on as the association's first (a setup session,
-  // neither code nor password); the id it answers with. Throws the hub's refusal.
-  enrolAsSetup(deviceName: string): Promise<string>;
   // The password card's one action, for hub(); true when logged in.
   loginWithPassword(password: string): Promise<boolean>;
   createInvitation(origin: string): Promise<Invitation>;
@@ -312,7 +311,7 @@ export function createAuth(deps: AuthDeps): Auth {
     return await ensureSession(deps.origin);
   }
 
-  // POST /auth/enroll with one of the three proofs; the id the hub minted — or kept.
+  // POST /auth/enroll with one of the two proofs; the id the hub minted — or kept.
   //
   // Key rotation (P4-16, contract/sync-protocol.md "Signatures"): a browser whose key store was
   // lost (IndexedDB evicted) but whose device id survived in the settings asks the hub to keep
@@ -423,10 +422,6 @@ export function createAuth(deps: AuthDeps): Auth {
     return me;
   }
 
-  async function enrolAsSetup(deviceName: string): Promise<string> {
-    return await postEnrol(deps.origin, {}, deviceName);
-  }
-
   async function loginWithPassword(password: string): Promise<boolean> {
     const origin = hub;
     const outcome = await login(origin, password);
@@ -483,7 +478,6 @@ export function createAuth(deps: AuthDeps): Auth {
     enrol,
     enrolWithAdminPassword,
     setupLogin,
-    enrolAsSetup,
     loginWithPassword,
     createInvitation,
     logout,

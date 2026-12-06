@@ -134,49 +134,21 @@ public sealed class Sessions
         return resolution;
     }
 
+    // The device cookie first; in setup mode the setup cookie is read whenever the device cookie
+    // does not resolve to a live session — absent, unknown, expired or revoked (P4-18, found by
+    // P4-10: on a secure-context development origin the wizard may hold both cookies, and the
+    // apply's password change ends the device session; the live setup session must still count).
     private Resolution ResolveUncached(HttpContext context)
     {
         var now = clock.Now;
+        Resolution? device = null;
         if (context.Request.Cookies.TryGetValue(CookieName, out var cookie) && !string.IsNullOrEmpty(cookie))
         {
-            var dot = cookie.IndexOf('.');
-            if (dot <= 0 || !Ulids.IsValid(cookie[..dot]))
+            device = ResolveDevice(cookie, now);
+            if (device.Session is not null)
             {
-                return Resolution.Fail(ErrorCodes.SessionRequired, "Log in.");
+                return device;
             }
-            var associationId = cookie[..dot];
-            var id = HashToken(cookie[(dot + 1)..]);
-            var row = store.Session(associationId, id);
-            if (row is null)
-            {
-                return Resolution.Fail(ErrorCodes.SessionRequired, "Log in.");
-            }
-            if (row.ExpiresAt <= now)
-            {
-                store.DeleteSession(associationId, id);
-                return Resolution.Fail(ErrorCodes.SessionExpired, "The session has expired; log in again.");
-            }
-            if (Fields.Boolean(row.Device, "revoked") ?? false)
-            {
-                store.DeleteSessionsForDevice(associationId, row.DeviceId);
-                return Resolution.Fail(ErrorCodes.DeviceRevoked, "This device has been revoked.");
-            }
-            var expiresAt = row.ExpiresAt;
-            var slidAt = Fields.String(row.Session, "slidAt");
-            if (slidAt is null || Timestamps.Parse(slidAt) + Limits.SessionSlideEvery <= now)
-            {
-                // Sliding expiry and last-seen, at most once an hour per session.
-                expiresAt = now + Limits.SessionLifetime;
-                store.SlideSession(associationId, id, expiresAt);
-                store.TouchDevice(associationId, row.DeviceId, now);
-            }
-            return Resolution.Ok(new Session(
-                associationId,
-                row.DeviceId,
-                Fields.RequireString(row.Device, "role"),
-                Fields.RequireString(row.Device, "name"),
-                id,
-                expiresAt));
         }
         if (options.IsSetup && context.Request.Cookies.TryGetValue(SetupCookieName, out var setupToken) && !string.IsNullOrEmpty(setupToken))
         {
@@ -188,9 +160,51 @@ public sealed class Sessions
                 }
                 setupSessions.Remove(setupToken);
             }
-            return Resolution.Fail(ErrorCodes.SessionExpired, "The setup session has expired; log in again.");
+            return device ?? Resolution.Fail(ErrorCodes.SessionExpired, "The setup session has expired; log in again.");
         }
-        return Resolution.Fail(ErrorCodes.SessionRequired, "Log in.");
+        return device ?? Resolution.Fail(ErrorCodes.SessionRequired, "Log in.");
+    }
+
+    private Resolution ResolveDevice(string cookie, DateTimeOffset now)
+    {
+        var dot = cookie.IndexOf('.');
+        if (dot <= 0 || !Ulids.IsValid(cookie[..dot]))
+        {
+            return Resolution.Fail(ErrorCodes.SessionRequired, "Log in.");
+        }
+        var associationId = cookie[..dot];
+        var id = HashToken(cookie[(dot + 1)..]);
+        var row = store.Session(associationId, id);
+        if (row is null)
+        {
+            return Resolution.Fail(ErrorCodes.SessionRequired, "Log in.");
+        }
+        if (row.ExpiresAt <= now)
+        {
+            store.DeleteSession(associationId, id);
+            return Resolution.Fail(ErrorCodes.SessionExpired, "The session has expired; log in again.");
+        }
+        if (Fields.Boolean(row.Device, "revoked") ?? false)
+        {
+            store.DeleteSessionsForDevice(associationId, row.DeviceId);
+            return Resolution.Fail(ErrorCodes.DeviceRevoked, "This device has been revoked.");
+        }
+        var expiresAt = row.ExpiresAt;
+        var slidAt = Fields.String(row.Session, "slidAt");
+        if (slidAt is null || Timestamps.Parse(slidAt) + Limits.SessionSlideEvery <= now)
+        {
+            // Sliding expiry and last-seen, at most once an hour per session.
+            expiresAt = now + Limits.SessionLifetime;
+            store.SlideSession(associationId, id, expiresAt);
+            store.TouchDevice(associationId, row.DeviceId, now);
+        }
+        return Resolution.Ok(new Session(
+            associationId,
+            row.DeviceId,
+            Fields.RequireString(row.Device, "role"),
+            Fields.RequireString(row.Device, "name"),
+            id,
+            expiresAt));
     }
 
     // Re-reads a session the request already resolved: still there, not expired, device not

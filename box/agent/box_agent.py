@@ -11,6 +11,9 @@ The loop, every 2 s:
   - an apply flag makes the agent validate box.json, apply every item and write the per-item
     result the hub is waiting for (ApplyResult in the contract); the applied file is kept as
     /data/box/applied.json and re-applied at every boot (the root is an overlay);
+  - a cert-renew flag (the portal's "renew now", P4-18) starts box-cert-force.service (`box-cert
+    force`, P4-11) and is answered with a result file naming the request; the outcome lands in
+    the cert block of status.json when lego is done;
   - a changed certificate reloads Caddy and re-decides the mode (setup → operational when the
     certificate is for the box name);
   - the certificate's first issuance (box-cert.service, P4-11) is started when the certificate
@@ -19,7 +22,10 @@ The loop, every 2 s:
   - every new reading of the companion's clock the hub wrote (companion-clock.json, P4-15) is
     handed to chrony through its SOCK reference clock when the reading is believable (a GNSS fix,
     or an unknown fix within 2 s of a clock that was synchronised before);
-  - every 10 s status.json is written with every block the hardware allows, each with its time.
+  - every 10 s status.json is written with every block the hardware allows, each with its time;
+    in setup mode the uplink block carries the networks the uplink adapter can see (`iw dev
+    wlan-up scan`, at most every 30 s) for the wizard, and the power block carries 24 hours of
+    the charge, one sample a minute, for the status page's sparkline (P4-18).
 
 Python 3 standard library only (nothing is installed with pip on the box).
 """
@@ -50,6 +56,8 @@ APPLY_FLAG = HUB_DATA + "/apply.flag"
 APPLY_RESULT = HUB_DATA + "/apply-result.json"
 REBOOT_FLAG = HUB_DATA + "/reboot.flag"
 FACTORY_RESET_FLAG = HUB_DATA + "/factory-reset.flag"
+CERT_RENEW_FLAG = HUB_DATA + "/cert-renew.flag"
+CERT_RENEW_RESULT = HUB_DATA + "/cert-renew-result.json"
 COMPANION_CLOCK_JSON = HUB_DATA + "/companion-clock.json"
 # chrony's SOCK reference clock (box/chrony/bcentral.conf: refid GNSS); chronyd creates the socket.
 CHRONY_SOCK = "/run/chrony.meshcore.sock"
@@ -66,6 +74,8 @@ CERT_PRIVKEY = CERT_DIR + "/privkey.pem"
 CERT_RENEWAL = CERT_DIR + "/renewal.json"
 CERT_PENDING = CERT_DIR + "/pending-challenge.json"
 CERT_SERVICE = "box-cert.service"
+# `box-cert force` as a unit, so the agent's tick never waits for lego (the portal's "renew now").
+CERT_FORCE_SERVICE = "box-cert-force.service"
 AUTHORIZED_KEYS = DATA + "/ssh/authorized_keys"
 IMAGE_ENV = "/etc/bcentral/image.env"
 ETC_HOSTS = "/etc/hosts"
@@ -92,6 +102,10 @@ STATUS_SECONDS = 10
 PRESENCE_WINDOW_SECONDS = 600
 POWER_LOG_SECONDS = 24 * 3600
 POWER_LOG_REWRITE_EVERY = 60
+# The status page's sparkline: one sample a minute of the 24-hour log (P4-18).
+POWER_HISTORY_STEP_SECONDS = 60
+# How often the uplink adapter is asked for the networks it sees, in setup mode only (P4-18).
+SCAN_SECONDS = 30
 DEFAULT_POWER_OFF_PERCENT = 10
 SHUTDOWN_GRACE_SECONDS = 20
 # A companion reading with an unknown GNSS fix is believed only this close to the box's clock.
@@ -257,6 +271,9 @@ class Agent:
         self.power_appended = 0
         self.shutdown = None
         self.powered_off = False
+        # The last wifi scan and when it was taken (setup mode, P4-18).
+        self.scan = None
+        self.scan_at = None
         # The companion's clock (P4-15): the reading last handled, when one was last fed, the verdict.
         self.gnss_sample = None
         self.gnss_fed_at = None
@@ -552,7 +569,7 @@ class Agent:
         blocks = (
             ("interfaces", lambda: self.interfaces(now, uplink_line)),
             ("ap", lambda: self.ap_block(now)),
-            ("uplink", lambda: self.uplink_block(now, cfg, uplink_line)),
+            ("uplink", lambda: self.uplink_block(now, cfg, uplink_line, scan=doc["mode"] == "setup")),
             ("power", lambda: self.power_block(now)),
             ("time", lambda: self.time_block(now)),
             ("disk", lambda: self.disk_block(now)),
@@ -611,10 +628,16 @@ class Agent:
         block["at"] = parse.iso(now)
         return block
 
-    def uplink_block(self, now: float, cfg, uplink_line) -> dict:
+    def uplink_block(self, now: float, cfg, uplink_line, scan: bool = False) -> dict:
         kind = cfg["uplink"]["kind"] if cfg else "none"
         block = {"kind": kind, "up": False, "interface": None, "ip": None, "ssid": None, "signal": None,
                  "gateway": None, "dns": [], "since": None, "at": parse.iso(now)}
+        if scan:
+            # Setup mode: the networks the wizard's uplink step offers (a scan interrupts a
+            # connected uplink, so never in operational mode). No key when there is no adapter.
+            networks = self.wifi_scan(now)
+            if networks is not None:
+                block["scan"] = networks
         if uplink_line is None or not uplink_line["up"]:
             return block
         iface = uplink_line["interface"]
@@ -639,6 +662,20 @@ class Agent:
                 block["signal"] = parsed.get("signal")
         return block
 
+    def wifi_scan(self, now: float) -> list | None:
+        """`iw dev <uplink adapter> scan`, at most every SCAN_SECONDS; the last list while a scan
+        fails (the adapter was busy); None when there is no wifi uplink adapter."""
+        iface = self.wifi_uplink_interface()
+        if not self.system.exists(f"{SYS_NET}/{iface}/phy80211"):
+            return None
+        if self.scan_at is not None and now - self.scan_at < SCAN_SECONDS:
+            return self.scan
+        self.scan_at = now
+        result = self.system.run(["iw", "dev", iface, "scan"], timeout=15)
+        if result.code == 0:
+            self.scan = parse.iw_scan(result.out)
+        return self.scan
+
     def power_block(self, now: float) -> dict | None:
         words = self.system.i2c_read_words(I2C_BUS, parse.MAX17043_ADDRESS, [parse.MAX17043_VERSION, parse.MAX17043_VCELL, parse.MAX17043_SOC])
         if words is None or words[0] == 0:
@@ -661,6 +698,7 @@ class Agent:
             "voltage": sample["voltage"],
             "minutesLeft": parse.minutes_left(self.power_samples) if source == "battery" else None,
             "powerOffPercent": self.power_off_percent(),
+            "history": parse.power_history(self.power_samples, POWER_HISTORY_STEP_SECONDS),
             "at": parse.iso(now),
         }
         if self.shutdown is None and source == "battery" and sample["percent"] <= block["powerOffPercent"]:
@@ -843,6 +881,13 @@ class Agent:
             result = dict(result, requestId=request)
             self.write_json(APPLY_RESULT, result, 0o644)
             self.write_status(now)
+        renew = self.take_flag(CERT_RENEW_FLAG)
+        if renew is not None:
+            # The portal's "renew now" (P4-18): lego runs in its own unit, never in this loop; the
+            # hub is answered at once and reads the outcome off the cert block later.
+            self.log(f"certificate renewal requested by the hub: starting {CERT_FORCE_SERVICE}")
+            self.system.run(["systemctl", "start", "--no-block", CERT_FORCE_SERVICE])
+            self.write_json(CERT_RENEW_RESULT, {"requestId": renew, "at": parse.iso(now)}, 0o644)
         cert_mtime = self.system.mtime(CERT_FULLCHAIN)
         if cert_mtime != self.cert_mtime:
             self.cert_mtime = cert_mtime

@@ -274,11 +274,15 @@ through files written whole and renamed into place:
 | `apply-result.json` | the agent: the contract's `ApplyResult` plus the request id | the hub, which waits up to 30 s (`BCENTRAL_APPLY_TIMEOUT_SECONDS`) for the result naming its request — else 504 `agent_timeout` and the flag is removed; a flag already there is 409 `apply_running`. The `passwords` item is the hub's own: pending hashes become the association's passwords (that role's sessions end) and the item reads `applied` |
 | `status.json` | the agent, every 10 s | `GET /box/status` (the agent's blocks with the hub's merged in: `radio.state`, `peers`), `Presence` (the button window for setup login and factory reset), and `BoxStatusWatcher`, which publishes the merged status as the `box` event whenever the file changes |
 | `reboot.flag`, `factory-reset.flag` | `POST /box/reboot` (admin) and `POST /box/factory-reset` (admin, the typed confirmation **and** the presence window, else 403 `presence_required`; an audit row) | the agent, which reboots or runs `box-factory-reset --yes` |
+| `cert-renew.flag`, `cert-renew-result.json` | `POST /box/certificate/renew` (P4-18; admin, operational mode, a saved configuration): a request id, answered 202 with the `cert` block as it stands once the agent's result names the request — 409 `renewal_running` while a flag is there, 504 `agent_timeout` after 30 s, the flag removed | the agent, which removes the flag, starts `box-cert-force.service` (`box-cert force`, P4-11) and writes the result; the outcome lands in `status.json`'s `cert` block when lego is done |
 
 The agent's low-battery warning (`power.shutdown` in `status.json`, written once before its clean
 power-off) becomes one `note` entry under the hub's own device in every open incident, so the
 journal says why the box went down. `GET /box/config` answers 404 `not_found` on a box that has
-nothing saved yet.
+nothing saved yet (declared in the contract since P4-18). `GET /box/presence` is the one box route
+without a session: a box in setup mode answers the presence window alone, so the wizard shows "the
+button was pressed" before the setup password is typed; everywhere else it is 404. In setup mode
+`Sessions.Resolve` reads the setup cookie when the `__Host-` cookie's session is gone (P4-18).
 
 ## The store
 

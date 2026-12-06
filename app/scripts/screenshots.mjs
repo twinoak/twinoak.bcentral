@@ -983,6 +983,12 @@ function mockBoxHub(page, origin, state) {
           201,
         );
       }
+      if (path === "/box/presence") {
+        // Public in setup mode (P4-18): the wizard's welcome step watches the button.
+        return state.mode === "setup"
+          ? json(route, state.status().presence)
+          : error(route, 404, "not_found");
+      }
       if (path === "/box/status") {
         return json(route, state.status());
       }
@@ -1023,7 +1029,7 @@ function mockBoxHub(page, origin, state) {
             role: "admin",
             publicKey: { kty: "EC", crv: "P-256", x: "x".repeat(43), y: "y".repeat(43) },
             enrolledAt: "2026-10-28T18:00:00Z",
-            enrolledBy: { kind: "setup" },
+            enrolledBy: { kind: "admin" },
             enrolledOnHub: BOX_HUB_ID,
             revoked: false,
             updatedAt: "2026-10-28T18:00:00Z",
@@ -1187,9 +1193,11 @@ async function captureBox(browser, base, width, height) {
     console.log(`${file} (${pdfPageCount(bytes) ?? "?"} pages)`);
   };
 
-  // 1. Welcome: the setup password, then logged in.
+  // 1. Welcome: the button was pressed (the public presence poll, P4-18), the setup password,
+  // then logged in.
   await page.goto(`${base}#/portal`);
   await page.locator('[data-wizard-step="welcome"]').waitFor();
+  await page.locator('[data-presence="open"]').waitFor();
   await page.locator("#setup-password").fill(SETUP_PASSWORD);
   await shot("wizard-welcome");
   await page.getByRole("button", { name: da["box.wizard.welcome.login"] }).click();
@@ -1238,9 +1246,11 @@ async function captureBox(browser, base, width, height) {
   await page.goBack();
   await page.locator('[data-wizard-step="passwords"]').waitFor();
 
-  // Apply: enrolled, saved, applied; the done screen with the certificate issued.
+  // Apply: saved, applied; the done screen with the certificate issued and the first-device
+  // steps (the wizard enrols nobody, P4-18).
   await page.locator("[data-wizard-next]").click();
   await page.locator("[data-wizard-done]").waitFor();
+  await page.locator("[data-first-device]").waitFor();
   setup.certIssued = true;
   await page.locator('[data-done-cert="issued"]').waitFor();
   await page.locator('[data-done-mode="operational"]').waitFor();

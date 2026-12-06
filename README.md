@@ -61,7 +61,11 @@ the box's event stream, large, with nothing to click. Since P4-14 one operation 
 open per hub at a time, radios are assigned to the points inside it and every message is tagged
 with its point by a rule that never guesses: an incoming radio message with its sender's current
 assignments, an outgoing one with the point the operator stood in; a point is a filter over the
-journal, and the board shows who is on each point. The browser radio
+journal, and the board shows who is on each point. P4-18 closed the portal's loose ends: the
+wizard shows that the box's button was pressed before anyone types a password, enrols nobody
+(the first device comes in on `https://<name>` with the admin password), the certificate card
+has "Renew now", a pairing code minted for another box name is refused by name, and the box
+agent reports the networks it sees and 24 hours of its battery. The browser radio
 layer of phases 0–3 is retired to the branch `archive/browser-radio`.
 Start with [docs/brainstorm-2026-10-28.md](docs/brainstorm-2026-10-28.md), then [contract/](contract/),
 then [spec/ROADMAP.md](spec/ROADMAP.md) and [tasks/](tasks/).

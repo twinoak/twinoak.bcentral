@@ -30,6 +30,8 @@ const SHORT_LIFETIME_SECONDS = 20;
 // A well-formed id nobody holds, for the path parameters of the route walk.
 const NOBODY = "01JEJ00000000000000000N0B0";
 // The routes the contract serves without a session (sync-api.openapi.yaml, the description).
+// GET /box/presence (P4-18) answers a box in setup mode only: here, on the operational box, it is
+// 404 to everyone, which is what "public" means for it.
 const PUBLIC_ROUTES = new Set([
   "GET /auth/challenge",
   "POST /auth/enroll",
@@ -38,6 +40,7 @@ const PUBLIC_ROUTES = new Set([
   "GET /.well-known/bcentral-hub.json",
   "GET /healthz",
   "GET /version",
+  "GET /box/presence",
 ]);
 
 test.describe.configure({ mode: "serial" });
@@ -175,8 +178,9 @@ test("U1. a browser on the box's URL without a code sees only the enrol card and
   expect(outcomes.length).toBeGreaterThanOrEqual(40);
   for (const outcome of outcomes) {
     if (PUBLIC_ROUTES.has(outcome.key)) {
-      // A public route answers the request on its merits: 200, or 400 for the empty body.
-      expect([200, 400], outcome.key).toContain(outcome.status);
+      // A public route answers the request on its merits: 200, 400 for the empty body, or 404
+      // for the presence window outside setup mode.
+      expect([200, 400, 404], outcome.key).toContain(outcome.status);
     } else {
       expect(
         outcome.status,

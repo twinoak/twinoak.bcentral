@@ -2,7 +2,6 @@
   // One wizard for the session (P4-10): it survives the trip to the label page and back, and a
   // reload starts over (the box keeps what was saved; the secrets are shown once).
   import { browserTimezone } from "../lib/boxConfig.ts";
-  import { defaultDeviceName } from "../lib/enrolCode.ts";
   import { createWizard, type Wizard } from "../lib/wizard.svelte.ts";
   import { auth, boxPortal } from "../sync/index.ts";
 
@@ -13,10 +12,6 @@
       auth,
       box: boxPortal,
       now: () => Date.now(),
-      deviceName:
-        typeof navigator === "undefined"
-          ? "iPad"
-          : defaultDeviceName(navigator.userAgent, navigator.maxTouchPoints),
       timezone: browserTimezone(Intl.DateTimeFormat().resolvedOptions().timeZone),
     });
     return instance;
@@ -24,12 +19,14 @@
 </script>
 
 <script lang="ts">
-  // The setup wizard (P4-10; contract/sync-protocol.md "Box lifecycle"): the only screen a box
-  // in setup mode serves — five numbered steps on one card, Back and Next under them, the
+  // The setup wizard (P4-10, P4-18; contract/sync-protocol.md "Box lifecycle"): the only screen
+  // a box in setup mode serves — five numbered steps on one card, Back and Next under them, the
   // faults of a field under it as it is typed (the contract's patterns, lib/boxConfig.ts), the
   // generated secrets shown once in monospace with "generate again" and "print this" (the kit
-  // label). Apply shows the agent's per-item result (ApplyProgress), then the done screen:
-  // reconnect to the staff wifi and open the box's address, with the certificate's state and
+  // label). The welcome step watches the box's button live (the public presence window) and
+  // opens the password field once it was pressed. Apply shows the agent's per-item result
+  // (ApplyProgress), then the done screen: reconnect to the staff wifi, open the box's address
+  // and enrol the first device there with the admin password, with the certificate's state and
   // what to do when it does not arrive. The machine is lib/wizard.svelte.ts; this file lays it
   // out.
   import { onMount } from "svelte";
@@ -133,7 +130,8 @@
     </ol>
 
     {#if step === "welcome"}
-      <!-- 1. What this box is; press the button; the kit label's setup password. -->
+      <!-- 1. What this box is; the button, watched live before anyone logs in (the public
+           presence window, P4-18); the kit label's setup password once it was pressed. -->
       <form onsubmit={login} class="step">
         <p class="msg">{t("box.wizard.welcome.intro")}</p>
         <p class="msg">{t("box.wizard.welcome.what")}</p>
@@ -145,14 +143,18 @@
           >
             <Icon name="check" />{t("box.wizard.welcome.loggedIn")}
           </p>
-        {:else if error?.code === "presence_required"}
-          <!-- The hub's word on the button: the login was refused because it was not pressed. -->
-          <p class="msg msg-warn" role="alert" data-presence="closed">
-            <Icon name="warning" />{t("box.wizard.welcome.notPressed")}
+        {:else if presenceOpen === true}
+          <p class="msg msg-ok" role="status" data-presence="open">
+            <Icon name="check" />{t("box.wizard.welcome.pressed")}
+          </p>
+        {:else if presenceOpen === false}
+          <p class="msg msg-warn" role="status" data-presence="closed">
+            <Icon name="warning" />{t("box.wizard.welcome.pressButton")}
           </p>
         {:else}
+          <!-- The box has not answered yet: the window is unknown. -->
           <p class="msg" role="status" data-presence="unknown">
-            <Icon name="warning" />{t("box.wizard.welcome.pressButton")}
+            <Icon name="update" />{t("box.wizard.welcome.waitingBox")}
           </p>
         {/if}
         {#if !wizard.loggedIn()}
@@ -164,12 +166,20 @@
               autocomplete="off"
               minlength="8"
               bind:value={setupPassword}
-              disabled={wizard.busy()}
+              disabled={!wizard.canLogin()}
+              aria-describedby="setup-password-help"
             />
-            <span class="field-help">{t("box.wizard.welcome.setupPasswordHelp")}</span>
+            <span class="field-help" id="setup-password-help"
+              >{t(
+                presenceOpen === true
+                  ? "box.wizard.welcome.setupPasswordHelp"
+                  : "box.wizard.welcome.setupPasswordLocked",
+              )}</span
+            >
           </div>
         {/if}
-        {#if errorText !== null && error?.code !== "presence_required"}
+        {#if errorText !== null}
+          <!-- presence_required among them: the window closed between the poll and the login. -->
           <p class="msg msg-danger" role="alert" data-wizard-error={error?.code}>
             <Icon name="warning" />{errorText}
           </p>
@@ -183,7 +193,7 @@
             <button
               type="submit"
               class="btn btn-primary"
-              disabled={setupPassword.length < 8 || wizard.busy()}
+              disabled={setupPassword.length < 8 || !wizard.canLogin()}
             >
               {t("box.wizard.welcome.login")}
             </button>
@@ -515,7 +525,11 @@
             </p>
           {:else if wizard.pairError() !== null}
             <p class="msg msg-danger" role="alert" data-pairing="failed">
-              <Icon name="warning" />{boxErrorText(wizard.pairError())}
+              <Icon name="warning" />{wizard.pairError()?.code === "uplink_down"
+                ? t("box.wizard.pairing.uplinkTimeout", {
+                    seconds: wizard.pairingWaitedSeconds(),
+                  })
+                : boxErrorText(wizard.pairError())}
             </p>
             <div class="form-actions">
               <button
@@ -528,8 +542,12 @@
               </button>
             </div>
           {:else}
+            <!-- How long it has waited, and how long it waits at most. -->
             <p class="msg" role="status" data-pairing="waiting">
-              <Icon name="update" />{t("box.wizard.pairing.waitingUplink")}
+              <Icon name="update" />{t("box.wizard.pairing.waitingUplink", {
+                waited: wizard.pairingWaitedSeconds(),
+                max: wizard.pairingWaitSeconds(),
+              })}
             </p>
           {/if}
         {/if}
@@ -566,12 +584,13 @@
           {#if certState !== "issued"}
             <p class="msg msg-warn"><Icon name="warning" />{t("box.wizard.done.certHelp")}</p>
           {/if}
-          {#if wizard.enrolSkipped()}
-            <p class="msg msg-warn" data-enrol-skipped>
-              <Icon name="warning" />{t("box.wizard.done.enrolSkipped")}
-            </p>
-          {/if}
-          <p class="msg">{t("box.wizard.done.firstDevice")}</p>
+          <!-- The contract's first-device rule: the wizard enrolled nobody. -->
+          <h3>{t("box.wizard.done.firstDeviceTitle")}</h3>
+          <ol class="first-device" data-first-device>
+            <li>{t("box.wizard.done.firstDevice.open", { url: wizard.boxUrl() })}</li>
+            <li>{t("box.wizard.done.firstDevice.enrol")}</li>
+            <li>{t("box.wizard.done.firstDevice.vouch")}</li>
+          </ol>
           <div class="form-actions actions">
             <button type="button" class="btn" onclick={printLabel}
               ><Icon name="print" />{t("box.wizard.printLabel")}</button
@@ -670,6 +689,14 @@
     margin: 0;
     padding: 0;
     list-style: none;
+  }
+
+  .first-device {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-2);
+    margin: 0;
+    padding-left: var(--s-5);
   }
 
   .msg {

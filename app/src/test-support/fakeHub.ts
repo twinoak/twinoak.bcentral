@@ -92,6 +92,12 @@ export class FakeHub {
   // The internet hub a pairing reaches, by url; null answers 502.
   pairTarget: FakeHub | null = null;
   readonly pairingCodes = new Set<string>();
+  // The box name a pairing code was minted for (`bcentral box add <short>`), when a test says
+  // one: another name is name_mismatch (P4-18).
+  readonly pairingCodeNames = new Map<string, string>();
+  // "Renew now" (P4-18): how often the agent was asked, and whether a request is still with it.
+  renewCalls = 0;
+  renewRunning = false;
   rebootFlag = false;
   factoryResetFlag = false;
   readonly auditKinds: string[] = [];
@@ -480,6 +486,13 @@ export class FakeHub {
         },
       };
     }
+    // The one box route without a session (P4-18): the presence window of a box in setup mode.
+    if (path === "/box/presence") {
+      if (this.role !== "box" || this.mode !== "setup") {
+        return this.error(404, "not_found", "No such id in this association.");
+      }
+      return { status: 200, body: this.status()["presence"] };
+    }
     if (path === "/auth/me") {
       if (setupSession) {
         return {
@@ -556,7 +569,7 @@ export class FakeHub {
         publicKey: JsonWebKey;
         deviceId?: string;
       };
-      // The three proofs (P4-10): a code, the admin password, a setup session.
+      // The two proofs (P4-10, P4-18): a code or the admin password; a setup session is none.
       let role: "staff" | "admin" = "staff";
       let enrolledBy: FakeDevice["enrolledBy"] = "invitation";
       let invitation: { expiresAt: string; used: boolean } | undefined;
@@ -577,9 +590,6 @@ export class FakeHub {
         }
         role = "admin";
         enrolledBy = "admin";
-      } else if (setupSession) {
-        role = "admin";
-        enrolledBy = "setup";
       } else {
         return this.error(400, "invalid_body", "One of code or adminPassword is required.", {
           pointer: "",
@@ -988,6 +998,25 @@ export class FakeHub {
       this.rebootFlag = true;
       return { status: 202, body: null };
     }
+    if (path === "/box/certificate/renew" && method === "POST") {
+      // P4-18: admin, operational mode, a saved configuration; 202 with the cert block as it
+      // stands (the real agent runs lego in the background).
+      if (device?.role !== "admin") {
+        return this.error(401, "session_required", "A device session is required here.");
+      }
+      if (this.mode === "setup") {
+        return this.error(503, "setup_mode", "The box is in setup mode.");
+      }
+      if (this.boxConfig === null) {
+        return this.error(404, "not_found", "Nothing saved yet.");
+      }
+      if (this.renewRunning) {
+        return this.error(409, "renewal_running", "A renewal request is with the box agent.");
+      }
+      this.renewCalls += 1;
+      const cert = this.status()["cert"] ?? { name: "gvf.box.bcentral.dk", daysLeft: null };
+      return { status: 202, body: cert };
+    }
     if (path === "/box/factory-reset" && method === "POST") {
       if (device?.role !== "admin") {
         return this.error(401, "session_required", "A device session is required here.");
@@ -1014,9 +1043,15 @@ export class FakeHub {
       if (target === null || target.origin !== request.url) {
         return this.error(502, "peer_unreachable", "The peer did not answer.");
       }
-      if (!target.pairingCodes.delete(request.code)) {
+      if (!target.pairingCodes.has(request.code)) {
         return this.error(403, "bad_code", "The peer refused the code.");
       }
+      const mintedFor = target.pairingCodeNames.get(request.code);
+      if (mintedFor !== undefined && mintedFor !== this.name) {
+        // The code is kept for the box it was minted for (P4-18).
+        return this.error(403, "name_mismatch", "The peer minted the code for another box name.");
+      }
+      target.pairingCodes.delete(request.code);
       const peer = {
         id: this.mintId(),
         url: target.origin,

@@ -82,6 +82,12 @@
     "voltage": 4.032,
     "minutesLeft": null,
     "powerOffPercent": 10,
+    "history": [
+      {
+        "at": "2025-12-06T05:46:40Z",
+        "percent": 92
+      }
+    ],
     "at": "2025-12-06T05:46:40Z"
   },
   "time": {

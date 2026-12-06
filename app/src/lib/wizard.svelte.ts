@@ -1,14 +1,15 @@
-// The setup wizard's state machine (P4-10; contract/sync-protocol.md "Box lifecycle"): five
-// numbered steps on a box in setup mode — welcome (the button, then the kit label's setup
-// password: the hub's 403 presence_required is the one word on the button before a session
-// exists, since `/box/status` wants one), association (name and box name), staff wifi (SSID and a generated passphrase),
-// uplink (none / wifi / Ethernet / tethering / LTE), passwords (two generated, the pairing
-// code and the certificate) — then the apply: the device the wizard runs on is enrolled as the
-// association's first, the configuration is saved (PUT /box/config), applied (POST /box/apply,
-// the agent's per-item result), the box is paired with the internet hub when a code was typed
-// and the uplink is up, and the status is watched for the uplink, the certificate and the
-// switch to operational mode. Every rule a field obeys is lib/boxConfig.ts's (the contract's
-// patterns); every refusal keeps the hub's code so the screen says one sentence.
+// The setup wizard's state machine (P4-10, P4-18; contract/sync-protocol.md "Box lifecycle"):
+// five numbered steps on a box in setup mode — welcome (the button, watched live over the public
+// `GET /box/presence` before anyone logs in, then the kit label's setup password), association
+// (name and box name), staff wifi (SSID and a generated passphrase), uplink (none / wifi /
+// Ethernet / tethering / LTE), passwords (two generated, the pairing code and the certificate) —
+// then the apply: the configuration is saved (PUT /box/config), applied (POST /box/apply, the
+// agent's per-item result), the box is paired with the internet hub when a code was typed and
+// the uplink is up, and the status is watched for the uplink, the certificate and the switch to
+// operational mode. The wizard enrols no device (the contract's first-device rule: a browser on
+// http://192.168.4.1 has no key store; the first browser on https://<name> comes in with the
+// admin password). Every rule a field obeys is lib/boxConfig.ts's (the contract's patterns);
+// every refusal keeps the hub's code so the screen says one sentence.
 //
 // A factory over the auth and the box portal, with a clock and a random source, so the test
 // drives it against a fake box hub in memory; pages/PortalPage.svelte builds the app's.
@@ -20,7 +21,7 @@ import {
   translateBoxError,
   type BoxPortal,
 } from "../sync/box.svelte.ts";
-import type { ApplyResult, BoxStatus, Peer, WifiScanEntry } from "../sync/boxTypes.ts";
+import type { ApplyResult, BoxStatus, Peer, Presence, WifiScanEntry } from "../sync/boxTypes.ts";
 import {
   boxUrl,
   checkAssociation,
@@ -57,37 +58,24 @@ export const WIZARD_STEPS: readonly WizardStep[] = [
 ];
 
 //   idle       nothing started
-//   enrolling  POST /auth/enroll with the setup session
 //   saving     PUT /box/config
 //   applying   POST /box/apply, waiting for the agent
 //   pairing    the uplink is awaited, then POST /peers/pair
 //   watching   done: the status is watched for the uplink, the certificate and the mode
 //   failed     a step refused; `error()` says which, Apply again retries from the start
-export type ApplyPhase =
-  "idle" | "enrolling" | "saving" | "applying" | "pairing" | "watching" | "failed";
+export type ApplyPhase = "idle" | "saving" | "applying" | "pairing" | "watching" | "failed";
 
 export interface WizardDeps {
-  auth: Pick<Auth, "setupLogin" | "enrolAsSetup">;
+  auth: Pick<Auth, "setupLogin">;
   box: BoxPortal;
   now: () => number;
-  // How this device is listed among the association's devices.
-  deviceName: string;
   // The browser's time zone, when it is one the contract accepts (lib/boxConfig.ts).
   timezone: string;
   random?: Random;
   // How long the pairing waits for the uplink to come up after the apply (ms), and how often
-  // the status is read (setup mode has no stream).
+  // the presence and the status are read (setup mode has no stream).
   uplinkWaitMs?: number;
   pollMs?: number;
-  // Whether this browser can make a device key: WebCrypto's SubtleCrypto exists in secure
-  // contexts only, and a box in setup mode is plain http on 192.168.4.1 — there the wizard
-  // cannot enrol the device it runs on, and says so (the admin bootstrap on the new address is
-  // the way in). The browser's answer unless a test says otherwise.
-  canEnrol?: () => boolean;
-}
-
-export function browserCanEnrol(): boolean {
-  return typeof crypto !== "undefined" && crypto.subtle !== undefined;
 }
 
 export interface PairingDrafts {
@@ -104,10 +92,11 @@ export interface Wizard {
   // The hub's domain (`BCENTRAL_DOMAIN`), read from its identity; the default until then.
   domain(): string;
   status(): BoxStatus | null;
-  // The presence window as the last status said; null before the status could be read (the
-  // contract: `/box/status` wants a session, so before the login the window is unknown and the
-  // login's 403 presence_required is what says the button was not pressed).
+  // The presence window: before the login from the public `GET /box/presence` (P4-18), after
+  // it from the status; null while the box has not answered yet.
   presenceOpen(): boolean | null;
+  // The welcome step's password field opens once the button was pressed.
+  canLogin(): boolean;
   loggedIn(): boolean;
   busy(): boolean;
   error(): BoxActionError | null;
@@ -116,16 +105,16 @@ export interface Wizard {
   canProceed(): boolean;
   // The networks the agent's scan lists for the uplink step (`uplink.scan`), newest status.
   wifiScan(): WifiScanEntry[];
-  // The box name is accepted provisionally: no contract route checks it against the internet
-  // hub (the report says so); true until the box is paired.
+  // The box name is accepted provisionally: the internet hub judges it at pairing
+  // (`name_mismatch`); true until the box is paired.
   boxNameProvisional(): boolean;
   applyPhase(): ApplyPhase;
   applyResult(): ApplyResult | null;
   pairResult(): Peer | null;
   pairError(): BoxActionError | null;
-  deviceId(): string | null;
-  // True when the enrolment of this device was skipped: no key store on a plain-http origin.
-  enrolSkipped(): boolean;
+  // How long the pairing has waited for the uplink so far, and how long it waits at most (s).
+  pairingWaitedSeconds(): number;
+  pairingWaitSeconds(): number;
   certState(): CertState;
   uplinkUp(): boolean;
   modeSwitched(): boolean;
@@ -147,10 +136,12 @@ export const UPLINK_WAIT_MS = 90_000;
 
 export function createWizard(deps: WizardDeps): Wizard {
   const random = deps.random ?? browserRandom;
+  const uplinkWaitMs = deps.uplinkWaitMs ?? UPLINK_WAIT_MS;
   let step: WizardStep = $state("welcome");
   const drafts: ConfigDrafts = $state(emptyDrafts(deps.timezone));
   const pairing: PairingDrafts = $state({ url: "", code: "" });
   let domain = $state(DEFAULT_DOMAIN);
+  let presence: Presence | null = $state.raw(null);
   let loggedIn = $state(false);
   let busy = $state(false);
   let error: BoxActionError | null = $state.raw(null);
@@ -159,8 +150,7 @@ export function createWizard(deps: WizardDeps): Wizard {
   let applyResult: ApplyResult | null = $state.raw(null);
   let pairResult: Peer | null = $state.raw(null);
   let pairError: BoxActionError | null = $state.raw(null);
-  let deviceId: string | null = $state(null);
-  let enrolSkipped = $state(false);
+  let pairingWaited = $state(0);
   let stopPolling: (() => void) | null = null;
 
   const status = () => deps.box.status();
@@ -193,6 +183,13 @@ export function createWizard(deps: WizardDeps): Wizard {
   function stop(): void {
     stopPolling?.();
     stopPolling = null;
+  }
+
+  function presenceOpen(): boolean | null {
+    if (loggedIn) {
+      return status()?.presence.open ?? presence?.open ?? null;
+    }
+    return presence?.open ?? null;
   }
 
   async function login(password: string): Promise<boolean> {
@@ -317,8 +314,9 @@ export function createWizard(deps: WizardDeps): Wizard {
   }
 
   // The pairing waits for the uplink the apply brought up: the poll below pairs on the first
-  // status that says `uplink.up`, or gives up at the deadline (no sleep: the timer is the wait).
-  let pairingDeadline: number | null = null;
+  // status that says `uplink.up`, or gives up at the deadline (no sleep: the timer is the wait),
+  // saying how long it waited.
+  let pairingStartedAt: number | null = null;
   let pairingStarted = false;
 
   function finishApply(): void {
@@ -339,17 +337,29 @@ export function createWizard(deps: WizardDeps): Wizard {
   }
 
   async function tick(): Promise<void> {
-    const current = await deps.box.refreshStatus();
-    if (applyPhase !== "pairing" || pairingStarted) {
+    if (!loggedIn) {
+      // Before a session the window is the one public fact of a box in setup mode.
+      presence = await deps.box.presence();
       return;
     }
+    const current = await deps.box.refreshStatus();
+    if (applyPhase !== "pairing" || pairingStarted || pairingStartedAt === null) {
+      return;
+    }
+    const waitedMs = deps.now() - pairingStartedAt;
+    pairingWaited = Math.round(waitedMs / 1000);
     if (current?.uplink?.up === true) {
       pairingStarted = true;
       await pair();
       finishApply();
-    } else if (pairingDeadline !== null && deps.now() >= pairingDeadline) {
+    } else if (waitedMs >= uplinkWaitMs) {
       pairingStarted = true;
-      pairError = new BoxActionError("uplink_down", "the uplink did not come up in time");
+      pairError = new BoxActionError(
+        "uplink_down",
+        `the uplink did not come up within ${String(pairingWaited)} s`,
+        null,
+        { waitedSeconds: pairingWaited },
+      );
       finishApply();
     }
   }
@@ -363,19 +373,6 @@ export function createWizard(deps: WizardDeps): Wizard {
     error = null;
     applyResult = null;
     try {
-      applyPhase = "enrolling";
-      if (deviceId === null && !(deps.canEnrol ?? browserCanEnrol)()) {
-        enrolSkipped = true;
-      } else if (deviceId === null) {
-        try {
-          deviceId = await deps.auth.enrolAsSetup(deps.deviceName);
-        } catch (failure) {
-          // A second attempt after a failed save: the key is enrolled already.
-          if (translateBoxError(failure).code !== "public_key_in_use") {
-            throw failure;
-          }
-        }
-      }
       applyPhase = "saving";
       await deps.box.putConfig(toBoxConfig(drafts));
       setKitLabel(label());
@@ -384,7 +381,8 @@ export function createWizard(deps: WizardDeps): Wizard {
       if (drafts.uplinkKind !== "none" && pairing.code !== "") {
         applyPhase = "pairing";
         pairingStarted = false;
-        pairingDeadline = deps.now() + (deps.uplinkWaitMs ?? UPLINK_WAIT_MS);
+        pairingStartedAt = deps.now();
+        pairingWaited = 0;
       } else {
         finishApply();
       }
@@ -413,7 +411,8 @@ export function createWizard(deps: WizardDeps): Wizard {
     pairing,
     domain: () => domain,
     status,
-    presenceOpen: () => status()?.presence.open ?? null,
+    presenceOpen,
+    canLogin: () => !busy && !loggedIn && presenceOpen() === true,
     loggedIn: () => loggedIn,
     busy: () => busy,
     error: () => error,
@@ -425,8 +424,8 @@ export function createWizard(deps: WizardDeps): Wizard {
     applyResult: () => applyResult,
     pairResult: () => pairResult,
     pairError: () => pairError,
-    deviceId: () => deviceId,
-    enrolSkipped: () => enrolSkipped,
+    pairingWaitedSeconds: () => pairingWaited,
+    pairingWaitSeconds: () => Math.round(uplinkWaitMs / 1000),
     certState: () => certState(status(), drafts.certProvider === "manual"),
     uplinkUp: () => status()?.uplink?.up === true,
     modeSwitched: () => status()?.mode === "operational",

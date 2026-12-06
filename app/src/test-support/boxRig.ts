@@ -41,9 +41,7 @@ export interface BoxRig {
   until: (condition: () => boolean, ms?: number) => Promise<void>;
 }
 
-export async function boxRig(
-  options: { mode?: "setup" | "operational"; canEnrol?: () => boolean } = {},
-): Promise<BoxRig> {
+export async function boxRig(options: { mode?: "setup" | "operational" } = {}): Promise<BoxRig> {
   let clock = Date.parse("2026-12-05T10:00:00Z");
   const now = () => clock;
   const box = new FakeHub({
@@ -98,12 +96,10 @@ export async function boxRig(
     auth,
     box: portal,
     now,
-    deviceName: "Test iPad",
     timezone: "Europe/Copenhagen",
     random: steppingRandom(),
     pollMs: POLL_MS,
     uplinkWaitMs: 400,
-    ...(options.canEnrol === undefined ? {} : { canEnrol: options.canEnrol }),
   });
   const settle = async (turns = 40) => {
     for (let i = 0; i < turns; i++) {

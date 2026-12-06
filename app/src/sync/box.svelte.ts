@@ -21,11 +21,13 @@ import type {
   ApplyResult,
   BoxConfig,
   BoxStatus,
+  CertBlock,
   Device,
   HubIdentity,
   HubVersion,
   JournalVerification,
   Peer,
+  Presence,
 } from "./boxTypes.ts";
 
 // How often the status is read when no stream carries it (setup mode); the agent writes it
@@ -77,6 +79,12 @@ export interface BoxPortal {
   applyPeer(peer: Peer): void;
   // GET /box/status; null when the hub is not a box (501) or cannot be asked.
   refreshStatus(): Promise<BoxStatus | null>;
+  // GET /box/presence (P4-18): the window without a session, on a box in setup mode; null when
+  // the hub answers 404 (any other state) or cannot be asked.
+  presence(): Promise<Presence | null>;
+  // POST /box/certificate/renew (P4-18): the agent starts `box-cert force`; the cert block as
+  // it stands (the outcome lands in the status later).
+  renewCertificate(): Promise<CertBlock>;
   // A `box` event from the stream.
   applyStatus(status: BoxStatus): void;
   // Polls /box/status while there is no stream (setup mode); returns the stop function.
@@ -99,6 +107,15 @@ export interface BoxPortal {
   probe(origin: string): Promise<boolean>;
   // GET /box/verify-journal (P4-16): every entry's signature checked on the box.
   verifyJournal(): Promise<JournalVerification>;
+}
+
+export function isPresence(value: unknown): value is Presence {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as Presence).open === "boolean" &&
+    "until" in value
+  );
 }
 
 export function isBoxStatus(value: unknown): value is BoxStatus {
@@ -191,6 +208,23 @@ export function createBoxPortal(deps: BoxPortalDeps): BoxPortal {
     }
   }
 
+  async function presence(): Promise<Presence | null> {
+    const client = deps.client();
+    if (client === null) {
+      return null;
+    }
+    try {
+      const answer = await client.get("/box/presence");
+      return isPresence(answer) ? answer : null;
+    } catch (error) {
+      const translated = translateBoxError(error);
+      if (translated.status !== 404) {
+        deps.log?.(`box: presence not read: ${translated.code}`);
+      }
+      return null;
+    }
+  }
+
   function startPolling(intervalMs = STATUS_POLL_MS): () => void {
     let stopped = false;
     const timer = setInterval(() => {
@@ -229,6 +263,8 @@ export function createBoxPortal(deps: BoxPortalDeps): BoxPortal {
     peers: () => peers,
     applyPeer,
     refreshStatus,
+    presence,
+    renewCertificate: () => call<CertBlock>((client) => client.post("/box/certificate/renew")),
     applyStatus: set,
     startPolling,
     reset: () => {

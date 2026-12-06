@@ -160,12 +160,18 @@ public sealed class SetupModeTests
         Assert.True(presence["open"]!.GetValue<bool>());
         Assert.Equal(HttpStatusCode.ServiceUnavailable, (await client.Get("/sync/summary")).StatusCode);
 
-        // The wizard enrols the device it runs on as the association's first (role admin).
-        var enrolled = await HubClient.Json(await client.Post("/auth/enroll", new JsonObject { ["deviceName"] = "wizard iPad", ["publicKey"] = client.Jwk }));
+        // The setup session is no enrolment proof (P4-18): the wizard enrols nobody. The first
+        // device comes in with the admin password, here as everywhere, and is an admin.
+        var noProof = await client.Post("/auth/enroll", new JsonObject { ["deviceName"] = "wizard iPad", ["publicKey"] = client.Jwk });
+        Assert.Equal(HttpStatusCode.BadRequest, noProof.StatusCode);
+        Assert.Equal(ErrorCodes.InvalidBody, await HubClient.Code(noProof));
+        Assert.DoesNotContain(box.Store.AllDevices(box.HomeAssociationId), d => Fields.String(d.Device, "name") == "wizard iPad");
+        var first = box.NewClient();
+        var enrolled = await first.EnrollWithAdminPassword("first iPad");
         Assert.Equal(Roles.Admin, Fields.String(enrolled, "role"));
         var devices = box.Store.AllDevices(box.HomeAssociationId);
-        var wizard = devices.Single(d => Fields.String(d.Device, "name") == "wizard iPad");
-        Assert.Equal(Devices.EnrolledBy.Setup, Fields.String((JsonObject)wizard.Device["enrolledBy"]!, "kind"));
+        var device = devices.Single(d => Fields.String(d.Device, "name") == "first iPad");
+        Assert.Equal(Devices.EnrolledBy.Admin, Fields.String((JsonObject)device.Device["enrolledBy"]!, "kind"));
     }
 
     [Fact]

@@ -267,6 +267,10 @@ check "box/systemd/*.service and *.timer (systemd-analyze verify, staged root)" 
 grep_check "box-cert.timer: daily" '^OnCalendar=\*-\*-\* ' box/systemd/box-cert.timer
 grep_check "box-cert.timer: persistent (a box that was off runs it at boot)" '^Persistent=true$' box/systemd/box-cert.timer
 grep_check "box-cert.service: runs box-cert run" '^ExecStart=/usr/lib/bcentral/box-cert run$' box/systemd/box-cert.service
+grep_check "box-cert-force.service: runs box-cert force (the portal's renew now, P4-18)" '^ExecStart=/usr/lib/bcentral/box-cert force$' box/systemd/box-cert-force.service
+grep_check "agent: starts box-cert-force.service on the hub's cert-renew.flag" '^CERT_FORCE_SERVICE = "box-cert-force\.service"$' box/agent/box_agent.py
+grep_check "agent: the renew flag is the hub's cert-renew.flag" '^CERT_RENEW_FLAG = HUB_DATA \+ "/cert-renew\.flag"$' box/agent/box_agent.py
+absent_check "provision: box-cert-force.service is never enabled" 'enable box-cert-force' box/provision.sh
 grep_check "box-cert: lego renews at 30 days" '^RENEW_DAYS=30$' box/bin/box-cert
 grep_check "box-cert: EC256 keys, one account per box under /data/lego" '--path "\$LEGO_DIR" --key-type ec256' box/bin/box-cert
 absent_check "box-cert: no fixed sleep anywhere (lego's propagation check decides)" '^\s*sleep ' box/bin/box-cert

@@ -57,7 +57,7 @@ refuse the whole file on the first failing field, and otherwise apply item by it
 | `wifi` | renders `/data/box/hostapd.conf` — 5 GHz channel 36 when the AP adapter's phy lists it, else 2.4 GHz channel 6 — and restarts `box-hostapd` only when the file changed |
 | `uplink` | renders the NetworkManager profile of the chosen kind (`wifi` on the wifi interface that is not the AP, `tether` on `usb*`/`eth1`/`enx*`, `lte` with the APN through ModemManager; `ethernet` is P4-08's `box-eth0`), removes the others, keeps exactly one active, and fills the firewall's `uplink` set with the active interface (`/run/bcentral/uplink.nft`) — none: an empty set, no forwarding, no NAT. dnsmasq's upstream stays `box-uplink`'s, written from the default route on every interface event |
 | `passwords` | nothing: the hashes are the hub's (the item is the hub's own outcome) |
-| `certificate` | the provider and lego's token variable into `/data/box.env` (`DESEC_TOKEN`, `CLOUDFLARE_DNS_API_TOKEN`; `manual` keeps none); with the uplink up, `box-cert.service` is started (the first issuance, or the 30-day renewal check — the portal's "renew now" is this item applied again) |
+| `certificate` | the provider and lego's token variable into `/data/box.env` (`DESEC_TOKEN`, `CLOUDFLARE_DNS_API_TOKEN`; `manual` keeps none); with the uplink up, `box-cert.service` is started (the first issuance, or the 30-day renewal check). The portal's "renew now" is not an apply: the hub writes `/data/hub/cert-renew.flag` (`POST /box/certificate/renew`, P4-18), the agent starts `box-cert-force.service` (`box-cert force`) and answers with `cert-renew-result.json` naming the request |
 | `timezone` | `timedatectl set-timezone` |
 | `ssh` | `/data/ssh/authorized_keys` and `box-ssh enable` (`--eth0` whenever the Ethernet port is not the uplink) or `box-ssh disable` |
 | `mode` | `operational` when `/data/cert` holds a certificate whose name is `<boxName>.box.<domain>`, else `setup`; a change rewrites `/data/box/mode.env`, reloads Caddy and restarts the hub |
@@ -71,10 +71,13 @@ factory-reset flags are honoured within 2 s (`box-factory-reset --yes`).
 **status.json** (`/data/hub/status.json`, every 10 s, each block with the time it was read, a block
 omitted when its source is not there): `mode`, `presence`, `interfaces[]` (name, role, MAC, IPv4,
 state), `ap` (SSID, channel, band, clients from `hostapd_cli all_sta` and the dnsmasq leases),
-`uplink` (kind, up, interface, IP, SSID and signal, gateway, DNS, since), `power` (the DFRobot UPS
+`uplink` (kind, up, interface, IP, SSID and signal, gateway, DNS, since; in setup mode also `scan`,
+the networks the uplink adapter sees from `iw dev wlan-up scan` at most every 30 s — strongest
+first, one per name, hidden ones left out — for the wizard's uplink step, P4-18), `power` (the DFRobot UPS
 HAT's MAX17043 fuel gauge on I2C 0x36: voltage, percent, `source` by the discharge rule — the state
 of charge lower than a minute ago means battery — `minutesLeft` from the last hour of the 24-hour
-ring buffer `/data/power.log`; at `BOX_POWER_OFF_PERCENT` from `/data/box.env`, default 10, on battery
+ring buffer `/data/power.log`, and `history`, that buffer as `[{at, percent}]` one sample a minute
+for the status page's sparkline, P4-18; at `BOX_POWER_OFF_PERCENT` from `/data/box.env`, default 10, on battery
 the agent writes `power.shutdown`, waits 20 s for the hub to journal the warning, and runs a clean
 `systemctl poweroff`), `time` (`chronyc tracking`: gnss / ntp / rtc / none, stratum, offset; the
 companion's reading, when it was last fed to chrony and the GNSS reference's offset from `chronyc

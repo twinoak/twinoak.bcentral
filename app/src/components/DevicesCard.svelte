@@ -41,6 +41,7 @@
       case "invitation":
         return t("box.devices.by.invitation", { name: deviceName(device.enrolledBy.deviceId) });
       case "setup":
+        // The hub's own device row, made at its first start (no browser since P4-18).
         return t("box.devices.by.setup");
       case "admin":
         return t("box.devices.by.admin");
