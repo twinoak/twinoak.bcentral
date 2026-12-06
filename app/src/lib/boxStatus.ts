@@ -360,6 +360,7 @@ function certificateBlock(status: BoxStatus): StatusBlock {
   if (cert === undefined) {
     return notFitted("certificate");
   }
+  const pending = cert.pendingChallenge ?? null;
   const rows: StatusRow[] = [
     { key: "certName", value: cert.name },
     { key: "certIssuer", value: text(cert.issuer) },
@@ -371,8 +372,16 @@ function certificateBlock(status: BoxStatus): StatusBlock {
           : t("box.cert.daysLeft", { n: cert.daysLeft }),
     },
     { key: "certNotAfter", value: formatDateTime(cert.notAfter) },
+    {
+      key: "certProvider",
+      value: cert.provider ? t(`box.cert.provider.${cert.provider}`) : t("box.status.none"),
+    },
     { key: "certRenewalAt", value: formatDateTime(cert.lastRenewalAt) },
     { key: "certRenewalResult", value: text(cert.lastRenewalResult) },
+    {
+      key: "certPendingRecord",
+      value: pending === null ? t("box.status.none") : `${pending.name} TXT ${pending.value}`,
+    },
   ];
   return block("certificate", cert.at, rows);
 }

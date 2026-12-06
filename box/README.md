@@ -6,8 +6,8 @@ partition, the hardware watchdog, hostapd (the staff wifi), dnsmasq (DHCP, the l
 captive-portal probes while the uplink is down), nftables (the firewall and NAT to whichever
 uplink is up), Caddy (plain HTTP in setup mode, TLS for the box name afterwards), Docker with the
 hub image preloaded, the status LED, the presence button, and the scripts that hold it together.
-The box agent (`agent/`, P4-09) applies what the portal saves and reports the box's state;
-certificates are P4-11.
+The box agent (`agent/`, P4-09) applies what the portal saves and reports the box's state; the
+box's own certificate is issued and renewed on the box by `box-cert` (P4-11, below).
 
 See `docs/architecture-v2.md` ("The box, as a system"), `docs/box-hardware.md` (the parts and
 the settings that follow from them), `docs/security.md` ("On the box"),
@@ -28,10 +28,10 @@ the settings that follow from them), `docs/security.md` ("On the box"),
 | `nftables/` | the whole firewall as one `inet` table (AP in, uplinks hostile, the box's own outbound limited, no forwarding into private ranges); the set `uplink` holds the one interface the AP network is forwarded to and masqueraded behind, filled by the agent |
 | `caddy/` | `Caddyfile.setup` (HTTP, any host, proxy to the hub), `Caddyfile.operational` (HTTPS for the box name with the certificate under `/data/cert`), the shared captive-probe sites |
 | `compose/` | the hub container, hardened (read-only, no capabilities, non-root, `/data/hub` its only writable mount, the companion device by its stable name), the image never pulled |
-| `systemd/` | the units and drop-ins: first boot, data, hub image, hub, hostapd, uplink, LED, presence, the agent, the Docker forward hook, watchdog, journald, logind |
+| `systemd/` | the units and drop-ins: first boot, data, hub image, hub, hostapd, uplink, LED, presence, the agent, the certificate service and its daily timer, the Docker forward hook, watchdog, journald, logind |
 | `networkmanager/` | `wlan-ap` unmanaged, the uplink dispatcher (DNS upstream, captive answers), the Ethernet profile with link-local fallback; the agent adds the wifi, tethering or LTE uplink profile it renders |
 | `agent/` | `box-agent` (below) and `box-presence` (the power button) in Python, standard library only, with unit tests; `golden/` holds one expected output per rendered file and the full `status.json` the hub's tests validate against the contract |
-| `bin/` | the scripts installed under `/usr/lib/bcentral/`: `box-firstboot`, `box-data`, `box-hub-image`, `box-hub`, `box-hostapd`, `box-fallback`, `box-uplink`, `box-caddy-config`, `box-led`, `box-ssh`, `box-overlay`, `box-eeprom`, `box-factory-reset`, `box-docker-forward` |
+| `bin/` | the scripts installed under `/usr/lib/bcentral/`: `box-firstboot`, `box-data`, `box-hub-image`, `box-hub`, `box-hostapd`, `box-fallback`, `box-uplink`, `box-caddy-config`, `box-led`, `box-ssh`, `box-overlay`, `box-eeprom`, `box-factory-reset`, `box-docker-forward`, and the certificate's `box-cert`, `box-cert-hook`, `box-cert-manual` |
 | `ssh/`, `sudoers/`, `sysctl/`, `tmpfiles/`, `docker/`, `chrony/`, `resolv.conf`, `fstab` | the rest of the configuration, one file per target |
 
 ## What a box does on its own
@@ -57,7 +57,7 @@ refuse the whole file on the first failing field, and otherwise apply item by it
 | `wifi` | renders `/data/box/hostapd.conf` — 5 GHz channel 36 when the AP adapter's phy lists it, else 2.4 GHz channel 6 — and restarts `box-hostapd` only when the file changed |
 | `uplink` | renders the NetworkManager profile of the chosen kind (`wifi` on the wifi interface that is not the AP, `tether` on `usb*`/`eth1`/`enx*`, `lte` with the APN through ModemManager; `ethernet` is P4-08's `box-eth0`), removes the others, keeps exactly one active, and fills the firewall's `uplink` set with the active interface (`/run/bcentral/uplink.nft`) — none: an empty set, no forwarding, no NAT. dnsmasq's upstream stays `box-uplink`'s, written from the default route on every interface event |
 | `passwords` | nothing: the hashes are the hub's (the item is the hub's own outcome) |
-| `certificate` | the provider and lego's token variable into `/data/box.env` (`DESEC_TOKEN`, `CLOUDFLARE_DNS_API_TOKEN`; `manual` keeps none) |
+| `certificate` | the provider and lego's token variable into `/data/box.env` (`DESEC_TOKEN`, `CLOUDFLARE_DNS_API_TOKEN`; `manual` keeps none); with the uplink up, `box-cert.service` is started (the first issuance, or the 30-day renewal check — the portal's "renew now" is this item applied again) |
 | `timezone` | `timedatectl set-timezone` |
 | `ssh` | `/data/ssh/authorized_keys` and `box-ssh enable` (`--eth0` whenever the Ethernet port is not the uplink) or `box-ssh disable` |
 | `mode` | `operational` when `/data/cert` holds a certificate whose name is `<boxName>.box.<domain>`, else `setup`; a change rewrites `/data/box/mode.env`, reloads Caddy and restarts the hub |
@@ -79,9 +79,31 @@ the agent writes `power.shutdown`, waits 20 s for the hub to journal the warning
 `systemctl poweroff`), `time` (`chronyc tracking`: gnss / ntp / rtc / none, stratum, offset), `disk`
 (`/data` used and free, the NVMe's temperature and SMART health, the newest backup), `system` (image
 and hub version, uptime, SoC temperature, throttling flags, load, memory, overlay root, watchdog),
-`radio` (`/dev/meshcore` present), `cert` (name, issuer, days left, the last renewal from
-`/data/cert/renewal.json`, P4-11), `lastApply`. The hub merges its own facts in for `GET /box/status`
-and the `box` event.
+`radio` (`/dev/meshcore` present), `cert` (name, issuer, days left, the provider, the last renewal
+from `/data/cert/renewal.json`, and for the manual provider the TXT record waiting to be published,
+from `/data/cert/pending-challenge.json`), `lastApply`. The hub merges its own facts in for
+`GET /box/status` and the `box` event.
+
+**The certificate** (`box-cert`, P4-11) is issued and renewed on the box, so its private key never
+leaves `/data/lego`: `lego` (Debian's package, 4.9.1) with `--dns desec` and the token the wizard
+saved (`DESEC_TOKEN` in `/data/box.env`, written by the agent; a token that may write exactly one
+TXT record), or `--dns cloudflare` with a zone-scoped token, or `--dns exec` with `box-cert-manual`
+for an association without either — that hook publishes nothing and writes the TXT record to
+create by hand to `/data/cert/pending-challenge.json`, which the portal's certificate card shows
+while lego polls the zone's nameservers for up to a day. Keys are EC256, one ACME account per box
+under `/data/lego`, and lego's own propagation check against the authoritative nameservers decides
+when to proceed: there is no fixed sleep. `box-cert run` issues when there is no certificate for
+the box name and otherwise runs `lego renew --days 30`; `box-cert force` renews now; `box-cert
+status` prints what `/data/cert` holds. On success lego runs `box-cert-hook`: the certificate and
+key go to `/data/cert/fullchain.pem` and `privkey.pem` (root:caddy, 640, renamed into place),
+`renewal.json` records `{at, result: "ok"}`, Caddy is reloaded (`--force`, the Caddyfile's text
+does not change), and the agent notices the new file and switches to operational mode. A failed
+run leaves `{at, result: "failed: <lego's last line>"}` in `renewal.json`, so the status and the
+portal say why. `box-cert.timer` runs the check daily (03:30 plus up to an hour, persistent); the
+agent starts the service when the certificate item is applied with the uplink up and on every
+uplink-up until a certificate for the name exists. The whole flow runs against Let's Encrypt's
+Pebble in CI (`hub/dev/docker-compose.pebble.yml`): issuance, the no-op renewal, Caddy serving
+the file, a forced renewal with the reload, the manual provider, a failed run, the lock.
 
 **No AP adapter**: when `wlan-ap` has not appeared within 30 s, `box-fallback` opens the portal on
 the Ethernet port (link-local address, `http://169.254.x.y`) and the LED shows the error pattern.

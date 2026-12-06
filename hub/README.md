@@ -22,7 +22,7 @@ API (P4-09): `/box/*` on a box, talking to the host-side agent through files (be
 
 | Project | Holds |
 | --- | --- |
-| `BCentral.Hub` | the executable: `serve` (default) and the CLI (`backup`, `identity`, `hash-password`, `box add`); `Http/` (host, options, limits, middleware, errors, static app), `Contract/` (the OpenAPI document, request validation, route metadata), `Auth/`, `Sync/`, `Events/`, `Peers/`, `Radio/` (the `/radio/*` routes and the fan-out of radio facts to `/events`), `Box/` (the `/box/*` routes, the files shared with the agent, the merged status and the `box` event) |
+| `BCentral.Hub` | the executable: `serve` (default) and the CLI (`backup`, `identity`, `hash-password`, `box add`, `box revoke`, `box list`); `Http/` (host, options, limits, middleware, errors, static app), `Contract/` (the OpenAPI document, request validation, route metadata), `Auth/`, `Sync/`, `Events/`, `Peers/` (pairing, the peer directory for CORS, `PeerClient` — this hub as a client of a peer: the hub-role login and the password push), `Radio/` (the `/radio/*` routes and the fan-out of radio facts to `/events`), `Box/` (the `/box/*` routes, the files shared with the agent, the merged status and the `box` event) |
 | `BCentral.Hub.Core` | `Store/` (migrations, `SqliteStore`, `Migrator`), `Validation/` (`SchemaValidator` over `contract/journal.schema.json`), `Merge/` (`Union`, `NewestWins`, RFC 8785 `Canonical`), `Derive/` (status chain, points, undelivered, corrections), `Journal/` (the contract's words and field readers), `Radio/` (`Protocol/` — every constant, frame helper, parser and payload builder of the companion protocol —, `CompanionLink`, `Transports/` serial and TCP, `RadioSupervisor`, `RadioOptions`, `RadioState`; P4-05: `Compose`, `RadioJournal`, `CompanionContacts`, `Outbox`, `Inbox`, `SendQueue`, `RadioService`, `RadioStateJson`) |
 | `BCentral.Hub.Tests` | xunit: the store, the merge rules, a property test for union, tenancy, the derivations; `Http/` hosts the hub in process and tests every route against the contract, the radio routes against the fake companion; `Radio/` the protocol with the app's fixtures, the link over an in-memory transport and over TCP against the fake companion, the supervisor, the compose and contact-policy rules |
 | `BCentral.Hub.FakeCompanion` | a TCP companion for tests and demos: `FakeCompanionServer` and `CompanionScript` in process, and a console app (`dotnet run --project BCentral.Hub.FakeCompanion -- --port 5000`) that takes `silent`, `resume`, `drop`, `down`, `up` and `msg <text>` on stdin and, with `--control-port`, over TCP (P4-07's harness) |
@@ -62,10 +62,26 @@ the CLI commands are `dotnet run --project BCentral.Hub -- <command>`:
 | `identity` | the hub's `deviceId` (minted on first start) |
 | `backup` | a dated copy under `<data>/backups/` |
 | `hash-password` | a PBKDF2-HMAC-SHA256 hash (600 000 iterations) of the password read from stdin, for `BCENTRAL_*_PASSWORD_HASH` |
-| `box add <short>` | a one-time pairing code for the box `<short>` (24 hours) |
+| `box add <short>` | a one-time pairing code for the box `<short>` (24 hours); run on the internet hub |
+| `box revoke <short>` | the lost box's hub device revoked (as `DELETE /admin/devices/{id}` would: the running hub answers its next call 401 `device_revoked`, closes its streams at the next heartbeat) and its peer row removed, so its name leaves the CORS allowlist and `/auth/me`'s `hubs`; `deploy/box-remove.sh` calls it (P4-11) |
+| `box list` | the paired boxes with their hub device, state and last-seen; the pending pairing codes; the revoked boxes |
 
 Options: `--data <dir>` (`BCENTRAL_DATA`, default `./data`), `--backups <dir>`, `--contract <dir>`
 (`BCENTRAL_CONTRACT`, `/contract`, or the repository's `contract/`).
+
+## Pairing and the passwords (P4-11)
+
+`POST /peers/pair` on a box enrols the box's key at the internet hub with the pairing code (role
+`hub`), keeps the peer row, and then — in the same call — logs in there as the device the peer
+minted (`PeerClient.Login`: the challenge-response with the hub's own key, no password) and pushes
+the association's two password hashes with `POST /sync/passwords` (`PeerClient.PushPasswords`), so
+the staff and admin passwords typed into the wizard log in on both hubs from that moment. The
+receiving side keeps the version with the newest `updatedAt` and logs out the role whose hash
+changed, exactly as `POST /admin/password` does; a stale or equal push is 204 and changes nothing.
+A failed push does not undo the pairing: the peer row's `lastAttempt` says what happened, an audit
+row `peer_sync_failed` is written, and P4-12's round pushes again. Only a hub-role session may
+call `/sync/passwords` (403 `hub_role_required`); the body is the hashes as the hubs store them
+(`pbkdf2-sha256$…`), never a password.
 
 ## The contract is the law
 
@@ -209,9 +225,10 @@ itself (the radio facts, P4-05) and the hub-wide event sequence. The hub is a de
 **The hub's data is the copy that matters**: the clients keep only a cache. `bcentral backup`
 takes a consistent copy of the whole store through SQLite's online backup (the equivalent of
 `sqlite3 .backup`) and writes it as `bcentral-<yyyyMMdd-HHmmss>.sqlite` under the backups
-directory (`/data/backups` in the image). P4-11 runs it nightly on the box and ships the files
-off-host, encrypted. The copy holds the hub's private key and the password hashes: handle it as
-the hub itself.
+directory (`/data/backups` in the image). On the internet hub `deploy/backup.sh` runs it nightly,
+encrypts the file with `age` and ships it off the host (`deploy/README.md`, "Backups"); on the box
+the data partition is the copy. The copy holds the hub's private key and the password hashes:
+handle it as the hub itself.
 
 To restore:
 

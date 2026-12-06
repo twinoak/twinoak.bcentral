@@ -1,0 +1,114 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using BCentral.Hub.Auth;
+using BCentral.Hub.Contract;
+using BCentral.Hub.Core.Journal;
+using BCentral.Hub.Core.Store;
+using BCentral.Hub.Http;
+
+namespace BCentral.Hub.Peers;
+
+// This hub as a client of a peer (P4-11; P4-12's round builds on it): the challenge-response
+// login with the hub's own key — role hub, no password — and the calls a box makes with that
+// session. Every method returns the error code of the step that failed, or null.
+public static class PeerClient
+{
+    // Logs in on `url` as the device the peer minted for this hub at pairing (Peering.LoginDeviceKey).
+    // The signed origin is the peer's public origin, which is the url the box paired with.
+    public static async Task<(string? Cookie, string? Error)> Login(HttpClient client, string url, string loginDeviceId, HubIdentityInfo hub, IClock clock, CancellationToken cancel)
+    {
+        try
+        {
+            using var challenge = await client.GetAsync(new Uri(url + "/auth/challenge"), cancel);
+            if (!challenge.IsSuccessStatusCode)
+            {
+                return (null, ErrorCodes.PeerUnreachable);
+            }
+            var nonce = Fields.RequireString(Fields.ParseObject(await challenge.Content.ReadAsStringAsync(cancel)), "nonce");
+            var unixTime = clock.Now.ToUnixTimeSeconds();
+            var body = new JsonObject
+            {
+                ["deviceId"] = loginDeviceId,
+                ["unixTime"] = unixTime,
+                ["nonce"] = nonce,
+                ["signature"] = DeviceKeys.Sign(hub.Key, DeviceKeys.LoginMessage(nonce, url, unixTime)),
+            };
+            using var login = await Post(client, url + "/auth/login", body, null, cancel);
+            if (login.StatusCode != HttpStatusCode.OK)
+            {
+                return (null, await ErrorCode(login, cancel));
+            }
+            var cookie = login.Headers.TryGetValues("Set-Cookie", out var values)
+                ? values.Select(v => v.Split(';')[0]).FirstOrDefault(v => v.StartsWith(Sessions.CookieName + "=", StringComparison.Ordinal))
+                : null;
+            return cookie is null ? (null, ErrorCodes.PeerUnreachable) : (cookie, null);
+        }
+        catch (Exception reached) when (reached is HttpRequestException or TaskCanceledException or JsonException or InvalidOperationException)
+        {
+            return (null, ErrorCodes.PeerUnreachable);
+        }
+    }
+
+    // POST /sync/passwords with the association's two hashes; the peer keeps the newest.
+    public static async Task<string?> PushPasswords(HttpClient client, string url, string cookie, AssociationRow association, CancellationToken cancel)
+    {
+        if (association.StaffPasswordHash is null || association.AdminPasswordHash is null)
+        {
+            return null;
+        }
+        var body = new JsonObject
+        {
+            ["staffPasswordHash"] = association.StaffPasswordHash,
+            ["adminPasswordHash"] = association.AdminPasswordHash,
+            ["updatedAt"] = association.UpdatedAt,
+        };
+        try
+        {
+            using var response = await Post(client, url + "/sync/passwords", body, cookie, cancel);
+            return response.StatusCode == HttpStatusCode.NoContent ? null : await ErrorCode(response, cancel);
+        }
+        catch (Exception reached) when (reached is HttpRequestException or TaskCanceledException)
+        {
+            return ErrorCodes.PeerUnreachable;
+        }
+    }
+
+    // The SyncOutcome shape of a peer row (sync-api.openapi.yaml, SyncOutcome).
+    public static JsonObject Outcome(DateTimeOffset at, int pulled, int pushed, string? error)
+    {
+        return new JsonObject
+        {
+            ["at"] = Timestamps.Wire(at),
+            ["ok"] = error is null,
+            ["pulled"] = pulled,
+            ["pushed"] = pushed,
+            ["error"] = error,
+        };
+    }
+
+    private static Task<HttpResponseMessage> Post(HttpClient client, string url, JsonObject body, string? cookie, CancellationToken cancel)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, new Uri(url));
+        request.Headers.Add(ContractRouteExtensions.CsrfHeader, "1");
+        if (cookie is not null)
+        {
+            request.Headers.Add("Cookie", cookie);
+        }
+        request.Content = new StringContent(Fields.Serialize(body), Encoding.UTF8, "application/json");
+        return client.SendAsync(request, cancel);
+    }
+
+    private static async Task<string> ErrorCode(HttpResponseMessage response, CancellationToken cancel)
+    {
+        try
+        {
+            return Fields.String(Fields.ParseObject(await response.Content.ReadAsStringAsync(cancel)), "code") ?? ErrorCodes.PeerUnreachable;
+        }
+        catch (JsonException)
+        {
+            return ErrorCodes.PeerUnreachable;
+        }
+    }
+}

@@ -1,0 +1,17 @@
+# The "box" of the Pebble test (hub/dev/docker-compose.pebble.yml, P4-11): the same Debian the box
+# runs, with the same packages box/provision.sh installs for the certificate — Debian's lego 4.9.1,
+# caddy, jq, openssl, util-linux (flock) — so the test runs box/bin/box-cert and its hooks exactly as
+# the box does, against Pebble instead of Let's Encrypt. Pinned by digest (docs/security.md); the tag
+# is beside it.
+
+# debian:bookworm-slim
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update -q \
+ && apt-get install -y -q --no-install-recommends \
+      bash lego caddy jq openssl curl ca-certificates util-linux procps coreutils sed grep \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /repo
+ENTRYPOINT ["/bin/bash"]

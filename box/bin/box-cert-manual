@@ -1,0 +1,42 @@
+#!/bin/bash
+# box-cert-manual (P4-11): lego's exec-provider hook for the `manual` certificate provider — an
+# association without deSEC or Cloudflare. It publishes nothing: `present` writes the TXT record
+# the admin must create at their DNS provider to /data/cert/pending-challenge.json, which the agent
+# puts into status.json (cert.pendingChallenge) and the portal's certificate card shows; lego then
+# polls the authoritative nameservers for the record (EXEC_PROPAGATION_TIMEOUT, a day) and goes on
+# when it is there. `cleanup` removes the file; so does box-cert-hook on success.
+#
+# lego calls: present -- <fqdn.> <value>   and   cleanup -- <fqdn.> <value>
+set -euo pipefail
+
+DATA=${BOX_DATA:-/data}
+PENDING=$DATA/cert/pending-challenge.json
+
+action=${1:-}
+shift || true
+if [ "${1:-}" = "--" ]; then
+	shift
+fi
+fqdn=${1:-}
+value=${2:-}
+
+case "$action" in
+present)
+	if [ -z "$fqdn" ] || [ -z "$value" ]; then
+		echo "box-cert-manual: present needs <fqdn> <value>" >&2
+		exit 2
+	fi
+	install -d -m 750 "$(dirname "$PENDING")"
+	jq -cn --arg name "${fqdn%.}" --arg value "$value" --arg since "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+		'{name: $name, type: "TXT", value: $value, since: $since}' > "$PENDING.tmp"
+	mv "$PENDING.tmp" "$PENDING"
+	echo "box-cert-manual: publish TXT ${fqdn%.} = \"$value\" at your DNS provider; waiting for it"
+	;;
+cleanup)
+	rm -f "$PENDING"
+	;;
+*)
+	echo "usage: box-cert-manual present|cleanup -- <fqdn> <value>" >&2
+	exit 2
+	;;
+esac

@@ -195,11 +195,34 @@ public static class PeerRoutes
                 };
             }
             var enrolled = Fields.ParseObject(text);
+            var loginDeviceId = Fields.RequireString(enrolled, "deviceId");
             var peer = Peering.NewPeer(url, peerHubId, Fields.RequireString(identity, "name"), Fields.RequireString(identity, "hubRole"), (JsonObject)identity["publicKey"]!, clock.Now);
             store.UpsertPeer(associationId, peer);
-            store.PutMeta(Peering.LoginDeviceKey(Fields.RequireString(peer, "id")), Fields.RequireString(enrolled, "deviceId"));
+            store.PutMeta(Peering.LoginDeviceKey(Fields.RequireString(peer, "id")), loginDeviceId);
             peers.Invalidate();
             audit.Write(context, associationId, AuditEvents.PeerPaired, session.IsSetup ? null : session.DeviceId, detail: peerHubId);
+
+            // The same passwords log in on both hubs from now on: log in there as the device just
+            // minted and push the association's hashes (P4-11). A failure does not undo the
+            // pairing — the row says what happened, and P4-12's round pushes them again.
+            var association = store.Association(associationId);
+            if (association?.StaffPasswordHash is not null && association.AdminPasswordHash is not null)
+            {
+                var (cookie, loginError) = await PeerClient.Login(client, url, loginDeviceId, hub, clock, context.RequestAborted);
+                var pushError = loginError ?? await PeerClient.PushPasswords(client, url, cookie!, association, context.RequestAborted);
+                var at = clock.Now;
+                peer["lastAttempt"] = PeerClient.Outcome(at, 0, pushError is null ? 1 : 0, pushError);
+                if (pushError is null)
+                {
+                    peer["lastSuccessAt"] = Timestamps.Wire(at);
+                }
+                else
+                {
+                    audit.Write(context, associationId, AuditEvents.PeerSyncFailed, session.IsSetup ? null : session.DeviceId, detail: "passwords " + pushError);
+                }
+                peer["updatedAt"] = Timestamps.Wire(at);
+                store.UpsertPeer(associationId, peer);
+            }
             events.Publish(associationId, EventNames.Peer, peer);
             return Wire.Ok(peer, 201);
         }

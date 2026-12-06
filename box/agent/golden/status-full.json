@@ -136,6 +136,8 @@
     "issuer": "C = US, O = Let's Encrypt, CN = R11",
     "lastRenewalAt": "2025-12-05T03:00:00Z",
     "lastRenewalResult": "ok",
+    "provider": "desec",
+    "pendingChallenge": null,
     "at": "2025-12-06T05:46:40Z"
   },
   "lastApply": {

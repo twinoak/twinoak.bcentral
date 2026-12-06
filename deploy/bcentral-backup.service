@@ -1,0 +1,12 @@
+# The internet hub's nightly backup (P4-11): deploy/backup.sh, installed as
+# /usr/local/bin/bcentral-backup, run by bcentral-backup.timer. Its configuration is
+# /etc/bcentral/backup.env (deploy/README.md, "Backups").
+[Unit]
+Description=BCentral internet hub: encrypted backup shipped off the host
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/bcentral-backup
+TimeoutStartSec=30min

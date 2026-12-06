@@ -249,7 +249,7 @@ systemd_verify() {
 	# check every ExecStart= and the drop-ins against the units they extend.
 	local root="$TMP/root" f
 	install -d -m 755 "$root/etc/systemd/system" "$root/usr/lib/bcentral/agent" "$root/usr/bin" "$root/usr/sbin"
-	for f in box/systemd/*.service; do
+	for f in box/systemd/*.service box/systemd/*.timer; do
 		install -m 644 "$f" "$root/etc/systemd/system/$(basename "$f")"
 	done
 	for f in box/bin/*; do
@@ -258,9 +258,17 @@ systemd_verify() {
 	install -m 644 box/agent/*.py "$root/usr/lib/bcentral/agent/"
 	install -m 755 box/agent/box-agent "$root/usr/lib/bcentral/agent/box-agent"
 	install -m 755 /dev/null "$root/usr/bin/python3"
-	systemd-analyze verify --root="$root" --recursive-errors=no --man=no "$root"/etc/systemd/system/box-*.service
+	systemd-analyze verify --root="$root" --recursive-errors=no --man=no "$root"/etc/systemd/system/box-*.service "$root"/etc/systemd/system/box-*.timer
 }
-check "box/systemd/*.service (systemd-analyze verify, staged root)" systemd_verify
+check "box/systemd/*.service and *.timer (systemd-analyze verify, staged root)" systemd_verify
+grep_check "box-cert.timer: daily" '^OnCalendar=\*-\*-\* ' box/systemd/box-cert.timer
+grep_check "box-cert.timer: persistent (a box that was off runs it at boot)" '^Persistent=true$' box/systemd/box-cert.timer
+grep_check "box-cert.service: runs box-cert run" '^ExecStart=/usr/lib/bcentral/box-cert run$' box/systemd/box-cert.service
+grep_check "box-cert: lego renews at 30 days" '^RENEW_DAYS=30$' box/bin/box-cert
+grep_check "box-cert: EC256 keys, one account per box under /data/lego" '--path "\$LEGO_DIR" --key-type ec256' box/bin/box-cert
+absent_check "box-cert: no fixed sleep anywhere (lego's propagation check decides)" '^\s*sleep ' box/bin/box-cert
+grep_check "box-cert-hook: renewal.json in the agent's shape" "'\{at: \\\$at, result: \"ok\"\}'" box/bin/box-cert-hook
+grep_check "provision: box-cert.timer enabled" 'systemctl enable box-cert\.timer' box/provision.sh
 grep_check "watchdog: RuntimeWatchdogSec" '^RuntimeWatchdogSec=15s$' box/systemd/system.conf.d/bcentral.conf
 grep_check "journald: persistent on /data with a cap" '^SystemMaxUse=200M$' box/systemd/journald.conf.d/bcentral.conf
 grep_check "logind: the power key is the presence button" '^HandlePowerKey=ignore$' box/systemd/logind.conf.d/bcentral.conf
@@ -333,6 +341,58 @@ grep_check "pi-gen: bookworm arm64 branch pinned" '^PI_GEN_REF=' box/build.sh
 grep_check "pi-gen: Pi OS Lite stages plus ours" '^STAGE_LIST="stage0 stage1 stage2 stage-bcentral"$' box/pi-gen/config
 grep_check "pi-gen: the data partition is made after export" 'mke2fs .* -L data' box/pi-gen/postrun.sh
 grep_check "workflow: the release artefact is an .img.xz" 'img\.xz' .github/workflows/box.yml
+
+echo "deploy (the internet hub and the admin workstation's scripts, P4-11)"
+for s in deploy/*.sh deploy/bcentral hub/dev/pebble/*.sh; do
+	check "$s" shellcheck -x -S style "$s"
+done
+check "deploy/nftables.conf (nft -c -f)" nft -c -f deploy/nftables.conf
+absent_check "deploy/nftables: never flushes the whole ruleset (Docker's tables)" '^\s*flush ruleset' deploy/nftables.conf
+grep_check "deploy/nftables: input policy drop" 'hook input priority filter; policy drop;' deploy/nftables.conf
+grep_check "deploy/nftables: SSH rate-limited" '^\s*tcp dport 22 ct state new limit rate' deploy/nftables.conf
+grep_check "deploy/nftables: 80 and 443" '^\s*tcp dport \{ 80, 443 \} accept$' deploy/nftables.conf
+check "deploy/nftables: no other TCP port is open" bash -c "! grep -E 'tcp dport' deploy/nftables.conf | grep -vE 'dport 22 |dport \{ 80, 443 \}' | grep -q ."
+for f in deploy/apt/*; do
+	check "$f (apt-config -c … dump)" apt-config -c "$f" dump
+done
+grep_check "deploy/apt: unattended upgrades on" '^APT::Periodic::Unattended-Upgrade "1";$' deploy/apt/20auto-upgrades
+grep_check "deploy/apt: security origin" 'label=Debian-Security' deploy/apt/50unattended-upgrades
+check "box-add.sh --dry-run matches deploy/golden/box-add.dry-run.txt" bash -c "deploy/box-add.sh gvf --dry-run | diff -u deploy/golden/box-add.dry-run.txt -"
+check "box-remove.sh --dry-run matches deploy/golden/box-remove.dry-run.txt" bash -c "deploy/box-remove.sh gvf --dry-run | diff -u deploy/golden/box-remove.dry-run.txt -"
+check "box-add.sh refuses a name that is not a BoxName" bash -c "! deploy/box-add.sh 'Not Valid' --dry-run > /dev/null 2>&1"
+check "box-add.sh --dry-run: the token policy is one TXT record, default deny" bash -c "deploy/box-add.sh gvf --dry-run | grep -q '\"subname\":\"_acme-challenge.gvf\",\"type\":\"TXT\",\"perm_write\":true' && deploy/box-add.sh gvf --dry-run | grep -q '\"perm_write\":false'"
+check "backup.sh --dry-run runs without a configuration file" bash -c "deploy/backup.sh --dry-run | grep -q '^DRY-RUN age -r '"
+check "restore.sh --dry-run runs" bash -c "deploy/restore.sh backup.sqlite.age --identity key.txt --volume bcentral-restore --dry-run | grep -q '^DRY-RUN docker run '"
+deploy_systemd_verify() {
+	local root="$TMP/deploy-root"
+	install -d -m 755 "$root/etc/systemd/system" "$root/usr/local/bin"
+	install -m 644 deploy/bcentral-backup.service deploy/bcentral-backup.timer "$root/etc/systemd/system/"
+	install -m 755 deploy/backup.sh "$root/usr/local/bin/bcentral-backup"
+	systemd-analyze verify --root="$root" --recursive-errors=no --man=no "$root"/etc/systemd/system/bcentral-backup.service "$root"/etc/systemd/system/bcentral-backup.timer
+}
+check "deploy/bcentral-backup.service and .timer (systemd-analyze verify, staged root)" deploy_systemd_verify
+grep_check "bcentral-backup.timer: nightly and persistent" '^Persistent=true$' deploy/bcentral-backup.timer
+# The compose file, with the example variables (hub.env and .env are never committed).
+cp -r deploy "$TMP/deploy"
+cp "$TMP/deploy/hub.env.example" "$TMP/deploy/hub.env"
+cp "$TMP/deploy/env.example" "$TMP/deploy/.env"
+check "deploy/docker-compose.yml (docker compose config)" docker compose --project-directory "$TMP/deploy" config --quiet
+docker compose --project-directory "$TMP/deploy" config > "$TMP/deploy-rendered.yml" 2> /dev/null || true
+grep_check "deploy compose: the hub image by digest" 'image: ghcr\.io/twinoak/bcentral-hub@sha256:' "$TMP/deploy-rendered.yml"
+grep_check "deploy compose: caddy by digest" 'image: caddy@sha256:' "$TMP/deploy-rendered.yml"
+# Service-level keys sit at four spaces in the rendered file (the Caddyfile bind mount's own
+# read_only is deeper).
+check "deploy compose: both containers read-only, without capabilities, no new privileges" bash -c "[ \"\$(grep -c '^    read_only: true$' '$TMP/deploy-rendered.yml')\" = 2 ] && [ \"\$(grep -c '^\s*- ALL$' '$TMP/deploy-rendered.yml')\" = 2 ] && [ \"\$(grep -c '^\s*- no-new-privileges:true$' '$TMP/deploy-rendered.yml')\" = 2 ]"
+grep_check "deploy compose: the hub as the image's non-root user" '^\s*user: 10001:10001$' "$TMP/deploy-rendered.yml"
+grep_check "deploy compose: BCENTRAL_ROLE=internet" 'BCENTRAL_ROLE: internet$' "$TMP/deploy-rendered.yml"
+check "deploy compose: only Caddy publishes ports (80, 443, 443/udp)" bash -c "[ \"\$(grep -c '^\s*published: \"' '$TMP/deploy-rendered.yml')\" = 3 ]"
+grep_check "deploy compose: the hub's data volume" 'target: /data$' "$TMP/deploy-rendered.yml"
+absent_check "deploy compose: no docker socket" 'docker\.sock' "$TMP/deploy-rendered.yml"
+absent_check "deploy compose: no image by tag" 'image: [a-z./-]+:[a-z0-9.-]+$' "$TMP/deploy-rendered.yml"
+check "deploy/Caddyfile (caddy validate)" env BCENTRAL_HOST=hub.bcentral.dk caddy validate --config deploy/Caddyfile --adapter caddyfile
+check "the Pebble compose (docker compose config)" docker compose -f hub/dev/docker-compose.pebble.yml config --quiet
+grep_check "Pebble compose: images by digest" 'ghcr\.io/letsencrypt/pebble@sha256:' hub/dev/docker-compose.pebble.yml
+grep_check "workflow: the Pebble job runs in CI" 'docker-compose\.pebble\.yml up --build --abort-on-container-exit --exit-code-from box' .github/workflows/hub.yml
 
 if [ "$failed" -ne 0 ]; then
 	echo "check: FAILED"

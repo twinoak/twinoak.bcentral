@@ -1,0 +1,5 @@
+// The internet hub host (P4-11): apt refreshes its lists and runs unattended-upgrades daily.
+// Installed as /etc/apt/apt.conf.d/20auto-upgrades (deploy/README.md).
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::AutocleanInterval "7";

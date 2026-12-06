@@ -1,0 +1,25 @@
+{
+  "_comment": "Pebble's bundled /test/config/pebble-config.json with one certificate profile (P4-11): the image offers a 90-day and a 6-day profile and picks one at random for a client that names none, which lego 4.9.1 cannot — a 6-day certificate would make the test's 'renew --days 30 does nothing' step renew. Everything else is upstream's.",
+  "pebble": {
+    "listenAddress": "0.0.0.0:14000",
+    "managementListenAddress": "0.0.0.0:15000",
+    "certificate": "test/certs/localhost/cert.pem",
+    "privateKey": "test/certs/localhost/key.pem",
+    "httpPort": 5002,
+    "tlsPort": 5001,
+    "ocspResponderURL": "",
+    "externalAccountBindingRequired": false,
+    "domainBlocklist": ["blocked-domain.example"],
+    "retryAfter": {
+      "authz": 3,
+      "order": 5
+    },
+    "keyAlgorithm": "ecdsa",
+    "profiles": {
+      "default": {
+        "description": "90 days, as Let's Encrypt issues",
+        "validityPeriod": 7776000
+      }
+    }
+  }
+}

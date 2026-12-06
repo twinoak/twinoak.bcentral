@@ -545,6 +545,25 @@
                 : ""}
             </dd>
           </dl>
+          {#if status.cert.pendingChallenge}
+            <!-- The manual provider (P4-11): the box waits for this record at the DNS provider. -->
+            <div class="msg msg-warn" data-cert-pending>
+              <p><Icon name="warning" />{t("box.cert.pending.help")}</p>
+              <dl class="dl">
+                <dt>{t("box.cert.pending.name")}</dt>
+                <dd><code>{status.cert.pendingChallenge.name}</code></dd>
+                <dt>{t("box.cert.pending.type")}</dt>
+                <dd><code>TXT</code></dd>
+                <dt>{t("box.cert.pending.value")}</dt>
+                <dd><code>{status.cert.pendingChallenge.value}</code></dd>
+              </dl>
+              <p>
+                {t("box.cert.pending.since", {
+                  at: formatInstant(status.cert.pendingChallenge.since),
+                })}
+              </p>
+            </div>
+          {/if}
         {/if}
         <p class="msg">{t("box.card.certificateHelp")}</p>
         <div class="field" role="radiogroup" aria-labelledby="box-cert-provider-label">

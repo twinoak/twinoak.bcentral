@@ -48,8 +48,11 @@ is its client (P4-06): login by device key and a code from a colleague, the jour
 ways with live updates, radio messages sent through the box, the cached journal when the box is
 away. The box image (P4-08) and its agent (P4-09) exist, and the app is the box's portal too
 (P4-10): the first-boot wizard in setup mode, Settings → Box and the box status page in
-operational mode, the printable kit label. The browser radio layer of phases 0–3 is retired to
-the branch `archive/browser-radio`.
+operational mode, the printable kit label. The box fetches its own certificate with `lego`
+(P4-11: `box.bcentral.dk` delegated to deSEC, a token per box that may write one TXT record,
+the private key never leaving the box), the internet hub has a documented, hardened deployment
+with encrypted off-host backups (`deploy/`), and pairing carries the association's passwords to
+both hubs. The browser radio layer of phases 0–3 is retired to the branch `archive/browser-radio`.
 Start with [docs/brainstorm-2026-10-28.md](docs/brainstorm-2026-10-28.md), then [contract/](contract/),
 then [spec/ROADMAP.md](spec/ROADMAP.md) and [tasks/](tasks/).
 

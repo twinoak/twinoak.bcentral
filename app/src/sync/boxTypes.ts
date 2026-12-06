@@ -166,6 +166,14 @@ export interface RadioBlock extends Timed {
   queuePhase?: string | null;
 }
 
+// The manual provider's TXT record the admin must publish while the box waits (P4-11).
+export interface PendingChallenge {
+  name: string;
+  type: "TXT";
+  value: string;
+  since: string;
+}
+
 export interface CertBlock extends Timed {
   name: string;
   daysLeft: number | null;
@@ -173,6 +181,8 @@ export interface CertBlock extends Timed {
   issuer?: string | null;
   lastRenewalAt?: string | null;
   lastRenewalResult?: string | null;
+  provider?: CertificateProvider | null;
+  pendingChallenge?: PendingChallenge | null;
 }
 
 export interface SyncOutcome {

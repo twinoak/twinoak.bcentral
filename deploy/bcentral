@@ -1,0 +1,8 @@
+#!/bin/bash
+# /usr/local/bin/bcentral on the internet hub host (deploy/README.md): the hub's CLI inside the
+# running container — `bcentral box add <short>`, `box revoke <short>`, `box list`, `backup`,
+# `identity`, `hash-password`. deploy/box-add.sh and box-remove.sh call it over ssh with sudo
+# (the sudoers line in the README allows exactly this file).
+set -euo pipefail
+cd "${BCENTRAL_DEPLOY_DIR:-/opt/bcentral}"
+exec docker compose exec -T hub dotnet bcentral.dll "$@"

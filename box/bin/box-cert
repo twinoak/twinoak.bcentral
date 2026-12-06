@@ -1,0 +1,197 @@
+#!/bin/bash
+# box-cert run|force|status (P4-11): the box's own certificate, issued and renewed on the box with
+# lego (Debian's package) so the private key never leaves /data/lego. DNS-01 with the provider the
+# wizard chose (/data/box.env, written by the agent): `desec` with DESEC_TOKEN (a token that may
+# write exactly one TXT record), `cloudflare` with CLOUDFLARE_DNS_API_TOKEN (a zone-scoped token),
+# or `manual` — lego's exec provider with box-cert-manual, which publishes nothing and shows the TXT
+# record to publish in status.json (the portal's certificate card) while lego waits for it. lego's
+# own propagation check against the authoritative nameservers decides when to proceed; there is no
+# fixed sleep anywhere.
+#
+#   run     issue when there is no certificate for the box name yet, else `lego renew --days 30`
+#           (nothing happens with more than 30 days left); box-cert.timer runs this daily and the
+#           agent starts box-cert.service on apply and on every uplink-up
+#   force   renew now whatever the days left (Let's Encrypt rate limits apply)
+#   status  the certificate under /data/cert, one line
+#
+# On success lego runs box-cert-hook (the files into /data/cert, renewal.json, Caddy reloaded). On
+# failure renewal.json carries lego's last line as the result, so the status and the portal show
+# why. One run at a time (flock). Everything the script reads comes from files root owns; nothing it
+# prints is a secret (lego never prints tokens; this script never prints the environment).
+set -euo pipefail
+
+DATA=${BOX_DATA:-/data}
+LIB=${BOX_LIB:-/usr/lib/bcentral}
+BOX_ENV=$DATA/box.env
+IMAGE_ENV=/etc/bcentral/image.env
+APPLIED=$DATA/box/applied.json
+LEGO_DIR=$DATA/lego
+CERT_DIR=$DATA/cert
+RENEWAL=$CERT_DIR/renewal.json
+LOCK=${BOX_CERT_LOCK:-/run/bcentral/box-cert.lock}
+RENEW_DAYS=30
+
+log() { echo "box-cert: $*"; }
+
+# One value of a KEY=value file, without executing anything in it.
+env_get() {
+	# env_get <file> <key>
+	[ -f "$1" ] || return 0
+	sed -n "s/^$2=//p" "$1" | head -1
+}
+
+iso_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+write_renewal() {
+	# write_renewal <result>: {"at", "result"} — the shape the agent's cert block reads.
+	install -d -m 750 "$CERT_DIR"
+	jq -cn --arg at "$(iso_now)" --arg result "$1" '{at: $at, result: $result}' > "$RENEWAL.tmp"
+	mv "$RENEWAL.tmp" "$RENEWAL"
+}
+
+box_name() {
+	if [ ! -s "$APPLIED" ]; then
+		echo "box-cert: no configuration applied yet ($APPLIED); nothing to issue a certificate for" >&2
+		return 1
+	fi
+	jq -er '.association.boxName' "$APPLIED"
+}
+
+domain() {
+	local d
+	d=$(env_get "$BOX_ENV" BOX_DOMAIN)
+	[ -n "$d" ] || d=$(env_get "$IMAGE_ENV" BOX_DOMAIN)
+	echo "${d:-bcentral.dk}"
+}
+
+status() {
+	if [ ! -s "$CERT_DIR/fullchain.pem" ]; then
+		echo "no certificate under $CERT_DIR"
+		return 0
+	fi
+	# The name is in the SAN (Let's Encrypt issues no subject CN), then the end date and the serial.
+	openssl x509 -in "$CERT_DIR/fullchain.pem" -noout -ext subjectAltName -enddate -serial | tr -s '\n ' '  '
+	echo
+	if [ -s "$RENEWAL" ]; then
+		echo "last renewal: $(cat "$RENEWAL")"
+	fi
+}
+
+# The provider's lego flags into DNS_ARGS and the one credential it needs exported for lego and
+# nothing else. Runs in the caller's shell (not a subshell) so the exports take.
+provider_args() {
+	local provider=$1
+	DNS_ARGS=()
+	case "$provider" in
+	desec)
+		DESEC_TOKEN=$(env_get "$BOX_ENV" DESEC_TOKEN)
+		if [ -z "$DESEC_TOKEN" ]; then
+			echo "box-cert: provider desec but no DESEC_TOKEN in $BOX_ENV" >&2
+			return 1
+		fi
+		export DESEC_TOKEN
+		DNS_ARGS=(--dns desec)
+		;;
+	cloudflare)
+		CLOUDFLARE_DNS_API_TOKEN=$(env_get "$BOX_ENV" CLOUDFLARE_DNS_API_TOKEN)
+		if [ -z "$CLOUDFLARE_DNS_API_TOKEN" ]; then
+			echo "box-cert: provider cloudflare but no CLOUDFLARE_DNS_API_TOKEN in $BOX_ENV" >&2
+			return 1
+		fi
+		export CLOUDFLARE_DNS_API_TOKEN
+		DNS_ARGS=(--dns cloudflare)
+		;;
+	manual)
+		# The admin publishes the TXT record by hand (the portal shows it); lego polls the
+		# authoritative nameservers for up to a day.
+		export EXEC_PATH="$LIB/box-cert-manual"
+		export EXEC_PROPAGATION_TIMEOUT=${EXEC_PROPAGATION_TIMEOUT:-86400}
+		export EXEC_POLLING_INTERVAL=${EXEC_POLLING_INTERVAL:-30}
+		DNS_ARGS=(--dns exec)
+		;;
+	exec)
+		# The Pebble test (hub/dev/docker-compose.pebble.yml): a hook that posts the record to
+		# pebble-challtestsrv. Never written by the wizard.
+		if [ -z "${BOX_CERT_EXEC_PATH:-}" ]; then
+			echo "box-cert: provider exec needs BOX_CERT_EXEC_PATH" >&2
+			return 1
+		fi
+		export EXEC_PATH="$BOX_CERT_EXEC_PATH"
+		DNS_ARGS=(--dns exec)
+		;;
+	*)
+		echo "box-cert: no certificate provider configured in $BOX_ENV (BOX_CERT_PROVIDER)" >&2
+		return 1
+		;;
+	esac
+}
+
+issue_or_renew() {
+	local mode=$1 name fqdn provider email server
+	name=$(box_name)
+	fqdn="$name.box.$(domain)"
+	provider=$(env_get "$BOX_ENV" BOX_CERT_PROVIDER)
+	email=$(env_get "$BOX_ENV" BOX_ACME_EMAIL)
+	[ -n "$email" ] || email="box@$(domain)"
+	server=${BOX_ACME_SERVER:-https://acme-v02.api.letsencrypt.org/directory}
+
+	local -a common
+	if ! provider_args "$provider"; then
+		write_renewal "failed: no usable DNS provider configured"
+		return 1
+	fi
+	install -d -m 700 "$LEGO_DIR"
+	install -d -m 750 "$CERT_DIR"
+	common=(--accept-tos --email "$email" --path "$LEGO_DIR" --key-type ec256 --server "$server" --domains "$fqdn" "${DNS_ARGS[@]}")
+	if [ -n "${BOX_ACME_RESOLVERS:-}" ]; then
+		# The test points lego's recursive lookups at pebble-challtestsrv; a box uses the system's.
+		common+=(--dns.resolvers "$BOX_ACME_RESOLVERS")
+	fi
+
+	local -a action
+	local existing="$LEGO_DIR/certificates/$fqdn.crt"
+	# --no-random-sleep: lego would otherwise wait up to several minutes before a renewal; the
+	# daily timer already spreads the boxes out (RandomizedDelaySec), and "renew now" means now.
+	if [ "$mode" = force ]; then
+		action=(renew --days 9999 --no-random-sleep --renew-hook "$LIB/box-cert-hook")
+		log "renewing $fqdn now (forced) with $provider"
+	elif [ -s "$existing" ]; then
+		action=(renew --days "$RENEW_DAYS" --no-random-sleep --renew-hook "$LIB/box-cert-hook")
+		log "renewing $fqdn if fewer than $RENEW_DAYS days are left, with $provider"
+	else
+		action=(run --run-hook "$LIB/box-cert-hook")
+		log "issuing the first certificate for $fqdn with $provider"
+	fi
+
+	local out code=0
+	# lego's output goes to the journal and, on failure, its last line into renewal.json.
+	out=$(lego "${common[@]}" "${action[@]}" 2>&1) || code=$?
+	printf '%s\n' "$out" | sed 's/^/lego: /'
+	if [ "$code" -ne 0 ]; then
+		local last
+		last=$(printf '%s\n' "$out" | grep -v '^\s*$' | tail -1 | sed -E 's/^[0-9/]+ [0-9:]+ //' | cut -c1-240)
+		write_renewal "failed: ${last:-exit $code}"
+		log "lego failed ($code): $last"
+		return 1
+	fi
+	return 0
+}
+
+case "${1:-}" in
+run | force)
+	install -d -m 755 "$(dirname "$LOCK")"
+	exec 9> "$LOCK"
+	if ! flock -n 9; then
+		log "another box-cert run is in progress; not starting a second"
+		exit 0
+	fi
+	issue_or_renew "$1"
+	;;
+status)
+	status
+	;;
+*)
+	echo "usage: box-cert run|force|status" >&2
+	exit 2
+	;;
+esac

@@ -1,0 +1,12 @@
+# Nightly, with a spread so two hubs do not hit the same destination at once; a host that was
+# down at the hour runs it at the next boot (P4-11).
+[Unit]
+Description=BCentral internet hub: nightly backup
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -247,6 +247,38 @@ the internet hub. On a box the top bar gets an **Uplink** chip (grey while up or
 configured, yellow when the configured uplink is down) and a certificate chip that appears only
 when the certificate has under 14 days left (yellow) or is expired or missing (red).
 
+**The box's certificate, and the one rule it adds.** The box serves `https://<name>` with a real
+certificate, so no laptop or iPad needs anything installed — and the box fetches and renews that
+certificate itself, whenever it has an uplink (the house's wifi, a cable, a phone's tethering;
+the private key never leaves the box). A certificate lasts 90 days and is renewed when 30 are
+left, so **the box must have been online within the last 60 days**; the kit label says so, and
+it is a line on the drill checklist (`docs/drill-checklist.md`). The certificate chip in the top
+bar stays hidden while all is well, turns yellow under 14 days left, and red when the certificate
+is expired or missing. **If it expires, browsers refuse the box**: `https://<name>` shows a
+certificate warning and the app will not open from the box. Nothing on a laptop can fix that.
+Give the box an uplink; within a few minutes of the uplink coming up it fetches a new
+certificate (the status page says "renewing" and then the days left), and the chip goes grey.
+Meanwhile https://hub.bcentral.dk works for the journal — notes, records, points — but the radio
+is on the box. Settings → Box → Certificate shows the days left, the provider, the last renewal
+and its result; with the *manual* provider (an association without deSEC or Cloudflare) the card
+shows the TXT record the admin has to create at the DNS provider, and the box waits for it for up
+to a day.
+
+**A box is lost.** A stolen or lost box holds the journal of its operations — that is stated to
+the association, not hidden — and it must stop being one of the association's hubs:
+
+1. On the admin workstation, `deploy/box-remove.sh <name>` (deploy/README.md): it deletes the
+   box's DNS token and its records, revokes the box on the internet hub (its sessions die, nothing
+   it signs is accepted from that moment, it is no longer a peer) and asks the certificate
+   authority to revoke the box's certificate. The authority may refuse the last step; then the
+   remaining exposure is the certificate's lifetime, at most 90 days, and the script says so.
+2. From the remaining box's portal (Settings → Box): **Change the staff password**, **Change the
+   admin password**, and a **new wifi passphrase**; print the new kit label. Every device logs in
+   again with the new password.
+3. Pair the remaining boxes with the internet hub again (`box-add.sh` prints a fresh code), so the
+   association's hubs know each other without the lost one.
+4. Tell the association what the box held.
+
 **Readable from a metre away, operable from the keyboard.** The text is 16 px by default;
 under **Settings → Text & contrast** choose *Large* or *Largest*, and **High contrast** for black on
 white with no greys. Both apply at once and are kept. Press **?** (or the ? button in the top

@@ -700,6 +700,38 @@ paths:
         "413":
           $ref: "#/components/responses/TooLarge"
 
+  /sync/passwords:
+    post:
+      tags: [sync]
+      operationId: pushPasswords
+      summary: Push the association's password hashes (peer hubs only)
+      description: |
+        The staff and admin passwords are the same on every hub of an association ("Login is
+        challenge-response" in sync-protocol.md): a paired hub pushes the association's two
+        hashes — as the hubs store them, never a password — with the time they were set. The
+        receiving hub keeps the version with the newest `updatedAt` (an older or equal one is
+        ignored and still answers 204) and ends the sessions of a role whose hash changed, so
+        those devices log in again with the password the association now has. A box pushes them
+        right after pairing (P4-11) and in every round (P4-12); the internet hub, which calls
+        nobody, syncs them back through the box's round. Hub role only (403 `hub_role_required`).
+      parameters:
+        - $ref: "#/components/parameters/csrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PasswordHashes"
+      responses:
+        "204":
+          description: Taken, or already held in a newer version.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
   # ---- events ---------------------------------------------------------------------------------
   /events:
     get:
@@ -2001,6 +2033,26 @@ components:
       required: [id, kind, reason]
       additionalProperties: false
 
+    PasswordHash:
+      type: string
+      pattern: "^pbkdf2-sha256\\$[0-9]{1,9}\\$[A-Za-z0-9+/]+={0,2}\\$[A-Za-z0-9+/]+={0,2}$"
+      description: A password's hash as every hub stores it (`pbkdf2-sha256$<iterations>$<salt>$<hash>`, base64); never a password.
+
+    PasswordHashes:
+      type: object
+      description: The association's two password hashes and when they were last set (P4-11).
+      properties:
+        staffPasswordHash:
+          $ref: "#/components/schemas/PasswordHash"
+        adminPasswordHash:
+          $ref: "#/components/schemas/PasswordHash"
+        updatedAt:
+          type: string
+          format: date-time
+          description: When the sending hub last set either hash; the newest version wins.
+      required: [staffPasswordHash, adminPasswordHash, updatedAt]
+      additionalProperties: false
+
     PushResult:
       type: object
       properties:
@@ -2576,7 +2628,8 @@ components:
         agent's last write, and every block carries its own `at` (the time it was read). The
         blocks' inner shapes are the agent's (P4-09) and may grow; the fields named here are
         the ones the portal and the chips depend on. `interfaces` and `lastApply` were added
-        by P4-09 (every other block the agent writes was already named here).
+        by P4-09 (every other block the agent writes was already named here); `cert.provider`
+        and `cert.pendingChallenge` by P4-11.
       properties:
         mode:
           $ref: "#/components/schemas/HubMode"
@@ -2642,6 +2695,28 @@ components:
               format: date-time
             lastRenewalResult:
               type: ["string", "null"]
+              description: "`ok`, or `failed: <lego's last line>`; null before the first run."
+            provider:
+              type: ["string", "null"]
+              description: The wizard's `certificate.provider` as the box holds it; null before the first apply.
+            pendingChallenge:
+              type: ["object", "null"]
+              description: |
+                The manual provider only: the TXT record the admin must publish at the DNS
+                provider while the box waits for it (up to a day); null when nothing is pending.
+              properties:
+                name:
+                  type: string
+                  description: "`_acme-challenge.<boxName>.box.<domain>`."
+                type:
+                  const: TXT
+                value:
+                  type: string
+                since:
+                  type: string
+                  format: date-time
+              required: [name, type, value, since]
+              additionalProperties: false
           required: [name, daysLeft]
           additionalProperties: true
         disk:

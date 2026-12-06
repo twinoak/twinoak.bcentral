@@ -46,6 +46,17 @@ jobs:
       - run: dotnet test --no-build
         working-directory: hub
 
+  # The box's certificate flow against Pebble (P4-11): hub/dev/docker-compose.pebble.yml runs
+  # box/bin/box-cert with lego against Let's Encrypt's test server; the box container's exit
+  # code is the job's.
+  pebble:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose -f hub/dev/docker-compose.pebble.yml up --build --abort-on-container-exit --exit-code-from box
+      - if: always()
+        run: docker compose -f hub/dev/docker-compose.pebble.yml down -v --remove-orphans
+
   vulnerabilities:
     runs-on: ubuntu-latest
     steps:

@@ -75,9 +75,11 @@ hub's); the device signs `nonce + "|" + origin + "|" + unixTime` and posts the s
 The **staff password** is asked for once per device per hub — the first time a device meets a
 hub, and again whenever its session has expired — and never within a live session. The hub
 says when it wants it (401 `password_required`). The password is the same on every hub of an
-association (pairing carries the hash, `POST /admin/password` syncs a change), so one login
-per hub origin is all a device ever does. Role `hub` has no password: a peer logs in by
-signature alone.
+association: the box pushes the association's two hashes — never a password — with
+`POST /sync/passwords` right after pairing and in every round, the newest `updatedAt` wins on
+both sides, and a change by `POST /admin/password` travels the same way (the receiving hub
+logs that role out). So one login per hub origin is all a device ever does. Role `hub` has no
+password: a peer logs in by signature alone.
 
 ### Three roles
 
@@ -321,11 +323,13 @@ the box's hub-role session:
 1. `GET /sync/summary` on the peer.
 2. Pull register, devices, incidents (`since` per shape, per peer), then entries per device
    above the box's watermark for `(peer, device)`.
-3. Push: devices with `POST /sync/devices`, then one envelope per batch of up to 1000 entries
-   with `POST /sync/entries` — every device the box holds that the peer's summary lacks or is
-   behind on, in `deviceSeq` order, plus the incidents and register entries newer than the
-   peer's watermark. A `hub` session may push any device's entries, so the internet hub ends up
-   with the table's browsers' entries without those browsers ever reaching it.
+3. Push: devices with `POST /sync/devices`, the association's password hashes with
+   `POST /sync/passwords` (the peer keeps the newest `updatedAt`), then one envelope per batch
+   of up to 1000 entries with `POST /sync/entries` — every device the box holds that the peer's
+   summary lacks or is behind on, in `deviceSeq` order, plus the incidents and register entries
+   newer than the peer's watermark. A `hub` session may push any device's entries, so the
+   internet hub ends up with the table's browsers' entries without those browsers ever reaching
+   it.
 4. Record the outcome on the peer row (`GET /peers`, the `peer` event).
 
 The internet hub does not initiate; it syncs back to a box only when that box calls (step 2
@@ -361,7 +365,9 @@ Rules that follow from the table:
   this design adds.
 - A box in setup mode is not a peer and holds no journal: pairing (`POST /peers/pair`) may be
   done from the wizard, but the first round runs when the box is operational and the uplink
-  is up.
+  is up. Pairing itself already logs the box in on the internet hub once and pushes the
+  association's password hashes (`POST /sync/passwords`), so the same passwords log in on both
+  from that moment.
 - Lost box: on the internet hub, `DELETE /admin/devices/{id}` of the box's hub device revokes
   it like any device — its sessions die, nothing it signs is accepted from that moment, the
   remaining boxes see it revoked in their next round; its certificate and DNS token are

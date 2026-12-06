@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 import { setLanguage } from "../i18n/index.svelte.ts";
-import type { BoxStatus } from "../sync/boxTypes.ts";
+import type { BoxStatus, CertBlock } from "../sync/boxTypes.ts";
 import {
   BLOCK_IDS,
   blockText,
@@ -111,6 +111,38 @@ describe("the status blocks", () => {
     expect(cert["certName"]).toBe("gvf.box.bcentral.dk");
     expect(cert["certDaysLeft"]).toBe("89 days left");
     expect(cert["certRenewalResult"]).toBe("ok");
+    expect(cert["certProvider"]).toBe("deSEC");
+    expect(cert["certPendingRecord"]).toBe("—");
+  });
+
+  it("the manual provider's TXT record to publish is a row of the certificate block (P4-11)", () => {
+    const waiting: BoxStatus = {
+      ...golden,
+      cert: {
+        ...(golden.cert as CertBlock),
+        daysLeft: null,
+        provider: "manual",
+        pendingChallenge: {
+          name: "_acme-challenge.gvf.box.bcentral.dk",
+          type: "TXT",
+          value: "MsijOYZxqyjGnFGwhjrhfg-Xgbl5r68WPda0J9EgqqI",
+          since: "2026-12-06T10:00:00Z",
+        },
+      },
+    };
+    const cert = rows(waiting, "certificate");
+    expect(cert["certProvider"]).toBe("manual");
+    expect(cert["certDaysLeft"]).toBe("—");
+    expect(cert["certPendingRecord"]).toBe(
+      "_acme-challenge.gvf.box.bcentral.dk TXT MsijOYZxqyjGnFGwhjrhfg-Xgbl5r68WPda0J9EgqqI",
+    );
+    // No provider reported yet (before the first apply): a dash, never a missing key.
+    const fresh = rows(
+      { ...golden, cert: { name: "gvf.box.bcentral.dk", daysLeft: null } },
+      "certificate",
+    );
+    expect(fresh["certProvider"]).toBe("—");
+    expect(fresh["certPendingRecord"]).toBe("—");
   });
 
   it("a box without UPS, GNSS, NVMe reports or a certificate says not fitted, never an error", () => {

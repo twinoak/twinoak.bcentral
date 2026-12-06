@@ -1,0 +1,96 @@
+# The box's certificate flow end to end against Pebble (P4-11): Pebble is Let's Encrypt's own
+# miniature ACME server, pebble-challtestsrv its mock DNS, and a CoreDNS in front of it serves the
+# test zone's SOA and NS so lego's own propagation check — the zone's authoritative nameservers,
+# asked directly — runs as it does on a box. The "box" container is Debian bookworm with the
+# packages the box has (hub/dev/Dockerfile.box-cert) and runs box/bin/box-cert — the real driver,
+# hooks and systemd-less reload — with lego's exec provider and a hook that posts the TXT record to
+# challtestsrv (the same hook shape as deSEC or Cloudflare), proving issuance, renewal, the manual
+# provider's pending record, a failed run's renewal.json, and the Caddy reload without a real
+# domain. CI runs it (.github/workflows/hub.yml); the task's verify line is
+#
+#   docker compose -f hub/dev/docker-compose.pebble.yml up --build --abort-on-container-exit --exit-code-from box
+#
+# Images are pinned by digest (docs/security.md); the tag each digest was taken from is beside it,
+# with the day. The network is fixed so the servers can be told where the others are.
+
+name: bcentral-pebble
+
+services:
+  pebble:
+    # ghcr.io/letsencrypt/pebble:latest on 2026-12-05 (Pebble 2, built 2026-11-11)
+    image: ghcr.io/letsencrypt/pebble@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef
+    # Pebble validates the challenge through challtestsrv (the zone's nameserver). The
+    # configuration is upstream's with one 90-day profile (pebble/pebble-config.json says why).
+    command: ["-config", "/etc/pebble/pebble-config.json", "-strict", "-dnsserver", "10.30.50.3:53"]
+    volumes:
+      - ./pebble/pebble-config.json:/etc/pebble/pebble-config.json:ro
+    environment:
+      # No artificial delays in the validation.
+      PEBBLE_VA_NOSLEEP: "1"
+      # Never reuse a valid authorization (Pebble's default is half the time): every order in
+      # the test must present its challenge, or the manual-provider and failing-hook steps
+      # would pass without one.
+      PEBBLE_AUTHZREUSE: "0"
+    networks:
+      acme:
+        ipv4_address: 10.30.50.2
+
+  challtestsrv:
+    # ghcr.io/letsencrypt/pebble-challtestsrv:latest on 2026-12-05 (the same build)
+    image: ghcr.io/letsencrypt/pebble-challtestsrv@sha256:0152c8cb506e2ecba2900ed47d23932e27e3e6575a7d2c8ef93c7719ee3dea4c
+    # DNS on 53: lego queries authoritative nameservers on the standard port.
+    command: ["-defaultIPv6", "", "-defaultIPv4", "10.30.50.4", "-dnsserver", ":53"]
+    networks:
+      acme:
+        ipv4_address: 10.30.50.3
+
+  resolver:
+    # coredns/coredns:1.12.4
+    image: coredns/coredns@sha256:986f04c2e15e147d00bdd51e8c51bcef3644b13ff806be7d2ff1b261d6dfbae1
+    command: ["-conf", "/etc/coredns/Corefile"]
+    volumes:
+      - ./pebble/Corefile:/etc/coredns/Corefile:ro
+      - ./pebble/box.bcentral.dk.zone:/etc/coredns/box.bcentral.dk.zone:ro
+    networks:
+      acme:
+        ipv4_address: 10.30.50.5
+
+  box:
+    build:
+      context: ../..
+      dockerfile: hub/dev/Dockerfile.box-cert
+    image: bcentral-box-cert-test:dev
+    depends_on:
+      - pebble
+      - challtestsrv
+      - resolver
+    volumes:
+      - ../..:/repo:ro
+    # The box's system resolver is the test resolver (on a box: its own dnsmasq, then the uplink's
+    # DNS). lego finds the zone and its nameserver through --dns.resolvers, then dials that
+    # nameserver by name through the system resolver; Docker's embedded DNS (127.0.0.11) does not
+    # forward that name, so the three hosts the test reaches by name are pinned in /etc/hosts, as
+    # the test has no internet anyway.
+    dns:
+      - 10.30.50.5
+    extra_hosts:
+      - "pebble:10.30.50.2"
+      - "challtestsrv:10.30.50.3"
+      - "ns.box.bcentral.dk:10.30.50.3"
+    environment:
+      BOX_ACME_SERVER: https://pebble:14000/dir
+      # lego's recursive lookups (the zone, its nameservers) go to the test resolver; the
+      # propagation check itself asks the nameserver the zone names.
+      BOX_ACME_RESOLVERS: 10.30.50.5:53
+      LEGO_CA_CERTIFICATES: /repo/hub/dev/pebble/pebble.minica.pem
+      CHALLTESTSRV: http://challtestsrv:8055
+    command: ["/repo/hub/dev/pebble/box-cert-test.sh"]
+    networks:
+      acme:
+        ipv4_address: 10.30.50.4
+
+networks:
+  acme:
+    ipam:
+      config:
+        - subnet: 10.30.50.0/24
