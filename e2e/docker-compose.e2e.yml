@@ -77,6 +77,11 @@ services:
       ASPNETCORE_URLS: https://+:8443
       ASPNETCORE_Kestrel__Certificates__Default__Path: /certs/internet.pem
       ASPNETCORE_Kestrel__Certificates__Default__KeyPath: /certs/internet-key.pem
+      # P4-17 (uninvited.spec.ts): a vouching code minted here dies after 20 s instead of the
+      # contract's five minutes, so the harness proves the expiry without waiting for it. The
+      # knob can only shorten (deploy/README.md); the box keeps the five minutes the walkthrough
+      # asserts.
+      BCENTRAL_INVITATION_LIFETIME_SECONDS: "20"
     volumes:
       - internet-e2e-data:/data
       - ./.certs:/certs:ro

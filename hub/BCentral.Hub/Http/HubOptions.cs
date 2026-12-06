@@ -29,6 +29,10 @@ public sealed class HubOptions
     public string? ImageVersion { get; init; }
     // How long POST /box/apply waits for the agent (the contract says 30 s; the tests shorten it).
     public TimeSpan ApplyTimeout { get; init; } = Limits.BoxApplyTimeout;
+    // How long a staff invitation code lives (the contract says 5 minutes). The environment may
+    // shorten it, never lengthen it: the e2e harness proves a code dies when its time is up
+    // without waiting five minutes (P4-17).
+    public TimeSpan InvitationLifetime { get; init; } = Limits.InvitationLifetime;
     // The tests turn this on: every JSON response is checked against the contract's schema.
     public bool CheckResponses { get; init; }
 
@@ -75,6 +79,15 @@ public sealed class HubOptions
             }
             applyTimeout = TimeSpan.FromSeconds(seconds);
         }
+        var invitationLifetime = Limits.InvitationLifetime;
+        if (configuration["BCENTRAL_INVITATION_LIFETIME_SECONDS"] is { } lifetimeText)
+        {
+            if (!int.TryParse(lifetimeText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var lifetime) || lifetime < 1 || lifetime > Limits.InvitationLifetime.TotalSeconds)
+            {
+                throw new ArgumentException($"BCENTRAL_INVITATION_LIFETIME_SECONDS must be a whole number of seconds from 1 to {Limits.InvitationLifetime.TotalSeconds}; the contract's lifetime can be shortened, never lengthened");
+            }
+            invitationLifetime = TimeSpan.FromSeconds(lifetime);
+        }
         return new HubOptions
         {
             Role = role,
@@ -92,6 +105,7 @@ public sealed class HubOptions
             TrustedProxies = proxies,
             ImageVersion = Blank(configuration["BCENTRAL_IMAGE_VERSION"]),
             ApplyTimeout = applyTimeout,
+            InvitationLifetime = invitationLifetime,
             CheckResponses = configuration["BCENTRAL_CHECK_RESPONSES"] == "1",
         };
     }
