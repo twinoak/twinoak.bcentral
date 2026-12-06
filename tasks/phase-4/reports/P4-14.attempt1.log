@@ -1,0 +1,29 @@
+﻿# P4-14 attempt 1 - exit 0 - 49 min - session 6894bf40-f817-4b3e-9634-3b08d90cbd1a - turns 391 - cost USD 34.53606800000001
+
+P4-14 is built, verified and committed as `fc9c9ab` on `task/P4-14-points-with-radios`. The working tree is clean, no process of mine is left running, and the report is at `tasks/phase-4/reports/P4-14.md`.
+
+**What was built**
+- **One open operation per hub.** The store refuses a create or a reopen while any incident is open. The switcher lists the open operation, then the closed ones for reading only, and shows a sentence naming the open one instead of the create form. A closed operation is read-only in the journal. The UI word is now Operation / Indsats in both catalogs.
+- **Assignments.** A new `store/assignments.ts` holds the rule and the two writes. Points carry chips with Ô£ò to release and an Assign picker on the Points card, in the origin row and on the handover page. The register gets an "Assigned to" column and the edit view lists the contact's points.
+- **Tagging by rule.** The hub's inbox tags an incoming radio message with the sender's current assignments at arrival through the new `Derive/Assignments.cs` and `RadioJournal.AssignmentsOf`. The client tags a record by hand the same way. Outgoing messages and notes carry the compose card's new Point select, which follows the point last used and defaults a reply to the incoming message's point.
+- **Point filter and board.** Selecting a point filters the journal and the undelivered card, shows a chip with Ô£ò in the top bar, and the handover's message lists follow it. The board shows who is on each open point, with quiet radios marked. Each point on the handover has "Send status request" to its radios as one batch tagged with the point.
+- **Contract example** gained Hans's assignment and a tagged message. The hub and app tests that counted the walkthrough's entries were updated.
+
+**Verify, all green on the final tree**
+
+| Step | Result |
+| --- | --- |
+| `npm run check` / `lint` | clean |
+| `npm run test` | 72 files, 723 passed (20 new) |
+| `npm run build` / `screenshots` | ok; 94 files, no page error |
+| `dotnet format` / `build -warnaserror` / `test` | clean; 0 warnings; 231 passed |
+
+**Not done, said plainly**
+- The e2e spec was adjusted for the one-open rule but the Docker harness was not run. It is not in the task's verify and is listed under follow-ups.
+- Acceptance line 1 is covered by a hub test against the fake companion plus the captures, not by a live two-browser run.
+
+**Open for the reviewer**
+- Whether closing a point should release its contacts. The code follows the contract literally, so a closed point keeps them until released by hand.
+- Whether one point per outgoing message is enough.
+
+## stderr
