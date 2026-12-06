@@ -26,3 +26,4 @@
 - 2026-12-05 23:34 run finished: ok 11, failed 3 [P4-15, P4-13, P4-11], skipped 4 [P4-17, P4-16, P4-14, P4-12]
 - 2026-12-06 17:31 run started: phase 4, 9 task file(s), retries 1, keep going
 - 2026-12-06 18:58 run started: phase 4, 9 task file(s), retries 1, keep going
+- 2026-12-06 19:34 P4-12 OK (merged task/P4-12-peer-sync-scheduler, 36 min)

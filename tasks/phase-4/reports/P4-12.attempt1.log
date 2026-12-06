@@ -1,0 +1,31 @@
+﻿# P4-12 attempt 1 - exit 0 - 36 min - session 98d0a1c8-9282-4644-a8d3-53ac03849c63 - turns 224 - cost USD 21.553950500000006
+
+The process-list check is refused by the permission layer in every form, so I'm stopping there: the e2e runner exited 0 after its own teardown, Docker shows no containers or networks of this task, and the .NET build servers are shut down. Nothing else is pending, so here is the recap.
+
+**P4-12 is built, verified and committed** as `469efe5` on `task/P4-12-peer-sync-scheduler`, with the report at `tasks/phase-4/reports/P4-12.md`. The working tree is clean and the branch is not merged, as the runbook wants.
+
+**What was built**
+
+- **Hub scheduler and round.** `PeerSyncService` ticks every second on a box, reads the agent's `status.json` for the uplink, and runs the contract's round with each internet peer every 60 s while the uplink is up, at once when it comes up, at once on sync-now, and never while it is down. `PeerRound` pulls register and devices first, then incidents, then entries per device through the same union merge and ownership rule as a hub-session push, then pushes devices, password hashes and entry envelopes of up to 1000. Watermarks per shape and per device live in the store's meta table and move page by page, so an interrupted round is finished by the next.
+- **Route.** Sync-now answers 202 with the row marked syncing, 409 `sync_running`, 409 `uplink_down`, and on the internet hub 409 `not_initiator`.
+- **App.** The box portal keeps the peer rows live from the `peer` event, and the "Last synced" popover gains the line "Internet hub: 40 s ago" or "waiting for uplink", in English and Danish.
+- **e2e.** The stack gains an internet hub served over real HTTPS by Kestrel with a self-signed certificate the runner writes, and the walkthrough gains three steps with a third browser at home.
+
+**Verify results**
+
+| Step | Result |
+| --- | --- |
+| `dotnet format`, `build -warnaserror`, `test` | clean, 0 errors, 229 passed |
+| `npm run e2e` | 13 passed, exit 0 |
+| app check, lint, test, build | all exit 0, 676 tests |
+
+The e2e timings that matter: the table's incident was on the internet hub 1.2 s after the uplink flag went up, and a note typed at home reached the table in 60 s.
+
+**Two things worth the reviewer's eye**
+
+- `not_initiator` is not in the contract. The contract gives sync-now no answer for the hub that cannot start a round, so I chose an honest 409 and listed it as a follow-up.
+- The e2e harness files were not Prettier-formatted on main, so the formatting pass rewrapped a few unrelated lines in `e2e/run.mjs` and the spec. The report says so under Decisions.
+
+The report's follow-ups also restate the P4-03 point that now bites: the box has two device rows on the internet hub with one key, so `box revoke` stops its logins but does not revoke the device its entries carry.
+
+## stderr
