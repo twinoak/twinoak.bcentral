@@ -298,6 +298,17 @@ check "agent: every golden ends with a newline" bash -c 'for f in box/agent/gold
 grep_check "provision: the agent installed executable" 'install_file "\$SRC/agent/box-agent" "\$LIB/agent/box-agent" 755' box/provision.sh
 grep_check "box-data: /data/box.json is the hub's file" '^ln -sfn hub/box\.json "\$DATA/box\.json"$' box/bin/box-data
 
+echo "adversarial (P4-17, docs/threat-model.md: hostile box.json values are refused before rendering)"
+# The P4-09 hostile cases and the threat model's own, each through the agent's validator and its
+# apply against a fake system: one line per case, from the script itself; a case that got through
+# fails the section.
+if out=$(env PYTHONDONTWRITEBYTECODE=1 python3 box/check/adversarial.py 2>&1); then
+	printf '%s\n' "$out"
+else
+	printf '%s\n' "$out"
+	fail "adversarial: a hostile box.json got through (see the lines above)"
+fi
+
 echo "hardware settings (docs/box-hardware.md)"
 B=box/boot/bcentral.txt
 grep_check "config.txt: onboard wifi off" '^dtoverlay=disable-wifi$' $B

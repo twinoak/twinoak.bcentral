@@ -4,6 +4,10 @@ Written 2026-12-05, before phase 4 is built. The question it answers: how is one
 BCentral kept to that association — its staff, its boxes, its data — on a box in a cupboard
 and on a hub on the public internet.
 
+Every control in the table below has a test that attacks it from the outside and fails to get
+through, or a named reason why not: [docs/threat-model.md](threat-model.md) (P4-17) is the table of
+asset, attacker, control and test id.
+
 ## What is protected
 
 The journal (who said what, when, where, phone numbers, addresses of residents in trouble),

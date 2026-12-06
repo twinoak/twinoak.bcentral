@@ -36,15 +36,27 @@ public static class BoxRoutes
             .Operation("verifyJournal", [(200, "JournalVerification"), (401, "Error"), (403, "Error"), (501, "Error")]);
     }
 
+    // The box belongs to its home association: a session of another tenant (a store that holds two
+    // associations) is answered 404 on every box route, as anything cross-tenant is (P4-17; the
+    // box.json, the flags and the journal it verifies are the home association's).
+    private static IResult? NotHome(Session session, HomeAssociation home)
+    {
+        return session.AssociationId == home.AssociationId ? null : Errors.NotFound();
+    }
+
     // The box status page's "Verify journal" (P4-16): every entry of the association checked
     // against the devices the hub holds, the same check `bcentral verify` runs on an export.
     // Staff or admin; read-only.
-    private static IResult VerifyJournal(HttpContext context, HubOptions options, SqliteStore store, IClock clock)
+    private static IResult VerifyJournal(HttpContext context, HubOptions options, HomeAssociation home, SqliteStore store, IClock clock)
     {
         var (session, error) = Guard.StaffOrAdmin(context);
         if (error is not null)
         {
             return error;
+        }
+        if (NotHome(session!, home) is { } foreign)
+        {
+            return foreign;
         }
         if (!options.IsBox)
         {
@@ -56,7 +68,7 @@ public static class BoxRoutes
     }
 
     // Staff, admin or the wizard's setup session (the wizard polls presence).
-    private static IResult Status(HttpContext context, HubOptions options, BoxStatusReader reader)
+    private static IResult Status(HttpContext context, HubOptions options, HomeAssociation home, BoxStatusReader reader)
     {
         var resolution = context.RequestServices.GetRequiredService<Sessions>().Resolve(context);
         if (resolution.Session is null)
@@ -67,6 +79,10 @@ public static class BoxRoutes
         {
             return Errors.Forbidden(ErrorCodes.StaffRoleRequired, "A staff, admin or setup session is required here.");
         }
+        if (NotHome(resolution.Session, home) is { } foreign)
+        {
+            return foreign;
+        }
         if (!options.IsBox)
         {
             return Errors.NotABox();
@@ -74,12 +90,16 @@ public static class BoxRoutes
         return Wire.Ok(reader.Current());
     }
 
-    private static IResult GetConfig(HttpContext context, HubOptions options, BoxFiles files)
+    private static IResult GetConfig(HttpContext context, HubOptions options, HomeAssociation home, BoxFiles files)
     {
-        var (_, error) = Guard.AdminOrSetup(context);
+        var (session, error) = Guard.AdminOrSetup(context);
         if (error is not null)
         {
             return error;
+        }
+        if (NotHome(session!, home) is { } foreign)
+        {
+            return foreign;
         }
         if (!options.IsBox)
         {
@@ -91,12 +111,16 @@ public static class BoxRoutes
         return stored is null ? Errors.NotFound() : Wire.Ok(BoxConfigs.Readable(stored));
     }
 
-    private static async Task<IResult> PutConfig(HttpContext context, HubOptions options, BoxFiles files, OpenApiContract contract, SqliteStore store, ILogger<BoxFiles> logger)
+    private static async Task<IResult> PutConfig(HttpContext context, HubOptions options, HomeAssociation home, BoxFiles files, OpenApiContract contract, SqliteStore store, ILogger<BoxFiles> logger)
     {
         var (session, error) = Guard.AdminOrSetup(context);
         if (error is not null)
         {
             return error;
+        }
+        if (NotHome(session!, home) is { } foreign)
+        {
+            return foreign;
         }
         if (!options.IsBox)
         {
@@ -133,12 +157,16 @@ public static class BoxRoutes
     }
 
     // Writes the flag with a request id and waits for the agent's result that names it.
-    private static async Task<IResult> Apply(HttpContext context, HubOptions options, BoxFiles files, SqliteStore store, IClock clock, ILogger<BoxFiles> logger)
+    private static async Task<IResult> Apply(HttpContext context, HubOptions options, HomeAssociation home, BoxFiles files, SqliteStore store, IClock clock, ILogger<BoxFiles> logger)
     {
         var (session, error) = Guard.AdminOrSetup(context);
         if (error is not null)
         {
             return error;
+        }
+        if (NotHome(session!, home) is { } foreign)
+        {
+            return foreign;
         }
         if (!options.IsBox)
         {
@@ -225,12 +253,16 @@ public static class BoxRoutes
             .Select(i => $"{Fields.String(i, "item")} {Fields.String(i, "result")}"));
     }
 
-    private static IResult Reboot(HttpContext context, HubOptions options, BoxFiles files, IClock clock, ILogger<BoxFiles> logger)
+    private static IResult Reboot(HttpContext context, HubOptions options, HomeAssociation home, BoxFiles files, IClock clock, ILogger<BoxFiles> logger)
     {
         var (session, error) = Guard.Admin(context);
         if (error is not null)
         {
             return error;
+        }
+        if (NotHome(session!, home) is { } foreign)
+        {
+            return foreign;
         }
         if (!options.IsBox)
         {
@@ -241,12 +273,16 @@ public static class BoxRoutes
         return Results.StatusCode(202);
     }
 
-    private static async Task<IResult> FactoryReset(HttpContext context, HubOptions options, BoxFiles files, Presence presence, Audit audit, IClock clock, ILogger<BoxFiles> logger)
+    private static async Task<IResult> FactoryReset(HttpContext context, HubOptions options, HomeAssociation home, BoxFiles files, Presence presence, Audit audit, IClock clock, ILogger<BoxFiles> logger)
     {
         var (session, error) = Guard.Admin(context);
         if (error is not null)
         {
             return error;
+        }
+        if (NotHome(session!, home) is { } foreign)
+        {
+            return foreign;
         }
         if (!options.IsBox)
         {

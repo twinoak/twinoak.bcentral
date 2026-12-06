@@ -34,13 +34,20 @@ public static class RadioRoutes
     }
 
     // The session, then the radio: a staff or admin session first (as the contract orders the
-    // answers), then 503 when this hub has no radio.
+    // answers), then 503 when this hub has no radio — and the radio is the home association's:
+    // a session of another tenant on the same hub has no radio here either (P4-17; without the
+    // rule a device of a second association could transmit, and write radio facts, in the home
+    // association's journal).
     private static (Session? Session, IResult? Error) Admit(HttpContext context, RadioService radio, SqliteStore store)
     {
         var (session, error) = Guard.StaffOrAdmin(context);
         if (error is not null)
         {
             return (null, error);
+        }
+        if (session!.AssociationId != radio.Journal.AssociationId)
+        {
+            return (null, Errors.NoRadioHere(null));
         }
         if (!radio.HasRadio)
         {

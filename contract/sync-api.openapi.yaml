@@ -2053,7 +2053,9 @@ components:
       type: object
       properties:
         id:
-          $ref: "#/components/schemas/Ulid"
+          type: string
+          pattern: "^([0-9A-HJKMNP-TV-Z]{26})?$"
+          description: The object's id; empty when the object carried no valid id (`invalid_schema`, the `pointer` names the field), since a hub never echoes a malformed id (P4-17).
         kind:
           type: string
           enum: [entry, incident, register, device]

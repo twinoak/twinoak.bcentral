@@ -72,6 +72,7 @@ publicKey}`) and is an admin; it mints invitation codes for the staff devices
 | `BCENTRAL_PUBLIC_URL` | `https://hub.<domain>` / `https://<name>.box.<domain>` | the hub's origin as the browser sees it: devices sign it at login, it is the first entry of `/auth/me`'s `hubs`, and a box pairing with this hub must use exactly this url. Set it to what you actually serve on (`http://localhost:8080` for a local run) |
 | `BCENTRAL_DATA` | `/data` in the image | the data directory: `bcentral.sqlite`, `backups/`, and on a box the files shared with the agent (`box.json`, `status.json`, the apply and reboot flags; hub/README.md) |
 | `BCENTRAL_APPLY_TIMEOUT_SECONDS` | `30` | how long `POST /box/apply` waits for the box agent's result before 504 `agent_timeout` (the contract says 30 s; the tests shorten it) |
+| `BCENTRAL_INVITATION_LIFETIME_SECONDS` | `300` | how long a staff invitation code lives; the contract's five minutes can be **shortened** here (1–300), never lengthened — the e2e harness sets 20 on its internet hub to prove a code dies when its time is up (P4-17). Leave it unset on a real hub |
 | `BCENTRAL_CONTRACT` | `/contract` in the image | where `journal.schema.json` and `sync-api.openapi.yaml` are read from; never copied into the hub |
 | `BCENTRAL_APP` | `/app` in the image | the Vite build to serve; the checkout's `app/dist` when running from source |
 | `BCENTRAL_STAFF_PASSWORD_HASH` | — | the staff password's hash, **first-start bootstrap only**: after the first start the hashes live in the store, `POST /admin/password` changes them without a restart, and a box that pairs pushes the association's hashes (P4-11), so the passwords set in the wizard log in here too |
@@ -321,6 +322,23 @@ missing or the CA refuses, the script says so and exits 1, and the remaining exp
 certificate's lifetime, at most 90 days. Then, from the remaining box's portal: the staff and
 admin passwords and the wifi passphrase are changed, and the remaining boxes are paired again
 (`app/README.md`, "A box is lost").
+
+### 10. After a deployment — `check-headers.sh`
+
+`deploy/check-headers.sh https://hub.<domain>` is the check from the outside (P4-17,
+`docs/threat-model.md`): with nothing but curl it reads the security headers off the app, an
+API route, a 401 and a 404 (nosniff, no-referrer, the permissions policy, the CSP without
+`unsafe-*`, HSTS over https), checks that plain http redirects to https and that the chain
+verifies, walks `/admin/*`, `/box/*`, `/sync/*`, `/events`, `/radio/*` and `/peers` without a
+session (401 `session_required`, no cookie set, a forged cookie refused, a POST without
+`X-BCentral-Request` 403, an unknown origin without a CORS allowance, a 2 MiB body 413). With
+`--code <6 digits>` — a fresh invitation read off a logged-in device — it also enrols a throwaway
+device to read the session cookie's flags off the wire (`__Host-bcentral`, `Secure`, `HttpOnly`,
+`SameSite=Strict`, `Path=/`), checks the cookie is a session and that the logout kills it, and
+prints the device's id: revoke it in the portal afterwards (Settings → Box → Devices). Run it
+against the internet hub from anywhere, and against a box from the box's wifi
+(`https://<short>.box.<domain>`). One line per check, exit 1 when anything failed; the output
+goes into the task's report.
 
 ### Upgrading
 

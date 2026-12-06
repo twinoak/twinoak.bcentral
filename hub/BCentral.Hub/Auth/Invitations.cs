@@ -19,14 +19,17 @@ public sealed class Invitations
     private readonly SqliteStore store;
     private readonly IClock clock;
     private readonly RateLimits limits;
+    private readonly TimeSpan staffLifetime;
     private readonly object gate = new();
     private DateTimeOffset? pausedUntil;
 
-    public Invitations(SqliteStore store, IClock clock, RateLimits limits)
+    public Invitations(SqliteStore store, IClock clock, RateLimits limits, HubOptions options)
     {
         this.store = store;
         this.clock = clock;
         this.limits = limits;
+        // The contract's five minutes, or shorter when the environment says so (HubOptions).
+        staffLifetime = options.InvitationLifetime;
     }
 
     // Seconds until minting resumes, null while it is not paused.
@@ -51,7 +54,7 @@ public sealed class Invitations
     public (string Code, DateTimeOffset ExpiresAt) MintStaff(string associationId, string voucherDeviceId)
     {
         var now = clock.Now;
-        var expiresAt = now + Limits.InvitationLifetime;
+        var expiresAt = now + staffLifetime;
         var open = store.RecentInvitations(now).Where(i => !i.Used && !i.Dead && i.ExpiresAt > now).Select(i => i.Code).ToHashSet(StringComparer.Ordinal);
         string code;
         do
