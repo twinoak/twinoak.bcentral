@@ -94,6 +94,11 @@ There is no peer token and no bearer token anywhere: peers are devices of role `
 a one-time code (`contract/sync-protocol.md`). Nothing in the environment is read after the first
 start except the role, mode, names, paths, proxies and the radio settings.
 
+The box syncs with this hub by itself (P4-12, `hub/README.md` "Peer sync"): a round every 60 s
+while the box's agent reports the uplink up, at once when it comes up, never while it is down;
+the internet hub initiates nothing. Both hubs of an association must carry the same
+`BCENTRAL_ASSOCIATION_ID`, or the box's devices and entries are another tenant's to this hub.
+
 A box runs with the companion on USB: `-e BCENTRAL_RADIO=serial:/dev/ttyACM0 --device
 /dev/ttyACM0` (the compose file for the box is `box/compose/`). Without a radio, the fake
 companion (`hub/README.md`) stands in: `BCENTRAL_RADIO=tcp:host.docker.internal:5000` from a

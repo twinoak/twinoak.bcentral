@@ -70,6 +70,10 @@ public static class HubHost
         builder.Services.AddSingleton<BoxFiles>();
         builder.Services.AddSingleton<BoxStatusReader>();
         builder.Services.AddHostedService<BoxStatusWatcher>();
+        // Peer sync (P4-12): on a box, a round with the internet hub every 60 s while the agent
+        // says the uplink is up; the route /peers/{id}/sync-now asks the same service.
+        builder.Services.AddSingleton<PeerSyncService>();
+        builder.Services.AddHostedService(sp => sp.GetRequiredService<PeerSyncService>());
 
         var app = builder.Build();
         var peers = app.Services.GetRequiredService<PeerDirectory>();

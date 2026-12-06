@@ -5,7 +5,10 @@
 // DOM: the hub's SSE events land in the store and the rows re-render, and the test asserts the
 // rendered state with an explicit timeout; there is no sleep. The fake is driven over its
 // control port (hub/BCentral.Hub.FakeCompanion, `--control-port`); the hub container is stopped
-// and started with docker compose.
+// and started with docker compose. Steps 10–12 (P4-12) add the internet hub of the stack and a
+// third context, C, a laptop at home: the box pairs with the internet hub, the test plays the
+// box agent by writing the uplink flag into the box's status.json, and a note typed at the
+// table reaches C within 90 s of the uplink coming up — and one typed at home reaches the table.
 //
 // The stack is e2e/docker-compose.e2e.yml, brought up by e2e/run.mjs (`npm run e2e`); this file
 // can also be run against a stack that is already up with `npm run e2e:test`.
@@ -20,10 +23,9 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.join(here, "..");
 // The staff's words, so a renamed label breaks the test and not a hard-coded Danish string.
-const da = JSON.parse(readFileSync(path.join(repo, "app", "src", "i18n", "da.json"), "utf8")) as Record<
-  string,
-  string
->;
+const da = JSON.parse(
+  readFileSync(path.join(repo, "app", "src", "i18n", "da.json"), "utf8"),
+) as Record<string, string>;
 
 const COMPOSE = ["compose", "-f", path.join(here, "docker-compose.e2e.yml"), "-p", "bcentral-e2e"];
 const CONTROL_PORT = Number(process.env["E2E_CONTROL_PORT"] ?? "5001");
@@ -43,6 +45,11 @@ const NOTE_B = "Bo noterer: pumpen er på vej";
 const NOTE_OFFLINE = "Bo noterer offline: boksen er væk";
 const TO_ALL = "Meld status for jeres vej inden 21:00";
 const DRILL_ORDER = "Meld status";
+// The internet hub of docker-compose.e2e.yml (P4-12): its origin as the box pairs with it and
+// as C's browser opens it (playwright.config.ts resolves the name to 127.0.0.1).
+const INTERNET_URL = "https://internet:8443";
+const NOTE_TO_INTERNET = "Anne noterer: skal også nå internet-hubben";
+const NOTE_FROM_INTERNET = "Carl noterer hjemmefra: set på internet-hubben";
 
 // --- the fake and the stack -----------------------------------------------------------------
 
@@ -75,6 +82,81 @@ function composeLogs(): string {
   });
 }
 
+// --- the internet hub and the box's uplink (P4-12) -------------------------------------------
+
+// `bcentral box add e2e` on the internet hub: the one-time pairing code, on stdout.
+function pairingCode(): string {
+  const out = execFileSync(
+    "docker",
+    [...COMPOSE, "exec", "-T", "internet", "dotnet", "bcentral.dll", "box", "add", "e2e"],
+    { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] },
+  );
+  const code = out.trim().split("\n").at(-1)?.trim() ?? "";
+  if (!/^[A-Z2-7]{16}$/.test(code)) {
+    throw new Error(`box add did not print a pairing code: ${JSON.stringify(out)}`);
+  }
+  return code;
+}
+
+// The box agent is this test: status.json under the box's /data with the uplink flag, written
+// whole and renamed into place as the agent does (contract BoxStatus; sync-protocol.md "One
+// round between hubs": the round runs while `uplink.up` is true, never while it is false).
+function setUplink(up: boolean): void {
+  const status = JSON.stringify({
+    mode: "operational",
+    at: new Date().toISOString(),
+    presence: { open: false, until: null },
+    uplink: { kind: "ethernet", up, interface: "eth0", at: new Date().toISOString() },
+  });
+  compose(
+    "exec",
+    "-T",
+    "hub",
+    "sh",
+    "-c",
+    `printf '%s' '${status}' > /data/status.json.tmp && mv /data/status.json.tmp /data/status.json`,
+  );
+}
+
+// POST /peers/pair from the box's admin device (A): the box enrols its key on the internet hub.
+async function pair(page: Page, url: string, code: string): Promise<{ id: string; url: string }> {
+  const outcome = await page.evaluate(
+    async ({ url, code }) => {
+      const response = await fetch("/peers/pair", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-BCentral-Request": "1" },
+        credentials: "include",
+        body: JSON.stringify({ url, code }),
+      });
+      return {
+        status: response.status,
+        body: (await response.json()) as { id: string; url: string },
+      };
+    },
+    { url, code },
+  );
+  if (outcome.status !== 201) {
+    throw new Error(`pairing answered ${outcome.status}: ${JSON.stringify(outcome.body)}`);
+  }
+  return outcome.body;
+}
+
+// The incidents a hub holds, read with the page's session: what has crossed the peer link.
+async function incidentNames(page: Page): Promise<string[]> {
+  return page.evaluate(async () => {
+    const response = await fetch("/sync/incidents", { credentials: "include" });
+    const body = (await response.json()) as { incidents?: { name: string }[] };
+    return (body.incidents ?? []).map((incident) => incident.name);
+  });
+}
+
+// The sync chip's popover on a box carries the peer line (P4-12): open, read, close.
+async function expectPeerLine(page: Page, text: string): Promise<void> {
+  await chip(page, "sync").locator("button.chip").click();
+  await expect(chip(page, "sync")).toContainText(text);
+  await page.keyboard.press("Escape");
+}
+
 // --- the screens --------------------------------------------------------------------------
 
 function timelineRow(page: Page, text: string): Locator {
@@ -97,7 +179,11 @@ async function expectSyncLive(page: Page, timeout = 30_000): Promise<void> {
   await expect(chip(page, "sync")).toHaveAttribute("data-tint", "neutral", { timeout });
 }
 
-async function expectRadio(page: Page, state: "connected" | "disconnected", timeout = 60_000): Promise<void> {
+async function expectRadio(
+  page: Page,
+  state: "connected" | "disconnected",
+  timeout = 60_000,
+): Promise<void> {
   await expect(chipLabel(page, "radio")).toHaveText(da[`radio.status.${state}`]!, { timeout });
   await expect(chip(page, "radio")).toHaveAttribute(
     "data-tint",
@@ -127,7 +213,10 @@ async function enrolAdmin(page: Page, deviceName: string): Promise<void> {
       ]);
       await new Promise<void>((resolve, reject) => {
         const tx = db.transaction("meta", "readwrite");
-        tx.objectStore("meta").put({ privateKey: pair.privateKey, publicKey: pair.publicKey }, "deviceKey");
+        tx.objectStore("meta").put(
+          { privateKey: pair.privateKey, publicKey: pair.publicKey },
+          "deviceKey",
+        );
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
       });
@@ -146,10 +235,18 @@ async function enrolAdmin(page: Page, deviceName: string): Promise<void> {
       if (response.status !== 201) {
         return { error: `${response.status} ${JSON.stringify(body)}` };
       }
-      const settings = JSON.parse(localStorage.getItem("bcentral.settings") ?? "{}") as Record<string, unknown>;
+      const settings = JSON.parse(localStorage.getItem("bcentral.settings") ?? "{}") as Record<
+        string,
+        unknown
+      >;
       localStorage.setItem(
         "bcentral.settings",
-        JSON.stringify({ ...settings, deviceId: body.deviceId, enrolledOn: location.origin, deviceName: name }),
+        JSON.stringify({
+          ...settings,
+          deviceId: body.deviceId,
+          enrolledOn: location.origin,
+          deviceName: name,
+        }),
       );
       return { deviceId: body.deviceId };
     },
@@ -189,13 +286,20 @@ async function enrolWithCode(page: Page, code: string, deviceName: string): Prom
 // What A writes locally reaches the hub on the next push (coalesced 300 ms after the write); a
 // radio action that names it is refused until then. The test waits on the hub's own state,
 // read with the page's session, before it asks the radio for anything.
-async function expectHubHolds(page: Page, shape: "incidents" | "register", name: string): Promise<void> {
+async function expectHubHolds(
+  page: Page,
+  shape: "incidents" | "register",
+  name: string,
+): Promise<void> {
   await expect
     .poll(
       () =>
         page.evaluate(async (kind) => {
           const response = await fetch(`/sync/${kind}`, { credentials: "include" });
-          const body = (await response.json()) as Record<string, { name?: string; label?: string }[]>;
+          const body = (await response.json()) as Record<
+            string,
+            { name?: string; label?: string }[]
+          >;
           return (body[kind] ?? []).map((item) => item.name ?? item.label ?? "");
         }, shape),
       { timeout: 10_000 },
@@ -255,8 +359,11 @@ test.describe.configure({ mode: "serial" });
 
 let contextA: BrowserContext;
 let contextB: BrowserContext;
+// C: a laptop at home, a client of the internet hub (P4-12).
+let contextC: BrowserContext;
 let a: Page;
 let b: Page;
+let c: Page;
 const pageErrors: string[] = [];
 // Timings worth reading in the report: how long each promised event took.
 const timings: string[] = [];
@@ -272,12 +379,14 @@ test.beforeAll(async ({ browser }, testInfo) => {
   };
   contextA = await browser.newContext(options);
   contextB = await browser.newContext(options);
+  contextC = await browser.newContext({ ...options, baseURL: INTERNET_URL });
   // What the staff's browser holds before the app starts: the operator's name and Danish; the
   // device id comes from the hub at enrolment. Headless Chromium refuses persistent storage,
   // which an installed app is granted, so the promise is given here.
   for (const [context, operator] of [
     [contextA, "Anne"],
     [contextB, "Bo"],
+    [contextC, "Carl"],
   ] as const) {
     await context.addInitScript((name: string) => {
       if (localStorage.getItem("bcentral.settings") === null) {
@@ -289,8 +398,10 @@ test.beforeAll(async ({ browser }, testInfo) => {
   }
   a = await contextA.newPage();
   b = await contextB.newPage();
+  c = await contextC.newPage();
   a.on("pageerror", (error) => pageErrors.push(`A: ${error.message}`));
   b.on("pageerror", (error) => pageErrors.push(`B: ${error.message}`));
+  c.on("pageerror", (error) => pageErrors.push(`C: ${error.message}`));
 });
 
 test.afterEach(async ({}, testInfo) => {
@@ -300,6 +411,7 @@ test.afterEach(async ({}, testInfo) => {
   for (const [name, page] of [
     ["A", a],
     ["B", b],
+    ["C", c],
   ] as const) {
     const file = testInfo.outputPath(`${name}.png`);
     await page.screenshot({ path: file, fullPage: true });
@@ -314,6 +426,7 @@ test.afterAll(async () => {
   }
   await contextA?.close();
   await contextB?.close();
+  await contextC?.close();
 });
 
 test("1. two contexts log in: A as the first device, B with A's invitation code", async () => {
@@ -357,7 +470,9 @@ test("2. A sends to Hans: both see sent, then delivered", async () => {
   const deliveredA = Date.now() - started;
   await expect(slot(timelineRow(b, ORDER), "delivered")).toHaveAttribute("data-shape", "filled");
   const deliveredB = Date.now() - started;
-  timings.push(`step 2: sent on A after ${sentA} ms, on B ${sentB} ms; delivered on A ${deliveredA} ms, on B ${deliveredB} ms`);
+  timings.push(
+    `step 2: sent on A after ${sentA} ms, on B ${sentB} ms; delivered on A ${deliveredA} ms, on B ${deliveredB} ms`,
+  );
   // The fake received the text as typed (no drill prefix, text-protocol.md v2).
   const sends = await fake("sends");
   expect(sends).toHaveLength(1);
@@ -412,14 +527,17 @@ test("5. A sends to all three: both see one batch row draining to 3/3", async ()
   await expect(slot(batchA, "delivered")).toHaveText("3/3");
   await expect(slot(batchB, "sent")).toHaveText("3/3");
   await expect(slot(batchB, "delivered")).toHaveText("3/3");
-  timings.push(`step 5: batch of 3 drained on both after ${Date.now() - started} ms (first delivered reading ${firstReading})`);
+  timings.push(
+    `step 5: batch of 3 drained on both after ${Date.now() - started} ms (first delivered reading ${firstReading})`,
+  );
   const sends = await fake("sends");
   expect(sends).toHaveLength(4);
-  expect(sends.slice(1).map((line) => line.slice(0, 17)).sort()).toEqual([
-    "to 101010101010… ",
-    "to 111111111111… ",
-    "to 121212121212… ",
-  ]);
+  expect(
+    sends
+      .slice(1)
+      .map((line) => line.slice(0, 17))
+      .sort(),
+  ).toEqual(["to 101010101010… ", "to 111111111111… ", "to 121212121212… "]);
 });
 
 test("6. the hub container stopped: both say not connected, B adds a note; started: A sees it", async () => {
@@ -442,7 +560,9 @@ test("6. the hub container stopped: both say not connected, B adds a note; start
   const arrived = Date.now() - started;
   await expectSyncLive(a, 60_000);
   await expectSyncLive(b, 60_000);
-  timings.push(`step 6: both chips said not connected ${noticed} ms after the stop; B's offline note reached A ${arrived} ms after the start`);
+  timings.push(
+    `step 6: both chips said not connected ${noticed} ms after the stop; B's offline note reached A ${arrived} ms after the start`,
+  );
 });
 
 test("7. the fake drops the companion link: both chips disconnected; it returns: connected", async () => {
@@ -461,14 +581,19 @@ test("7. the fake drops the companion link: both chips disconnected; it returns:
   // while; it comes back without anyone touching the browser.
   await expectRadio(a, "connected", 90_000);
   await expectRadio(b, "connected", 90_000);
-  timings.push(`step 7: disconnected on both ${noticed} ms after the drop; connected again ${Date.now() - returned} ms after the return`);
+  timings.push(
+    `step 7: disconnected on both ${noticed} ms after the drop; connected again ${Date.now() - returned} ms after the return`,
+  );
 });
 
 test("8. a drill incident: the fake receives the text with the ØVELSE prefix", async () => {
   await createIncident(a, DRILL, true);
   await expect(a.locator(".chip-drill")).toBeVisible();
   await sendMeshCore(a, "Hans", DRILL_ORDER);
-  await expect(slot(timelineRow(a, DRILL_ORDER), "delivered")).toHaveAttribute("data-shape", "filled");
+  await expect(slot(timelineRow(a, DRILL_ORDER), "delivered")).toHaveAttribute(
+    "data-shape",
+    "filled",
+  );
   const sends = await fake("sends");
   expect(sends).toHaveLength(5);
   expect(sends[4]).toMatch(new RegExp(`: ØVELSE ${DRILL_ORDER}$`));
@@ -476,6 +601,72 @@ test("8. a drill incident: the fake receives the text with the ØVELSE prefix", 
   expect(sends[0]).toMatch(new RegExp(`: ${ORDER}$`));
 });
 
-test("9. no page error on either screen", async () => {
+test("10. the box pairs with the internet hub; while the uplink is down nothing crosses", async () => {
+  // The code from the internet hub's CLI, redeemed by the box's admin device (A).
+  const code = pairingCode();
+  await a.goto("/#/journal");
+  await expectSyncLive(a);
+  const peer = await pair(a, INTERNET_URL, code);
+  expect(peer.url).toBe(INTERNET_URL);
+  // The agent says the uplink is down: no round runs.
+  setUplink(false);
+  // C, at home, is the first device of the internet hub; it holds no incident of the table's.
+  await enrolAdmin(c, "E2E C (hjemme)");
+  await expectSyncLive(c);
+  expect(await incidentNames(c)).toEqual([]);
+  // A types the note the internet hub must get once the uplink is up; B, at the table, sees it.
+  await pickIncident(a, INCIDENT);
+  await addNote(a, NOTE_TO_INTERNET);
+  await expect(timelineRow(a, NOTE_TO_INTERNET)).toBeVisible();
+  await expect(timelineRow(b, NOTE_TO_INTERNET)).toBeVisible();
+  // Five seconds later the internet hub still has nothing of the table's, and the box's sync
+  // chip says why: waiting for the uplink.
+  await c.waitForTimeout(5_000);
+  expect(await incidentNames(c)).toEqual([]);
+  await expectPeerLine(a, da["sync.peer.waiting"]!);
+});
+
+test("11. the uplink comes up: within 90 s the note typed on the box is on the internet hub's client", async () => {
+  const started = Date.now();
+  setUplink(true);
+  await expect
+    .poll(() => incidentNames(c), { timeout: 90_000, intervals: [1_000] })
+    .toContain(INCIDENT);
+  const crossed = Date.now() - started;
+  await pickIncident(c, INCIDENT);
+  await expect(timelineRow(c, NOTE_TO_INTERNET)).toBeVisible({
+    timeout: Math.max(1_000, 90_000 - (Date.now() - started)),
+  });
+  const shown = Date.now() - started;
+  expect(shown).toBeLessThan(90_000);
+  await expect(timelineRow(c, NOTE_TO_INTERNET)).toHaveAttribute("data-type", "note");
+  // The register came in the same round, before the entries: C knows the three radios.
+  const labels = await c.evaluate(async () => {
+    const response = await fetch("/sync/register", { credentials: "include" });
+    const body = (await response.json()) as { register?: { label: string }[] };
+    return (body.register ?? []).map((entry) => entry.label);
+  });
+  for (const [label] of RADIOS) {
+    expect(labels).toContain(label);
+  }
+  // The box's sync chip now says when the internet hub was last synced.
+  await expectPeerLine(a, da["sync.peer.synced"]!.split("{")[0]!);
+  timings.push(
+    `step 11: the table's incident was on the internet hub ${crossed} ms after the uplink came up; the note on C's screen after ${shown} ms`,
+  );
+});
+
+test("12. a note typed at home is on both screens at the table within 90 s", async () => {
+  const started = Date.now();
+  await addNote(c, NOTE_FROM_INTERNET);
+  await expect(timelineRow(c, NOTE_FROM_INTERNET)).toBeVisible();
+  // The box's next round (every 60 s while the uplink is up) pulls it; the stream fans it out.
+  await expect(timelineRow(a, NOTE_FROM_INTERNET)).toBeVisible({ timeout: 90_000 });
+  await expect(timelineRow(b, NOTE_FROM_INTERNET)).toBeVisible({ timeout: 90_000 });
+  await expect(timelineRow(a, NOTE_FROM_INTERNET)).toHaveAttribute("data-type", "note");
+  timings.push(`step 12: C's note on A and B after ${Date.now() - started} ms`);
+});
+
+test("13. no page error on any screen", async () => {
   expect(pageErrors).toEqual([]);
 });

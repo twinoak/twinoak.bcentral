@@ -19,7 +19,13 @@
     togglePopover,
   } from "../lib/popover.svelte.ts";
   import { navigate } from "../lib/router.svelte.ts";
-  import { statusChips, type ChipAction, type ChipId, type Text } from "../lib/statusChips.ts";
+  import {
+    statusChips,
+    type ChipAction,
+    type ChipId,
+    type PeerLineInput,
+    type Text,
+  } from "../lib/statusChips.ts";
   import { updater } from "../lib/updates.svelte.ts";
   import { certChip, uplinkChip } from "../lib/boxStatus.ts";
   import { boxPortal, hubRadio, onBox, sync } from "../sync/index.ts";
@@ -59,6 +65,27 @@
   const nextAttempt = $derived(sync.nextAttemptAt());
   // The box's status (P4-10): the uplink and the certificate chips read it on a box.
   const boxStatus = $derived(boxPortal.status());
+  // The box's round with the internet hub (P4-12): the peer row the box keeps and the uplink
+  // as the agent reports it, for the sync popover's peer line; nothing off a box.
+  const peerLine = $derived.by((): PeerLineInput | null => {
+    if (!onBox()) {
+      return null;
+    }
+    const internet = boxPortal.peers()?.find((peer) => peer.role === "internet") ?? null;
+    if (internet === null) {
+      return null;
+    }
+    const lastSuccess = internet.lastSuccessAt === null ? null : Date.parse(internet.lastSuccessAt);
+    return {
+      uplinkUp: boxStatus?.uplink?.up ?? false,
+      sinceText: lastSuccess === null ? null : formatElapsed(nowMs - lastSuccess),
+      lastError:
+        internet.lastAttempt !== null && !internet.lastAttempt.ok
+          ? (internet.lastAttempt.error ?? "error")
+          : null,
+      syncing: internet.syncing,
+    };
+  });
   const chips = $derived(
     statusChips({
       sync: {
@@ -69,6 +96,7 @@
         nextAttemptInSeconds:
           nextAttempt === null ? null : Math.max(0, Math.ceil((nextAttempt - nowMs) / 1000)),
         stats: sync.stats(),
+        peer: peerLine,
       },
       radio: {
         availability: hubRadio.availability(),

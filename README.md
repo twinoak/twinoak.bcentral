@@ -52,7 +52,10 @@ operational mode, the printable kit label. The box fetches its own certificate w
 (P4-11: `box.bcentral.dk` delegated to deSEC, a token per box that may write one TXT record,
 the private key never leaving the box), the internet hub has a documented, hardened deployment
 with encrypted off-host backups (`deploy/`), and pairing carries the association's passwords to
-both hubs. The browser radio layer of phases 0–3 is retired to the branch `archive/browser-radio`.
+both hubs. The box keeps the internet hub's journal complete by itself (P4-12): a sync round
+every minute while its uplink is up, at once when the uplink comes up, nothing while it is down;
+the "Last synced" chip says "Internet hub: 40 s ago" or "waiting for uplink". The browser radio
+layer of phases 0–3 is retired to the branch `archive/browser-radio`.
 Start with [docs/brainstorm-2026-10-28.md](docs/brainstorm-2026-10-28.md), then [contract/](contract/),
 then [spec/ROADMAP.md](spec/ROADMAP.md) and [tasks/](tasks/).
 
@@ -66,6 +69,6 @@ then [spec/ROADMAP.md](spec/ROADMAP.md) and [tasks/](tasks/).
 | `contract/` | the data format and protocols both sides build against |
 | `docs/` | brainstorms, spec, decisions |
 | `deploy/` | how to run a hub |
-| `e2e/` | the end-to-end harness: hub, fake companion and two browsers run the phase-4 walkthrough (`npm run e2e` at the root) |
+| `e2e/` | the end-to-end harness: a box hub, an internet hub, the fake companion and three browsers run the phase-4 walkthrough (`npm run e2e` at the root) |
 | `spec/` | roadmap and phase plans |
 | `tasks/` | task files per phase, runbook, reports |

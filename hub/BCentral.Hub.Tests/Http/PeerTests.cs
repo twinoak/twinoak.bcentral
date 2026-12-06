@@ -114,7 +114,8 @@ public sealed class PeerTests
         Assert.Equal(Roles.Hub, Fields.String(login, "role"));
 
         // Pairing twice is 409; a second use of the code, from another box, is 410 code_used;
-        // sync-now is not built yet (P4-12).
+        // sync-now on a box whose agent has not reported an uplink is 409 uplink_down (the round
+        // itself is PeerSyncTests).
         var again = await admin.Post("/peers/pair", new JsonObject { ["url"] = InternetUrl, ["code"] = code });
         Assert.Equal(HttpStatusCode.Conflict, again.StatusCode);
         Assert.Equal(ErrorCodes.AlreadyPaired, await HubClient.Code(again));
@@ -126,7 +127,8 @@ public sealed class PeerTests
         Assert.Equal(ErrorCodes.CodeUsed, await HubClient.Code(reused));
         Assert.Empty(await HubClient.JsonArray(await secondAdmin.Get("/peers")));
         var syncNow = await admin.Post($"/peers/{Fields.String(peer, "id")}/sync-now");
-        Assert.Equal(HttpStatusCode.NotImplemented, syncNow.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, syncNow.StatusCode);
+        Assert.Equal(ErrorCodes.UplinkDown, await HubClient.Code(syncNow));
 
         // Audit on both sides; removal on the box.
         var boxAudit = await HubClient.Json(await admin.Get("/admin/audit?limit=50"));

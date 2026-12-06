@@ -48,6 +48,14 @@ public static class Limits
     public static readonly TimeSpan BoxApplyPoll = TimeSpan.FromMilliseconds(250);
     public static readonly TimeSpan BoxStatusPoll = TimeSpan.FromSeconds(2);
 
+    // Peer sync (P4-12; sync-protocol.md, "One round between hubs"): a round every 60 s while
+    // the box's uplink is up, the uplink flag and the schedule looked at every tick, up to 1000
+    // entries per envelope, 10 s per request as for every client of a hub.
+    public static readonly TimeSpan PeerSyncInterval = TimeSpan.FromSeconds(60);
+    public static readonly TimeSpan PeerSyncTick = TimeSpan.FromSeconds(1);
+    public const int PeerBatch = 1000;
+    public static readonly TimeSpan PeerRequestTimeout = TimeSpan.FromSeconds(10);
+
     // CORS preflight cache.
     public static readonly TimeSpan PreflightMaxAge = TimeSpan.FromHours(1);
 

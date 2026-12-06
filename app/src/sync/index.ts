@@ -12,7 +12,13 @@ import { journalStore } from "../store/index.ts";
 import { resendByHand as resendWithStore, type CourierHandoff } from "../store/handover.ts";
 import type { JournalEntry, Transport } from "../store/types.ts";
 import { createAuth } from "./auth.svelte.ts";
-import { BoxActionError, createBoxPortal, isBoxStatus, translateBoxError } from "./box.svelte.ts";
+import {
+  BoxActionError,
+  createBoxPortal,
+  isBoxStatus,
+  isPeer,
+  translateBoxError,
+} from "./box.svelte.ts";
 import { createHubClient, type HubClient } from "./hubClient.ts";
 import { hubList } from "./hubs.ts";
 import { createHubRadio, RadioActionError } from "./radio.svelte.ts";
@@ -105,7 +111,14 @@ export const sync = createSyncClient({
     }
   },
   onDevice: () => boxPortal.noteListChange(),
-  onPeer: () => boxPortal.noteListChange(),
+  // A peer row as the box's round leaves it (P4-12): the sync chip's peer line follows it.
+  onPeer: (hub, peer) => {
+    if (hub.origin === sync.activeHub()?.origin && isPeer(peer)) {
+      boxPortal.applyPeer(peer);
+    } else {
+      boxPortal.noteListChange();
+    }
+  },
   onNotice: (notice) => {
     if (notice.kind === "switchedHub") {
       showToast(t(notice.hub.role === "internet" ? "sync.switched.internet" : "sync.switched.box"));

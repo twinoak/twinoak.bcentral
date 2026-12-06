@@ -38,6 +38,10 @@ public static class ErrorCodes
     public const string NotImplemented = "not_implemented";
     public const string PeerUnreachable = "peer_unreachable";
     public const string AlreadyPaired = "already_paired";
+    public const string SyncRunning = "sync_running";
+    public const string UplinkDown = "uplink_down";
+    // Not in the contract (P4-12 report, follow-ups): the internet hub initiates no round.
+    public const string NotInitiator = "not_initiator";
     public const string ApplyRunning = "apply_running";
     public const string AgentTimeout = "agent_timeout";
     public const string SetupMode = "setup_mode";
