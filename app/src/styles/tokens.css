@@ -46,6 +46,7 @@
   --fs-18: 1.125rem; /* row text in the journal */
   --fs-20: 1.25rem; /* section titles */
   --fs-24: 1.5rem; /* page titles */
+  --fs-40: 2.5rem; /* the board's clock (P4-13) */
 
   /* Space: the 4 px grid. */
   --s-1: 0.25rem; /* 4 */
@@ -72,6 +73,19 @@
 
 :root[data-font-size="largest"] {
   font-size: 21px;
+}
+
+/* The board (P4-13): the projector's two sizes, keyed on the root like the text size so every
+   rem of the components scales with it — the design's scale × 1.75 (28 px) for a small room,
+   × 2.25 (36 px) for a big one; the smallest size on the scale (13 px) lands at 22.75 and 29.25
+   px, above the board's 20 px floor. pages/BoardPage.svelte sets the attribute while it is
+   shown; after the text-size rules, so the board's size wins over the setting. */
+:root[data-board-size="l"] {
+  font-size: 28px;
+}
+
+:root[data-board-size="xl"] {
+  font-size: 36px;
 }
 
 /* High contrast (Settings → High contrast, kept from P1-09): the greys collapse to black and

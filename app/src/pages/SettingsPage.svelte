@@ -9,7 +9,8 @@
   // P4-06 the Radio card is the hub's radio state and the quiet-radio threshold (the send
   // attempts and the gap are the hub's), and the Hub card is the hubs this browser knows —
   // the one it talks to, the announced list, "additional hubs" below it, never above — and
-  // this device as the hub enrolled it, with Log out.
+  // this device as the hub enrolled it, with Log out. The Board card (P4-13) opens the
+  // projector view at one of its two sizes.
   import { t, language } from "../i18n/index.svelte.ts";
   import { FONT_SIZES, settings, updateSettings, type FontSize } from "../lib/settings.svelte.ts";
   import { clockTrust, setClockConfirmed } from "../lib/clock.svelte.ts";
@@ -330,6 +331,17 @@
       </div>
     </section>
   {/if}
+
+  <!-- The board (P4-13): the projector view, opened in the projector's browser (let in with a
+       code like any device) at one of its two sizes. -->
+  <section class="card" aria-labelledby="settings-board-heading" data-settings-board>
+    <h2 id="settings-board-heading" class="card-title">{t("board.title")}</h2>
+    <p class="msg">{t("board.help")}</p>
+    <div class="form-actions">
+      <a class="btn" href={hashFor("board")}>{t("board.open")}</a>
+      <a class="btn" href="{hashFor('board')}?size=xl">{t("board.openXl")}</a>
+    </div>
+  </section>
 
   <!-- Text & contrast (P1-09): applied at once and kept; nothing here waits for Save. -->
   <section class="card" aria-labelledby="text-heading">

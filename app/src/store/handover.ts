@@ -29,6 +29,13 @@ export function handoverNoteText(from: string, to: string): string {
   return `handover: ${from} → ${to}`;
 }
 
+// Whether an entry is the handover note above (the board reads the operator on duty off the
+// latest one, P4-13): a note whose text has the fixed shape, whatever the names. Read by the
+// exact words, not by a guess: the note is written here and nowhere else.
+export function isHandoverNote(entry: JournalEntry): boolean {
+  return entry.type === "note" && /^handover: .+ → .+$/.test(entry.text ?? "");
+}
+
 export interface HandoverInput {
   incidentId: string;
   // The operator leaving, as the settings had the name.

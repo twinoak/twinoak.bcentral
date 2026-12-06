@@ -21,6 +21,7 @@ import {
 } from "./box.svelte.ts";
 import { createHubClient, type HubClient } from "./hubClient.ts";
 import { hubList } from "./hubs.ts";
+import { createHubTime } from "./hubTime.svelte.ts";
 import { createHubRadio, RadioActionError } from "./radio.svelte.ts";
 import { createSyncClient, type StreamLike } from "./syncClient.svelte.ts";
 
@@ -70,6 +71,14 @@ export const boxPortal = createBoxPortal({
     const active = sync.activeHub();
     return active !== null && active.role === "box" ? sync.activeClient() : null;
   },
+  now: () => Date.now(),
+  log: (line) => console.log(line),
+});
+
+// The box's time for the board's clock (P4-13): the offset off the Date header of /auth/me on
+// the active hub; the board calibrates it while its stream is live.
+export const hubTime = createHubTime({
+  fetch: (input, init) => fetch(input, init),
   now: () => Date.now(),
   log: (line) => console.log(line),
 });

@@ -244,13 +244,15 @@ describe("the other screens (P2-04)", () => {
     expect(page).not.toContain("<pre");
   });
 
-  it("the settings are one column of cards, each with its own Save or an at-once switch (seven since P4-00: the folder card is gone; the Hub card is the hubs and this device since P4-06; the Box card on a box since P4-10)", () => {
+  it("the settings are one column of cards, each with its own Save or an at-once switch (seven since P4-00: the folder card is gone; the Hub card is the hubs and this device since P4-06; the Box card on a box since P4-10; the Board card since P4-13)", () => {
     const page = read("pages/SettingsPage.svelte");
     const cards = page.match(/<(form|section) class="card"/g) ?? [];
-    expect(cards).toHaveLength(8);
+    expect(cards).toHaveLength(9);
     expect(page).toContain("{#if onBox()}");
     expect(page).toContain('hashFor("boxStatus")');
     expect(page).toContain('hashFor("box")');
+    expect(page).toContain('hashFor("board")');
+    expect(page).toContain("data-settings-board");
     expect(page.match(/onsubmit=\{save(Operator|Radio|Hub)\}/g)).toHaveLength(3);
     expect(page.match(/t\("settings\.save"\)/g)).toHaveLength(3);
     expect(page.match(/showToast\(t\("settings\.saved"\)\)/g)).toHaveLength(3);

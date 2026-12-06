@@ -26,6 +26,7 @@ describe("hash routing", () => {
       "box",
       "boxStatus",
       "label",
+      "board",
     ] as const) {
       expect(parseHash(hashFor(route))).toBe(route);
     }
@@ -34,5 +35,13 @@ describe("hash routing", () => {
     expect(hashFor("boxStatus")).toBe("#/box/status");
     expect(hashFor("label")).toBe("#/box/label");
     expect(parseHash("#/box")).toBe("box");
+  });
+
+  // The board (P4-13) is the one route with a query: the size for the room.
+  it("the board keeps its size query", () => {
+    expect(parseHash("#/board")).toBe("board");
+    expect(parseHash("#/board?size=xl")).toBe("board");
+    expect(parseHash("#/boards")).toBe("journal");
+    expect(parseHash("#/journal?size=xl")).toBe("journal");
   });
 });

@@ -135,6 +135,7 @@ describe("the print pages (P2-05)", () => {
       "#/styleguide",
       "#/print",
       "#/register/print",
+      "#/board",
     ]) {
       expect(script, hash).toContain(`"${hash}"`);
     }
@@ -160,6 +161,9 @@ describe("the print pages (P2-05)", () => {
       '"wizard-done"',
       '"box-settings"',
       '"box-status"',
+      // The board (P4-13) at 1920 × 1080, against the mocked box hub and the seeded journal.
+      '"board"',
+      '"board-xl"',
     ]) {
       expect(script).toContain(`shot(${name}`);
     }

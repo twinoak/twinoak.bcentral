@@ -4,6 +4,7 @@
   import TopBar from "./components/TopBar.svelte";
   import EnrolCard from "./components/EnrolCard.svelte";
   import LoginCard from "./components/LoginCard.svelte";
+  import BoardPage from "./pages/BoardPage.svelte";
   import BoxPage from "./pages/BoxPage.svelte";
   import BoxStatusPage from "./pages/BoxStatusPage.svelte";
   import HandoverPage from "./pages/HandoverPage.svelte";
@@ -30,7 +31,8 @@
   // for it (P2-03) — except settings, which can set it too, and the style guide (P2-01),
   // which is for the reviewer and records nothing. A box in setup mode (P4-06, P4-10) shows the
   // setup wizard and nothing else — the kit label it prints excepted; the box's own pages
-  // (P4-10) need no operator name: they are the admin's, not the journal's.
+  // (P4-10) need no operator name: they are the admin's, not the journal's, and neither does
+  // the board (P4-13), which writes nothing and is shown without the shell.
   const authPhase = $derived(auth.phase());
   const shown = $derived(
     authPhase === "setup"
@@ -42,7 +44,8 @@
           route() === "settings" ||
           route() === "box" ||
           route() === "boxStatus" ||
-          route() === "label"
+          route() === "label" ||
+          route() === "board"
         ? route()
         : "journal",
   );
@@ -75,8 +78,13 @@
 
   // The keyboard shortcuts (P1-09): one listener on the window; these are the defaults, the
   // screens register their own on top while they are mounted (lib/shortcutDispatch.ts).
-  // N and A on a screen without the journal's forms go to the journal and run there.
+  // N and A on a screen without the journal's forms go to the journal and run there. Not on
+  // the board (P4-13): a wall has no shortcuts but F for full screen, which the page itself
+  // listens for.
   $effect(() => {
+    if (shown === "board") {
+      return;
+    }
     const fallback = { fallback: true };
     const go = (to: "journal" | "register" | "handover" | "settings") => () => {
       navigate(to);
@@ -134,48 +142,53 @@
   });
 </script>
 
-<TopBar />
+{#if shown === "board"}
+  <!-- The board (P4-13): the whole viewport, no bar, no toast, no overlay — the projector. -->
+  <BoardPage />
+{:else}
+  <TopBar />
 
-<!-- Nothing between the bar and the page (P2-02): every band and banner is a chip in the
+  <!-- Nothing between the bar and the page (P2-02): every band and banner is a chip in the
      bar now. The page is one width (styles/base.css: at most 1440 px, the s-5 gutter); a
      screen that needs less lays itself out narrower (P2-04). -->
-<main>
-  <!-- Getting in (P4-06): a browser that is not a device on this hub sees the enrol card, one
+  <main>
+    <!-- Getting in (P4-06): a browser that is not a device on this hub sees the enrol card, one
        whose session the hub wants a password for sees the password card; the cached journal
        below stays readable. -->
-  {#if authPhase === "enrol"}
-    <EnrolCard />
-  {:else if authPhase === "password"}
-    <LoginCard />
-  {/if}
-  {#if shown === "portal"}
-    <PortalPage />
-  {:else if shown === "box"}
-    <BoxPage />
-  {:else if shown === "boxStatus"}
-    <BoxStatusPage />
-  {:else if shown === "label"}
-    <PrintLabelPage />
-  {:else if shown === "settings"}
-    <SettingsPage />
-  {:else if shown === "handover"}
-    <HandoverPage />
-  {:else if shown === "print"}
-    <PrintPage />
-  {:else if shown === "queue"}
-    <QueuePage />
-  {:else if shown === "register"}
-    <RegisterPage />
-  {:else if shown === "printRegister"}
-    <PrintRegisterPage />
-  {:else if shown === "radio"}
-    <RadioPage />
-  {:else if shown === "styleguide"}
-    <StyleGuidePage />
-  {:else}
-    <JournalPage />
-  {/if}
-</main>
+    {#if authPhase === "enrol"}
+      <EnrolCard />
+    {:else if authPhase === "password"}
+      <LoginCard />
+    {/if}
+    {#if shown === "portal"}
+      <PortalPage />
+    {:else if shown === "box"}
+      <BoxPage />
+    {:else if shown === "boxStatus"}
+      <BoxStatusPage />
+    {:else if shown === "label"}
+      <PrintLabelPage />
+    {:else if shown === "settings"}
+      <SettingsPage />
+    {:else if shown === "handover"}
+      <HandoverPage />
+    {:else if shown === "print"}
+      <PrintPage />
+    {:else if shown === "queue"}
+      <QueuePage />
+    {:else if shown === "register"}
+      <RegisterPage />
+    {:else if shown === "printRegister"}
+      <PrintRegisterPage />
+    {:else if shown === "radio"}
+      <RadioPage />
+    {:else if shown === "styleguide"}
+      <StyleGuidePage />
+    {:else}
+      <JournalPage />
+    {/if}
+  </main>
 
-<Toast />
-<ShortcutHelp />
+  <Toast />
+  <ShortcutHelp />
+{/if}

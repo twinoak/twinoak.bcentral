@@ -371,6 +371,32 @@ from the text above, and why; the reports under `tasks/phase-2/reports/` have th
   the certificate chip, which folds into the clock-like pattern — hidden while fine, warn under
   14 days, danger expired or absent. The enrol card carries the admin bootstrap ("Enrol this
   device with the admin password") under a quiet toggle, so the code stays the ordinary way in.
+- The board (P4-13, 2026-12-06): the projector in the staff room is one more client of the box,
+  at `#/board` (Settings → "Open the board"), the whole viewport with no bar, no toast and no
+  shortcuts but `F` for full screen — nothing to click, nothing tints under a pointer, which hides
+  after 3 s. It is the journal's own components at wall size: the root is 28 px (`?size=l`, the
+  scale × 1.75) or 36 px (`?size=xl`) while the board is shown (`data-board-size` on the root in
+  `tokens.css`, after the text-size roots), so the smallest size on the scale is 22.75 px and
+  nothing is under 20 px; the page background stays light (a projector washes out dark) and high
+  contrast is the root's attribute as everywhere. The header is a card: the incident with the
+  drill chip and the drill pair over the header (the shell's rule), the box's clock at `--fs-40`
+  — this PC's clock plus the offset off the `Date` header of `/auth/me`, read when the stream is
+  live, after every round and every ten minutes; a warn chip says when the clock is the PC's —
+  the radio and uplink chips from the bar's own rule, the operator on duty off the latest
+  handover note (`handover: ‹old› → ‹new›`, else who opened the incident) and a live chip. **The
+  one full-width band of the design**: after 30 s without a word from the stream (the heartbeat is
+  every 15 s) a band in the warn pair says so, in the danger pair when no hub answers; on a wall
+  nobody watches a 24 px chip, so this is the one place a band is right, and the rule in
+  §Tokens ("never on whole bands") has this one exception. Three columns at 1600 px and up,
+  stacked below: open points (title, age, origin; closed within ten minutes struck through at the
+  bottom, then gone), undelivered messages (recipient, text, state as a chip — waiting with the
+  hub's own words or the resend attempt, given up — and age; a send-to-all with any recipient
+  still undelivered is one row with "12/25 delivered"), and the latest twelve journal rows on
+  `.rows` with the two-slot column under its labels, exactly the journal's cells. The board's
+  rows are padded `--s-1` vertically so twelve one-line rows fit a 1080 px wall at 28 px, and
+  every text is one line with an ellipsis — a wall is read, not scrolled, and a list is cut, never
+  scrolled. The strip at the bottom is the quiet radios (not heard from within the quiet-radio
+  minutes of Settings) as chips, quietest first, danger for never heard.
 - The other screens: table rows are `--s-1` tall in padding (32 px) so fifteen register and
   twelve queue rows fit a 720 px screen; the send-to-all compose card folds once a batch is
   queued and reopens from the queue's title; the handover's row actions were always shown
