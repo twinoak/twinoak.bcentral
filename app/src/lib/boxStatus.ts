@@ -231,8 +231,10 @@ function timeBlock(status: BoxStatus): StatusBlock {
       value:
         time.companionOffsetSeconds === null || time.companionOffsetSeconds === undefined
           ? t("box.status.none")
-          : number(time.companionOffsetSeconds, "s"),
+          : number(time.companionOffsetSeconds, "s", 3),
     },
+    { key: "timeGnssFedAt", value: formatDateTime(time.gnssFedAt) },
+    { key: "timeGnssOffset", value: number(time.gnssOffsetMs, "ms", 3) },
   ];
   return block("time", time.at, rows);
 }

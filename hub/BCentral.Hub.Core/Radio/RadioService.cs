@@ -34,12 +34,12 @@ public sealed class RadioService : BackgroundService
     private bool syncRequested;
     private bool drainRequested;
 
-    public RadioService(RadioSupervisor supervisor, SqliteStore store, string associationId, RadioOptions options, TimeProvider time, ILogger logger)
+    public RadioService(RadioSupervisor supervisor, SqliteStore store, string associationId, RadioOptions options, TimeProvider time, HostClock hostClock, ILogger logger)
     {
         this.supervisor = supervisor;
         this.options = options;
         this.logger = logger;
-        Journal = new RadioJournal(store, associationId, time);
+        Journal = new RadioJournal(store, associationId, time, hostClock);
         Contacts = new CompanionContacts(supervisor, Journal, options, logger);
         Outbox = new Outbox(Journal, options, logger);
         Queue = new SendQueue(options, time, RadioReady, TransmitAsync, logger);

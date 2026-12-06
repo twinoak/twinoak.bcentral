@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Net;
 using System.Text.Json.Nodes;
+using BCentral.Hub.Box;
+using BCentral.Hub.Contract;
 using BCentral.Hub.Core.Derive;
 using BCentral.Hub.Core.Journal;
 using BCentral.Hub.Core.Merge;
@@ -937,6 +939,8 @@ public sealed class RadioTests
         var me = await HubClient.Json(await rig.Admin.Get("/auth/me"));
         Assert.True(me["hasRadio"]!.GetValue<bool>());
         Assert.Equal(HubOptions.RoleBox, Fields.String(me, "hubRole"));
+        // No agent has written a time block: the hub's own clock trust is unknown (P4-15).
+        Assert.Equal(ClockTrusts.Unknown, Fields.String(me, "clockTrust"));
     }
 
     [Fact]
@@ -955,6 +959,17 @@ public sealed class RadioTests
         Assert.Equal("v1.7.1", Fields.String(self, "firmwareVersion"));
         Assert.Equal(200, self["maxContacts"]!.GetValue<int>());
         Assert.NotNull(state["clockDriftSeconds"]);
+        // The companion's clock as the hub last read it (P4-15), and the same reading in the file
+        // the box agent feeds to chrony.
+        var companionClock = (JsonObject)state["companionClock"]!;
+        Assert.Equal(rig.Script.Time, companionClock["epochSeconds"]!.GetValue<uint>());
+        Assert.Equal("unknown", Fields.String(companionClock, "gnssFix"));
+        Assert.True(Math.Abs(companionClock["offsetMs"]!.GetValue<double>()) < 5_000, "the fake's clock was set from the test's, a few seconds apart at most");
+        Assert.True(Timestamps.TryParse(Fields.RequireString(companionClock, "sampledAt"), out _));
+        var files = rig.Hub.Services.GetRequiredService<BoxFiles>();
+        await Wait.Until(() => files.Exists(files.CompanionClock), "the companion clock file for the agent");
+        Assert.Equal(companionClock.ToJsonString(), files.ReadJson(files.CompanionClock)!.ToJsonString());
+        Assert.Null(rig.Hub.Services.GetRequiredService<OpenApiContract>().Check("CompanionClock", companionClock));
         Assert.Equal(new[] { 2, 2, 200 }, new[] { state["contacts"]!["known"]!.GetValue<int>(), state["contacts"]!["registered"]!.GetValue<int>(), state["contacts"]!["max"]!.GetValue<int>() });
         var queue = (JsonObject)state["queue"]!;
         Assert.Equal("idle", Fields.String(queue, "phase"));

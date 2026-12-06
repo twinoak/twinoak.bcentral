@@ -202,6 +202,108 @@ def chrony_tracking(csv_line: str) -> dict | None:
     return {"source": source, "stratum": stratum if source != "none" else None, "offsetMs": offset_ms if source != "none" else None, "gnssFix": None}
 
 
+def chrony_sources_gnss(csv_text: str) -> float | None:
+    """`chronyc -c sources`: one line per source — mode, state, name, stratum, poll, reach, last rx,
+    last sample offset (s), adjusted offset, error. The GNSS reference clock's last sample offset in
+    ms (the companion's clock against the box's as chrony measured it, P4-15); None without the line."""
+    for line in csv_text.splitlines():
+        parts = line.strip().split(",")
+        if len(parts) < 8 or parts[0] != "#" or parts[2] != "GNSS":
+            continue
+        try:
+            return round(float(parts[7]) * 1000, 3)
+        except ValueError:
+            return None
+    return None
+
+
+def parse_iso(text: str) -> float | None:
+    """An RFC 3339 instant (the hub writes `…Z` with milliseconds) as Unix seconds; None otherwise."""
+    if not isinstance(text, str) or not text:
+        return None
+    try:
+        value = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if value.tzinfo is None:
+        return None
+    return value.timestamp()
+
+
+# --- the companion's clock (P4-15) --------------------------------------------------------------
+
+# The hub's companion-clock.json: the contract's CompanionClock — the companion's whole seconds
+# (CMD_GET_DEVICE_TIME), the hub's time at the answer, companion minus hub in ms with the
+# companion's second taken at its middle, and whether the companion's GNSS has a fix (True,
+# False, or None for "unknown", the word the hub writes while its firmware reports no fix).
+
+
+def companion_clock(text: str | None) -> dict | None:
+    """The hub's file validated field by field; None for anything that is not the contract's shape."""
+    if text is None:
+        return None
+    try:
+        raw = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(raw, dict):
+        return None
+    epoch = raw.get("epochSeconds")
+    offset = raw.get("offsetMs")
+    sampled_at = parse_iso(raw.get("sampledAt"))
+    fix = raw.get("gnssFix")
+    if not isinstance(epoch, int) or isinstance(epoch, bool) or epoch < 0:
+        return None
+    if not isinstance(offset, (int, float)) or isinstance(offset, bool):
+        return None
+    if sampled_at is None:
+        return None
+    if fix not in (True, False, "unknown"):
+        return None
+    return {"epochSeconds": epoch, "sampledAt": raw["sampledAt"], "sampledAtUnix": sampled_at, "offsetMs": float(offset), "gnssFix": fix if fix != "unknown" else None}
+
+
+def gnss_verdict(sample: dict, tracking: dict | None, agreement_seconds: float) -> tuple:
+    """Whether a reading goes to chrony, and why not: a fix is believed; no fix is not; an unknown fix
+    only when the box's clock was synchronised before (chrony has a reference: NTP, the GNSS clock,
+    or the RTC-backed orphan source — never "not synchronised") and the reading agrees with it
+    within `agreement_seconds`."""
+    fix = sample["gnssFix"]
+    if fix is True:
+        return True, "gnss fix"
+    if fix is False:
+        return False, "no gnss fix"
+    if tracking is None or tracking["source"] == "none":
+        return False, "fix unknown and the box's clock is not synchronised"
+    if abs(sample["offsetMs"]) >= agreement_seconds * 1000:
+        return False, f"fix unknown and the companion is {sample['offsetMs'] / 1000:+.3f} s from the box's clock (limit {agreement_seconds:g} s)"
+    return True, f"fix unknown, within {agreement_seconds:g} s of the box's clock (source {tracking['source']})"
+
+
+# chrony's SOCK reference clock takes one datagram per sample (refclock_sock.c):
+#   struct timeval tv;   system time of the sample      (int64 sec, int64 usec on 64-bit Linux)
+#   double offset;       reference time minus system time, seconds
+#   int pulse;           0: a time sample, not a PPS pulse
+#   int leap;            0: no leap second pending
+#   int _pad;
+#   int magic;           0x534f434b ("SOCK")
+# 40 bytes on arm64 (the box); `<` pins the little-endian 8-byte longs, so the test packs the same
+# on a Windows workstation where a native `long` is 4 bytes.
+SOCK_SAMPLE_FORMAT = "<qqdiiii"
+SOCK_MAGIC = 0x534F434B
+SOCK_SAMPLE_SIZE = 40
+
+
+def sock_sample(sampled_at_unix: float, offset_seconds: float) -> bytes:
+    import struct
+    seconds = int(sampled_at_unix // 1)
+    micros = int(round((sampled_at_unix - seconds) * 1_000_000))
+    if micros >= 1_000_000:
+        seconds += 1
+        micros -= 1_000_000
+    return struct.pack(SOCK_SAMPLE_FORMAT, seconds, micros, offset_seconds, 0, 0, 0, SOCK_MAGIC)
+
+
 # --- certificate -------------------------------------------------------------------------------
 
 

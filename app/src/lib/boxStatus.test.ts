@@ -91,6 +91,10 @@ describe("the status blocks", () => {
     expect(time["timeStratum"]).toBe("3");
     expect(time["timeOffset"]).toBe("-0.012 ms");
     expect(time["timeGnssFix"]).toBe("not fitted");
+    // P4-15: the companion's reading and what chrony made of it.
+    expect(time["timeCompanionOffset"]).toBe("0.400 s");
+    expect(time["timeGnssFedAt"]).not.toBe("—");
+    expect(time["timeGnssOffset"]).toBe("0.312 ms");
     const storage = rows(golden, "storage");
     expect(storage["diskUsed"]).toMatch(/GB$/);
     expect(storage["diskTemp"]).toBe("37.9 °C");

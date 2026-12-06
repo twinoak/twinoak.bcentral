@@ -88,6 +88,10 @@ public sealed class RadioOptions
     // A companion clock further than this from the hub's is logged as a warning.
     public static readonly TimeSpan ClockDriftLimit = TimeSpan.FromSeconds(60);
 
+    // How often the supervisor reads the companion's clock while connected (P4-15: the reading
+    // feeds chrony on the box).
+    public static readonly TimeSpan DefaultClockSamplePeriod = TimeSpan.FromSeconds(60);
+
     // The outbox's retry rule (P0-05): this many transmissions with the same timestamp, then
     // given_up. The app's setting defaulted to 3, 1–10.
     public const int DefaultMaxAttempts = 3;
@@ -116,6 +120,8 @@ public sealed class RadioOptions
     public TimeSpan Tick { get; init; } = TimeSpan.FromSeconds(1);
 
     public TimeSpan CommandTimeout { get; init; } = Wire.DefaultTimeout;
+
+    public TimeSpan ClockSamplePeriod { get; init; } = DefaultClockSamplePeriod;
 
     // What CMD_APP_START announces.
     public string AppName { get; init; } = "BCentral";

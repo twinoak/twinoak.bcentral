@@ -355,6 +355,8 @@ public static class MeRoutes
             ["mode"] = options.Mode,
             ["appVersion"] = app.Version,
             ["hasRadio"] = services.GetRequiredService<Core.Radio.RadioSupervisor>().HasRadio,
+            // The hub's own clock trust (P4-15): a client whose hub says ntp takes its clock from it.
+            ["clockTrust"] = services.GetRequiredService<Core.Journal.HostClock>().ClockTrust,
         };
         if (session is not null)
         {

@@ -16,11 +16,13 @@ public sealed class RadioJournal
 {
     private readonly SqliteStore store;
     private readonly TimeProvider time;
+    private readonly HostClock hostClock;
 
-    public RadioJournal(SqliteStore store, string associationId, TimeProvider time)
+    public RadioJournal(SqliteStore store, string associationId, TimeProvider time, HostClock hostClock)
     {
         this.store = store;
         this.time = time;
+        this.hostClock = hostClock;
         AssociationId = Ulids.Require(associationId, "associationId");
     }
 
@@ -29,9 +31,9 @@ public sealed class RadioJournal
     public string HubId => store.Identity.DeviceId;
 
     // The hub's own clock trust (tasks/CONVENTIONS.md: ntp when the host reports sync, else
-    // unknown, never manual). Nothing reads the host's time source until P4-15 brings the GNSS
-    // clock through chrony, so every entry the hub writes says unknown.
-    public string ClockTrust => ClockTrusts.Unknown;
+    // unknown, never manual): what the host's chrony says at the moment of the write, as the box
+    // agent reported it (P4-15, HostClock).
+    public string ClockTrust => hostClock.ClockTrust;
 
     public DateTimeOffset Now => time.GetUtcNow();
 

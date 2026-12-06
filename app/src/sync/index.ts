@@ -4,6 +4,7 @@
 // the API to VITE_HUB_URL, so it is still the own origin); `/auth/me` announces the rest, the
 // settings may add more below them (contract/sync-protocol.md, "Client failover").
 
+import { markClockSynced } from "../lib/clock.svelte.ts";
 import { showToast } from "../lib/toast.svelte.ts";
 import { t } from "../i18n/index.svelte.ts";
 import { isEnrolled, setEnrolled, settings } from "../lib/settings.svelte.ts";
@@ -19,6 +20,7 @@ import {
   isPeer,
   translateBoxError,
 } from "./box.svelte.ts";
+import { createClockSync } from "./clockSync.svelte.ts";
 import { createHubClient, type HubClient } from "./hubClient.ts";
 import { hubList } from "./hubs.ts";
 import { createHubTime } from "./hubTime.svelte.ts";
@@ -79,6 +81,16 @@ export const boxPortal = createBoxPortal({
 // the active hub; the board calibrates it while its stream is live.
 export const hubTime = createHubTime({
   fetch: (input, init) => fetch(input, init),
+  now: () => Date.now(),
+  log: (line) => console.log(line),
+});
+
+// The journal's clock from the hub (P4-15): when the active hub's /auth/me says its clockTrust is
+// ntp, this browser's entries are stamped ntp with the hub's time, nothing asked of the operator.
+export const clockSync = createClockSync({
+  hubTime,
+  me: (origin) => auth.me(origin),
+  markSynced: markClockSynced,
   now: () => Date.now(),
   log: (line) => console.log(line),
 });
@@ -164,6 +176,7 @@ function followHub(): void {
       void boxPortal.refreshStatus();
     }
   }
+  void clockSync.follow(active.origin);
 }
 
 // The sentence for a refused or failed portal action: the contract's code as a key

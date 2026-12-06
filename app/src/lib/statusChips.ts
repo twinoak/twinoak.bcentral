@@ -466,14 +466,20 @@ export function certChipModel(box: BoxInput): ChipModel {
   };
 }
 
+// The clock chip: a warning until the clock is trusted; grey with a check once the operator has
+// confirmed it; green once it has been taken from the hub (P4-15: the box's chrony has a
+// synchronised source), with nothing for the operator to do.
 export function clockChip(clock: ClockInput): ChipModel {
   const confirmed = clock.trust !== "unknown";
+  const synced = clock.trust === "ntp";
   return {
     id: "clock",
     visible: true,
-    tint: confirmed ? "neutral" : "warn",
+    tint: synced ? "ok" : confirmed ? "neutral" : "warn",
     icon: confirmed ? "check" : "clock",
-    label: text(confirmed ? "chip.clock.confirmed" : "chip.clock.notConfirmed"),
+    label: text(
+      synced ? "chip.clock.synced" : confirmed ? "chip.clock.confirmed" : "chip.clock.notConfirmed",
+    ),
     detail: null,
     title: text("settings.clock"),
     sentences: [

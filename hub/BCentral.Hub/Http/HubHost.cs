@@ -2,6 +2,7 @@ using System.Net;
 using BCentral.Hub.Auth;
 using BCentral.Hub.Box;
 using BCentral.Hub.Contract;
+using BCentral.Hub.Core.Journal;
 using BCentral.Hub.Core.Radio;
 using BCentral.Hub.Core.Store;
 using BCentral.Hub.Core.Validation;
@@ -36,6 +37,8 @@ public static class HubHost
         var appDirectory = StaticApp.Locate(options);
         var radioOptions = RadioOptions.FromEnvironment(key => builder.Configuration[key]);
         var time = new ClockTimeProvider(clock);
+        // The host's time source (P4-15): unknown until the box agent's status.json says otherwise.
+        var hostClock = new HostClock();
 
         builder.Services.AddSingleton(options);
         builder.Services.AddSingleton(store);
@@ -60,16 +63,20 @@ public static class HubHost
         // say so once and do nothing.
         builder.Services.AddSingleton(radioOptions);
         builder.Services.AddSingleton<TimeProvider>(time);
-        builder.Services.AddSingleton(sp => new RadioSupervisor(radioOptions, sp.GetRequiredService<ILogger<RadioSupervisor>>(), time));
+        builder.Services.AddSingleton(hostClock);
+        builder.Services.AddSingleton(sp => new RadioSupervisor(radioOptions, sp.GetRequiredService<ILogger<RadioSupervisor>>(), time, hostClock: hostClock));
         builder.Services.AddHostedService(sp => sp.GetRequiredService<RadioSupervisor>());
-        builder.Services.AddSingleton(sp => new RadioService(sp.GetRequiredService<RadioSupervisor>(), store, home.AssociationId, radioOptions, time, sp.GetRequiredService<ILogger<RadioService>>()));
+        builder.Services.AddSingleton(sp => new RadioService(sp.GetRequiredService<RadioSupervisor>(), store, home.AssociationId, radioOptions, time, hostClock, sp.GetRequiredService<ILogger<RadioService>>()));
         builder.Services.AddHostedService(sp => sp.GetRequiredService<RadioService>());
         builder.Services.AddSingleton<RadioFanout>();
         // The box portal (P4-09): the files shared with the agent, the merged status, and the
-        // watcher that turns the agent's status.json into the `box` event (a box only).
+        // watcher that turns the agent's status.json into the `box` event (a box only) and reads
+        // the host's time source off it (P4-15); the companion's clock readings go the other way,
+        // into a file the agent feeds to chrony.
         builder.Services.AddSingleton<BoxFiles>();
         builder.Services.AddSingleton<BoxStatusReader>();
         builder.Services.AddHostedService<BoxStatusWatcher>();
+        builder.Services.AddSingleton<CompanionClockWriter>();
         // Peer sync (P4-12): on a box, a round with the internet hub every 60 s while the agent
         // says the uplink is up; the route /peers/{id}/sync-now asks the same service.
         builder.Services.AddSingleton<PeerSyncService>();
@@ -78,8 +85,10 @@ public static class HubHost
         var app = builder.Build();
         var peers = app.Services.GetRequiredService<PeerDirectory>();
         var limits = app.Services.GetRequiredService<RateLimits>();
-        // Subscribes the radio's writes to /events before anything can happen on the radio.
+        // Subscribes the radio's writes to /events, and the companion clock's readings to the
+        // agent's file, before anything can happen on the radio.
         app.Services.GetRequiredService<RadioFanout>();
+        app.Services.GetRequiredService<CompanionClockWriter>();
 
         if (options.TrustedProxies.Count > 0)
         {

@@ -27,6 +27,8 @@ export interface Me {
   mode: "setup" | "operational";
   appVersion: string;
   hasRadio: boolean;
+  // The hub's own clock trust (P4-15): ntp while its chrony has a synchronised source.
+  clockTrust: "ntp" | "unknown";
   hubs: HubLink[];
   sessionExpiresAt?: string;
 }

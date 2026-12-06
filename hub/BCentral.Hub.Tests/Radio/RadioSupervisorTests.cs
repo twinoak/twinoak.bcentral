@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using BCentral.Hub.Core.Journal;
 using BCentral.Hub.Core.Radio;
 using BCentral.Hub.Core.Radio.Protocol;
 using BCentral.Hub.Core.Radio.Transports;
@@ -20,6 +21,7 @@ public sealed class RadioSupervisorTests : IAsyncLifetime
 
     private readonly ListLogger logger = new();
     private readonly ManualTime time = new(Start);
+    private readonly HostClock hostClock = new();
     private readonly List<RadioState> states = [];
     private readonly object gate = new();
     private FakeCompanionServer server = null!;
@@ -56,7 +58,7 @@ public sealed class RadioSupervisorTests : IAsyncLifetime
             Tick = TimeSpan.FromMilliseconds(25),
             CommandTimeout = TimeSpan.FromSeconds(5),
         };
-        var built = new RadioSupervisor(options, new Logger<RadioSupervisor>(logger), time);
+        var built = new RadioSupervisor(options, new Logger<RadioSupervisor>(logger), time, hostClock: hostClock);
         built.Changed += state =>
         {
             lock (gate)
@@ -87,9 +89,15 @@ public sealed class RadioSupervisorTests : IAsyncLifetime
         await Wait.Until(() => connectedEvents == 1, "the first connect");
     }
 
-    [Fact]
-    public async Task Connects_reads_the_identity_syncs_the_clock_and_lists_the_contacts()
+    private void HostTimeIs(HostTimeSource source)
     {
+        hostClock.Update(new HostTimeReading(source, source == HostTimeSource.Ntp ? 3 : null, 0.1, time.GetUtcNow()), time.GetUtcNow());
+    }
+
+    [Fact]
+    public async Task Connects_reads_the_identity_and_the_clock_sets_the_clock_when_the_host_has_NTP_and_lists_the_contacts()
+    {
+        HostTimeIs(HostTimeSource.Ntp);
         await StartConnectedAsync();
         var state = supervisor.State;
         Assert.Equal(RadioConnection.Connected, state.Connection);
@@ -99,7 +107,12 @@ public sealed class RadioSupervisorTests : IAsyncLifetime
         Assert.Equal("Fake", state.SelfInfo?.Name);
         Assert.Equal("v1.7.1", state.DeviceInfo?.FirmwareVersion);
         Assert.Equal(["Hans", "Peter"], state.Contacts.Select(contact => contact.Name));
-        Assert.Equal(-3600, state.ClockDriftSeconds);
+        // The latest reading is the one after the set: the companion is at the hub's time.
+        Assert.Equal(0, state.ClockDriftSeconds);
+        Assert.Equal(Epoch, state.CompanionClock!.EpochSeconds);
+        Assert.Equal(Start, state.CompanionClock.SampledAt);
+        Assert.Equal(500, state.CompanionClock.OffsetMs);
+        Assert.Null(state.CompanionClock.GnssFix);
         Assert.Equal(Start, state.LastHeardAt);
         Assert.Equal($"tcp:127.0.0.1:{server.Port}", state.Transport);
         Assert.NotNull(supervisor.Link);
@@ -108,9 +121,107 @@ public sealed class RadioSupervisorTests : IAsyncLifetime
             server.Script.Commands);
         Assert.Equal(Epoch, server.Script.Time);
         Assert.True(logger.Any("clock drift: companion was 3600 s behind the hub"));
-        Assert.True(logger.Any("moved forward 3600 s"));
+        Assert.True(logger.Any("moved forward 3600 s; host time source ntp"));
         Assert.True(logger.Any("connected (tcp:127.0.0.1"));
-        Assert.Equal([RadioConnection.Connecting, RadioConnection.Connected, RadioConnection.Connected], States.Select(s => s.Connection));
+        // The reading before the set was published too (drift -3600), then the one after.
+        Assert.Contains(States, s => s.ClockDriftSeconds == -3600);
+        Assert.Equal(RadioConnection.Connected, States[^1].Connection);
+    }
+
+    [Fact]
+    public async Task Without_NTP_on_the_host_the_companion_s_clock_is_read_but_not_set()
+    {
+        // The host clock is unknown (no agent reading): a clock that is not synchronised is never
+        // pushed into the companion, whose firmware only moves forward.
+        await StartConnectedAsync();
+        var state = supervisor.State;
+        Assert.Equal(-3600, state.ClockDriftSeconds);
+        Assert.Equal(Epoch - 3600, state.CompanionClock!.EpochSeconds);
+        Assert.Equal(-3600_000 + 500, state.CompanionClock.OffsetMs);
+        Assert.Equal([Cmd.DeviceQuery, Cmd.AppStart, Cmd.GetDeviceTime, Cmd.GetContacts], server.Script.Commands);
+        Assert.Equal(Epoch - 3600, server.Script.Time);
+        Assert.True(logger.Any("not set from the hub (companion GNSS fix unknown, host time source unknown)"));
+        Assert.False(logger.Any("moved forward"));
+
+        // The same with the RTC-backed orphan source: not synchronised, not set.
+        server.DropConnections();
+        HostTimeIs(HostTimeSource.Rtc);
+        await Wait.Until(() => connectedEvents == 2, "the second connect");
+        Assert.DoesNotContain(Cmd.SetDeviceTime, server.Script.Commands);
+        Assert.True(logger.Any("host time source rtc)"));
+    }
+
+    [Fact]
+    public async Task The_companion_s_clock_is_read_again_every_sample_period_and_the_reading_follows_the_companion()
+    {
+        HostTimeIs(HostTimeSource.Ntp);
+        await StartConnectedAsync();
+        var reads = server.Script.Commands.Count(code => code == Cmd.GetDeviceTime);
+        Assert.Equal(2, reads);
+
+        // Short of the period nothing is asked; at the period one reading, with the companion's
+        // clock as it stands then (the fake's clock does not run by itself: the test moves it).
+        time.Advance(TimeSpan.FromSeconds(59));
+        await Task.Delay(100);
+        Assert.Equal(reads, server.Script.Commands.Count(code => code == Cmd.GetDeviceTime));
+        server.Script.Time = Epoch + 62;
+        time.Advance(TimeSpan.FromSeconds(1));
+        await Wait.Until(() => server.Script.Commands.Count(code => code == Cmd.GetDeviceTime) == reads + 1, "the reading at the period");
+        await Wait.Until(() => supervisor.State.CompanionClock?.EpochSeconds == Epoch + 62, "the reading to be published");
+        var sample = supervisor.State.CompanionClock!;
+        Assert.Equal(Start + TimeSpan.FromSeconds(60), sample.SampledAt);
+        Assert.Equal(2, sample.DriftSeconds);
+        Assert.Equal(2500, sample.OffsetMs);
+        Assert.Equal(sample, States[^1].CompanionClock);
+
+        // A second period, a second reading; nothing in between.
+        time.Advance(TimeSpan.FromSeconds(30));
+        await Task.Delay(100);
+        Assert.Equal(reads + 1, server.Script.Commands.Count(code => code == Cmd.GetDeviceTime));
+        time.Advance(TimeSpan.FromSeconds(30));
+        await Wait.Until(() => server.Script.Commands.Count(code => code == Cmd.GetDeviceTime) == reads + 2, "the second periodic reading");
+
+        // The reading is gone with the link, and back with the next connect.
+        server.DropConnections();
+        await Wait.Until(() => States.Any(s => s.Connection == RadioConnection.Disconnected), "the disconnect");
+        Assert.Null(States.First(s => s.Connection == RadioConnection.Disconnected).CompanionClock);
+        await Wait.Until(() => connectedEvents == 2, "the second connect");
+        Assert.NotNull(supervisor.State.CompanionClock);
+    }
+
+    [Fact]
+    public void The_hub_sets_the_companion_s_clock_only_without_a_GNSS_fix_and_with_NTP_on_the_host()
+    {
+        var ntp = new HostTimeReading(HostTimeSource.Ntp, 3, 0.1, Start);
+        Assert.True(CompanionClockRules.ShouldSetCompanionClock(null, ntp));
+        Assert.True(CompanionClockRules.ShouldSetCompanionClock(false, ntp));
+        Assert.False(CompanionClockRules.ShouldSetCompanionClock(true, ntp));
+        foreach (var source in new[] { HostTimeSource.Unknown, HostTimeSource.None, HostTimeSource.Rtc, HostTimeSource.Gnss })
+        {
+            var host = new HostTimeReading(source, null, null, Start);
+            Assert.False(CompanionClockRules.ShouldSetCompanionClock(null, host));
+            Assert.False(CompanionClockRules.ShouldSetCompanionClock(false, host));
+            Assert.False(CompanionClockRules.ShouldSetCompanionClock(true, host));
+        }
+    }
+
+    [Fact]
+    public void A_reading_is_the_companion_s_second_at_its_middle_against_the_hub_s_clock_and_the_contract_s_shape()
+    {
+        var at = Start + TimeSpan.FromMilliseconds(310);
+        var sample = new CompanionClockSample(Epoch + 1, at, 0, null);
+        Assert.Equal(1190, sample.OffsetMs);
+        Assert.Equal(1, sample.DriftSeconds);
+        var json = sample.ToJson();
+        Assert.Equal(Epoch + 1, json["epochSeconds"]!.GetValue<uint>());
+        Assert.Equal(Core.Journal.Timestamps.Wire(at), json["sampledAt"]!.GetValue<string>());
+        Assert.Equal(1190, json["offsetMs"]!.GetValue<double>());
+        Assert.Equal("unknown", json["gnssFix"]!.GetValue<string>());
+        Assert.True(new CompanionClockSample(Epoch, at, 0, true).ToJson()["gnssFix"]!.GetValue<bool>());
+        Assert.False(new CompanionClockSample(Epoch, at, 0, false).ToJson()["gnssFix"]!.GetValue<bool>());
+        // Behind by 0.81 s: the companion says Epoch - 1 at Epoch + 0.310.
+        Assert.Equal(-810, new CompanionClockSample(Epoch - 1, at, 0, null).OffsetMs);
+        Assert.Equal(-1, new CompanionClockSample(Epoch - 1, at, 0, null).DriftSeconds);
     }
 
     [Fact]

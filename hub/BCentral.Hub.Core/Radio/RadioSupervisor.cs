@@ -6,16 +6,18 @@ using Microsoft.Extensions.Logging;
 namespace BCentral.Hub.Core.Radio;
 
 // The hub's view of its companion radio and the one owner of the link (radioStore.svelte.ts
-// without the browser): connects the configured transport on start, reads the identity, syncs
-// the clock, reads the contacts; reconnects with the P1-07 backoff when the link is lost or an
-// attempt fails; moves LastHeardAt on every frame and reads `blind` off the clock; hands every
-// push to Pushed (the outbox and the inbox of P4-05 listen there) and a snapshot to Changed on
-// every change of state. With no radio configured it says so once and does nothing.
+// without the browser): connects the configured transport on start, reads the identity, reads
+// the companion's clock (and sets it, under the P4-15 rule), reads the contacts; reconnects with
+// the P1-07 backoff when the link is lost or an attempt fails; moves LastHeardAt on every frame
+// and reads `blind` off the clock; reads the companion's clock again every ClockSamplePeriod;
+// hands every push to Pushed (the outbox and the inbox of P4-05 listen there) and a snapshot to
+// Changed on every change of state. With no radio configured it says so once and does nothing.
 public sealed class RadioSupervisor : BackgroundService
 {
     private readonly RadioOptions options;
     private readonly ILogger<RadioSupervisor> logger;
     private readonly TimeProvider time;
+    private readonly HostClock hostClock;
     private readonly IFrameTransport? transport;
     private readonly object gate = new();
 
@@ -26,18 +28,21 @@ public sealed class RadioSupervisor : BackgroundService
     private DateTimeOffset? lastHeardAt;
     private SelfInfo? selfInfo;
     private DeviceInfo? deviceInfo;
-    private int? clockDrift;
+    private CompanionClockSample? companionClock;
+    private DateTimeOffset? lastSampleAt;
     private IReadOnlyList<Contact> contacts = [];
     private ReconnectStatus? reconnecting;
     private CompanionLink? link;
 
     // `transportFactory` replaces the one the endpoint would create (the tests hand in a TCP
-    // transport to a fake on a port of their own); `time` replaces the system clock.
-    public RadioSupervisor(RadioOptions options, ILogger<RadioSupervisor> logger, TimeProvider? time = null, Func<IFrameTransport>? transportFactory = null)
+    // transport to a fake on a port of their own); `time` replaces the system clock; `hostClock`
+    // is the host's time source (P4-15), unknown when not given.
+    public RadioSupervisor(RadioOptions options, ILogger<RadioSupervisor> logger, TimeProvider? time = null, Func<IFrameTransport>? transportFactory = null, HostClock? hostClock = null)
     {
         this.options = options;
         this.logger = logger;
         this.time = time ?? TimeProvider.System;
+        this.hostClock = hostClock ?? new HostClock();
         transport = transportFactory?.Invoke() ?? options.Endpoint?.CreateTransport(logger);
     }
 
@@ -121,6 +126,7 @@ public sealed class RadioSupervisor : BackgroundService
                     {
                         await Task.Delay(options.Tick, lostSignal.Token);
                         Refresh();
+                        await SampleClockWhenDueAsync(lostSignal.Token);
                     }
                 }
                 catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
@@ -231,6 +237,8 @@ public sealed class RadioSupervisor : BackgroundService
             {
                 link = null;
                 connection = RadioConnection.Disconnected;
+                companionClock = null;
+                lastSampleAt = null;
                 reason = error is CompanionTimeoutException ? DisconnectReason.Silent : reason;
             }
             await device.DisconnectAsync();
@@ -269,33 +277,91 @@ public sealed class RadioSupervisor : BackgroundService
         return true;
     }
 
+    // On connect: one reading of the companion's clock, then — only while the companion reports
+    // no GNSS fix and the box itself is NTP-synchronised (CompanionClockRules) — the hub's time
+    // is set into the companion and the clock read again, so the published reading is the clock
+    // as it now stands. The firmware only moves its clock forward, so a companion that is ahead
+    // stays ahead; the journal is stamped by the hub either way.
     private async Task SyncClockAsync(CompanionLink opened, CancellationToken cancellationToken)
     {
         try
         {
-            var requested = (uint)time.GetUtcNow().ToUnixTimeSeconds();
-            var result = await opened.SetTimeAsync(requested, null, cancellationToken);
-            var delta = (long)result.After - result.Before;
-            var verdict = delta == 0 ? "unchanged" : delta > 0 ? $"moved forward {delta} s" : $"moved back {-delta} s";
-            logger.LogInformation("clock: companion had {Before}, hub sent {Requested}, companion now {After} ({Verdict})",
-                Iso(result.Before), Iso(result.Requested), Iso(result.After), verdict);
-            // Companion minus hub before the sync. The firmware only moves its clock forward, so a
-            // companion that is ahead stays ahead; the journal is stamped by the hub either way.
-            var drift = (long)result.Before - result.Requested;
-            lock (gate)
-            {
-                clockDrift = (int)Math.Clamp(drift, int.MinValue, int.MaxValue);
-            }
+            var before = await SampleClockAsync(opened, cancellationToken);
+            var drift = before.DriftSeconds;
             if (Math.Abs(drift) > RadioOptions.ClockDriftLimit.TotalSeconds)
             {
                 logger.LogWarning("clock drift: companion was {Drift} s {Direction} the hub (limit {Limit} s); the journal keeps the hub's clock",
                     Math.Abs(drift), drift > 0 ? "ahead of" : "behind", RadioOptions.ClockDriftLimit.TotalSeconds);
             }
+            var host = hostClock.Current;
+            if (!CompanionClockRules.ShouldSetCompanionClock(before.GnssFix, host))
+            {
+                logger.LogInformation("clock: companion has {Companion} (hub {Hub}); not set from the hub (companion GNSS fix {Fix}, host time source {Source})",
+                    Iso(before.EpochSeconds), Timestamps.Wire(before.SampledAt), FixWord(before.GnssFix), HostTimeReading.WordOf(host.Source));
+                return;
+            }
+            var requested = (uint)time.GetUtcNow().ToUnixTimeSeconds();
+            await opened.CommandAsync(Payloads.SetTime(requested), [Resp.Ok], null, cancellationToken);
+            var after = await SampleClockAsync(opened, cancellationToken);
+            var delta = (long)after.EpochSeconds - before.EpochSeconds;
+            var verdict = delta == 0 ? "unchanged" : delta > 0 ? $"moved forward {delta} s" : $"moved back {-delta} s";
+            logger.LogInformation("clock: companion had {Before}, hub sent {Requested}, companion now {After} ({Verdict}; host time source {Source})",
+                Iso(before.EpochSeconds), Iso(requested), Iso(after.EpochSeconds), verdict, HostTimeReading.WordOf(host.Source));
         }
         catch (Exception error) when (error is CompanionException or FrameException)
         {
             logger.LogWarning("clock sync failed: {Error}", error.Message);
         }
+    }
+
+    // One CMD_GET_DEVICE_TIME against the hub's clock, kept as the latest reading and published
+    // (the box's file writer and /radio/state follow Changed). The firmware the hub speaks has no
+    // frame that reports the GNSS fix, so GnssFix is unknown (null) for now.
+    private async Task<CompanionClockSample> SampleClockAsync(CompanionLink opened, CancellationToken cancellationToken)
+    {
+        var seconds = await opened.GetTimeAsync(null, cancellationToken);
+        var sample = new CompanionClockSample(seconds, time.GetUtcNow(), Environment.TickCount64, null);
+        lock (gate)
+        {
+            if (link == opened)
+            {
+                companionClock = sample;
+                lastSampleAt = sample.SampledAt;
+            }
+        }
+        logger.LogDebug("companion clock {Companion}, offset {Offset} ms", Iso(seconds), sample.OffsetMs);
+        Publish();
+        return sample;
+    }
+
+    // Every ClockSamplePeriod on the hub's clock, from the tick loop; a failed reading is logged
+    // and the previous one stands (a lost link ends the loop by itself).
+    private async Task SampleClockWhenDueAsync(CancellationToken cancellationToken)
+    {
+        CompanionLink? open;
+        lock (gate)
+        {
+            open = link;
+            if (open is null || connection != RadioConnection.Connected || lastSampleAt is null || time.GetUtcNow() - lastSampleAt.Value < options.ClockSamplePeriod)
+            {
+                return;
+            }
+            // Claimed now, so a slow reading is not asked for twice.
+            lastSampleAt = time.GetUtcNow();
+        }
+        try
+        {
+            await SampleClockAsync(open, cancellationToken);
+        }
+        catch (Exception error) when (error is CompanionException or FrameException)
+        {
+            logger.LogWarning("companion clock not read: {Error}", error.Message);
+        }
+    }
+
+    private static string FixWord(bool? gnssFix)
+    {
+        return gnssFix is null ? CompanionClockSample.FixUnknown : gnssFix.Value ? "true" : "false";
     }
 
     private async Task<IReadOnlyList<Contact>> RefreshContactsAsync(CompanionLink open, CancellationToken cancellationToken)
@@ -322,6 +388,8 @@ public sealed class RadioSupervisor : BackgroundService
             }
             link = null;
             connection = RadioConnection.Disconnected;
+            companionClock = null;
+            lastSampleAt = null;
             reason = failure is not null && transport!.Kind == TransportKind.Serial ? DisconnectReason.Unplugged : DisconnectReason.Lost;
         }
         if (failure is null)
@@ -351,6 +419,8 @@ public sealed class RadioSupervisor : BackgroundService
             open = link;
             link = null;
             connection = RadioConnection.Disconnected;
+            companionClock = null;
+            lastSampleAt = null;
             reason = null;
             reconnecting = null;
         }
@@ -402,7 +472,7 @@ public sealed class RadioSupervisor : BackgroundService
     private RadioState Snapshot()
     {
         var now = time.GetUtcNow();
-        return new RadioState(Compute(now), reason, lastHeardAt, options.BlindAfter, selfInfo, deviceInfo, clockDrift, contacts, reconnecting, transport?.Description ?? "none", now);
+        return new RadioState(Compute(now), reason, lastHeardAt, options.BlindAfter, selfInfo, deviceInfo, companionClock, contacts, reconnecting, transport?.Description ?? "none", now);
     }
 
     private void Publish()

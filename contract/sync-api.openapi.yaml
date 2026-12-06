@@ -1770,6 +1770,16 @@ components:
         hasRadio:
           type: boolean
           description: Whether this hub owns a companion radio (box role with the companion configured).
+        clockTrust:
+          type: string
+          enum: [ntp, unknown]
+          description: |
+            How far this hub's own clock can be trusted right now (P4-15): `ntp` while the host's
+            `chrony` reports a synchronised source (an NTP server, or the companion's GNSS clock
+            fed as a reference clock), else `unknown`. The hub stamps its own entries with it. A
+            client whose hub says `ntp` takes its clock from the hub — this PC's clock plus the
+            offset read off the `Date` header of this very answer — and its entries carry `ntp`
+            too; a client whose hub says `unknown` keeps its own rule (the operator's confirmation).
         hubs:
           type: array
           description: This hub first, then its peers, in failover priority order.
@@ -1778,7 +1788,7 @@ components:
         sessionExpiresAt:
           type: string
           format: date-time
-      required: [authenticated, hubId, hubRole, mode, appVersion, hasRadio, hubs]
+      required: [authenticated, hubId, hubRole, mode, appVersion, hasRadio, clockTrust, hubs]
       additionalProperties: false
 
     # ---- admin -------------------------------------------------------------------------------
@@ -2300,7 +2310,12 @@ components:
             - type: "null"
         clockDriftSeconds:
           type: ["integer", "null"]
-          description: Companion clock minus hub clock at the last time check; null before one.
+          description: Companion clock minus hub clock at the last time check (whole seconds); null before one.
+        companionClock:
+          oneOf:
+            - $ref: "#/components/schemas/CompanionClock"
+            - type: "null"
+          description: The latest reading of the companion's clock (P4-15); null before one or while disconnected.
         contacts:
           oneOf:
             - $ref: "#/components/schemas/ContactsLoaded"
@@ -2310,7 +2325,37 @@ components:
         at:
           type: string
           format: date-time
-      required: [connected, state, reason, lastHeardAt, blindAfterSeconds, selfInfo, clockDriftSeconds, contacts, queue, at]
+      required: [connected, state, reason, lastHeardAt, blindAfterSeconds, selfInfo, clockDriftSeconds, companionClock, contacts, queue, at]
+      additionalProperties: false
+
+    CompanionClock:
+      type: object
+      description: |
+        One reading of the companion's clock against the hub's (P4-15): the hub sends
+        `CMD_GET_DEVICE_TIME` on connect and every 60 s and notes the hub's own time at the
+        answer. `offsetMs` is the companion's time minus the hub's, in milliseconds; the companion
+        reports whole seconds, so its second is taken at its middle (+500 ms), the same rule as
+        the board's reading of the `Date` header. `gnssFix` is `true` or `false` when the companion's
+        firmware reports whether its GNSS has a fix, else the word `unknown`; the box agent feeds
+        the reading to `chrony` as the GNSS reference clock when the fix is `true`, or when it is
+        `unknown` and the reading agrees with the box's clock within 2 s. The hub stops setting
+        the companion's clock from the box while `gnssFix` is `true`.
+      properties:
+        epochSeconds:
+          type: integer
+          minimum: 0
+          description: The companion's clock as it answered, Unix seconds.
+        sampledAt:
+          type: string
+          format: date-time
+          description: The hub's clock when the answer arrived.
+        offsetMs:
+          type: number
+          description: Companion minus hub, milliseconds (the companion's second at its middle).
+        gnssFix:
+          type: ["boolean", "string"]
+          enum: [true, false, unknown]
+      required: [epochSeconds, sampledAt, offsetMs, gnssFix]
       additionalProperties: false
 
     SendRequest:
@@ -2769,6 +2814,14 @@ components:
           additionalProperties: true
         time:
           type: object
+          description: |
+            `chronyc tracking` as the agent reads it: `source` is `gnss` when the selected source
+            is the companion's clock fed as a reference clock (P4-15), `ntp` for a server, `rtc`
+            for chrony's orphan local source (the RTC-backed clock, stratum 10), `none` when not
+            synchronised. `gnssFix` and `companionOffsetSeconds` come from the hub's latest
+            companion clock reading (`RadioState.companionClock`; null when there is none),
+            `gnssFedAt` is when the agent last handed a reading to chrony, `gnssOffsetMs` the
+            GNSS reference clock's last sample offset as `chronyc sources` reports it.
           properties:
             source:
               type: string
@@ -2779,6 +2832,13 @@ components:
               type: ["number", "null"]
             gnssFix:
               type: ["boolean", "null"]
+            companionOffsetSeconds:
+              type: ["number", "null"]
+            gnssFedAt:
+              type: ["string", "null"]
+              format: date-time
+            gnssOffsetMs:
+              type: ["number", "null"]
           required: [source]
           additionalProperties: true
         radio:
@@ -2876,6 +2936,7 @@ components:
         mode: operational
         appVersion: "0.4.0"
         hasRadio: true
+        clockTrust: ntp
         hubs:
           - url: "https://gvf.box.bcentral.dk"
             role: box
@@ -2941,6 +3002,11 @@ components:
           firmwareVersion: "v1.7.1"
           maxContacts: 100
         clockDriftSeconds: 1
+        companionClock:
+          epochSeconds: 1793214003
+          sampledAt: "2026-10-28T19:00:02.310Z"
+          offsetMs: 1190
+          gnssFix: unknown
         contacts:
           known: 27
           registered: 27

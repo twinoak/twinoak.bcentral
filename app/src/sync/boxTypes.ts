@@ -121,6 +121,10 @@ export interface TimeBlock extends Timed {
   offsetMs?: number | null;
   gnssFix?: boolean | null;
   companionOffsetSeconds?: number | null;
+  // When the agent last handed a companion reading to chrony (P4-15), and the GNSS reference
+  // clock's last sample offset as chrony measured it.
+  gnssFedAt?: string | null;
+  gnssOffsetMs?: number | null;
 }
 
 export interface DiskBlock extends Timed {
