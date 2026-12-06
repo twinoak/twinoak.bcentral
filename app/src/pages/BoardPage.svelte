@@ -1,7 +1,9 @@
 <script lang="ts">
   // The board (P4-13): the projector in the staff room. One screen everyone looks up at, with
-  // no shell and nothing to click — open points, the radio messages that have not arrived, the
-  // last twelve lines, the quiet radios, and whether the radio and the box are alive — derived
+  // no shell and nothing to click — open points with who is on them (P4-14: the assigned
+  // contacts as chips, a quiet radio marked as on the strip), the radio messages that have not
+  // arrived, the last twelve lines (unfiltered: the wall shows the whole operation), the quiet
+  // radios, and whether the radio and the box are alive — derived
   // from the journal only (store/journalView.ts, store/handoverView.ts, lib/board.ts), live over
   // the sync client's stream (sync/index.ts: every entry, register and radio event bumps a
   // revision this page reloads on; a reconnect re-pulls from the last event id by itself),
@@ -44,6 +46,7 @@
   import { settings } from "../lib/settings.svelte.ts";
   import { isTextFieldTarget } from "../lib/shortcuts.ts";
   import { radioChip, uplinkChipModel, type Text } from "../lib/statusChips.ts";
+  import { assignmentsByPoint } from "../store/assignments.ts";
   import { quietRadios } from "../store/handoverView.ts";
   import { isDrill } from "../store/incidents.ts";
   import {
@@ -92,6 +95,20 @@
       nowMs: agesMs,
       blindAfterMs: settings.blindAfterMinutes * 60_000,
     }),
+  );
+  // The quiet radios by id, and whether they were ever heard: the marking on a point's chips.
+  const quietIds = $derived(new Map(quiet.map((row) => [row.entry.id, row.at === null])));
+  // Who is on each point (P4-14, store/assignments.ts), as register entries.
+  const registerById = $derived(new Map(register.map((entry) => [entry.id, entry])));
+  const assignments = $derived(
+    new Map(
+      [...assignmentsByPoint(entries)].map(([pointId, contactIds]) => [
+        pointId,
+        contactIds
+          .map((contactId) => registerById.get(contactId))
+          .filter((entry): entry is RegisterEntry => entry !== undefined),
+      ]),
+    ),
   );
   const operator = $derived(operatorOnDuty(entries, current));
   const queue = $derived(hubRadio.queue());
@@ -278,6 +295,13 @@
 
   function age(timestamp: string): string {
     return formatElapsed(agesMs - Date.parse(timestamp));
+  }
+
+  // A point's assigned contact as a chip: the warn pair while the radio is quiet (the
+  // strip's rule), danger when never heard, grey otherwise.
+  function assignedTint(entry: RegisterEntry): string {
+    const never = quietIds.get(entry.id);
+    return never === undefined ? "" : never ? "chip-danger" : "chip-warn";
   }
 
   // The line a point was opened from, as the Points card says it.
@@ -492,6 +516,21 @@
                   {/if}
                 </span>
                 <span class="row-meta board-origin">{originText(row.view)}</span>
+                <!-- Who is on the point (P4-14): chips, quiet radios marked as on the strip. -->
+                {#if (assignments.get(row.view.point.id) ?? []).length > 0}
+                  <span class="board-assigned" data-board-assigned={row.view.point.id}>
+                    {#each assignments.get(row.view.point.id) ?? [] as entry (entry.id)}
+                      <span
+                        class="chip {assignedTint(entry)}"
+                        data-assigned={entry.id}
+                        data-quiet={quietIds.has(entry.id) ? "true" : undefined}
+                      >
+                        {#if quietIds.get(entry.id) === true}<span class="glyph">!</span
+                          >{/if}{entry.label}
+                      </span>
+                    {/each}
+                  </span>
+                {/if}
               </li>
             {/each}
           </ol>

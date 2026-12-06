@@ -4,21 +4,28 @@
   // it; the drill chip beside it while a drill is current), the status cluster, the
   // navigation, the operator and the language. The bar's tint is the drill pair while a
   // drill is current (`[data-drill="true"]` on the root, App.svelte); components.css has the
-  // `.shell*` rules. The ? button opens the keyboard-shortcuts card (P1-09). The operator
+  // `.shell*` rules. After the operation, the point filter as a chip with ✕ while the journal
+  // is filtered to one point (P4-14). The ? button opens the keyboard-shortcuts card (P1-09). The operator
   // chip opens a popover (P4-06): the name, Settings, and "Let someone in" — the invitation
   // code a logged-in staff device reads out to a newcomer (docs/security.md, vouching).
   import { t } from "../i18n/index.svelte.ts";
+  import { clearPointFilter, pointFilter } from "../lib/pointFilter.svelte.ts";
   import { closePopover, popoverOpen, togglePopover } from "../lib/popover.svelte.ts";
   import { hashFor, navigate, route } from "../lib/router.svelte.ts";
   import { hasOperatorName, settings } from "../lib/settings.svelte.ts";
   import { openHelp } from "../lib/shortcutHelp.svelte.ts";
   import { versionLabel } from "../lib/version.ts";
   import { auth, sync } from "../sync/index.ts";
+  import Icon from "./Icon.svelte";
   import IncidentSwitcher from "./IncidentSwitcher.svelte";
   import InvitationPopover from "./InvitationPopover.svelte";
   import LanguageSelect from "./LanguageSelect.svelte";
   import Popover from "./Popover.svelte";
   import StatusChips from "./StatusChips.svelte";
+
+  // The point the journal is filtered to (P4-14, lib/pointFilter.svelte.ts): a chip after the
+  // operation with ✕ to show all again.
+  const filter = $derived(pointFilter());
 
   // Handover and Send to all are hidden from the bar for now (2026-11-16, Thomas): the pages
   // and their routes stay and are reachable by URL; only the links and the G H chord are off.
@@ -57,6 +64,23 @@
   </a>
 
   <IncidentSwitcher />
+
+  {#if filter !== null}
+    <span
+      class="chip chip-accent"
+      data-point-filter={filter.id}
+      title={t("journal.points.filterHelp")}
+    >
+      <span class="chip-label">{t("journal.filter.chip", { title: filter.title })}</span>
+      <button
+        type="button"
+        class="chip-remove"
+        aria-label={t("journal.filter.clear")}
+        title={t("journal.filter.clear")}
+        onclick={clearPointFilter}><Icon name="close" /></button
+      >
+    </span>
+  {/if}
 
   <StatusChips />
 

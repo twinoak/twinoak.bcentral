@@ -403,7 +403,7 @@ feedback; the hub is the judge.
 ## Example: one full round between a client and a box
 
 The walkthrough's device `01JB8ZK3QX9V2M4N6P8R0T2W4Y` (Thomas' laptop) joins the box
-`01JEJ00000000000000000B0X1` after an evening offline. It holds `walkthrough.json`'s eleven
+`01JEJ00000000000000000B0X1` after an evening offline. It holds `walkthrough.json`'s thirteen
 entries; the box holds two of its own (a `message_in` from Hans's radio and the `sent` of a
 message another laptop asked it to send). The laptop's watermarks for this hub are empty.
 
@@ -483,24 +483,26 @@ Content-Type: application/json
   "exportedAt": "2026-10-28T19:30:00Z",
   "incidents": [ …the walkthrough's incident… ],
   "register": [ …Hans as the laptop now holds him, updatedAt 18:05:00Z… ],
-  "entries": [ …the walkthrough's eleven entries… ] }
+  "entries": [ …the walkthrough's thirteen entries… ] }
 ```
 
 ```json
 {
-  "accepted": 11,
+  "accepted": 13,
   "known": 2,
   "rejected": []
 }
 ```
 
-Eleven entries accepted (the box had none of this device). The incident and Hans are `known`:
+Thirteen entries accepted (the box had none of this device). The incident and Hans are `known`:
 the incident's `updatedAt` equals the box's, Hans's too — nothing newer. Had the laptop pushed
-the walkthrough's `message_in` from Hans under its own `deviceId` while claiming
-`transport: mesh`, that one entry would have come back as
+the walkthrough's `message_in` entries from Hans under its own `deviceId` while claiming
+`transport: mesh`, each would have come back as
 `{"id": "01JB8ZK3QX9V2M4N6P8R0T2W57", "kind": "entry", "reason": "hub_only"}` and the other
-ten would still have been stored — in version 2 of the text protocol the laptop never creates
-one, so the list is empty.
+eleven would still have been stored — in version 2 of the text protocol the laptop never creates
+one, so the list is empty. (The walkthrough's assignment of Hans to the point, and the
+`pointIds` the tagged message carries, travel like any other field: a tag is set at creation
+and never changed, so there is nothing to merge.)
 
 **5. Live**
 
@@ -523,7 +525,7 @@ event: heartbeat
 data: {"at":"2026-10-28T19:30:15Z"}
 ```
 
-The laptop's own eleven entries come back as events 1043–1053 (every client at the table gets
+The laptop's own thirteen entries come back as events 1043–1055 (every client at the table gets
 them, the laptop included; it already holds them and skips them by id). From here on, every
 entry the box writes — the receipts of the radio, the other laptops' notes — reaches the
 screen within a second, and the next round is a formality.

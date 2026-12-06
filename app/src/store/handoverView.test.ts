@@ -29,6 +29,8 @@ const W = {
   order1: "01JB8ZK3QX9V2M4N6P8R0T2W51",
   freeTextIn: "01JB8ZK3QX9V2M4N6P8R0T2W57",
   courier2: "01JB8ZK3QX9V2M4N6P8R0T2W59",
+  // Hans's message of 19:12, tagged with the courier record's point (P4-14).
+  taggedIn: "01JB8ZK3QX9V2M4N6P8R0T2W65",
 };
 
 const MINUTE_MS = 60_000;
@@ -233,7 +235,11 @@ describe("the handover lists over the walkthrough plus extras", () => {
   });
 
   it("unanswered incoming: no reply, oldest first — the walkthrough's reply, then Peter's", () => {
-    expect(lists.unanswered.map((entry) => entry.id)).toEqual([W.freeTextIn, fromPeter.id]);
+    expect(lists.unanswered.map((entry) => entry.id)).toEqual([
+      W.freeTextIn,
+      W.taggedIn,
+      fromPeter.id,
+    ]);
   });
 
   it("the delivery receipt removes the message live, and nothing else moves", () => {
@@ -266,6 +272,7 @@ describe("the handover lists over the walkthrough plus extras", () => {
       expect(after.givenUp.map((view) => view.entry.id)).toEqual([toPeter1.id]);
       expect(after.unanswered.map((entry) => entry.id)).toEqual([
         W.freeTextIn,
+        W.taggedIn,
         fromPeter.id,
         incoming.id,
       ]);
@@ -283,7 +290,7 @@ describe("the handover lists over the walkthrough plus extras", () => {
       refersTo: fromPeter.id,
     });
     const after = buildHandover([...entries, reply]);
-    expect(after.unanswered.map((entry) => entry.id)).toEqual([W.freeTextIn]);
+    expect(after.unanswered.map((entry) => entry.id)).toEqual([W.freeTextIn, W.taggedIn]);
     expect(after.undelivered.map((view) => view.entry.id)).toEqual([
       toPeter2.id,
       toHans3.id,
@@ -299,7 +306,7 @@ describe("the handover lists over the walkthrough plus extras", () => {
       transport: "phone",
     });
     const after = buildHandover([...entries, { ...reply, refersTo: fromPeter.id }]);
-    expect(after.unanswered.map((entry) => entry.id)).toEqual([W.freeTextIn]);
+    expect(after.unanswered.map((entry) => entry.id)).toEqual([W.freeTextIn, W.taggedIn]);
     expect(after.undelivered.map((view) => view.entry.id)).toEqual([toPeter2.id, toHans3.id]);
   });
 
@@ -377,7 +384,7 @@ describe("the handover lists over the walkthrough plus extras", () => {
     const alone = buildHandover(walkthrough.entries);
     expect(alone.undelivered).toEqual([]);
     expect(alone.givenUp).toEqual([]);
-    expect(alone.unanswered.map((entry) => entry.id)).toEqual([W.freeTextIn]);
+    expect(alone.unanswered.map((entry) => entry.id)).toEqual([W.freeTextIn, W.taggedIn]);
     // The courier record's follow-up was a point, closed: the handover's first list is empty.
     expect(alone.points).toEqual([]);
   });
@@ -426,7 +433,11 @@ describe("the handover lists over the walkthrough plus extras", () => {
     // The other lists do not move: a point is not a message and answers nothing.
     const lists = buildHandover([...withPoints, closed, reopened]);
     expect(lists.undelivered.map((view) => view.entry.id)).toEqual([toPeter2.id, toHans3.id]);
-    expect(lists.unanswered.map((entry) => entry.id)).toEqual([W.freeTextIn, fromPeter.id]);
+    expect(lists.unanswered.map((entry) => entry.id)).toEqual([
+      W.freeTextIn,
+      W.taggedIn,
+      fromPeter.id,
+    ]);
   });
 });
 
@@ -435,11 +446,12 @@ describe("quiet radios", () => {
   const NOW = Date.parse("2026-10-28T20:00:00Z");
 
   it("lists the radios not heard from within the blind time, never heard first, then the quietest", () => {
-    // Hans was heard 19:05, Peter 19:30, radio #3 never; at 20:00 with 15 min all three.
+    // Hans was heard 19:12 (his tagged message), Peter 19:30, radio #3 never; at 20:00 with
+    // 15 min all three.
     const quiet = quietRadios(register, heard, { nowMs: NOW, blindAfterMs: 15 * MINUTE_MS });
     expect(quiet.map((row) => row.entry.label)).toEqual(["radio #3", "Hans", "Peter"]);
     expect(quiet[0]?.at).toBeNull();
-    expect(quiet[1]?.at).toBe("2026-10-28T19:05:12Z");
+    expect(quiet[1]?.at).toBe("2026-10-28T19:12:00Z");
   });
 
   it("a radio heard within the blind time is not quiet", () => {

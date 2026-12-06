@@ -36,8 +36,10 @@ new codes pause for fifteen minutes.
 4. The journal opens with a setup card: type your name and tick the clock if it is right,
    press **Start**. The clock can wait; its chip in the top bar does the same later.
 
-**The top bar says what needs you.** One bar on every screen: the incident you are working
-in (click it to switch, create, close, export or print), then a row of small status chips —
+**The top bar says what needs you.** One bar on every screen: the operation (da: *indsats*) you
+are working in (click it to switch, create, close, export or print; one operation is open at a
+time, the closed ones are listed for reading), the point you are standing in as a chip with ✕
+when the journal is filtered to one, then a row of small status chips —
 **Last synced** (grey "synced 12 s ago · via box" while the box answers; yellow when nothing has
 been heard for two minutes; red **Not connected to the box** when no hub answers — the popover
 says which hub, how much was received and sent, and how many of your entries wait to be sent),
@@ -103,6 +105,24 @@ given up by hand meanwhile. **When the box itself is away** the MeshCore tab is 
 one line saying so: records, points and notes keep working on this device and are sent when
 the box is back; nothing has to be reloaded.
 
+**How points and radios relate.** There is one open operation — the journal of the night — and
+the things going on inside it are *points*: water in no. 4, a tree on Søndergade. A radio (any
+contact) is **assigned** to a point — **Assign** on the point in the Points card, in the open
+row the point was made from, or on the handover page; the people on the point show as chips
+with a ✕ that **releases** them — and a contact can be on several points at once. From then on
+every message is tagged with its point by a rule, never by a guess: a message that comes in
+from an assigned radio carries the points its sender is on at that moment (the box tags it as
+it arrives); a message you send, or a note you write, carries the point chosen in the compose
+card's **Point** select, which defaults to the point you last used and, for a reply, to the
+incoming message's point; a message from a radio that is on no point is simply untagged, which
+is normal. A tag is never changed afterwards — a wrong one is corrected with Correct, or with a
+new note. **Show only** on a point in the Points card turns it into a filter: the journal shows
+what is tagged with it, the line it was opened from and its history, the Undelivered card and
+the handover's lists follow, the chip in the top bar says which point and its ✕ (or **All**, or
+Esc) shows everything again. The register's table has an **Assigned to** column, and the
+board shows who is on each open point, a quiet radio marked. A new operation cannot be opened
+while one is open: close the current one first.
+
 **Before a drill, open it once while online.** The installed app keeps a copy of itself and
 opens without network, but a new version is only fetched while the laptop is online. Open
 BCentral a day before the drill, wait for the chip "Update waiting" in the top bar if there is
@@ -131,13 +151,14 @@ the association's radios and contacts, long before anything happens — flows to
 the hubs' own sync when the box has an uplink (P4-12). A fresh tab opened directly on
 https://hub.bcentral.dk is a new device and needs a code like any other.
 
-**Rehearse in a drill.** When creating an incident, tick **This is a drill**. The whole top
-bar then turns lavender with an ØVELSE chip next to the incident while that incident is
+**Rehearse in a drill.** When creating an operation, tick **This is a drill**. The whole top
+bar then turns lavender with an ØVELSE chip next to the operation while that drill is
 selected, every message goes out as `ØVELSE …` so nobody on a phone mistakes it for the
-real thing, drills are listed under their own heading in the incident switcher, and an export
+real thing, drills read "DRILL: …" in the switcher, and an export
 made while a drill is selected holds the drills only (the file is named `…-drill.json`); an
-export made while a real incident is selected holds the real journal only. The choice is
-final: a drill cannot become a real incident, nor the other way round. The register and "last
+export made while a real operation is selected holds the real journal only. The choice is
+final: a drill cannot become a real operation, nor the other way round; and a drill is an
+operation like any other, so the real one is closed while it runs. The register and "last
 heard from" are shared, because a radio heard in a drill is a radio that works.
 
 **The register is a contact list.** The register is the association's and lives on the hubs:
@@ -192,7 +213,9 @@ gets one note `handover: ‹old› → ‹new›` and every entry from then on c
 The same card shows the incident and how long it has been open, the clock-confirm box, the
 radio's state and **Print handover**; under it five cards, each with its count in the
 title, oldest first: open points first and across the width (the to-do list: title, age, the
-line it was opened from, and Close with a reason on the open row), then undelivered messages
+line it was opened from, and on the open row who is on the point with Assign and ✕, **Send
+status request** to every radio on it as one batch tagged with the point, and Close with a
+reason), then undelivered messages
 (still waiting on the radio: pending, or sent without a receipt — plain rows that open on
 their history), given-up messages with two decisions on the row (retry; send by courier,
 which opens *New record* between the card and the lists with the text prefilled — adding it
@@ -208,7 +231,8 @@ reasons, each with the line it was opened from.
 **The board on the projector.** Under **Settings → Board**, **Open the board** (or
 `#/board` by hand) turns a browser into the screen everyone looks up at: the incident, the
 box's clock, the radio and uplink chips, who is on duty and a live chip across the top; three
-columns — open points (title, age, where it came from; a point closed in the last ten minutes
+columns — open points (title, age, where it came from, who is on it as chips with a quiet radio
+marked; a point closed in the last ten minutes
 stays struck through, then goes), undelivered messages (recipient, text, waiting or given up,
 age; a send-to-all in progress is one row with "12/25 delivered"), the latest twelve journal
 lines with their status slots — and the quiet radios as chips along the bottom. Everything is

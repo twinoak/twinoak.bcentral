@@ -58,6 +58,9 @@ const W = {
   courier2PointClosed: "01JB8ZK3QX9V2M4N6P8R0T2W61",
   noteCorrection: "01JB8ZK3QX9V2M4N6P8R0T2W62",
   incidentClosed: "01JB8ZK3QX9V2M4N6P8R0T2W63",
+  // P4-14: Hans assigned to the courier point, and his message of 19:12 tagged with it.
+  hansAssigned: "01JB8ZK3QX9V2M4N6P8R0T2W64",
+  taggedIn: "01JB8ZK3QX9V2M4N6P8R0T2W65",
 };
 
 function entry(id: string): JournalEntry {
@@ -230,7 +233,9 @@ describe("ordering", () => {
   it("reads oldest first by timestamp, then deviceSeq, then id, whatever order the entries came in", () => {
     const shuffled = [...walkthrough.entries].reverse();
     const sorted = sortedOldestFirst(shuffled);
-    expect(sorted.map((e) => e.deviceSeq)).toEqual(walkthrough.entries.map((e) => e.deviceSeq));
+    // By timestamp: the two P4-14 entries (12, 13) were appended to the file but happened at
+    // 19:10:30 and 19:12, between the point (8) and its closing (9).
+    expect(sorted.map((e) => e.deviceSeq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 12, 13, 9, 10, 11]);
     expect(compareEntries(entry(W.order1), entry(W.order1))).toBe(0);
     expect(compareEntries(entry(W.order1), entry(W.order1Pending))).toBeLessThan(0);
     expect(compareEntries(entry(W.incidentClosed), entry(W.note))).toBeGreaterThan(0);
@@ -239,7 +244,9 @@ describe("ordering", () => {
   it("newest first is the same order reversed", () => {
     const newest = sortedNewestFirst(walkthrough.entries);
     expect(newest.map((e) => e.deviceSeq)).toEqual(
-      walkthrough.entries.map((e) => e.deviceSeq).reverse(),
+      sortedOldestFirst(walkthrough.entries)
+        .map((e) => e.deviceSeq)
+        .reverse(),
     );
   });
 });
@@ -247,15 +254,23 @@ describe("ordering", () => {
 describe("timeline of the walkthrough (P1-01; text protocol v2 since P4-00)", () => {
   const rows = buildTimeline([...walkthrough.entries].reverse());
 
-  it("is one row per slip, newest on top: incident close, the courier record, the note, the reply in, the order", () => {
+  it("is one row per slip, newest on top: incident close, the tagged message in, the courier record, the note, the reply in, the order", () => {
     expect(rows.map((row) => row.id)).toEqual([
       W.incidentClosed,
+      W.taggedIn,
       W.courier2,
       W.note,
       W.freeTextIn,
       W.order1,
     ]);
-    expect(rows.map((row) => row.kind)).toEqual(["entry", "message", "entry", "entry", "message"]);
+    expect(rows.map((row) => row.kind)).toEqual([
+      "entry",
+      "entry",
+      "message",
+      "entry",
+      "entry",
+      "message",
+    ]);
   });
 
   it("no status change of a message is a row; the incident's close is, since it refers to the incident", () => {
@@ -542,6 +557,7 @@ describe("reply from the row (P1-02): the link both ways", () => {
     const rows = buildTimeline([...walkthrough.entries, reply]);
     expect(rows.map((row) => row.id)).toEqual([
       W.incidentClosed,
+      W.taggedIn,
       W.courier2,
       reply.id,
       W.note,
@@ -1189,7 +1205,8 @@ describe("last heard from", () => {
 
   it("is the latest message_in per register entry; outgoing messages do not count", () => {
     const heard = lastHeardFrom(walkthrough.entries);
-    expect(heard.get(HANS)).toBe(entry(W.freeTextIn).timestamp);
+    // The tagged message of 19:12 (P4-14), not the free-text reply of 19:05.
+    expect(heard.get(HANS)).toBe("2026-10-28T19:12:00Z");
     expect(heard.size).toBe(1);
   });
 

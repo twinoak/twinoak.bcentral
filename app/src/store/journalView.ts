@@ -24,6 +24,9 @@
 // latest closed / reopened status_change that refers to it, derived like a message's status.
 // Nothing in an incoming message's text is read (text-protocol.md v2): an incoming row is an
 // incoming row, whatever it says.
+// An assignment (P4-14) is never a row: who is assigned to a point is read off the latest
+// assignment per pair (store/assignments.ts) and shown as chips on the point. Selecting a
+// point is a filter over the list (entriesForPoint, at the end of this file).
 
 import { DRILL_PREFIX } from "./outgoing.ts";
 import { hasStatusChain, isLater, latestStatusChange, statusOf } from "./status.ts";
@@ -364,9 +367,11 @@ export function buildTimeline(entries: readonly JournalEntry[]): TimelineRow[] {
         }
         break;
       case "point":
+      case "assignment":
         // A point is not a row (P3-05): its origin line shows it, the Points card lists it;
         // the closed / reopened status changes referring to it are dropped above with the
-        // rest of the status changes that refer to no message.
+        // rest of the status changes that refer to no message. An assignment (P4-14) is not a
+        // row either: the point's chips say who is assigned now.
         break;
       default:
         plain.push(entry);
@@ -622,6 +627,54 @@ export function closedPoints(points: readonly PointView[]): PointView[] {
   return points
     .filter((view) => view.state === "closed")
     .sort((a, b) => Date.parse(b.closedAt ?? "") - Date.parse(a.closedAt ?? ""));
+}
+
+// --- the point view (P4-14) --------------------------------------------------------------------
+
+// The entry kinds that belong to the entry they refer to: a message's status changes, a
+// point's closed / reopened and its assignments, a correction of any of them. They follow a
+// kept entry into the filtered list, so a row reads as it does unfiltered (its slots, its
+// chip, its history); a reply (a message_out whose refersTo is a message_in) does not — it is
+// tagged, or it is not.
+const FOLLOWS_TARGET: readonly JournalEntry["type"][] = [
+  "status_change",
+  "correction",
+  "assignment",
+];
+
+// Selecting a point is a filter, nothing else: the entries tagged with it (`pointIds`), the
+// point itself and the entry it was opened from, and what refers to one of those. The list is
+// the incident's entries in the order given; "All" is the unfiltered list.
+export function entriesForPoint(entries: readonly JournalEntry[], pointId: string): JournalEntry[] {
+  const kept = new Set<string>();
+  const point = entries.find((entry) => entry.id === pointId);
+  if (point !== undefined) {
+    kept.add(point.id);
+    if (point.refersTo !== undefined) {
+      kept.add(point.refersTo);
+    }
+  }
+  for (const entry of entries) {
+    if (entry.pointIds?.includes(pointId) === true) {
+      kept.add(entry.id);
+    }
+  }
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const entry of entries) {
+      if (
+        !kept.has(entry.id) &&
+        entry.refersTo !== undefined &&
+        kept.has(entry.refersTo) &&
+        FOLLOWS_TARGET.includes(entry.type)
+      ) {
+        kept.add(entry.id);
+        grew = true;
+      }
+    }
+  }
+  return entries.filter((entry) => kept.has(entry.id));
 }
 
 // --- last heard from --------------------------------------------------------------------------

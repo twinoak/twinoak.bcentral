@@ -84,6 +84,9 @@ export interface ResendOptions {
   transport: Transport;
   // The copy's text, prefilled with the original's body and possibly edited.
   body: string;
+  // The point the copy is tagged with (P4-14): the compose card's select, prefilled with the
+  // original's; null for none.
+  pointId?: string | null;
 }
 
 export interface CourierHandoff {
@@ -125,6 +128,7 @@ export async function resendByHand(
     counterpartyId: original.counterpartyId,
     transport: options.transport,
     body: options.body,
+    pointId: options.pointId,
   });
   const point = await openPoint(store, copy, {
     operator: options.operator,

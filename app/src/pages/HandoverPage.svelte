@@ -6,7 +6,8 @@
   // radio's state, Print — then five cards, each a row list with its count in the title,
   // oldest first, derived from the entries on every reload (store/handoverView.ts): the open
   // points (P3-05, first of the five and across the width: the to-do list, each with its
-  // title, age, origin and Close with a reason), then in a 2 × 2 grid undelivered and
+  // title, age, origin, who is on it with ✕ and Assign (P4-14), "Send status request" to its
+  // radios as one batch tagged with it, and Close with a reason), then in a 2 × 2 grid undelivered and
   // given-up messages — radio messages only (P3-07): a message by phone, courier or verbal
   // has no status chain, and its follow-up is a point — the undelivered ones still waiting
   // on the radio (pending or sent; a delivered message is done, text-protocol.md v2) as
@@ -24,8 +25,10 @@
   // New record (ManualEntryForm) for a reply to one by phone, courier or verbal and for the
   // courier copy of a given-up message, prefilled; it closes on send or record, or with its
   // ✕. The page reloads on every entry the inbox, the outbox or the queue writes, and after
-  // every write from here. The handover done, a courier copy and a status request are
-  // toasts; errors stay inline. Print handover prints this page: the lists as they are under
+  // every write from here. The journal's point filter (P4-14) narrows the three message lists
+  // while it is active; the points list is whole. The handover done, a courier copy and a status request are
+  // toasts; errors stay inline. The journal's point filter (P4-14) narrows the three message
+  // lists while it is active; the points list is whole. Print handover prints this page: the lists as they are under
   // a header with the handover time and both names (the bar and the controls are no-print).
   // Every text shown is the entry's current one — its latest correction's when it was
   // corrected (store/journalView.ts currentText, P3-02).
@@ -37,36 +40,42 @@
   import { formatElapsed } from "../lib/elapsed.ts";
   import { chipClass, DIRECTION_GLYPH } from "../lib/journalRows.ts";
   import { formatDateTime, formatShortTime, incidentName } from "../lib/journalText.ts";
+  import { pointFilter } from "../lib/pointFilter.svelte.ts";
   import { openPopover } from "../lib/popover.svelte.ts";
   import { hashFor } from "../lib/router.svelte.ts";
   import { hasOperatorName, settings } from "../lib/settings.svelte.ts";
   import { onShortcut } from "../lib/shortcutDispatch.ts";
   import { showToast } from "../lib/toast.svelte.ts";
   import { inflightText, sendStateOf, type SendState } from "../lib/sendState.ts";
+  import { assignmentsByPoint } from "../store/assignments.ts";
   import { STATUS_REQUEST_BODY } from "../store/handover.ts";
   import { buildHandover, quietRadios } from "../store/handoverView.ts";
   import { incidentStateOf, isDrill } from "../store/incidents.ts";
   import {
+    assignContact,
     closePoint,
     entriesForIncident,
     handOver,
     lastHeardByCounterparty,
     listIncidents,
     listRegister,
+    releaseContact,
   } from "../store/index.ts";
   import {
     correctionsByTarget,
     currentText,
+    entriesForPoint,
     textVersions,
     type MessageView,
     type PointView,
   } from "../store/journalView.ts";
-  import { sortedByLabel } from "../store/register.ts";
+  import { hasRadio, sortedByLabel } from "../store/register.ts";
   import type { Incident, JournalEntry, RegisterEntry } from "../store/types.ts";
   import { hubRadio, radioErrorText, sync } from "../sync/index.ts";
   import ComposeForm from "../components/ComposeForm.svelte";
   import Icon from "../components/Icon.svelte";
   import ManualEntryForm, { type Recorded } from "../components/ManualEntryForm.svelte";
+  import PointAssignments from "../components/PointAssignments.svelte";
   import Row from "../components/Row.svelte";
   import RowHistory from "../components/RowHistory.svelte";
   import StatusColumnHead from "../components/StatusColumnHead.svelte";
@@ -112,7 +121,30 @@
   const drill = $derived(isDrill(current));
   const labels = $derived(new Map(register.map((entry) => [entry.id, entry.label])));
   const sortedRegister = $derived(sortedByLabel(register, language()));
-  const lists = $derived(buildHandover(entries));
+  const registerById = $derived(new Map(register.map((entry) => [entry.id, entry])));
+  // The point filter (P4-14, the journal's): the three message lists read the entries tagged
+  // with the point plus its origin and history while one is active; the points list reads
+  // everything — it is where the points are.
+  const filter = $derived(pointFilter());
+  const everything = $derived(buildHandover(entries));
+  const lists = $derived.by(() => {
+    if (filter === null) {
+      return everything;
+    }
+    const filtered = buildHandover(entriesForPoint(entries, filter.id));
+    return { ...filtered, points: everything.points };
+  });
+  // Who is on each point (store/assignments.ts), as register entries.
+  const assignments = $derived(
+    new Map(
+      [...assignmentsByPoint(entries)].map(([pointId, contactIds]) => [
+        pointId,
+        contactIds
+          .map((contactId) => registerById.get(contactId))
+          .filter((entry): entry is RegisterEntry => entry !== undefined),
+      ]),
+    ),
+  );
   // Every correction by the entry it corrects: a row's text is its current one (P3-02).
   const corrections = $derived(correctionsByTarget(entries));
   const blindAfterMs = $derived(settings.blindAfterMinutes * 60_000);
@@ -325,6 +357,47 @@
       await changed();
     } catch (failure) {
       actionError = t("journal.point.failed", { error: describe(failure) });
+    } finally {
+      busy = false;
+    }
+  }
+
+  // The two assignment writes (P4-14), from the points list.
+  async function assign(point: JournalEntry, registerEntryId: string) {
+    await assignContact(point, registerEntryId);
+    await changed();
+  }
+
+  async function release(point: JournalEntry, registerEntryId: string) {
+    await releaseContact(point, registerEntryId);
+    await changed();
+  }
+
+  // The radios on a point: its assigned contacts with a public key, for the status request.
+  function radiosOn(view: PointView): RegisterEntry[] {
+    return (assignments.get(view.point.id) ?? []).filter(hasRadio);
+  }
+
+  // "Meld status" to every radio assigned to a point (P4-14): one send-to-all, tagged with the
+  // point, written and sent by the hub.
+  async function pointStatusRequest(view: PointView) {
+    const radios = radiosOn(view);
+    if (busy || current === null || radios.length === 0) {
+      return;
+    }
+    busy = true;
+    actionError = null;
+    try {
+      await hubRadio.sendAll({
+        incidentId: current.id,
+        counterpartyIds: radios.map((entry) => entry.id),
+        text: STATUS_REQUEST_BODY,
+        pointIds: [view.point.id],
+      });
+      showToast(t("handover.points.statusRequested", { n: radios.length }));
+      await changed();
+    } catch (failure) {
+      actionError = t("send.failed", { error: radioErrorText(failure) });
     } finally {
       busy = false;
     }
@@ -638,6 +711,7 @@
               incidentId={current.id}
               {drill}
               register={sortedRegister}
+              points={everything.points}
               {onsent}
             />
           {:else}
@@ -645,6 +719,7 @@
               bind:this={record}
               incidentId={current.id}
               register={sortedRegister}
+              points={everything.points}
               {onadded}
             />
           {/if}
@@ -690,6 +765,14 @@
                     <span class="row-meta">{originText(view)}</span>
                   {/snippet}
                   {#snippet area()}
+                    <!-- Who is on the point (P4-14): chips with ✕, Assign. -->
+                    <PointAssignments
+                      point={view}
+                      assigned={assignments.get(view.point.id) ?? []}
+                      register={sortedRegister}
+                      onassign={assign}
+                      onrelease={release}
+                    />
                     {#if closing === view.point.id}
                       <form
                         class="row-form no-print"
@@ -716,6 +799,24 @@
                       </form>
                     {:else}
                       <span class="row-actions no-print">
+                        <!-- "Meld status" to the point's radios, as one batch tagged with it. -->
+                        <button
+                          type="button"
+                          class="btn btn-quiet"
+                          data-point-status-request={view.point.id}
+                          title={radiosOn(view).length === 0
+                            ? t("handover.points.noRadios")
+                            : radioReady
+                              ? t("handover.points.statusRequestHelp")
+                              : t("send.offline")}
+                          disabled={busy ||
+                            !radioReady ||
+                            !hasOperatorName() ||
+                            radiosOn(view).length === 0}
+                          onclick={() => pointStatusRequest(view)}
+                        >
+                          <Icon name="send" />{t("handover.quiet.request")}
+                        </button>
                         <button
                           type="button"
                           class="btn btn-quiet"

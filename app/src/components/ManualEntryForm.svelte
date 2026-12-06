@@ -11,6 +11,10 @@
   // nothing of the radio's applies here, and the one button says "Add to journal" for all
   // three kinds.
   //
+  // The Point select (P4-14) — none, or one of the open points — tags a note and an outgoing
+  // record (`pointIds`); an incoming message is tagged with its sender's assignments by the
+  // rule in store/manual.ts, so the select gives way to one sentence saying so.
+  //
   // Prefilled by the parent (lib/composePrefill.ts): Reply on an incoming message by phone,
   // courier or verbal opens this tab as an outgoing message on the same transport to the
   // sender, with "Replying to: …" as an inline message and a ✕ that drops the link (the
@@ -25,10 +29,12 @@
   import { tick } from "svelte";
   import { t } from "../i18n/index.svelte.ts";
   import type { RecordPrefill } from "../lib/composePrefill.ts";
+  import { lastUsedPointId, noteUsedPoint } from "../lib/pointFilter.svelte.ts";
   import { hasOperatorName } from "../lib/settings.svelte.ts";
   import { onShortcut } from "../lib/shortcutDispatch.ts";
   import { recordByHand } from "../store/index.ts";
   import { resendByHand } from "../sync/index.ts";
+  import { openPoints, type PointView } from "../store/journalView.ts";
   import { NON_MESH_TRANSPORTS } from "../store/manual.ts";
   import { RECORD_TYPES, type RecordType } from "../store/record.ts";
   import { replySnippet } from "../store/outgoing.ts";
@@ -48,15 +54,23 @@
   interface Props {
     incidentId: string;
     register: readonly RegisterEntry[];
+    // The incident's points (P4-14): the Point select offers the open ones; a note and an
+    // outgoing record are tagged with the chosen one, an incoming message by the rule.
+    points?: readonly PointView[];
     // Called after the entry is stored; the parent reloads.
     onadded: (recorded: Recorded) => Promise<void>;
     // Called before the form takes the focus (A, a prefill): the parent brings it into view.
     onreveal?: () => void;
   }
-  let { incidentId, register, onadded, onreveal }: Props = $props();
+  let { incidentId, register, points = [], onadded, onreveal }: Props = $props();
+
+  const open = $derived(openPoints(points));
+  const openIds = $derived(new Set(open.map((view) => view.point.id)));
 
   let kind: RecordType = $state("note");
   let counterpartyId = $state("");
+  // The point a note or an outgoing record is tagged with (P4-14), "" for none.
+  let pointId = $state("");
   let transport: Transport = $state("phone");
   let text = $state("");
   let busy = $state(false);
@@ -91,8 +105,20 @@
     }),
   );
 
+  // The Point select follows the point the operator last used in this session, as the
+  // MeshCore form's does (lib/pointFilter.svelte.ts); a point that has closed reads as none.
+  $effect(() => {
+    const last = lastUsedPointId();
+    pointId = last !== null && openIds.has(last) ? last : "";
+  });
+
+  function choosePoint(event: Event) {
+    noteUsedPoint((event.currentTarget as HTMLSelectElement).value);
+  }
+
   // A reply or a courier resend: the fields as the action decided them, the text field
-  // with the cursor, the form in view.
+  // with the cursor, the form in view; the point of the entry the action started from when
+  // it has one that is open.
   export async function prefill(intent: RecordPrefill): Promise<void> {
     kind = intent.type;
     counterpartyId = intent.counterpartyId;
@@ -100,6 +126,9 @@
     text = intent.text;
     replying = intent.replyTo;
     replaces = intent.replaces;
+    if (intent.pointId !== null && openIds.has(intent.pointId)) {
+      noteUsedPoint(intent.pointId);
+    }
     await focusText();
   }
 
@@ -123,10 +152,12 @@
     error = null;
     try {
       let recorded: Recorded;
+      const chosenPoint = pointId === "" ? null : pointId;
       if (kind === "message_out" && replaces !== null) {
         const { copy, givenUp, hubError } = await resendByHand(replaces, {
           transport,
           body: text,
+          pointId: chosenPoint,
         });
         recorded = { entry: copy, replaced: givenUp, hubError };
       } else {
@@ -137,12 +168,16 @@
           transport,
           text,
           refersTo: kind === "message_out" ? replying?.id : undefined,
+          pointId: chosenPoint,
         });
         recorded = { entry, replaced: null, hubError: null };
       }
       text = "";
       replying = null;
       replaces = null;
+      if (kind !== "message_in") {
+        noteUsedPoint(chosenPoint);
+      }
       await onadded(recorded);
     } catch (failure) {
       error = t("journal.add.failed", {
@@ -238,6 +273,20 @@
       </div>
     {/if}
 
+    <!-- The point a note or an outgoing record is tagged with (P4-14). An incoming message
+         is tagged with its sender's points by the rule, so the select is not offered for it. -->
+    {#if kind !== "message_in"}
+      <div class="field point">
+        <label for="manual-point">{t("journal.point.select")}</label>
+        <select id="manual-point" bind:value={pointId} onchange={choosePoint} data-point-select>
+          <option value="">{t("journal.point.none")}</option>
+          {#each open as view (view.point.id)}
+            <option value={view.point.id}>{view.title}</option>
+          {/each}
+        </select>
+      </div>
+    {/if}
+
     <div class="field field-grow text">
       <label for="manual-text">{t("journal.add.text")}</label>
       <textarea id="manual-text" rows="1" bind:this={textField} bind:value={text}></textarea>
@@ -249,6 +298,9 @@
 
   <div class="meta field-help">
     <span>{t("journal.add.shortcut")}</span>
+    {#if kind === "message_in"}
+      <span data-incoming-tagged>{t("journal.point.incomingTagged")}</span>
+    {/if}
   </div>
 
   {#if isMessage && register.length === 0}
@@ -287,6 +339,10 @@
 
   .via {
     flex: 0 1 7.5rem;
+  }
+
+  .point {
+    flex: 0 1 12rem;
   }
 
   .text {

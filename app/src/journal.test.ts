@@ -34,6 +34,7 @@ const JOURNAL_FILES = [
   "components/ManualEntryForm.svelte",
   "components/OpenItemsPanel.svelte",
   "components/PointsPanel.svelte",
+  "components/PointAssignments.svelte",
   "components/LastHeardPanel.svelte",
   "components/SetupCard.svelte",
 ];
@@ -95,7 +96,7 @@ describe("the journal screen", () => {
       }
       const lines = readFileSync(file, "utf8").split("\n");
       for (const [index, line] of lines.entries()) {
-        if (file.endsWith("types.ts") && index < 33 && line.startsWith("//")) {
+        if (file.endsWith("types.ts") && index < 40 && line.startsWith("//")) {
           continue;
         }
         expect(line, `${file}:${index + 1}`).not.toMatch(gone);
@@ -297,8 +298,8 @@ describe("the journal screen", () => {
     const page = read("pages/JournalPage.svelte");
     expect(page).toContain("pointsFor(entries)");
     expect(page).toContain("points={pointsByOrigin}");
-    expect(page).toContain(
-      "<PointsPanel {points} {labels} onselect={showEntry} onclose={closePointWith} />",
+    expect(page).toMatch(
+      /<PointsPanel\s+\{points\}\s+\{labels\}\s+register=\{sortedRegister\}\s+\{assignments\}\s+filter=\{filter\?\.id \?\? null\}\s+onfilter=\{filterTo\}\s+onselect=\{showEntry\}\s+onclose=\{closePointWith\}/,
     );
     expect(page.indexOf("<PointsPanel")).toBeLessThan(page.indexOf("<OpenItemsPanel"));
     // The Points card: a jump button per open point with the age and the origin, Close with
@@ -344,6 +345,190 @@ describe("the journal screen", () => {
     expect(da["journal.point.close"]).toBe("Luk punkt");
     expect(da["journal.points.title"]).toBe("Punkter");
     expect(da["journal.points.openCount"]).toBe("{n} åbne");
+  });
+
+  // P4-14: one operation open at a time, radios assigned to points, every message tagged by
+  // rule, the point view as a filter — on the sources.
+  it("one operation is open at a time; points carry assignments; messages are tagged by rule; a point is a filter (P4-14)", () => {
+    // The store: the rule and the refusal, in one place; the tagging rule shared with the hub.
+    const incidents = read("store/incidents.ts");
+    expect(incidents).toContain("export class OneOpenOperationError extends IncidentStateError");
+    expect(incidents).toContain("close the current operation first");
+    expect(incidents).toMatch(
+      /export async function createIncident\([\s\S]*?OneOpenOperationError/,
+    );
+    expect(incidents).toMatch(
+      /export async function reopenIncident\([\s\S]*?OneOpenOperationError/,
+    );
+    expect(read("store/index.ts")).toContain("createWithStore(store, {");
+    const assignments = read("store/assignments.ts");
+    expect(assignments).toContain("export function currentAssignments(");
+    expect(assignments).toContain("export function incomingTags(");
+    expect(assignments).toContain("export function chosenTags(");
+    expect(assignments).toContain("export async function assignContact(");
+    expect(assignments).toContain("export async function releaseContact(");
+    expect(assignments).toContain('type: "assignment"');
+    expect(read("store/manual.ts")).toContain(
+      "pointIds: incomingTags(assignments, input.counterpartyId)",
+    );
+    expect(read("store/manual.ts")).toContain("pointIds: chosenTags(input.pointId)");
+    expect(read("store/outgoing.ts")).toContain("pointIds: chosenTags(input.pointId)");
+    expect(read("store/types.ts")).toContain('| "assignment";');
+    expect(read("store/types.ts")).toContain("pointIds?: string[];");
+    // Nothing moves a tag afterwards: no write path takes pointIds on a stored entry.
+    for (const file of ["store/journalStore.ts", "store/manual.ts", "store/points.ts"]) {
+      expect(read(file), file).not.toMatch(/pointIds\s*=|\.pointIds\.push|pointIds:\s*\[\.\.\./);
+    }
+    // The filter: a pure function, the page's rows and undelivered card read it, the top bar
+    // shows the chip with ✕, Esc clears it last of all.
+    const view = read("store/journalView.ts");
+    expect(view).toContain("export function entriesForPoint(");
+    expect(view).toMatch(
+      /const FOLLOWS_TARGET: readonly JournalEntry\["type"\]\[\] = \[\s*"status_change",\s*"correction",\s*"assignment",?\s*\];/,
+    );
+    const page = read("pages/JournalPage.svelte");
+    expect(page).toContain("entriesForPoint(entries, filter.id)");
+    expect(page).toContain("const rows = $derived(buildTimeline(shown));");
+    expect(page).toContain("const undelivered = $derived(undeliveredItems(shown));");
+    expect(page).toContain("const points = $derived(pointsFor(entries));");
+    expect(page).toContain(
+      "setPointFilter(view === null ? null : { id: view.point.id, title: view.title })",
+    );
+    expect(page).toContain('onShortcut(\n      "cancel"');
+    expect(page).toContain("{ fallback: true }");
+    expect(page).toContain("readOnly={readOnly || !incidentOpen}");
+    expect(page).toContain("data-incident-closed");
+    const bar = read("components/TopBar.svelte");
+    expect(bar).toContain("data-point-filter={filter.id}");
+    expect(bar).toContain("onclick={clearPointFilter}");
+    expect(bar).toContain('class="chip-remove"');
+    const lib = read("lib/pointFilter.svelte.ts");
+    expect(lib).toContain("export function setPointFilter(");
+    expect(lib).toContain("export function lastUsedPointId(");
+    expect(lib).toContain("onCurrentIncidentChange(() => {");
+    // The Points card: Show only / All per row, All in the title while filtered, the
+    // assignments under each row.
+    const panel = read("components/PointsPanel.svelte");
+    expect(panel).toContain("data-point-filter={view.point.id}");
+    expect(panel).toContain("aria-pressed={filter === view.point.id}");
+    expect(panel).toContain("data-points-all");
+    expect(panel.match(/<PointAssignments/g)).toHaveLength(2);
+    // The assignments component: chips with ✕, Assign with the register select, both writes.
+    const assign = read("components/PointAssignments.svelte");
+    expect(assign).toContain('class="row-chips" data-assignments={point.point.id}');
+    expect(assign).toContain("data-assigned={entry.id}");
+    expect(assign).toContain('class="chip-remove"');
+    expect(assign).toContain("onrelease(point.point, entry.id)");
+    expect(assign).toContain("onassign(point.point, registerEntryId)");
+    expect(assign).toContain("data-assign-form onsubmit={assign}");
+    expect(assign).toContain('const canAssign = $derived(!readOnly && point.state === "open");');
+    expect(assign).not.toContain("<fieldset");
+    // The origin row's open area and the handover's points list carry it too; the board shows
+    // the chips alone, the quiet ones marked.
+    expect(read("components/Timeline.svelte").match(/<PointAssignments/g)).toHaveLength(1);
+    const handover = read("pages/HandoverPage.svelte");
+    expect(handover.match(/<PointAssignments/g)).toHaveLength(1);
+    expect(handover).toContain("data-point-status-request={view.point.id}");
+    expect(handover).toContain("pointIds: [view.point.id],");
+    expect(handover).toContain("hubRadio.sendAll({");
+    expect(handover).toContain("return { ...filtered, points: everything.points };");
+    const board = read("pages/BoardPage.svelte");
+    expect(board).toContain("data-board-assigned={row.view.point.id}");
+    expect(board).toContain("assignedTint(entry)");
+    expect(board).toContain("const rows = $derived(buildTimeline(entries));");
+    expect(board).not.toContain("PointAssignments");
+    // The compose forms: the Point select, the tag on the send and the record, the reply's
+    // default; an incoming record is tagged by the rule, not by the form.
+    const compose = read("components/ComposeForm.svelte");
+    expect(compose).toContain('id="send-point"');
+    expect(compose).toContain("data-point-select");
+    expect(compose).toContain("...(tags === undefined ? {} : { pointIds: tags })");
+    expect(compose).toContain("noteUsedPoint(pointId);");
+    expect(compose).toContain("intent.pointId !== null && openIds.has(intent.pointId)");
+    const record = read("components/ManualEntryForm.svelte");
+    expect(record).toContain('id="manual-point"');
+    expect(record).toContain('{#if kind !== "message_in"}');
+    expect(record).toContain("data-incoming-tagged");
+    expect(record).toContain("pointId: chosenPoint,");
+    expect(read("lib/composePrefill.ts")).toContain("pointId: firstPoint(entry),");
+    // The register: the Assigned to column and the edit view's list.
+    const register = read("pages/RegisterPage.svelte");
+    expect(register).toContain('t("register.field.assignedTo")');
+    expect(register).toContain("assignmentsByContact(incidentEntries)");
+    expect(register).toContain(
+      "assignedPoints={editing === undefined ? [] : (assignedTo.get(editing.id) ?? [])}",
+    );
+    expect(read("components/RegisterForm.svelte")).toContain("data-register-assigned");
+    // The switcher: the open one, the closed ones for reading, the sentence instead of a form.
+    const switcher = read("components/IncidentSwitcher.svelte");
+    expect(switcher).toContain('t("journal.incident.group.open")');
+    expect(switcher).toContain('t("journal.incident.group.closed")');
+    expect(switcher).toContain("data-one-open={openOne.id}");
+    expect(switcher).toContain("data-one-open={blockedBy.id}");
+    expect(switcher).toContain("listOpenIncidents()");
+    // The chips' ✕ and the chip line in the sheet; the hover rule changes colour only.
+    const css = read("styles/components.css");
+    expect(css).toMatch(/^\.row-chips \{[\s\S]*?grid-column: 1 \/ -1;/m);
+    expect(css).toMatch(/^\.chip-remove \{[\s\S]*?border-radius: 50%;/m);
+    expect(css).toMatch(/^\.board-assigned \{[\s\S]*?overflow: hidden;/m);
+    // The words, in both catalogs: the operation, the point select, the assignment words of the
+    // task (Indsats, Tilknyt, Løsn, Tilknyttet, Punkt), the filter.
+    const en = JSON.parse(read("i18n/en.json")) as Record<string, string>;
+    const da = JSON.parse(read("i18n/da.json")) as Record<string, string>;
+    expect(da["journal.incident.label"]).toBe("Indsats");
+    expect(en["journal.incident.label"]).toBe("Operation");
+    expect(da["switcher.current"]).toBe("Aktuel indsats");
+    expect(da["journal.assign.action"]).toBe("Tilknyt");
+    expect(da["journal.assign.release"]).toBe("Løsn {label}");
+    expect(da["register.field.assignedTo"]).toBe("Tilknyttet");
+    expect(da["journal.point.select"]).toBe("Punkt");
+    expect(da["journal.points.filter"]).toBe("Vis kun");
+    expect(da["journal.points.all"]).toBe("Alle");
+    expect(en["journal.incident.oneOpen"]).toBe(
+      "One operation is open at a time: close “{name}” first.",
+    );
+    expect(en["shortcuts.cancel"]).toContain("point filter");
+    for (const key of [
+      "journal.incident.group.open",
+      "journal.incident.group.closed",
+      "journal.incident.oneOpen",
+      "journal.point.none",
+      "journal.point.incomingTagged",
+      "journal.points.filterHelp",
+      "journal.filter.chip",
+      "journal.filter.clear",
+      "journal.filter.empty",
+      "journal.assign.title",
+      "journal.assign.none",
+      "journal.assign.pick",
+      "journal.assign.help",
+      "journal.assign.failed",
+      "register.assignedTo.empty",
+      "register.assignedTo.help",
+      "handover.points.statusRequestHelp",
+      "handover.points.noRadios",
+      "handover.points.statusRequested",
+    ]) {
+      expect(en[key], key).toBeDefined();
+      expect(da[key], key).toBeDefined();
+    }
+    // The word in the UI is operation / indsats; incident stays in code and contract (the keys).
+    for (const [key, value] of Object.entries(en)) {
+      if (key.startsWith("box.") || key.startsWith("enrol.") || key === "settings.deviceIdHelp") {
+        continue;
+      }
+      // The `{incident}` placeholder of the print titles is a key's name, not a word shown.
+      expect(value.replace(/\{incident\}/g, ""), key).not.toMatch(/\bincidents?\b/i);
+      expect(da[key], key).not.toMatch(/hændelse/i);
+    }
+    expect(en["journal.incident.group.real"]).toBeUndefined();
+    expect(en["journal.incident.group.drill"]).toBeUndefined();
+    // The contract's example carries the assignment and the tagged message.
+    const walkthrough = JSON.parse(
+      readFileSync(join(srcDir, "..", "..", "contract", "examples", "walkthrough.json"), "utf8"),
+    ) as { entries: { type: string; pointIds?: string[] }[] };
+    expect(walkthrough.entries.filter((entry) => entry.type === "assignment")).toHaveLength(1);
+    expect(walkthrough.entries.filter((entry) => entry.pointIds !== undefined)).toHaveLength(1);
   });
 
   it("the status is a fixed column of two symbol slots, no time in the list (P3-03; two since P4-00)", () => {
@@ -542,7 +727,9 @@ describe("the journal screen", () => {
       'kind === "message_in" ? t("journal.add.counterparty") : t("journal.add.recipient")',
     );
     expect(record).toContain("{#if isMessage}");
-    expect(record).toMatch(/resendByHand\(replaces, \{\s*transport,\s*body: text,?\s*\}\)/);
+    expect(record).toMatch(
+      /resendByHand\(replaces, \{\s*transport,\s*body: text,\s*pointId: chosenPoint,?\s*\}\)/,
+    );
   });
 
   // P4-06: the browser owns no radio. The MeshCore tab and send to all post to the hub and
@@ -616,7 +803,8 @@ describe("the journal screen", () => {
     const journal = read("pages/JournalPage.svelte");
     expect(journal).toContain("{#if readOnly}");
     expect(journal).toContain('{t("journal.readOnly")}');
-    expect(journal).toContain("{readOnly}");
+    // Since P4-14 a closed operation is read-only too.
+    expect(journal).toContain("readOnly={readOnly || !incidentOpen}");
     expect(read("components/Timeline.svelte")).toContain("readOnly = false,");
     // The device key is touched in one place, and the store merges, never overwrites.
     for (const file of sourceFiles(srcDir)) {
@@ -817,7 +1005,8 @@ describe("the journal screen", () => {
     expect(open).toContain("UndeliveredItem");
     expect(open).not.toMatch(/canClose|onclose|data-close-form|row-actions/);
     const journal = read("pages/JournalPage.svelte");
-    expect(journal).toContain("undeliveredItems(entries)");
+    // Over the filtered list since P4-14 (`shown` is every entry while no point is selected).
+    expect(journal).toContain("undeliveredItems(shown)");
     expect(journal).toContain(
       "<OpenItemsPanel groups={undelivered} {labels} {pausedCount} onselect={showEntry} />",
     );

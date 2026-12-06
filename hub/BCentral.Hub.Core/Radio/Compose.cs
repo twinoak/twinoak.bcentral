@@ -145,14 +145,19 @@ public static class Compose
         return draft;
     }
 
-    // An incoming mesh message as received, with its dedupe key.
-    public static JsonObject MessageIn(string incidentId, DateTimeOffset at, string clockTrust, string counterpartyId, string text, string dedupeKey)
+    // An incoming mesh message as received, with its dedupe key and the sender's current
+    // assignments as its tags (P4-14, Derive/Assignments.cs; absent when there are none).
+    public static JsonObject MessageIn(string incidentId, DateTimeOffset at, string clockTrust, string counterpartyId, string text, string dedupeKey, IReadOnlyList<string>? pointIds)
     {
         var draft = Draft(incidentId, at, clockTrust, HubOperator, EntryTypes.MessageIn);
         draft["transport"] = Journal.Transports.Mesh;
         draft["counterpartyId"] = counterpartyId;
         draft["text"] = text;
         draft["dedupeKey"] = dedupeKey;
+        if (pointIds is { Count: > 0 })
+        {
+            draft["pointIds"] = new JsonArray(pointIds.Select(id => (JsonNode)id).ToArray());
+        }
         return draft;
     }
 

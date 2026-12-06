@@ -26,6 +26,8 @@ public sealed class Entry
         RefersTo = Fields.String(json, "refersTo");
         NewStatus = Fields.String(json, "newStatus");
         DedupeKey = Fields.String(json, "dedupeKey");
+        PointIds = Fields.Strings(json, "pointIds");
+        Assigned = Fields.Boolean(json, "assigned");
     }
 
     public JsonObject Json { get; }
@@ -45,6 +47,12 @@ public sealed class Entry
     public string? RefersTo { get; }
     public string? NewStatus { get; }
     public string? DedupeKey { get; }
+
+    // The points the entry is tagged with (P4-14); empty when untagged, which is normal.
+    public IReadOnlyList<string> PointIds { get; }
+
+    // assignment only: true = assigned to the point (RefersTo) from this entry on, false = released.
+    public bool? Assigned { get; }
 
     public static Entry From(JsonObject json)
     {

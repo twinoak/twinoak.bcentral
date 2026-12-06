@@ -3,7 +3,8 @@
   // toolbar — the search field, the radio filter (All / Has radio / No radio), the count,
   // Import CSV, Export CSV, Print, Add several, Add contact — above the table of contacts
   // (label, person, street, role, phone, radio — the glyph and the key's prefix, or a dash —
-  // last heard, Edit). Add and edit open in a card that slides in at the right at 60 rem
+  // the points the contact is assigned to in the current operation as chips (P4-14), last
+  // heard, Edit). Add and edit open in a card that slides in at the right at 60 rem
   // and up, inline under the toolbar below that; the ad hoc batch and the CSV import open
   // as a card under the toolbar at every width, since they hold tables of their own. Saved,
   // created and imported are toasts (P2-02's rule for confirmations); the errors stay in
@@ -19,10 +20,18 @@
     RADIO_FILTERS,
     type RadioFilter,
   } from "../lib/registerFilter.ts";
+  import { currentIncidentId, incidentRevision } from "../lib/currentIncident.svelte.ts";
   import { hashFor } from "../lib/router.svelte.ts";
   import { showToast } from "../lib/toast.svelte.ts";
-  import type { RegisterEntry } from "../store/types.ts";
-  import { exportRegisterCsv, lastHeardByCounterparty, listRegister } from "../store/index.ts";
+  import { assignmentsByContact } from "../store/assignments.ts";
+  import { pointsFor } from "../store/journalView.ts";
+  import type { JournalEntry, RegisterEntry } from "../store/types.ts";
+  import {
+    entriesForIncident,
+    exportRegisterCsv,
+    lastHeardByCounterparty,
+    listRegister,
+  } from "../store/index.ts";
   import { sortedByLabel } from "../store/register.ts";
   import { hubRadio, sync } from "../sync/index.ts";
   import AdhocBatchForm from "../components/AdhocBatchForm.svelte";
@@ -45,8 +54,22 @@
   let nowMs = $state(Date.now());
   // The keys the hub's companion holds right now (P4-06); empty when it cannot be asked.
   let onRadio: Set<string> = $state.raw(new Set());
+  // The current operation's entries (P4-14): who is assigned to which point.
+  let incidentEntries: JournalEntry[] = $state([]);
 
   const sorted = $derived(sortedByLabel(entries, language()));
+  // Register entry id -> the titles of the points it is assigned to now, in point order.
+  const pointTitles = $derived(
+    new Map(pointsFor(incidentEntries).map((view) => [view.point.id, view.title])),
+  );
+  const assignedTo = $derived(
+    new Map(
+      [...assignmentsByContact(incidentEntries)].map(([contactId, pointIds]) => [
+        contactId,
+        pointIds.map((pointId) => pointTitles.get(pointId) ?? ""),
+      ]),
+    ),
+  );
   const shown = $derived(filterByRadio(filterRegister(sorted, query), radioFilter));
   const searching = $derived(query.trim() !== "" || radioFilter !== "all");
   // The form card at the side: add or edit.
@@ -60,6 +83,8 @@
     try {
       entries = await listRegister();
       heard = await lastHeardByCounterparty();
+      const incidentId = currentIncidentId();
+      incidentEntries = incidentId === null ? [] : await entriesForIncident(incidentId);
       loadError = null;
     } catch (failure) {
       loadError = t("register.loadFailed", { error: describe(failure) });
@@ -73,10 +98,13 @@
     }
   }
 
-  // The sync brings in what other devices changed; the radio state says what the companion holds.
+  // The sync brings in what other devices changed; the radio state says what the companion
+  // holds; the assignments follow the current operation.
   $effect(() => {
     sync.revision();
     hubRadio.revision();
+    incidentRevision();
+    currentIncidentId();
     void reload();
   });
 
@@ -200,7 +228,13 @@
     <aside class="side">
       <section class="card form-card" data-register-form>
         {#key editing?.id}
-          <RegisterForm entry={editing} existing={entries} {onsaved} oncancel={cancel} />
+          <RegisterForm
+            entry={editing}
+            existing={entries}
+            assignedPoints={editing === undefined ? [] : (assignedTo.get(editing.id) ?? [])}
+            {onsaved}
+            oncancel={cancel}
+          />
         {/key}
       </section>
     </aside>
@@ -241,6 +275,7 @@
               <th scope="col">{t("register.field.role")}</th>
               <th scope="col">{t("register.field.phone")}</th>
               <th scope="col">{t("register.field.radio")}</th>
+              <th scope="col">{t("register.field.assignedTo")}</th>
               <th scope="col">{t("handover.column.lastHeard")}</th>
               <th scope="col"><span class="visually-hidden">{t("register.edit")}</span></th>
             </tr>
@@ -271,6 +306,18 @@
                           >{t("register.onRadio")}</span
                         >
                       {/if}
+                    </span>
+                  {/if}
+                </td>
+                <!-- The points the contact is on in the current operation (P4-14). -->
+                <td class="assigned" data-assigned-to={(assignedTo.get(entry.id) ?? []).length}>
+                  {#if (assignedTo.get(entry.id) ?? []).length === 0}
+                    <span class="row-meta" aria-label={t("register.assignedTo.empty")}>—</span>
+                  {:else}
+                    <span class="chips">
+                      {#each assignedTo.get(entry.id) ?? [] as title (title)}
+                        <span class="chip">{title}</span>
+                      {/each}
                     </span>
                   {/if}
                 </td>
@@ -356,6 +403,13 @@
     display: inline-flex;
     align-items: center;
     gap: var(--s-1);
+  }
+
+  .chips {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: var(--s-1);
+    max-width: 16rem;
   }
 
   .actions {

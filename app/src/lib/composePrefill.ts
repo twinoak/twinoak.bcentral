@@ -11,6 +11,9 @@
 //   message to the same recipient with the original's body as the text; recording it writes
 //   the reason on the original (store/handover.ts). "Send status request" is a radio message
 //   and stays on MeshCore; it has no prefill, since it is sent at once.
+// - Both carry the point of the entry they start from (P4-14): a reply defaults to the
+//   incoming message's point, a courier copy to the original's, so the answer lands under the
+//   same point unless the operator changes the select.
 //
 // Pure: nothing here reads a store or a screen.
 
@@ -23,6 +26,9 @@ export interface MeshCorePrefill {
   counterpartyId: string;
   // The incoming message the next send answers, or null.
   replyTo: JournalEntry | null;
+  // The point the form's select takes (P4-14): a reply defaults to the incoming message's
+  // point; null leaves the select as it is.
+  pointId: string | null;
 }
 
 export interface RecordPrefill {
@@ -36,6 +42,16 @@ export interface RecordPrefill {
   // The given-up message the outgoing record replaces, which gets the reason recorded on it
   // when the record is added; or null.
   replaces: JournalEntry | null;
+  // As on MeshCorePrefill: the point of the incoming message a reply answers, or of the
+  // given-up message a courier copy replaces; null leaves the select as it is.
+  pointId: string | null;
+}
+
+// The point an entry is tagged with, for the select: its first tag (the select holds one
+// point; an entry tagged with several keeps the first, in id order — the oldest point), or
+// null when untagged.
+export function firstPoint(entry: JournalEntry): string | null {
+  return entry.pointIds?.[0] ?? null;
 }
 
 export type ComposePrefill = MeshCorePrefill | RecordPrefill;
@@ -53,7 +69,12 @@ export function replyPrefill(entry: JournalEntry): ComposePrefill {
     throw new PrefillError(`entry ${entry.id} is not an incoming message`);
   }
   if (entry.transport === "mesh") {
-    return { tab: "meshcore", counterpartyId: entry.counterpartyId, replyTo: entry };
+    return {
+      tab: "meshcore",
+      counterpartyId: entry.counterpartyId,
+      replyTo: entry,
+      pointId: firstPoint(entry),
+    };
   }
   return {
     tab: "record",
@@ -63,6 +84,7 @@ export function replyPrefill(entry: JournalEntry): ComposePrefill {
     text: "",
     replyTo: entry,
     replaces: null,
+    pointId: firstPoint(entry),
   };
 }
 
@@ -79,5 +101,6 @@ export function courierPrefill(original: JournalEntry): RecordPrefill {
     text: bodyOf(original),
     replyTo: null,
     replaces: original,
+    pointId: firstPoint(original),
   };
 }

@@ -14,8 +14,9 @@ public sealed record DrainResult(int Stored, int Duplicates, int Skipped, bool C
 // matched against the companion's contact list (read again once when it is not there), then the
 // register's radios, to the full public key; the key to a register entry (created as "unknown
 // <prefix>", origin private, when there is none); and the message_in is stored as received with
-// its dedupe key — a second delivery of the same message stores nothing. Nothing in the text is
-// read; no status moves because of an incoming message. Channel messages are logged only.
+// its dedupe key and the sender's current assignments as its pointIds (P4-14) — a second delivery
+// of the same message stores nothing. Nothing in the text is read; no status moves because of an
+// incoming message. Channel messages are logged only.
 //
 // A message_in needs an incident: the open one. While none is open nothing is synced; the
 // companion keeps its queue until one is.
@@ -122,8 +123,12 @@ public sealed class Inbox
             logger.LogInformation("duplicate of {Existing} from \"{Label}\"; not stored again", Fields.RequireString(existing, "id"), label);
             return Receipt.Duplicate;
         }
-        var stored = journal.Append(Compose.MessageIn(incidentId, journal.Now, journal.ClockTrust, counterpartyId, message.Text, key));
-        logger.LogInformation("message_in {Id} from \"{Label}\": {Text}{Snr}", stored.Id, label, message.Text, message.Snr is null ? "" : $" (SNR {message.Snr} dB)");
+        // The tagging rule (P4-14; sync-protocol.md, the single-writer table): the sender's current
+        // assignments at arrival, read off the journal, never guessed.
+        var now = journal.Now;
+        var pointIds = journal.AssignmentsOf(counterpartyId, now);
+        var stored = journal.Append(Compose.MessageIn(incidentId, now, journal.ClockTrust, counterpartyId, message.Text, key, pointIds));
+        logger.LogInformation("message_in {Id} from \"{Label}\": {Text}{Snr}{Points}", stored.Id, label, message.Text, message.Snr is null ? "" : $" (SNR {message.Snr} dB)", pointIds.Count == 0 ? "" : $" [points {string.Join(", ", pointIds)}]");
         return Receipt.Stored;
     }
 

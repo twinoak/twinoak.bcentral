@@ -147,6 +147,8 @@ describe("the print pages (P2-05)", () => {
       '"journal-contrast"',
       '"journal-point"',
       '"journal-point-form"',
+      // P4-14: the journal filtered to a point, the chip in the bar.
+      '"journal-filter"',
       '"journal-by-hand"',
       '"journal-queued"',
       '"journal-give-up"',

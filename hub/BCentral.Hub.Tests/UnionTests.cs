@@ -185,10 +185,10 @@ public sealed class UnionTests : IDisposable
         var envelope = Fixtures.Walkthrough();
         envelope["entries"]!.AsArray().Add(JsonValue.Create("not an entry"));
         var result = Union.Import(temp.Store, Fixtures.Tenant, envelope);
-        Assert.Equal(13, result.Accepted);
+        Assert.Equal(15, result.Accepted);
         var rejected = Assert.Single(result.Rejected);
         Assert.Equal("", rejected.Id);
-        Assert.Equal("/entries/11", rejected.Pointer);
+        Assert.Equal("/entries/13", rejected.Pointer);
         Assert.Equal(RejectReasons.InvalidSchema, rejected.Reason);
     }
 
@@ -199,6 +199,6 @@ public sealed class UnionTests : IDisposable
         Assert.Equal(Fixtures.Incident, Fields.String(result.AcceptedIncidents[0], "id"));
         Assert.Equal(Fixtures.Hans, Fields.String(result.AcceptedRegister[0], "id"));
         Assert.Equal(Fixtures.W.Order1, Fields.String(result.AcceptedEntries[0], "id"));
-        Assert.Equal(Fixtures.W.IncidentClosed, Fields.String(result.AcceptedEntries[^1], "id"));
+        Assert.Equal(Fixtures.W.TaggedIn, Fields.String(result.AcceptedEntries[^1], "id"));
     }
 }

@@ -16,7 +16,12 @@ import {
   type ImportResult,
 } from "./registerImport.ts";
 import { recordByHand as recordWithStoreByHand, type RecordInput } from "./record.ts";
-import { closeIncident as closeWithStore, reopenIncident as reopenWithStore } from "./incidents.ts";
+import {
+  closeIncident as closeWithStore,
+  createIncident as createWithStore,
+  openIncidents as openWithStore,
+  reopenIncident as reopenWithStore,
+} from "./incidents.ts";
 import { appendCorrection, appendNote } from "./manual.ts";
 import { lastHeardFrom } from "./journalView.ts";
 import {
@@ -24,6 +29,10 @@ import {
   openPoint as openPointWithStore,
   reopenPoint as reopenPointWithStore,
 } from "./points.ts";
+import {
+  assignContact as assignWithStore,
+  releaseContact as releaseWithStore,
+} from "./assignments.ts";
 import { recordHandover } from "./handover.ts";
 import { language } from "../i18n/index.svelte.ts";
 import type { Incident, JournalEntry, NewRegisterEntry, RegisterEntry } from "./types.ts";
@@ -83,7 +92,9 @@ export async function addRegisterEntry(input: NewRegisterEntry): Promise<Registe
   return await store.createRegisterEntry(input);
 }
 
-export async function addRegisterEntries(inputs: readonly NewRegisterEntry[]): Promise<RegisterEntry[]> {
+export async function addRegisterEntries(
+  inputs: readonly NewRegisterEntry[],
+): Promise<RegisterEntry[]> {
   const store = await journalStore();
   return await store.createRegisterEntries(inputs);
 }
@@ -135,10 +146,21 @@ export async function isIncidentOpen(incidentId: string): Promise<boolean> {
   return await store.isIncidentOpen(incidentId);
 }
 
-// `drill` is decided here, once (P1-05): the store refuses to change it later.
+// `drill` is decided here, once (P1-05): the store refuses to change it later. One operation
+// is open at a time (P4-14): refused while one is (incidents.ts createIncident).
 export async function addIncident(name: string, drill = false): Promise<Incident> {
   const store = await journalStore();
-  return await store.createIncident({ name: name.trim(), createdBy: settings.operatorName.trim(), drill });
+  return await createWithStore(store, {
+    name: name.trim(),
+    createdBy: settings.operatorName.trim(),
+    drill,
+  });
+}
+
+// The open operations, newest first: one by the rule; the switcher says which.
+export async function listOpenIncidents(): Promise<Incident[]> {
+  const store = await journalStore();
+  return await openWithStore(store);
 }
 
 export async function closeIncident(incident: Incident, text: string): Promise<JournalEntry> {
@@ -153,9 +175,18 @@ export async function reopenIncident(incident: Incident, text: string): Promise<
 
 // --- manual entries (P0-07) -------------------------------------------------------------
 
-export async function addNote(incidentId: string, text: string): Promise<JournalEntry> {
+export async function addNote(
+  incidentId: string,
+  text: string,
+  pointId: string | null = null,
+): Promise<JournalEntry> {
   const store = await journalStore();
-  return await appendNote(store, { incidentId, operator: settings.operatorName.trim(), text });
+  return await appendNote(store, {
+    incidentId,
+    operator: settings.operatorName.trim(),
+    text,
+    pointId,
+  });
 }
 
 export async function addCorrection(target: JournalEntry, text: string): Promise<JournalEntry> {
@@ -182,12 +213,42 @@ export async function openPoint(origin: JournalEntry, title: string): Promise<Jo
 // Closed with a reason (required); the point stays in the journal, closed.
 export async function closePoint(point: JournalEntry, reason: string): Promise<JournalEntry> {
   const store = await journalStore();
-  return await closePointWithStore(store, point, { operator: settings.operatorName.trim(), reason });
+  return await closePointWithStore(store, point, {
+    operator: settings.operatorName.trim(),
+    reason,
+  });
 }
 
 export async function reopenPoint(point: JournalEntry): Promise<JournalEntry> {
   const store = await journalStore();
   return await reopenPointWithStore(store, point, { operator: settings.operatorName.trim() });
+}
+
+// --- assignments (P4-14) ----------------------------------------------------------------
+
+// A contact assigned to an open point, or released from one: an `assignment` entry each
+// (store/assignments.ts); the incoming messages of an assigned radio are tagged with the
+// point from then on.
+export async function assignContact(
+  point: JournalEntry,
+  registerEntryId: string,
+): Promise<JournalEntry> {
+  const store = await journalStore();
+  return await assignWithStore(store, point, {
+    operator: settings.operatorName.trim(),
+    registerEntryId,
+  });
+}
+
+export async function releaseContact(
+  point: JournalEntry,
+  registerEntryId: string,
+): Promise<JournalEntry> {
+  const store = await journalStore();
+  return await releaseWithStore(store, point, {
+    operator: settings.operatorName.trim(),
+    registerEntryId,
+  });
 }
 
 // When every register entry was last heard from, over the whole journal: a radio's silence

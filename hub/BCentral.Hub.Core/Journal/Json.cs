@@ -66,6 +66,25 @@ public static class Fields
         };
     }
 
+    // An array of strings; empty when the field is absent or not an array of strings (the schema
+    // has refused anything else before an entry is read here).
+    public static IReadOnlyList<string> Strings(JsonObject value, string name)
+    {
+        if (value[name] is not JsonArray array)
+        {
+            return [];
+        }
+        var items = new List<string>(array.Count);
+        foreach (var node in array)
+        {
+            if (node is not null && node.GetValueKind() == JsonValueKind.String)
+            {
+                items.Add(node.GetValue<string>());
+            }
+        }
+        return items;
+    }
+
     public static string RequireString(JsonObject value, string name)
     {
         return String(value, name) ?? throw new ArgumentException($"'{name}' is missing or not a string", nameof(value));

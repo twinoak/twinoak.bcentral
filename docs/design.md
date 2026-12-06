@@ -397,6 +397,18 @@ from the text above, and why; the reports under `tasks/phase-2/reports/` have th
   every text is one line with an ellipsis — a wall is read, not scrolled, and a list is cut, never
   scrolled. The strip at the bottom is the quiet radios (not heard from within the quiet-radio
   minutes of Settings) as chips, quietest first, danger for never heard.
+- Points with radios (P4-14, 2026-12-06): who is on a point is a line of chips under the point
+  line — in the open row's area, under the Points card's row, on the handover's points row — each
+  contact a `.chip` with a small ✕ inside it (`.chip-remove`, the chip's own colour, a round hit
+  area no taller than the chip) and the quiet Assign button at the end, which opens the one-line
+  register select in place like every row form. The journal's point filter is a `chip-accent` in
+  the bar after the operation, with the same ✕; "Show only" on a point is a quiet row action with
+  `aria-pressed`. The board's points carry the same chips under the origin line, one line, cut,
+  a quiet radio in the warn pair and never heard in danger — the strip's rule. The compose forms
+  gain one select, Point, in the line of fields; an incoming record shows a sentence instead
+  (the rule tags it). The switcher lists the open operation and then the closed ones under
+  "Closed — reading only", and while one is open the create form and Reopen give way to one
+  sentence naming it.
 - The other screens: table rows are `--s-1` tall in padding (32 px) so fifteen register and
   twelve queue rows fit a 720 px screen; the send-to-all compose card folds once a batch is
   queued and reopens from the queue's title; the handover's row actions were always shown

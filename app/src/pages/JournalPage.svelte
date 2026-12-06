@@ -18,28 +18,38 @@
   // reopens the incident, on every entry the sync brings in or the hub's radio state changes
   // (P4-06), and after every write from this screen. Logged out, the cached journal is shown
   // read-only with a line saying so; with no hub reachable the MeshCore tab is disabled and
-  // records keep working on the cache.
+  // records keep working on the cache. Selecting a point in the Points card filters the rows
+  // and the undelivered card to what is tagged with it plus its origin and history (P4-14,
+  // store/journalView.ts entriesForPoint; the chip in the bar and "All" clear it; Esc too, as
+  // the last resort), the points carry their assignments (Assign, ✕) and the compose forms a
+  // Point select; a closed operation is shown for reading only.
   import { t, language } from "../i18n/index.svelte.ts";
   import { replyPrefill } from "../lib/composePrefill.ts";
   import { currentIncidentId, incidentRevision } from "../lib/currentIncident.svelte.ts";
+  import { clearPointFilter, pointFilter, setPointFilter } from "../lib/pointFilter.svelte.ts";
   import { openPopover } from "../lib/popover.svelte.ts";
   import { hasOperatorName, isEnrolled } from "../lib/settings.svelte.ts";
   import { inflightText, sendStateOf, type SendState } from "../lib/sendState.ts";
+  import { onShortcut } from "../lib/shortcutDispatch.ts";
   import { auth, hubRadio, radioErrorText, sync } from "../sync/index.ts";
   import {
     addCorrection,
+    assignContact,
     closePoint,
     entriesForIncident,
     lastHeardByCounterparty,
     listIncidents,
     listRegister,
     openPoint,
+    releaseContact,
     reopenPoint,
   } from "../store/index.ts";
-  import { isDrill } from "../store/incidents.ts";
+  import { assignmentsByPoint } from "../store/assignments.ts";
+  import { incidentStateOf, isDrill } from "../store/incidents.ts";
   import {
     buildTimeline,
     entriesById,
+    entriesForPoint,
     pointsFor,
     sortedByLastHeard,
     undeliveredItems,
@@ -77,15 +87,37 @@
   const current = $derived(incidents.find((incident) => incident.id === incidentId) ?? null);
   // A drill incident (P1-05): the compose forms show the ØVELSE prefix.
   const drill = $derived(isDrill(current));
+  // A closed operation is shown for reading (P4-14: one is open at a time, and a closed one
+  // is reopened from the switcher — when none other is open).
+  const incidentOpen = $derived(
+    current !== null && incidentStateOf(entries, current.id) === "open",
+  );
   const sortedRegister = $derived(sortedByLabel(register, language()));
+  const registerById = $derived(new Map(register.map((entry) => [entry.id, entry])));
   const labels = $derived(new Map(register.map((entry) => [entry.id, entry.label])));
-  const rows = $derived(buildTimeline(entries));
+  // The point view is a filter (P4-14, lib/pointFilter.svelte.ts): the rows and the
+  // undelivered card read the entries tagged with the point plus its origin and history; the
+  // points, the assignments and "last heard from" read everything.
+  const filter = $derived(pointFilter());
+  const shown = $derived(filter === null ? entries : entriesForPoint(entries, filter.id));
+  const rows = $derived(buildTimeline(shown));
   const byId = $derived(entriesById(entries));
-  const undelivered = $derived(undeliveredItems(entries));
+  const undelivered = $derived(undeliveredItems(shown));
   // Every point of the incident, and the point of each origin entry (P3-05).
   const points = $derived(pointsFor(entries));
   const pointsByOrigin = $derived(
     new Map<string, PointView>(points.map((view) => [view.point.refersTo ?? "", view])),
+  );
+  // Who is on each point (P4-14, store/assignments.ts), as register entries.
+  const assignments = $derived(
+    new Map(
+      [...assignmentsByPoint(entries)].map(([pointId, contactIds]) => [
+        pointId,
+        contactIds
+          .map((contactId) => registerById.get(contactId))
+          .filter((entry): entry is RegisterEntry => entry !== undefined),
+      ]),
+    ),
   );
   const heardRows = $derived(sortedByLastHeard(register, heard));
   // The hub's send queue (P4-06): what is on its way, read off /radio/state and the radio
@@ -140,9 +172,30 @@
     void reload(incidentId);
   });
 
+  // Esc, when no form and no row took it: back to All (the last resort of the key, after the
+  // overlay's own).
+  $effect(() =>
+    onShortcut(
+      "cancel",
+      () => {
+        if (pointFilter() === null) {
+          return false;
+        }
+        clearPointFilter();
+        return true;
+      },
+      { fallback: true },
+    ),
+  );
+
   async function changed() {
     ownRevision += 1;
     await reload(currentIncidentId());
+  }
+
+  // Show only this point (the Points card), or All.
+  function filterTo(view: PointView | null) {
+    setPointFilter(view === null ? null : { id: view.point.id, title: view.title });
   }
 
   // --- outgoing messages (P0-05's path; the hub's since P4-06) ------------------------------
@@ -231,6 +284,17 @@
     await changed();
   }
 
+  // The two assignment writes (P4-14), from the Points card, the origin row or the handover.
+  async function assign(point: JournalEntry, registerEntryId: string) {
+    await assignContact(point, registerEntryId);
+    await changed();
+  }
+
+  async function release(point: JournalEntry, registerEntryId: string) {
+    await releaseContact(point, registerEntryId);
+    await changed();
+  }
+
   // Reply from the row (P1-02, rerouted in P3-01): an incoming mesh message is answered on
   // MeshCore, one by phone, courier or verbal on New record as an outgoing message on the
   // same transport; both link the answer to it.
@@ -278,6 +342,11 @@
         <p class="msg msg-warn" role="status" data-read-only>
           <Icon name="warning" />{t("journal.readOnly")}
         </p>
+      {:else if !incidentOpen}
+        <!-- A closed operation (P4-14): shown for reading; the switcher reopens it. -->
+        <p class="msg msg-warn" role="status" data-incident-closed>
+          <Icon name="warning" />{t("journal.incident.closedNotice")}
+        </p>
       {:else}
         <!-- One card, two tabs with one job each: what is written by hand, and what goes over
              the radio; above the list where their rows appear. -->
@@ -313,6 +382,7 @@
                 bind:this={record}
                 incidentId={current.id}
                 register={sortedRegister}
+                {points}
                 onadded={changed}
                 onreveal={() => (tab = "record")}
               />
@@ -330,6 +400,7 @@
                 incidentId={current.id}
                 {drill}
                 register={sortedRegister}
+                {points}
                 {onsent}
                 onreveal={() => (tab = "meshcore")}
               />
@@ -342,14 +413,21 @@
         <p class="msg msg-danger" role="alert"><Icon name="warning" />{actionError}</p>
       {/if}
 
-      <section class="list" aria-labelledby="timeline-heading">
+      <section class="list" aria-labelledby="timeline-heading" data-filtered={filter?.id}>
         <h2 id="timeline-heading" class="visually-hidden">{t("journal.timeline.title")}</h2>
+        {#if filter !== null && rows.length === 0}
+          <p class="msg" data-filter-empty>{t("journal.filter.empty")}</p>
+        {/if}
         <Timeline
           bind:this={timeline}
           {rows}
           {labels}
           {byId}
           points={pointsByOrigin}
+          register={sortedRegister}
+          {assignments}
+          onassign={assign}
+          onrelease={release}
           {inflight}
           {sendState}
           {canRetry}
@@ -360,13 +438,25 @@
           onopenpoint={openPointFrom}
           onclosepoint={closePointWith}
           onreopenpoint={reopenPointAgain}
-          {readOnly}
+          readOnly={readOnly || !incidentOpen}
         />
       </section>
     </div>
 
     <aside class="side">
-      <PointsPanel {points} {labels} onselect={showEntry} onclose={closePointWith} />
+      <PointsPanel
+        {points}
+        {labels}
+        register={sortedRegister}
+        {assignments}
+        filter={filter?.id ?? null}
+        onfilter={filterTo}
+        onselect={showEntry}
+        onclose={closePointWith}
+        onassign={assign}
+        onrelease={release}
+        readOnly={readOnly || !incidentOpen}
+      />
       <OpenItemsPanel groups={undelivered} {labels} {pausedCount} onselect={showEntry} />
       <LastHeardPanel rows={heardRows} />
     </aside>

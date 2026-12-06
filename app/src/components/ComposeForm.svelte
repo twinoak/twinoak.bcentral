@@ -14,7 +14,10 @@
   // mesh message (lib/composePrefill.ts routes a reply by its transport); the form takes the
   // recipient, focuses the text, scrolls itself into view and shows "Replying to: …" as an
   // inline message with a ✕ that drops the link. The message is then sent with refersTo =
-  // the incoming entry's id. Keys inside the form: Esc drops the link, Ctrl+Enter sends.
+  // the incoming entry's id. The Point select (P4-14) — none, or one of the incident's open
+  // points — is the message's one tag (`pointIds`), set by the hub as the client asked; it
+  // defaults to the point the operator last used in this session, and a reply to the incoming
+  // message's point. Keys inside the form: Esc drops the link, Ctrl+Enter sends.
   // The N shortcut (P1-09) puts the cursor in the text from anywhere; `onreveal` lets the
   // parent show the form first (it sits under a tab in the journal's compose card, P2-03).
   //
@@ -25,8 +28,11 @@
   import { tick } from "svelte";
   import { t } from "../i18n/index.svelte.ts";
   import type { MeshCorePrefill } from "../lib/composePrefill.ts";
+  import { lastUsedPointId, noteUsedPoint } from "../lib/pointFilter.svelte.ts";
   import { hasOperatorName } from "../lib/settings.svelte.ts";
   import { onShortcut } from "../lib/shortcutDispatch.ts";
+  import { chosenTags } from "../store/assignments.ts";
+  import { openPoints, type PointView } from "../store/journalView.ts";
   import type { JournalEntry, RegisterEntry } from "../store/types.ts";
   import { MAX_MESSAGE_BYTES, previewText, replySnippet } from "../store/outgoing.ts";
   import { radioContacts } from "../store/register.ts";
@@ -41,17 +47,24 @@
     // The register, sorted as the parent wants it shown; the form lists the contacts with a
     // radio.
     register: readonly RegisterEntry[];
+    // The incident's points (P4-14): the Point select offers the open ones; the message is
+    // tagged with the chosen one.
+    points?: readonly PointView[];
     // Called with the message_out the hub wrote; the parent reloads its list.
     onsent: (message: JournalEntry) => void;
     // Called before the form takes the focus (N, a reply): the parent brings it into view —
     // the journal switches to its tab.
     onreveal?: () => void;
   }
-  let { incidentId, drill = false, register, onsent, onreveal }: Props = $props();
+  let { incidentId, drill = false, register, points = [], onsent, onreveal }: Props = $props();
 
   const recipients = $derived(radioContacts(register));
+  const open = $derived(openPoints(points));
+  const openIds = $derived(new Set(open.map((view) => view.point.id)));
 
   let counterpartyId = $state("");
+  // The point the message is tagged with (P4-14), "" for none: the Point select.
+  let pointId = $state("");
   let body = $state("");
   let busy = $state(false);
   let error: string | null = $state(null);
@@ -98,12 +111,29 @@
     }),
   );
 
+  // The Point select follows the point the operator last used in this session
+  // (lib/pointFilter.svelte.ts: stood in, chose, sent or recorded with); a point that has
+  // closed since reads as none. Choosing in the select is a use too, so the two compose
+  // forms and the filter agree.
+  $effect(() => {
+    const last = lastUsedPointId();
+    pointId = last !== null && openIds.has(last) ? last : "";
+  });
+
+  function choosePoint(event: Event) {
+    noteUsedPoint((event.currentTarget as HTMLSelectElement).value);
+  }
+
   // Answer an incoming mesh message: its sender becomes the recipient, the text field gets
-  // the cursor and the form comes into view. The sender's register entry is in the register
-  // the form shows: the hub creates one for every sender.
+  // the cursor and the form comes into view; the reply defaults to the incoming message's
+  // point when it has one that is open. The sender's register entry is in the register the
+  // form shows: the hub creates one for every sender.
   export async function prefill(intent: MeshCorePrefill): Promise<void> {
     counterpartyId = intent.counterpartyId;
     replying = intent.replyTo;
+    if (intent.pointId !== null && openIds.has(intent.pointId)) {
+      noteUsedPoint(intent.pointId);
+    }
     error = null;
     await focusText();
   }
@@ -119,14 +149,17 @@
     busy = true;
     error = null;
     try {
+      const tags = chosenTags(pointId);
       const message = await hubRadio.send({
         incidentId,
         counterpartyId,
         text: body.trim(),
         ...(replying === null ? {} : { refersTo: replying.id }),
+        ...(tags === undefined ? {} : { pointIds: tags }),
       });
       body = "";
       replying = null;
+      noteUsedPoint(pointId);
       onsent(message);
     } catch (failure) {
       error = t("send.composeFailed", { error: radioErrorText(failure) });
@@ -191,6 +224,23 @@
         <option value="">{t("send.recipient.choose")}</option>
         {#each recipients as entry (entry.id)}
           <option value={entry.id}>{entry.label}</option>
+        {/each}
+      </select>
+    </div>
+
+    <!-- The point the message is tagged with (P4-14): none, or one of the open points. -->
+    <div class="field point">
+      <label for="send-point">{t("journal.point.select")}</label>
+      <select
+        id="send-point"
+        bind:value={pointId}
+        onchange={choosePoint}
+        disabled={disabledReason !== null}
+        data-point-select
+      >
+        <option value="">{t("journal.point.none")}</option>
+        {#each open as view (view.point.id)}
+          <option value={view.point.id}>{view.title}</option>
         {/each}
       </select>
     </div>
@@ -263,6 +313,10 @@
   }
 
   .recipient {
+    flex: 0 1 14rem;
+  }
+
+  .point {
     flex: 0 1 14rem;
   }
 

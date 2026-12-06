@@ -28,10 +28,10 @@ public sealed class EventsTests : IClassFixture<HubFixture>
 
         await using var stream = await SseReader.Open(watcher);
         var pushed = await admin.Push(admin.OwnWalkthrough());
-        Assert.Equal(10, pushed["accepted"]!.GetValue<long>());
+        Assert.Equal(11, pushed["accepted"]!.GetValue<long>());
 
         var messages = new List<SseReader.Message>();
-        for (var i = 0; i < 10; i++)
+        for (var i = 0; i < 11; i++)
         {
             messages.Add((await stream.Next())!);
         }
@@ -40,7 +40,7 @@ public sealed class EventsTests : IClassFixture<HubFixture>
         Assert.Equal(EventNames.Register, messages[1].Event);
         Assert.Equal(admin.Id(Fixtures.Hans), Fields.String((JsonObject)messages[1].Data, "id"));
         Assert.All(messages.Skip(2), m => Assert.Equal(EventNames.Entry, m.Event));
-        Assert.Equal(new[] { 1L, 2, 6, 7, 8, 9, 10, 11 }, messages.Skip(2).Select(m => Fields.RequireInteger((JsonObject)m.Data, "deviceSeq")));
+        Assert.Equal(new[] { 1L, 2, 6, 7, 8, 9, 10, 11, 12 }, messages.Skip(2).Select(m => Fields.RequireInteger((JsonObject)m.Data, "deviceSeq")));
         // Ids are the hub-wide sequence, strictly increasing, and the last one is the summary's.
         Assert.Equal(messages.Select(m => m.Id).OrderBy(id => id), messages.Select(m => m.Id));
         var summary = await HubClient.Json(await admin.Get("/sync/summary"));
@@ -58,13 +58,13 @@ public sealed class EventsTests : IClassFixture<HubFixture>
         // Header form.
         await using var resumed = await SseReader.Open(admin, configure: r => r.Headers.Add("Last-Event-ID", before.ToString(System.Globalization.CultureInfo.InvariantCulture)));
         var replayed = new List<SseReader.Message>();
-        for (var i = 0; i < 10; i++)
+        for (var i = 0; i < 11; i++)
         {
             replayed.Add((await resumed.Next())!);
         }
         Assert.Equal(before + 1, replayed[0].Id);
         Assert.Equal(EventNames.Incident, replayed[0].Event);
-        Assert.Equal(before + 10, replayed[^1].Id);
+        Assert.Equal(before + 11, replayed[^1].Id);
 
         // Then live: a new device enrols (a device event), and its push arrives after the replay.
         var other = hub.NewClient();

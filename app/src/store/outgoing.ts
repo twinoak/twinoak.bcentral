@@ -13,6 +13,7 @@
 // status_change ever referring to it, and nothing to mark by hand. Follow-up on one is a
 // point (points.ts). The radio side (sending, acks, retries) is src/radio/outbox.svelte.ts.
 
+import { chosenTags } from "./assignments.ts";
 import type { JournalStore } from "./journalStore.ts";
 import { isDrill } from "./incidents.ts";
 import { hasStatusChain } from "./status.ts";
@@ -110,6 +111,9 @@ export interface ComposeInput {
   // The id of the message_in this message answers (Reply from the row, P1-02); the message
   // is stored with that id as its refersTo. Omitted when the message answers nothing.
   refersTo?: string;
+  // The point the operator was in when sending (P4-14, the compose card's select), stored as
+  // the message's one tag; omitted or null when none.
+  pointId?: string | null;
 }
 
 export interface Composed {
@@ -176,6 +180,7 @@ export async function composeMessage(store: JournalStore, input: ComposeInput): 
     counterpartyId: input.counterpartyId,
     batchId: input.batchId,
     refersTo: input.refersTo,
+    pointIds: chosenTags(input.pointId),
     text,
   });
   return { message };

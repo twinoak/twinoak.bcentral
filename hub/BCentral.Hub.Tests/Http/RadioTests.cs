@@ -332,6 +332,99 @@ public sealed class RadioTests
         Assert.Equal(incoming.Id, Fields.String((JsonObject)entryEvent.Data, "id"));
     }
 
+    // P4-14: with two points open and Hans assigned to one, a message from Hans is tagged with
+    // that point; released, the next one is untagged; a send while standing in the other point
+    // carries that one.
+    [Fact]
+    public async Task An_incoming_from_an_assigned_radio_is_tagged_with_its_point_and_untagged_after_release()
+    {
+        await using var rig = await RadioRig.StartAsync();
+        var seq = 0;
+        JsonObject Own(string type, string at, Action<JsonObject> shape)
+        {
+            var entry = new JsonObject
+            {
+                ["id"] = Ulids.New(),
+                ["incidentId"] = rig.IncidentId,
+                ["deviceId"] = rig.Admin.DeviceId,
+                ["deviceSeq"] = ++seq,
+                ["timestamp"] = at,
+                ["clockTrust"] = ClockTrusts.Manual,
+                ["operator"] = "Thomas",
+                ["type"] = type,
+            };
+            shape(entry);
+            return entry;
+        }
+        var noteA = Own(EntryTypes.Note, "2026-12-05T10:01:00Z", e => e["text"] = "Vand i kælderen nr 4");
+        var pointA = Own(EntryTypes.Point, "2026-12-05T10:02:00Z", e =>
+        {
+            e["refersTo"] = noteA["id"]!.GetValue<string>();
+            e["text"] = "Vand i kælderen nr 4";
+        });
+        var noteB = Own(EntryTypes.Note, "2026-12-05T10:03:00Z", e => e["text"] = "Træ over Søndergade");
+        var pointB = Own(EntryTypes.Point, "2026-12-05T10:04:00Z", e =>
+        {
+            e["refersTo"] = noteB["id"]!.GetValue<string>();
+            e["text"] = "Træ over Søndergade";
+        });
+        var assigned = Own(EntryTypes.Assignment, "2026-12-05T10:05:00Z", e =>
+        {
+            e["refersTo"] = pointA["id"]!.GetValue<string>();
+            e["counterpartyId"] = rig.Hans;
+            e["assigned"] = true;
+        });
+        var pushed = await rig.Admin.Push(Fixtures.Envelope(rig.Admin.DeviceId!, [], [], [noteA, pointA, noteB, pointB, assigned]));
+        Assert.Equal(5, pushed["accepted"]!.GetValue<long>());
+        var pointAId = pointA["id"]!.GetValue<string>();
+        var pointBId = pointB["id"]!.GetValue<string>();
+        Assert.Equal([pointAId], rig.Radio.Journal.AssignmentsOf(rig.Hans, DateTimeOffset.UtcNow));
+        Assert.Empty(rig.Radio.Journal.AssignmentsOf(rig.Peter, DateTimeOffset.UtcNow));
+
+        // Hans speaks: tagged with point A, by the hub, at arrival.
+        rig.Fake.Receive(HansKey, "Pumpen kører", rig.Script.Time + 10);
+        await Wait.Until(() => rig.Hub.Store.EntriesByType(rig.Tenant, EntryTypes.MessageIn).Count == 1, "the first message_in");
+        var first = Entry.From(rig.Hub.Store.EntriesByType(rig.Tenant, EntryTypes.MessageIn).Single());
+        Assert.Equal([pointAId], first.PointIds);
+        Assert.Equal(rig.Hub.HubId, first.DeviceId);
+
+        // Peter, assigned to nothing, is untagged.
+        rig.Fake.Receive(PeterKey, "Alt vel", rig.Script.Time + 11);
+        await Wait.Until(() => rig.Hub.Store.EntriesByType(rig.Tenant, EntryTypes.MessageIn).Count == 2, "Peter's message_in");
+        var peters = Entry.From(rig.Hub.Store.EntriesByType(rig.Tenant, EntryTypes.MessageIn)).Single(e => e.CounterpartyId == rig.Peter);
+        Assert.Empty(peters.PointIds);
+        Assert.Null(peters.Json["pointIds"]);
+
+        // A send while standing in point B carries it (the client's choice, the hub's write).
+        var sent = await rig.Admin.Post("/radio/send", new JsonObject
+        {
+            ["incidentId"] = rig.IncidentId,
+            ["counterpartyId"] = rig.Peter,
+            ["text"] = "Meld status for Søndergade",
+            ["operator"] = "Thomas",
+            ["pointIds"] = new JsonArray(pointBId),
+        });
+        Assert.Equal(HttpStatusCode.Created, sent.StatusCode);
+        Assert.Equal([pointBId], Entry.From(await HubClient.Json(sent)).PointIds);
+
+        // Released: the next message from Hans is untagged.
+        var released = Own(EntryTypes.Assignment, "2026-12-05T10:06:00Z", e =>
+        {
+            e["refersTo"] = pointAId;
+            e["counterpartyId"] = rig.Hans;
+            e["assigned"] = false;
+        });
+        await rig.Admin.Push(Fixtures.Envelope(rig.Admin.DeviceId!, [], [], [released]));
+        Assert.Empty(rig.Radio.Journal.AssignmentsOf(rig.Hans, DateTimeOffset.UtcNow));
+        rig.Fake.Receive(HansKey, "Er på vej hjem", rig.Script.Time + 12);
+        await Wait.Until(() => rig.Hub.Store.EntriesByType(rig.Tenant, EntryTypes.MessageIn).Count == 3, "the third message_in");
+        var after = Entry.From(rig.Hub.Store.EntriesByType(rig.Tenant, EntryTypes.MessageIn)).Single(e => e.Text == "Er på vej hjem");
+        Assert.Empty(after.PointIds);
+        Assert.Null(after.Json["pointIds"]);
+        // The first one keeps its tag: a tag is set at creation and never changed.
+        Assert.Equal([pointAId], Entry.From(rig.Hub.Store.Entry(rig.Tenant, first.Id)!).PointIds);
+    }
+
     [Fact]
     public async Task The_same_incoming_delivered_twice_is_one_entry()
     {

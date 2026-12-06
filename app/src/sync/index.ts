@@ -195,13 +195,14 @@ export interface CourierResult extends CourierHandoff {
 
 export async function resendByHand(
   original: JournalEntry,
-  input: { transport: Transport; body: string },
+  input: { transport: Transport; body: string; pointId?: string | null },
 ): Promise<CourierResult> {
   const store = await journalStore();
   const handoff = await resendWithStore(store, original, {
     operator: settings.operatorName.trim(),
     transport: input.transport,
     body: input.body,
+    pointId: input.pointId,
   });
   const reason = t("handover.givenUp.resentReason", {
     via: t(`send.transport.${input.transport}`),

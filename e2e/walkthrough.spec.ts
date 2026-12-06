@@ -586,7 +586,18 @@ test("7. the fake drops the companion link: both chips disconnected; it returns:
   );
 });
 
+// One operation is open at a time (P4-14): the real one is closed before the drill is created,
+// and reopened once the drill is closed, so the later steps write into it again.
+async function changeIncidentState(page: Page, reason: string): Promise<void> {
+  await page.locator("[data-incident-state] button.chip").click();
+  await page.locator("#incident-reason").fill(reason);
+  await page.locator("#incident-reason").locator("..").locator("..").getByRole("button").click();
+  await expect(page.locator("#incident-reason")).toBeHidden();
+}
+
 test("8. a drill incident: the fake receives the text with the ØVELSE prefix", async () => {
+  await changeIncidentState(a, "Pause for a drill");
+  await expect(a.locator('[data-incident-state="closed"]')).toBeVisible();
   await createIncident(a, DRILL, true);
   await expect(a.locator(".chip-drill")).toBeVisible();
   await sendMeshCore(a, "Hans", DRILL_ORDER);
@@ -599,6 +610,11 @@ test("8. a drill incident: the fake receives the text with the ØVELSE prefix", 
   expect(sends[4]).toMatch(new RegExp(`: ØVELSE ${DRILL_ORDER}$`));
   // The real incident's texts went out as typed.
   expect(sends[0]).toMatch(new RegExp(`: ${ORDER}$`));
+  // The drill is closed and the operation reopened: one open at a time.
+  await changeIncidentState(a, "Drill over");
+  await pickIncident(a, INCIDENT);
+  await changeIncidentState(a, "Back to the operation");
+  await expect(a.locator('[data-incident-state="open"]')).toBeVisible();
 });
 
 test("10. the box pairs with the internet hub; while the uplink is down nothing crosses", async () => {

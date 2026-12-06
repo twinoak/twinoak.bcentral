@@ -6,8 +6,11 @@
 //
 // A message_in is stored as typed and nothing is parsed out of it, on any transport
 // (contract/text-protocol.md v2). What a caller says about an order is the operator's to
-// act on: a point on the order, or nothing.
+// act on: a point on the order, or nothing. It is tagged with the caller's current
+// assignments (P4-14, assignments.ts incomingTags) — the rule, never a choice; a note is
+// tagged with the point the operator chose, or nothing.
 
+import { chosenTags, incomingTags } from "./assignments.ts";
 import type { JournalStore } from "./journalStore.ts";
 import type { JournalEntry, Transport } from "./types.ts";
 
@@ -33,6 +36,8 @@ export interface NoteInput {
   incidentId: string;
   operator: string;
   text: string;
+  // The point the operator chose in the compose card (P4-14), or none.
+  pointId?: string | null;
 }
 
 export async function appendNote(store: JournalStore, input: NoteInput): Promise<JournalEntry> {
@@ -41,6 +46,7 @@ export async function appendNote(store: JournalStore, input: NoteInput): Promise
     operator: input.operator,
     type: "note",
     text: requiredText(input.text, "a note"),
+    pointIds: chosenTags(input.pointId),
   });
 }
 
@@ -79,7 +85,9 @@ export interface ManualMessageInInput {
 }
 
 // A message from the field that did not come over the radio. Transport mesh is refused:
-// mesh messages come from the inbox with a dedupe key, never from a form.
+// mesh messages come from the inbox with a dedupe key, never from a form. Tagged with the
+// caller's current assignments (the assignment entries carry the caller as counterparty, so
+// the store's by-counterparty index holds every one of them).
 export async function appendMessageIn(
   store: JournalStore,
   input: ManualMessageInInput,
@@ -92,6 +100,7 @@ export async function appendMessageIn(
   if ((await store.getRegisterEntry(input.counterpartyId)) === undefined) {
     throw new ManualEntryError(`register entry ${input.counterpartyId} does not exist`);
   }
+  const assignments = await store.entriesForCounterparty(input.counterpartyId);
   return await store.appendEntry({
     incidentId: input.incidentId,
     operator: input.operator,
@@ -99,5 +108,6 @@ export async function appendMessageIn(
     transport: input.transport,
     counterpartyId: input.counterpartyId,
     text: requiredText(input.text, "an incoming message"),
+    pointIds: incomingTags(assignments, input.counterpartyId),
   });
 }

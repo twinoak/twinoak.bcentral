@@ -6,8 +6,9 @@ using BCentral.Hub.Core.Store;
 namespace BCentral.Hub.Core.Radio;
 
 // The single writer of radio facts (contract/sync-protocol.md, "The single-writer rule"): every
-// mesh message_out, every sent / delivered / given_up on one, every mesh message_in and the
-// register entry of an unknown sender go through here, into the home association's store under
+// mesh message_out, every sent / delivered / given_up on one, every mesh message_in (with its
+// pointIds off the sender's assignments, P4-14) and the register entry of an unknown sender go
+// through here, into the home association's store under
 // the hub's own deviceId and its gap-free deviceSeq. The reads the radio logic needs are here
 // too, so the outbox, the inbox and the queue never touch the store directly. Every write is
 // announced (EntryWritten, RegisterChanged) for the HTTP layer to fan out on /events.
@@ -141,6 +142,14 @@ public sealed class RadioJournal
     public JsonObject? RegisterEntry(string id)
     {
         return store.RegisterEntry(AssociationId, id);
+    }
+
+    // The points a register entry is assigned to at `at` (P4-14, Derive/Assignments.cs): the
+    // latest assignment entry per point for it says true. Every assignment of the entry carries
+    // it as counterparty, so the by-counterparty read holds them all. Empty when none.
+    public IReadOnlyList<string> AssignmentsOf(string registerEntryId, DateTimeOffset at)
+    {
+        return Assignments.CurrentAssignments(Journal.Entry.From(store.EntriesForCounterparty(AssociationId, registerEntryId)), registerEntryId, at);
     }
 
     public JsonObject? RegisterEntryByPublicKey(string publicKey)

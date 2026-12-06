@@ -3,9 +3,12 @@ import { openTestStore } from "../test-support/testStore.ts";
 import { loadWalkthrough } from "../test-support/walkthrough.ts";
 import {
   IncidentStateError,
+  OneOpenOperationError,
   closeIncident,
+  createIncident,
   incidentStateOf,
   isDrill,
+  openIncidents,
   reopenIncident,
   splitByDrill,
 } from "./incidents.ts";
@@ -91,5 +94,56 @@ describe("incident state", () => {
     const { entries, incidents } = loadWalkthrough();
     expect(incidentStateOf(entries, incidents[0]?.id ?? "")).toBe("closed");
     expect(incidentStateOf(entries, "01JB8ZK3QX9V2M4N6P8R0T2X00")).toBe("open");
+  });
+});
+
+describe("one operation open at a time (P4-14)", () => {
+  it("a second operation cannot be created while one is open; closing the first lets the next through", async () => {
+    const store = await openTestStore();
+    const first = await createIncident(store, { name: "Strømsvigt", createdBy: "Thomas" });
+    expect(await openIncidents(store)).toEqual([first]);
+    const refused = await createIncident(store, {
+      name: "Træ over vejen",
+      createdBy: "Thomas",
+    }).catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(OneOpenOperationError);
+    expect(refused).toBeInstanceOf(IncidentStateError);
+    expect((refused as OneOpenOperationError).open).toEqual(first);
+    expect((refused as Error).message).toContain("close the current operation first");
+    expect(await store.allIncidents()).toHaveLength(1);
+
+    await closeIncident(store, first, { operator: "Thomas", text: "Strømmen tilbage" });
+    expect(await openIncidents(store)).toEqual([]);
+    const second = await createIncident(store, { name: "Træ over vejen", createdBy: "Thomas" });
+    expect(await openIncidents(store)).toEqual([second]);
+    expect(await store.allIncidents()).toHaveLength(2);
+    store.close();
+  });
+
+  it("a closed operation cannot be reopened while another is open; a drill counts too", async () => {
+    const store = await openTestStore();
+    const first = await createIncident(store, { name: "Strømsvigt", createdBy: "Thomas" });
+    await closeIncident(store, first, { operator: "Thomas" });
+    const drill = await createIncident(store, { name: "Øvelse", createdBy: "Thomas", drill: true });
+    await expect(reopenIncident(store, first, { operator: "Thomas" })).rejects.toBeInstanceOf(
+      OneOpenOperationError,
+    );
+    await expect(
+      createIncident(store, { name: "En til", createdBy: "Thomas" }),
+    ).rejects.toBeInstanceOf(OneOpenOperationError);
+    await closeIncident(store, drill, { operator: "Thomas" });
+    const reopened = await reopenIncident(store, first, { operator: "Thomas" });
+    expect(reopened.newStatus).toBe("reopened");
+    expect((await openIncidents(store)).map((incident) => incident.id)).toEqual([first.id]);
+    store.close();
+  });
+
+  it("openIncidents lists the open ones newest first; the walkthrough's closed one is not among them", async () => {
+    const store = await openTestStore();
+    await store.importEnvelope(loadWalkthrough());
+    expect(await openIncidents(store)).toEqual([]);
+    const next = await createIncident(store, { name: "Næste", createdBy: "Thomas" });
+    expect((await openIncidents(store)).map((incident) => incident.id)).toEqual([next.id]);
+    store.close();
   });
 });

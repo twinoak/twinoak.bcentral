@@ -34,7 +34,23 @@ describe("Reply from the row", () => {
       tab: "meshcore",
       counterpartyId: HANS,
       replyTo: incoming,
+      pointId: null,
     });
+  });
+
+  it("a reply defaults to the incoming message's point (P4-14): the walkthrough's tagged message", () => {
+    const tagged = loadWalkthrough().entries.find(
+      (candidate) => candidate.id === "01JB8ZK3QX9V2M4N6P8R0T2W65",
+    )!;
+    expect(replyPrefill(tagged).pointId).toBe("01JB8ZK3QX9V2M4N6P8R0T2W60");
+    const twoPoints = entry({
+      type: "message_in",
+      transport: "phone",
+      counterpartyId: HANS,
+      text: "x",
+      pointIds: ["01JB8ZK3QX9V2M4N6P8R0T2W60", "01JB8ZK3QX9V2M4N6P8R0T2W70"],
+    });
+    expect(replyPrefill(twoPoints).pointId).toBe("01JB8ZK3QX9V2M4N6P8R0T2W60");
   });
 
   it("a courier incoming opens New record as an outgoing courier message to the sender, replacing nothing", () => {
@@ -52,6 +68,7 @@ describe("Reply from the row", () => {
       text: "",
       replyTo: incoming,
       replaces: null,
+      pointId: null,
     });
   });
 
@@ -93,7 +110,11 @@ describe("send by courier", () => {
       text: "Kør til nr 4",
       replyTo: null,
       replaces: original,
+      pointId: null,
     });
+    expect(courierPrefill({ ...original, pointIds: ["01JB8ZK3QX9V2M4N6P8R0T2W60"] }).pointId).toBe(
+      "01JB8ZK3QX9V2M4N6P8R0T2W60",
+    );
   });
 
   it("strips the ØVELSE prefix in a drill; the text itself is kept whole", () => {

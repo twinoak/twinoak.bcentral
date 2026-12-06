@@ -47,7 +47,7 @@ public sealed class TenancyTests : IDisposable
         Assert.Null(summary.RegisterUpdatedAt);
 
         // And A still has everything.
-        Assert.Equal(11, store.AllEntries(Fixtures.Tenant).Count);
+        Assert.Equal(13, store.AllEntries(Fixtures.Tenant).Count);
     }
 
     [Fact]
@@ -57,11 +57,11 @@ public sealed class TenancyTests : IDisposable
         // B offers the same envelope: nothing of A's is known to B (not the ids, not the
         // deviceSeq run, not the dedupe keys), so B gets its own copy and A is untouched.
         var result = Union.Import(temp.Store, Fixtures.OtherTenant, Fixtures.Walkthrough());
-        Assert.Equal(13, result.Accepted);
+        Assert.Equal(15, result.Accepted);
         Assert.Equal(0, result.Known);
         Assert.Empty(result.Rejected);
-        Assert.Equal(11, temp.Store.AllEntries(Fixtures.OtherTenant).Count);
-        Assert.Equal(11, temp.Store.AllEntries(Fixtures.Tenant).Count);
+        Assert.Equal(13, temp.Store.AllEntries(Fixtures.OtherTenant).Count);
+        Assert.Equal(13, temp.Store.AllEntries(Fixtures.Tenant).Count);
 
         // An edit in B's register does not reach A's.
         var hans = temp.Store.RegisterEntry(Fixtures.OtherTenant, Fixtures.Hans)!;
