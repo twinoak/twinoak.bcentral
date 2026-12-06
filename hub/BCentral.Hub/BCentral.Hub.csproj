@@ -17,7 +17,7 @@
   <ItemGroup>
     <!-- YamlDotNet reads contract/sync-api.openapi.yaml: the request bodies are validated
          against its schemas and the served OpenAPI document is that file (P4-03 decision). -->
-    <PackageReference Include="YamlDotNet" Version="18.1.0" />
+    <PackageReference Include="YamlDotNet" Version="18.1.1" />
   </ItemGroup>
 
   <ItemGroup>
