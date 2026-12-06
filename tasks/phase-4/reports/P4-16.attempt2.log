@@ -1,0 +1,27 @@
+﻿# P4-16 attempt 2 - exit 0 - 8 min - session b42910ab-82bd-403c-8420-af8064ca8bd0 - turns 49 - cost USD 3.7218307499999996
+
+P4-16 is done: committed as `e9778ad` on `task/P4-16-signed-entries`, tree clean, every verify command green in the foreground, nothing left running.
+
+**What went wrong in attempt 1.** It built the whole task, had the hub, app and contract chains green and the report drafted, then ended its session while the e2e rerun was still in the background. Nothing was committed, so the run script kept the tree as a failed branch. Its three e2e containers were still up when this session started.
+
+**What I did differently.**
+- Took the leftover compose stack down and confirmed the runner process was gone, so a second stack could bind the ports.
+- Branched fresh from `main` and brought the attempt's tree over with a no-commit cherry-pick. The code is unchanged from attempt 1, which I reviewed and judged sound.
+- Ran the e2e first, as one foreground call with its output to a log, then the hub, app and contract chains the same way. Nothing in the background.
+
+**Verify results.**
+
+| Step | Result |
+| --- | --- |
+| `dotnet format --verify-no-changes` | clean |
+| `dotnet build -warnaserror` | 0 warnings, 0 errors |
+| `dotnet test` | 255 passed |
+| `npm run test` (app) | 75 files, 745 tests passed |
+| `npm run e2e` | 14 passed in 1.6 min, exit 0 |
+| check, lint, build, contract lint | all clean |
+
+The new e2e step 12b confirms the acceptance: every entry of both browsers and the box verifies on both hubs and in the export, a tampered export fails the CLI with `bad_signature` and no text leaked, and a push claiming another device's id is rejected with `bad_signature`.
+
+**The report** at `tasks/phase-4/reports/P4-16.md` now carries the second-attempt paragraph and the full e2e output. Its follow-ups and open questions stand from attempt 1, the main ones being four candidate rows for `docs/decisions.md` (signature judged before ownership, the export's `devices` array, re-enrolment on the code alone, previous keys accepted on ingest) and whether a re-enrolment that keeps a device id should need more than an invitation code. The run script merges the branch next.
+
+## stderr
