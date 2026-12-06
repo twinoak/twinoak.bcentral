@@ -84,7 +84,7 @@ jobs:
           box/build.sh --version "${{ steps.versions.outputs.box }}" \
             --hub-image "$REGISTRY_IMAGE:${{ steps.versions.outputs.hub }}"
           ls -la box/build/out
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: bcentral-box-${{ steps.versions.outputs.box }}
           path: |
