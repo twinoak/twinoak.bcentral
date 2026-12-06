@@ -31,3 +31,4 @@
 - 2026-12-06 21:07 P4-14 OK (merged task/P4-14-points-with-radios, 49 min)
 - 2026-12-06 21:38 P4-15 OK (merged task/P4-15-gnss-time, 31 min)
 - 2026-12-06 22:38 P4-16 OK (merged task/P4-16-signed-entries, 8 min)
+- 2026-12-06 23:39 P4-17 OK (merged task/P4-17-threat-model-and-adversarial-tests, 61 min)

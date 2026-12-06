@@ -1,0 +1,31 @@
+﻿# P4-17 attempt 1 - exit 0 - 61 min - session 522299bd-2176-46ea-8982-781dc0604354 - turns 270 - cost USD 36.05048699999999
+
+P4-17 is built, verified and committed on `task/P4-17-threat-model-and-adversarial-tests` as `3961e22`. The tree is clean, no container or process of mine is running, and nothing was merged.
+
+**What was built**
+
+- `docs/threat-model.md`: every entry point of `docs/security.md` plus the task's themes, each row with its control and the test id that attacks it, and a table of the rows without a test and why (nmap, real TLS, the CA, the compromised hub, CI scans, protocol fuzzing, two contract gaps).
+- `hub/BCentral.Hub.Tests/Adversarial/`: 49 tests in eight classes against a real in-process hub with two associations seeded. Every test ends with a sweep of the log against a ledger of every secret the suite used.
+- `box/check.sh` gained an adversarial section (`box/check/adversarial.py`): 45 hostile `box.json` files, each refused at its pointer with nothing rendered and nothing run.
+- `e2e/uninvited.spec.ts` with shared helpers in `e2e/support.ts`: a stranger gets only the enrol card and 401 on every operation of the served contract, a device revoked from the portal loses its stream within 5 s (measured 65 to 96 ms) and shows the logged-out state, and a vouching code dies when its time is up.
+- `deploy/check-headers.sh <url> [--code]`: the post-deployment curl check. Its full output against the e2e box is in the report.
+
+**What the tests found and I fixed**
+
+- A device of a second association on a box could transmit on the radio and change the box's configuration. The radio routes now answer `no_radio_here` and the box routes 404 to a foreign tenant's session.
+- The hub answered a rejected object with an empty `id`, which its own response check flagged as a contract violation. The contract now allows the empty id for an object that had no valid one.
+- The walkthrough's step 8 relied on the compose card flashing before the entries loaded. It now picks the closed operation as closed. Two gaps are proposals in the report, not changes: no cap on open invitation codes, and no rule against control characters in free text.
+
+**Verify, all in the foreground**
+
+| Step | Result |
+| --- | --- |
+| `dotnet format --verify-no-changes`, `dotnet build -warnaserror` | clean, 0 warnings |
+| `dotnet test` | 304 passed (49 adversarial) |
+| `box/check.sh` | all passed, 45 of 45 hostile files refused |
+| `shellcheck deploy/*.sh` | clean |
+| `npm run e2e` | 18 passed on run 4 |
+
+The e2e needed four runs: run 1 failed on an assertion of mine, runs 2 and 3 on the walkthrough's step 8 race, run 4 passed whole. The manual acceptance line (the script against the deployed hub and a real box, and the nmap from both sides) is listed in the report as manual check pending. One decision worth the reviewer's eye: the e2e stack's internet hub runs with a 20-second code lifetime through a new shorten-only knob, so the expiry is proven without a five-minute wait.
+
+## stderr
