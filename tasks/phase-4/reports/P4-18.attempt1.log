@@ -1,0 +1,22 @@
+﻿# P4-18 attempt 1 - exit 0 - 47 min - session e7203c85-9f3d-4d23-8320-faa56cdccc46 - turns 334 - cost USD 28.73063600000001
+
+P4-18 is built, verified in the foreground, and committed as `5cb395e` on `task/P4-18-portal-first-device-and-presence`. The working tree is clean and nothing of mine is running: the e2e stack is down, the preview server and headless browsers closed with their scripts.
+
+**What was built**
+- **Contract**: `GET /box/presence` (public, a box in setup mode only, 404 everywhere else), the setup-session enrolment proof dropped, the first-device rule written into the Box lifecycle, `POST /box/certificate/renew`, `name_mismatch` on pairing and enrolment, the 404 of `GET /box/config` declared, `CertBlock` named, `uplink.scan` and `power.history` described. 42 operations, Redocly valid.
+- **Hub**: the two new routes, the enrol route without a third proof and with the name check, the pairing's `name_mismatch`, and `Sessions.Resolve` falling through to a live setup cookie in setup mode. 5 new tests, one existing test corrected (it paired under another name than its code).
+- **Agent**: the wifi scan in setup mode (every 30 s), the 24 hour power history (one sample a minute), and the renew flag that starts a new `box-cert-force.service`. The golden status gained the history. 64 tests.
+- **App**: the wizard polls the public presence before any login and opens the password field when the button was pressed, enrols nobody, says how long the pairing wait took, and ends with three first-device steps; "Renew now" sits on the certificate card; a new `hubClient.test.ts` pins the 5xx rule. 750 tests in 76 files.
+- **e2e**: a fourth service, a box in setup mode, and `first-device.spec.ts`: the button watched live without a login (3.0 s after the press), the first device through the enrol card with the admin password (live 364 ms after Enrol), a second device by code. 21 tests pass.
+- **Screenshots**: run in the foreground, 94 files, no page error, nothing deleted. The placeholder in P4-10's report is replaced.
+- **Docs and Danish**: architecture, app and hub READMEs, three decisions rows, the README status; four Danish strings from P4-10's table corrected and listed in the report.
+
+**Verify results** are in the report: hub format/build/test green (308), app check/lint/test/build/screenshots green, e2e 21 passed, `box/check.sh` all passed (284 lines).
+
+**Two things to know**
+- The e2e run needed three attempts. Both failures were the new spec's own assertions, not the product: the hub's own device is named `e2e` and Playwright's text filter is case-insensitive. The report says so.
+- The renew route's shape is a decision worth a line in `docs/decisions.md`: it answers 202 with the certificate as it stands and the agent runs lego in the background, because lego takes longer than the client's 10 s timeout.
+
+**Open for the reviewer**: the manual ten-minute path on a real box from an iPad, including the first device on `https://<name>` with the admin password, and whether "Renew now" should warn about Let's Encrypt's duplicate-certificate limit.
+
+## stderr
