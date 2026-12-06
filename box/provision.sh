@@ -124,7 +124,7 @@ files() {
 	install_file "$SRC/tmpfiles/bcentral.conf" /etc/tmpfiles.d/bcentral.conf 644
 	install_file "$SRC/docker/daemon.json" /etc/docker/daemon.json 644
 
-	for f in "$SRC"/systemd/*.service; do
+	for f in "$SRC"/systemd/*.service "$SRC"/systemd/*.timer; do
 		install_file "$f" "/etc/systemd/system/$(basename "$f")" 644
 	done
 	install_file "$SRC/systemd/system.conf.d/bcentral.conf" /etc/systemd/system.conf.d/bcentral.conf 644
@@ -224,6 +224,9 @@ services() {
 		box-led box-presence box-agent dnsmasq caddy docker containerd chrony NetworkManager ModemManager; do
 		systemctl enable "$u.service" > /dev/null 2>&1 || systemctl enable "$u.service"
 	done
+	# The daily certificate renewal check (P4-11); the service itself is started by the timer and
+	# by the agent, never enabled.
+	systemctl enable box-cert.timer > /dev/null 2>&1 || systemctl enable box-cert.timer
 	for u in ssh resize2fs_once regenerate_ssh_host_keys dphys-swapfile avahi-daemon bluetooth hciuart \
 		apt-daily.timer apt-daily-upgrade.timer man-db.timer; do
 		case "$u" in

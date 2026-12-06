@@ -1,9 +1,11 @@
 // The hub executable: with no command it serves (the container's entry point); the commands work
 // on the store directly — `backup` (a dated copy under the data directory's backups/), `identity`
 // (the hub's own deviceId), `hash-password` (a PBKDF2 hash for the environment), `box add <short>`
-// (a hub pairing code for the box of that name).
+// (a hub pairing code for the box of that name), `box revoke <short>` (the lost box's hub device
+// revoked, as DELETE /admin/devices/{id} would, and its peer row removed), `box list`.
 
 using BCentral.Hub.Auth;
+using BCentral.Hub.Core.Journal;
 using BCentral.Hub.Core.Store;
 using BCentral.Hub.Core.Validation;
 using BCentral.Hub.Http;
@@ -61,27 +63,7 @@ internal static class Cli
                         return 0;
                     }
                 case "box":
-                    {
-                        if (args.Length < 3 || args[1] != "add")
-                        {
-                            stderr.WriteLine("usage: bcentral box add <short> [--data <dir>] [--contract <dir>]");
-                            return 2;
-                        }
-                        var name = args[2];
-                        if (!System.Text.RegularExpressions.Regex.IsMatch(name, "^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$"))
-                        {
-                            stderr.WriteLine("the box name must match ^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$ (BoxName in the contract)");
-                            return 1;
-                        }
-                        var options = Options.Parse(args.Skip(3));
-                        var store = OpenStore(options);
-                        var home = store.HomeAssociationId(Environment.GetEnvironmentVariable("BCENTRAL_ASSOCIATION_ID"));
-                        var invitations = new Invitations(store, new SystemClock(), new RateLimits());
-                        var (code, expiresAt) = invitations.MintPairing(home, name);
-                        stdout.WriteLine(code);
-                        stderr.WriteLine($"pairing code for box '{name}' in association {home}, valid until {BCentral.Hub.Core.Journal.Timestamps.Wire(expiresAt)}, single use");
-                        return 0;
-                    }
+                    return Boxes.Run(args, stdout, stderr);
                 default:
                     stderr.WriteLine($"unknown command '{args[0]}'");
                     stderr.Write(Usage());
@@ -95,7 +77,7 @@ internal static class Cli
         }
     }
 
-    private static SqliteStore OpenStore(Options options)
+    internal static SqliteStore OpenStore(Options options)
     {
         var validator = SchemaValidator.Load(options.Contract);
         return SqliteStore.OpenInDirectory(options.Data, validator);
@@ -111,7 +93,9 @@ internal static class Cli
               backup                 copy the store to <backups>/bcentral-<yyyyMMdd-HHmmss>.sqlite and print the path
               identity               print this hub's deviceId (minted on first start)
               hash-password          read a password from stdin and print its PBKDF2 hash for BCENTRAL_*_PASSWORD_HASH
-              box add <short>        print a one-time pairing code (24 h) for the box named <short>
+              box add <short>        print a one-time pairing code (24 h) for the box named <short>; run on the internet hub
+              box revoke <short>     revoke the lost box's hub device (its sessions die, nothing it signs is accepted) and forget it as a peer
+              box list               the paired boxes, the pending pairing codes and the revoked boxes
 
             options
               --data <dir>       the data directory (default: $BCENTRAL_DATA, else ./data); holds bcentral.sqlite
@@ -123,7 +107,7 @@ internal static class Cli
             """;
     }
 
-    private sealed class Options
+    internal sealed class Options
     {
         public string Data { get; private set; } = Environment.GetEnvironmentVariable(DataVariable) ?? "data";
         public string? Backups { get; private set; }
@@ -154,6 +138,130 @@ internal static class Cli
             }
             return options;
         }
+    }
+}
+
+// `bcentral box add|revoke|list`: the internet hub's side of a box's life (deploy/box-add.sh and
+// box-remove.sh call these over ssh). A box is the peer row the pairing enrolment made under
+// https://<short>.box.<domain> and the hub-role device that row names.
+internal static class Boxes
+{
+    private const string NamePattern = "^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$";
+
+    public static int Run(string[] args, TextWriter stdout, TextWriter stderr)
+    {
+        var sub = args.Length > 1 ? args[1] : "";
+        switch (sub)
+        {
+            case "add":
+            case "revoke":
+                {
+                    if (args.Length < 3)
+                    {
+                        stderr.WriteLine($"usage: bcentral box {sub} <short> [--data <dir>] [--contract <dir>]");
+                        return 2;
+                    }
+                    var name = args[2];
+                    if (!System.Text.RegularExpressions.Regex.IsMatch(name, NamePattern))
+                    {
+                        stderr.WriteLine($"the box name must match {NamePattern} (BoxName in the contract)");
+                        return 1;
+                    }
+                    var store = Cli.OpenStore(Cli.Options.Parse(args.Skip(3)));
+                    var home = store.HomeAssociationId(Environment.GetEnvironmentVariable("BCENTRAL_ASSOCIATION_ID"));
+                    return sub == "add" ? Add(store, home, name, stdout, stderr) : Revoke(store, home, name, stdout, stderr);
+                }
+            case "list":
+                {
+                    var store = Cli.OpenStore(Cli.Options.Parse(args.Skip(2)));
+                    var home = store.HomeAssociationId(Environment.GetEnvironmentVariable("BCENTRAL_ASSOCIATION_ID"));
+                    return List(store, home, stdout);
+                }
+            default:
+                stderr.WriteLine("usage: bcentral box add <short> | box revoke <short> | box list   [--data <dir>] [--contract <dir>]");
+                return 2;
+        }
+    }
+
+    private static string Domain()
+    {
+        var domain = Environment.GetEnvironmentVariable("BCENTRAL_DOMAIN");
+        return string.IsNullOrWhiteSpace(domain) ? "bcentral.dk" : domain;
+    }
+
+    private static string BoxUrl(string name)
+    {
+        return $"https://{name}.box.{Domain()}";
+    }
+
+    private static int Add(SqliteStore store, string home, string name, TextWriter stdout, TextWriter stderr)
+    {
+        var invitations = new Invitations(store, new SystemClock(), new RateLimits());
+        var (code, expiresAt) = invitations.MintPairing(home, name);
+        stdout.WriteLine(code);
+        stderr.WriteLine($"pairing code for box '{name}' in association {home}, valid until {Timestamps.Wire(expiresAt)}, single use");
+        return 0;
+    }
+
+    // What DELETE /admin/devices/{id} does for the box's hub device — revoked, with the audit
+    // row — plus the peer row, so the lost box's name leaves the CORS allowlist and /auth/me's
+    // hubs. The session rows are left as the route leaves them: the running hub reads the device
+    // on the box's next request and answers 401 device_revoked (removing them then), and closes
+    // its streams on their next heartbeat (Sessions.Resolve, StillValid).
+    private static int Revoke(SqliteStore store, string home, string name, TextWriter stdout, TextWriter stderr)
+    {
+        var url = BoxUrl(name);
+        var peer = store.Peers(home).FirstOrDefault(p => Fields.String(p, "url") == url);
+        if (peer is null)
+        {
+            stderr.WriteLine($"no box '{name}' is paired with this hub ({url}); `bcentral box list` shows the boxes");
+            return 1;
+        }
+        var deviceId = Fields.RequireString(peer, "hubId");
+        var now = DateTimeOffset.UtcNow;
+        var row = store.Device(home, deviceId);
+        if (row is not null && !Devices.IsRevoked(row.Device))
+        {
+            var revoked = Devices.Revoked(row.Device, now);
+            store.UpsertDevice(home, revoked, DeviceKeys.Thumbprint(Devices.PublicKey(revoked)));
+            store.AppendAudit(home, AuditEvents.DeviceRevoked, now, deviceId, role: Roles.Hub, detail: "by cli: box revoke " + name);
+        }
+        store.DeletePeer(home, Fields.RequireString(peer, "id"));
+        store.AppendAudit(home, AuditEvents.PeerRemoved, now, deviceId, detail: Fields.RequireString(peer, "id"));
+        stdout.WriteLine($"revoked box '{name}': hub device {deviceId} is revoked (its sessions are gone, nothing it signs is accepted) and {url} is no longer a peer");
+        return 0;
+    }
+
+    private static int List(SqliteStore store, string home, TextWriter stdout)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var suffix = ".box." + Domain();
+        var boxes = store.Peers(home).Where(p => Fields.String(p, "role") == HubOptions.RoleBox).OrderBy(p => Fields.String(p, "url"), StringComparer.Ordinal).ToList();
+        var listed = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var peer in boxes)
+        {
+            var deviceId = Fields.RequireString(peer, "hubId");
+            listed.Add(deviceId);
+            var url = Fields.RequireString(peer, "url");
+            var name = url.StartsWith("https://", StringComparison.Ordinal) && url.EndsWith(suffix, StringComparison.Ordinal) ? url["https://".Length..^suffix.Length] : url;
+            var device = store.Device(home, deviceId);
+            var state = device is null ? "no device" : Devices.IsRevoked(device.Device) ? "revoked" : "active";
+            var seen = device?.LastSeenAt ?? "never";
+            stdout.WriteLine($"box      {name,-16} {deviceId}  paired {Fields.String(peer, "pairedAt")}  {state}  last seen {seen}");
+        }
+        foreach (var code in store.RecentInvitations(now).Where(i => i.Role == Roles.Hub && i.AssociationId == home && !i.Used && !i.Dead && i.ExpiresAt > now).OrderBy(i => i.ExpiresAt))
+        {
+            stdout.WriteLine($"pending  {code.Name,-16} pairing code expires {Timestamps.Wire(code.ExpiresAt)}");
+        }
+        foreach (var row in store.AllDevices(home).Where(d => Devices.Role(d.Device) == Roles.Hub && Devices.IsRevoked(d.Device) && !listed.Contains(Fields.RequireString(d.Device, "deviceId"))))
+        {
+            stdout.WriteLine($"revoked  {Fields.RequireString(row.Device, "name"),-16} {Fields.RequireString(row.Device, "deviceId")}  revoked {Fields.String(row.Device, "revokedAt")}");
+        }
+        if (boxes.Count == 0)
+        {
+            stdout.WriteLine("no box is paired with this hub");
+        }
+        return 0;
     }
 }
 

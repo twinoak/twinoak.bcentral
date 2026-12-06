@@ -1,0 +1,12 @@
+# Daily `lego renew --days 30` through box-cert.service (P4-11). Persistent, so a box that was off
+# at the hour runs it at the next boot; the random delay spreads the association's boxes out.
+[Unit]
+Description=BCentral box: daily certificate renewal check
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

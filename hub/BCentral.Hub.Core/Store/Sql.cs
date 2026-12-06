@@ -170,11 +170,18 @@ internal static class Sql
         ON CONFLICT (association_id) DO NOTHING
         """;
 
-    public const string AssociationById = "SELECT staff_password_hash, admin_password_hash, require_signatures FROM associations WHERE association_id = @association_id";
+    public const string AssociationById = "SELECT staff_password_hash, admin_password_hash, require_signatures, updated_at FROM associations WHERE association_id = @association_id";
 
     public const string AssociationSetStaffHash = "UPDATE associations SET staff_password_hash = @hash, updated_at = @now WHERE association_id = @association_id";
 
     public const string AssociationSetAdminHash = "UPDATE associations SET admin_password_hash = @hash, updated_at = @now WHERE association_id = @association_id";
+
+    // A peer's hashes replace ours only when they are newer (POST /sync/passwords, P4-11): both
+    // columns and the time in one statement, the row count says whether they were taken.
+    public const string AssociationReplaceHashesIfNewer = """
+        UPDATE associations SET staff_password_hash = @staff_password_hash, admin_password_hash = @admin_password_hash, updated_at = @updated_at
+        WHERE association_id = @association_id AND updated_at < @updated_at
+        """;
 
     // --- invitations (P4-03) ----------------------------------------------------------------
 

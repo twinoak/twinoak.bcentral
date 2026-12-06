@@ -1,0 +1,56 @@
+#!/bin/bash
+# box-cert-hook (P4-11): lego's run/renew hook. lego has just written the certificate and its key
+# under /data/lego; this copies them to /data/cert as fullchain.pem and privkey.pem (root:caddy,
+# 640: Caddy reads them through its supplementary group, nothing else does), records the outcome in
+# renewal.json for the agent's status and the portal's certificate card, removes the manual
+# provider's pending record, and reloads Caddy. The agent notices the new fullchain.pem by its mtime
+# and switches the box to operational mode when the name matches (box/agent, P4-09).
+#
+# lego's environment: LEGO_CERT_PATH (the certificate with its chain), LEGO_CERT_KEY_PATH,
+# LEGO_CERT_DOMAIN. Without systemd (the Pebble test container) BOX_CERT_RELOAD names the reload
+# command instead of `systemctl reload caddy.service`.
+set -euo pipefail
+
+DATA=${BOX_DATA:-/data}
+CERT_DIR=$DATA/cert
+RENEWAL=$CERT_DIR/renewal.json
+PENDING=$CERT_DIR/pending-challenge.json
+
+log() { echo "box-cert-hook: $*"; }
+
+cert=${LEGO_CERT_PATH:?lego sets LEGO_CERT_PATH}
+key=${LEGO_CERT_KEY_PATH:?lego sets LEGO_CERT_KEY_PATH}
+domain=${LEGO_CERT_DOMAIN:-?}
+
+group=root
+if getent group caddy > /dev/null 2>&1; then
+	group=caddy
+fi
+install -d -m 750 -o root -g "$group" "$CERT_DIR"
+# Whole files, renamed into place, the key first so a reader never sees a new certificate with the
+# old key for longer than the two renames.
+install -m 640 -o root -g "$group" "$key" "$CERT_DIR/privkey.pem.tmp"
+install -m 640 -o root -g "$group" "$cert" "$CERT_DIR/fullchain.pem.tmp"
+mv "$CERT_DIR/privkey.pem.tmp" "$CERT_DIR/privkey.pem"
+mv "$CERT_DIR/fullchain.pem.tmp" "$CERT_DIR/fullchain.pem"
+rm -f "$PENDING"
+
+jq -cn --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{at: $at, result: "ok"}' > "$RENEWAL.tmp"
+mv "$RENEWAL.tmp" "$RENEWAL"
+log "certificate for $domain in $CERT_DIR ($(openssl x509 -in "$CERT_DIR/fullchain.pem" -noout -enddate))"
+
+if [ -d /run/systemd/system ]; then
+	if systemctl is-active --quiet caddy.service; then
+		systemctl reload caddy.service
+		log "caddy reloaded"
+	else
+		log "caddy is not running; nothing to reload"
+	fi
+elif [ -n "${BOX_CERT_RELOAD:-}" ]; then
+	read -ra reload <<< "$BOX_CERT_RELOAD"
+	if "${reload[@]}"; then
+		log "reloaded with: ${reload[*]}"
+	else
+		log "reload command failed: ${reload[*]}"
+	fi
+fi

@@ -13,6 +13,9 @@ The loop, every 2 s:
     /data/box/applied.json and re-applied at every boot (the root is an overlay);
   - a changed certificate reloads Caddy and re-decides the mode (setup → operational when the
     certificate is for the box name);
+  - the certificate's first issuance (box-cert.service, P4-11) is started when the certificate
+    item is applied with the uplink up, and again on every uplink-up until a certificate for the
+    box name exists; renewals are box-cert.timer's;
   - every 10 s status.json is written with every block the hardware allows, each with its time.
 
 Python 3 standard library only (nothing is installed with pip on the box).
@@ -55,6 +58,8 @@ CERT_DIR = DATA + "/cert"
 CERT_FULLCHAIN = CERT_DIR + "/fullchain.pem"
 CERT_PRIVKEY = CERT_DIR + "/privkey.pem"
 CERT_RENEWAL = CERT_DIR + "/renewal.json"
+CERT_PENDING = CERT_DIR + "/pending-challenge.json"
+CERT_SERVICE = "box-cert.service"
 AUTHORIZED_KEYS = DATA + "/ssh/authorized_keys"
 IMAGE_ENV = "/etc/bcentral/image.env"
 ETC_HOSTS = "/etc/hosts"
@@ -225,6 +230,8 @@ class Agent:
         self.last_status_at = 0.0
         self.last_presence_open = None
         self.cert_mtime = None
+        self.uplink_was_up = None
+        self.apply_cause = None
         self.power_samples = None
         self.power_appended = 0
         self.shutdown = None
@@ -293,6 +300,7 @@ class Agent:
             "mode": self.apply_mode,
         }
         items = []
+        self.apply_cause = cause
         for item in config.ITEMS:
             try:
                 result, reason = steps[item](cfg)
@@ -417,10 +425,29 @@ class Agent:
     def apply_certificate(self, cfg) -> tuple:
         existing = self.system.read_text(BOX_ENV) or ""
         text = render.cert_env(existing, cfg["certificate"]["provider"], cfg["certificate"].get("token"))
-        if text == existing:
-            return "unchanged", None
-        self.system.write_text(BOX_ENV, text, 0o600)
-        return "applied", None
+        changed = text != existing
+        if changed:
+            self.system.write_text(BOX_ENV, text, 0o600)
+        # The issuance (or the 30-day renewal check — the portal's "renew now") runs in
+        # box-cert.service, never here: lego waits for DNS and the apply must answer in 30 s.
+        # Not on the re-apply a changed certificate causes: that certificate has just arrived.
+        if self.uplink_up() and self.apply_cause != "certificate":
+            self.start_cert_run("apply")
+        return ("applied" if changed else "unchanged"), None
+
+    def uplink_up(self) -> bool:
+        line = parse.uplink_line(self.system.read_text(UPLINK_FILE))
+        return bool(line and line["up"])
+
+    def cert_wanted(self, now: float) -> bool:
+        """A provider is configured and no certificate for the box name exists yet."""
+        if self.applied is None or not self.env(BOX_ENV).get("BOX_CERT_PROVIDER"):
+            return False
+        return self.desired_mode(self.applied, now) != "operational"
+
+    def start_cert_run(self, reason: str) -> None:
+        self.log(f"starting {CERT_SERVICE} ({reason})")
+        self.system.run(["systemctl", "start", "--no-block", CERT_SERVICE])
 
     def apply_timezone(self, cfg) -> tuple:
         zone = cfg["timezone"]
@@ -694,7 +721,8 @@ class Agent:
         if cfg is None:
             return None
         name = f"{cfg['association']['boxName']}.box.{self.domain()}"
-        block = {"name": name, "daysLeft": None, "notAfter": None, "issuer": None, "lastRenewalAt": None, "lastRenewalResult": None, "at": parse.iso(now)}
+        block = {"name": name, "daysLeft": None, "notAfter": None, "issuer": None, "lastRenewalAt": None, "lastRenewalResult": None,
+                 "provider": self.env(BOX_ENV).get("BOX_CERT_PROVIDER") or None, "pendingChallenge": None, "at": parse.iso(now)}
         cert = self.certificate(now)
         if cert is not None and (name in cert["names"] or cert["name"] == name):
             block["daysLeft"] = cert["daysLeft"]
@@ -704,6 +732,10 @@ class Agent:
         if isinstance(renewal, dict):
             block["lastRenewalAt"] = renewal.get("at")
             block["lastRenewalResult"] = renewal.get("result")
+        # The manual provider: the TXT record box-cert-manual asks the admin to publish.
+        pending = self.read_json(CERT_PENDING)
+        if isinstance(pending, dict) and isinstance(pending.get("name"), str) and isinstance(pending.get("value"), str):
+            block["pendingChallenge"] = {"name": pending["name"], "type": "TXT", "value": pending["value"], "since": pending.get("since") or parse.iso(now)}
         return block
 
     def write_status(self, now: float) -> dict:
@@ -725,6 +757,7 @@ class Agent:
         else:
             self.log("no configuration applied yet (setup mode until the wizard applies one)")
         self.cert_mtime = self.system.mtime(CERT_FULLCHAIN)
+        self.uplink_was_up = self.uplink_up()
         self.write_status(self.system.now())
 
     def tick(self, now: float) -> None:
@@ -750,6 +783,12 @@ class Agent:
                 self.apply(self.applied, "certificate")
             self.system.run(["systemctl", "reload", "caddy.service"])
             self.write_status(now)
+        # The first issuance is retried on every uplink-up until a certificate for the name is
+        # there (renewals are the timer's, and a steady uplink gets the daily run).
+        up = self.uplink_up()
+        if up and self.uplink_was_up is False and self.cert_wanted(now):
+            self.start_cert_run("uplink up")
+        self.uplink_was_up = up
         if now - self.last_status_at >= STATUS_SECONDS:
             self.write_status(now)
         if self.shutdown is not None and not self.powered_off:

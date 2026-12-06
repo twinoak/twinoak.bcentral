@@ -1,0 +1,14 @@
+# The Pebble test's recursive resolver (P4-11): lego asks it where the zone of
+# _acme-challenge.test.box.bcentral.dk starts (SOA) and who is authoritative for it (NS), then
+# queries that nameserver — pebble-challtestsrv on 10.30.50.3:53 — for the TXT record, exactly as
+# it asks the real resolvers and deSEC's nameservers on a box. challtestsrv itself answers NOTIMP to
+# SOA, hence this zone in front of it. Everything else is refused (no internet in the test).
+box.bcentral.dk:53 {
+    file /etc/coredns/box.bcentral.dk.zone
+    log
+    errors
+}
+.:53 {
+    log
+    errors
+}

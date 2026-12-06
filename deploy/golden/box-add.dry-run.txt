@@ -1,0 +1,17 @@
+Adding box gvf (gvf.box.bcentral.dk) to box.bcentral.dk at deSEC and to the internet hub hub.bcentral.dk
+DRY-RUN PUT https://desec.io/api/v1/domains/box.bcentral.dk/rrsets/gvf/A/ {"ttl":3600,"records":["192.168.4.1"]}
+  A gvf.box.bcentral.dk -> 192.168.4.1
+DRY-RUN POST https://desec.io/api/v1/auth/tokens/ {"name":"box-gvf","perm_manage_tokens":false,"perm_create_domain":false,"perm_delete_domain":false}
+DRY-RUN POST https://desec.io/api/v1/auth/tokens/<token-id>/policies/rrsets/ {"domain":null,"subname":null,"type":null,"perm_write":false}
+DRY-RUN POST https://desec.io/api/v1/auth/tokens/<token-id>/policies/rrsets/ {"domain":"box.bcentral.dk","subname":"_acme-challenge.gvf","type":"TXT","perm_write":true}
+  deSEC token box-gvf (<token-id>): may write _acme-challenge.gvf TXT in box.bcentral.dk and nothing else
+DRY-RUN ssh hub.bcentral.dk sudo bcentral box add gvf
+
+Type these into the box's setup wizard (certificate provider: deSEC). They are shown once and
+written to no file:
+
+  box name       gvf            -> https://gvf.box.bcentral.dk
+  DNS token      <token>
+  pairing code   <pairing-code>             (internet hub https://hub.bcentral.dk, valid 24 h, single use)
+
+deploy/box-remove.sh gvf reverses all of it.

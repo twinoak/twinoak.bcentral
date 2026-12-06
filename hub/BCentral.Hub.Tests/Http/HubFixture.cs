@@ -75,6 +75,8 @@ public sealed class HubFixture : WebApplicationFactory<Program>
 
     public string DataDirectory { get; }
     public string AppDirectory { get; }
+    // The origin this hub's devices sign at login (BCENTRAL_PUBLIC_URL; a test may override it).
+    public string Origin => settings["BCENTRAL_PUBLIC_URL"];
     public TestClock Clock { get; } = new();
     public LogSink Logs { get; } = new();
     // Another hub whose TestServer answers this hub's outgoing peer calls (pairing).
@@ -400,8 +402,9 @@ public sealed class HubClient
     }
 
     // The challenge-response login; the cookie is taken on success.
-    public async Task<HttpResponseMessage> Login(string? password = null, string? nonce = null, long? unixTime = null, ECDsa? signWith = null, string? deviceId = null, string origin = HubFixture.PublicUrl)
+    public async Task<HttpResponseMessage> Login(string? password = null, string? nonce = null, long? unixTime = null, ECDsa? signWith = null, string? deviceId = null, string? origin = null)
     {
+        origin ??= hub.Origin;
         nonce ??= await Challenge();
         var time = unixTime ?? hub.Clock.Now.ToUnixTimeSeconds();
         var body = new JsonObject

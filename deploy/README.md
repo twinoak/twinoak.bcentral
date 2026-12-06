@@ -1,7 +1,9 @@
 # deploy
 
-How BCentral is published: the staff app on GitHub Pages (phase 0) and the hub as a container
-(phase 4, P4-03). The box's image, which carries the same hub container, is P4-08.
+How BCentral is published: the hub as a container (phase 4, P4-03) on the **internet hub** — a
+small Debian host, walked through below from empty to running with backups (P4-11) — and the
+staff app on GitHub Pages (phase 0). The box's image, which carries the same hub container, is
+`box/` (P4-08); adding a box to the association is `box-add.sh` here (P4-11).
 
 ## The hub image
 
@@ -16,11 +18,16 @@ docker build -t bcentral-hub:dev -f hub/Dockerfile .                       # amd
 docker buildx build --platform linux/amd64,linux/arm64 -f hub/Dockerfile .   # both
 ```
 
-`.github/workflows/hub.yml` builds and tests the hub on every push, runs
+`.github/workflows/hub.yml` builds and tests the hub on every push, runs the box's certificate
+flow against Pebble (`hub/dev/docker-compose.pebble.yml`), runs
 `dotnet list package --vulnerable --include-transitive` (fails on High or Critical) and the
 `gitleaks` binary over the whole history, and on a `v*` tag builds the multi-arch image and pushes
 it to `ghcr.io/twinoak/bcentral-hub` with the version, `major.minor` and `sha` tags. A deployment
-references the image **by digest**, never `latest` (docs/security.md).
+references the image **by digest**, never `latest` (docs/security.md):
+
+```
+docker buildx imagetools inspect ghcr.io/twinoak/bcentral-hub:<version>   # the first Digest: line
+```
 
 ## Running a hub
 
@@ -30,7 +37,9 @@ The CLI commands work on the store directly:
 | Command | What |
 | --- | --- |
 | `hash-password` | reads a password from stdin and prints the `pbkdf2-sha256$600000$…` hash for the environment |
-| `box add <short>` | prints a one-time hub pairing code (16 base32 characters, 24 hours) for the box named `<short>`; run on the internet hub |
+| `box add <short>` | prints a one-time hub pairing code (16 base32 characters, 24 hours) for the box named `<short>`; run on the internet hub (`box-add.sh` calls it) |
+| `box revoke <short>` | revokes the lost box's hub device (its sessions die, nothing it signs is accepted) and forgets it as a peer; run on the internet hub (`box-remove.sh` calls it) |
+| `box list` | the paired boxes with their state and last-seen, the pending pairing codes, the revoked boxes |
 | `identity` | prints this hub's `hubId` (its `deviceId`, minted on first start) |
 | `backup` | a consistent copy of the store under `/data/backups/` (hub/README.md: restore) |
 
@@ -56,20 +65,20 @@ publicKey}`) and is an admin; it mints invitation codes for the staff devices
 
 | Variable | Default | What |
 | --- | --- | --- |
-| `BCENTRAL_ROLE` | `internet` | `box` or `internet` (the contract's `hubRole`); the radio and the box routes belong to a box |
+| `BCENTRAL_ROLE` | `internet` | `box` or `internet` (the contract's `hubRole`); the radio and the box routes belong to a box. `docker-compose.yml` sets `internet` |
 | `BCENTRAL_MODE` | `operational` | `setup` on a box before its certificate exists (plain HTTP on `192.168.4.1`, the portal routes only, the `bcentral_setup` cookie); a box only |
 | `BCENTRAL_NAME` | `hub` / `box` | the hub's name in `/.well-known/bcentral-hub.json` and `/auth/me`; a box's short name |
 | `BCENTRAL_DOMAIN` | `bcentral.dk` | the domain under which boxes are `<short>.box.<domain>` and the internet hub `hub.<domain>` |
-| `BCENTRAL_PUBLIC_URL` | `https://hub.<domain>` / `https://<name>.box.<domain>` | the hub's origin as the browser sees it: devices sign it at login, it is the first entry of `/auth/me`'s `hubs`. Set it to what you actually serve on (`http://localhost:8080` for a local run) |
+| `BCENTRAL_PUBLIC_URL` | `https://hub.<domain>` / `https://<name>.box.<domain>` | the hub's origin as the browser sees it: devices sign it at login, it is the first entry of `/auth/me`'s `hubs`, and a box pairing with this hub must use exactly this url. Set it to what you actually serve on (`http://localhost:8080` for a local run) |
 | `BCENTRAL_DATA` | `/data` in the image | the data directory: `bcentral.sqlite`, `backups/`, and on a box the files shared with the agent (`box.json`, `status.json`, the apply and reboot flags; hub/README.md) |
 | `BCENTRAL_APPLY_TIMEOUT_SECONDS` | `30` | how long `POST /box/apply` waits for the box agent's result before 504 `agent_timeout` (the contract says 30 s; the tests shorten it) |
 | `BCENTRAL_CONTRACT` | `/contract` in the image | where `journal.schema.json` and `sync-api.openapi.yaml` are read from; never copied into the hub |
 | `BCENTRAL_APP` | `/app` in the image | the Vite build to serve; the checkout's `app/dist` when running from source |
-| `BCENTRAL_STAFF_PASSWORD_HASH` | — | the staff password's hash, **first-start bootstrap only**: after the first start the hashes live in the store and `POST /admin/password` changes them without a restart |
+| `BCENTRAL_STAFF_PASSWORD_HASH` | — | the staff password's hash, **first-start bootstrap only**: after the first start the hashes live in the store, `POST /admin/password` changes them without a restart, and a box that pairs pushes the association's hashes (P4-11), so the passwords set in the wizard log in here too |
 | `BCENTRAL_ADMIN_PASSWORD_HASH` | — | the admin password's hash, likewise |
 | `BCENTRAL_SETUP_PASSWORD_HASH` | — | the kit label's setup password, checked by the setup-mode login on a box |
 | `BCENTRAL_ASSOCIATION_ID` | minted on first start | the association (tenant) this hub serves in phase 4; a ULID. Set it on both hubs of one association, or let the first hub mint it and copy it |
-| `BCENTRAL_TRUSTED_PROXIES` | none | comma-separated addresses or networks whose `X-Forwarded-For` / `X-Forwarded-Proto` are believed (Caddy in `docker-compose.yml`: `172.16.0.0/12`); without it the connection's own address is the client's |
+| `BCENTRAL_TRUSTED_PROXIES` | none | comma-separated addresses or networks whose `X-Forwarded-For` / `X-Forwarded-Proto` are believed (Caddy on the compose network in `docker-compose.yml`: `172.31.0.0/24`); without it the connection's own address is the client's |
 | `BCENTRAL_IMAGE_VERSION` | — | the box image's version, shown in `GET /version` (P4-08 sets it) |
 | `BCENTRAL_RADIO` | `none` | the companion radio: `serial:/dev/ttyACM0` on the box, `tcp:<host>:<port>` for the fake companion, `none` on the internet hub; with `none` the radio routes answer 503 `no_radio_here` |
 | `BCENTRAL_RADIO_BLIND_MINUTES` | `15` | connected but nothing heard from the companion for this long is `blind` |
@@ -86,25 +95,232 @@ a one-time code (`contract/sync-protocol.md`). Nothing in the environment is rea
 start except the role, mode, names, paths, proxies and the radio settings.
 
 A box runs with the companion on USB: `-e BCENTRAL_RADIO=serial:/dev/ttyACM0 --device
-/dev/ttyACM0` (the compose file for the box is P4-08's). Without a radio, the fake companion
-(`hub/README.md`) stands in: `BCENTRAL_RADIO=tcp:host.docker.internal:5000` from a container,
-`tcp:127.0.0.1:5000` from source.
+/dev/ttyACM0` (the compose file for the box is `box/compose/`). Without a radio, the fake
+companion (`hub/README.md`) stands in: `BCENTRAL_RADIO=tcp:host.docker.internal:5000` from a
+container, `tcp:127.0.0.1:5000` from source.
 
-## The internet hub with docker compose
+## The internet hub, from an empty host (P4-11)
 
-`docker-compose.yml` runs the hub behind Caddy, which terminates TLS for `BCENTRAL_HOST` with
-automatic certificates and proxies to the hub (which listens on the compose network only); the
-hub container is read-only, without capabilities, and keeps its store in the `hub-data` volume.
+What the internet hub is (docs/security.md, "On the internet hub"): Caddy with automatic TLS
+for its own name, the hub behind it on the compose network only, the host firewall open on
+22, 80 and 443, unattended security updates, nightly backups encrypted to a key that is not on
+the host and copied off it, and **no DNS credential and no box's private key anywhere on it**.
+The files here are the whole deployment: `docker-compose.yml`, `Caddyfile`, `env.example`,
+`hub.env.example`, `nftables.conf`, `apt/`, `backup.sh`, `restore.sh`,
+`bcentral-backup.service` and `.timer`, `bcentral` (the CLI wrapper). The reviewer does this once
+on a fresh host and times it; nothing below needs more than the shell.
+
+### 1. The host and its name
+
+A Debian 12 (bookworm) host with a public IPv4 address (a small VPS is plenty: the hub is one
+process and a SQLite file), and at the registrar (Simply.com for `bcentral.dk`) an `A` record
+`hub.<domain>` → that address. The `box.<domain>` subzone is **not** here: it is delegated to
+deSEC ("Adding a box", below), so the registrar's account key — which is account-wide — is used
+once, by hand, for these two records, and is on no machine of this system.
+
+### 2. SSH, key-only
+
+As root on the fresh host:
 
 ```
-cd deploy
-cp hub.env.example hub.env && chmod 600 hub.env     # fill in the hashes and the public URL
-BCENTRAL_HOST=hub.bcentral.dk docker compose up -d
-docker compose exec hub dotnet bcentral.dll box add gvf
+adduser --disabled-password --gecos "" admin
+install -d -m 700 -o admin -g admin /home/admin/.ssh
+echo 'ssh-ed25519 AAAA… admin@workstation' > /home/admin/.ssh/authorized_keys
+chown admin:admin /home/admin/.ssh/authorized_keys && chmod 600 /home/admin/.ssh/authorized_keys
+printf 'PasswordAuthentication no\nPermitRootLogin no\nKbdInteractiveAuthentication no\n' > /etc/ssh/sshd_config.d/bcentral.conf
+sshd -t && systemctl reload ssh
+echo 'admin ALL=(root) NOPASSWD: ALL' > /etc/sudoers.d/admin && chmod 440 /etc/sudoers.d/admin
 ```
 
-Backups: `docker compose exec hub dotnet bcentral.dll backup` writes into the volume; P4-11 ships
-them off the host encrypted. Restore is in `hub/README.md`.
+Log in as `admin` with the key before closing the root session. Everything below runs as
+`admin` with `sudo`.
+
+### 3. Firewall and updates
+
+```
+git clone https://github.com/twinoak/twinoak.bcentral.git ~/bcentral   # or copy deploy/ over
+cd ~/bcentral/deploy
+sudo apt-get install -y nftables unattended-upgrades
+sudo install -m 755 nftables.conf /etc/nftables.conf
+sudo systemctl enable --now nftables && sudo nft list table inet bcentral_host
+sudo install -m 644 apt/20auto-upgrades apt/50unattended-upgrades /etc/apt/apt.conf.d/
+sudo unattended-upgrade --dry-run --debug 2>&1 | tail -3
+```
+
+`nftables.conf` opens 22 (rate-limited), 80 and 443 (TCP, and UDP 443 for HTTP/3) and drops the
+rest; it never flushes the whole ruleset, so Docker's own tables stay. `50unattended-upgrades`
+takes Debian's security updates nightly and reboots at 04:30 when a kernel asks; Docker's packages
+are left to a human (an upgrade restarts the containers — do it after a backup).
+
+### 4. Docker
+
+Docker Engine and the compose plugin from Docker's repository, the way `box/provision.sh` does
+it, with the key's fingerprint checked:
+
+```
+sudo install -d -m 755 /etc/apt/keyrings
+sudo curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
+gpg --show-keys --with-colons /etc/apt/keyrings/docker.asc | grep '^fpr' | grep 9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian bookworm stable" | sudo tee /etc/apt/sources.list.d/docker.list
+sudo apt-get update && sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+```
+
+### 5. The hub
+
+```
+sudo install -d -m 750 -o admin -g admin /opt/bcentral
+cp docker-compose.yml Caddyfile /opt/bcentral/
+cp env.example /opt/bcentral/.env && cp hub.env.example /opt/bcentral/hub.env && chmod 600 /opt/bcentral/hub.env
+cd /opt/bcentral
+$EDITOR .env        # BCENTRAL_HOST=hub.<domain>; BCENTRAL_HUB_IMAGE=ghcr.io/twinoak/bcentral-hub@sha256:<digest of the release>
+sudo docker compose pull
+echo 'stab-kaffe-lygte-9-nord' | sudo docker compose run --rm --no-deps -T hub hash-password    # → hub.env BCENTRAL_STAFF_PASSWORD_HASH
+echo 'admin-regn-kort-4-vest'  | sudo docker compose run --rm --no-deps -T hub hash-password    # → hub.env BCENTRAL_ADMIN_PASSWORD_HASH
+$EDITOR hub.env     # the two hashes, BCENTRAL_PUBLIC_URL=https://hub.<domain>, BCENTRAL_DOMAIN
+sudo docker compose up -d
+curl -fsS https://hub.<domain>/healthz           # {"ok":true} once Caddy has its certificate (a minute)
+curl -fsS https://hub.<domain>/.well-known/bcentral-hub.json
+sudo docker compose exec hub dotnet bcentral.dll identity
+```
+
+The compose file publishes nothing but Caddy's 80 and 443; the hub has no port on the host, not
+even on loopback — the CLI goes through `docker compose exec`. Both containers run with a
+read-only root, `cap_drop: [ALL]` (Caddy keeps `NET_BIND_SERVICE`), `no-new-privileges`, the hub
+as the image's user 10001, and both images by digest. `box/check.sh` renders the file with the
+example variables and asserts every one of those lines.
+
+The CLI wrapper, for `box-add.sh` and `box-remove.sh` over ssh:
+
+```
+sudo install -m 755 ~/bcentral/deploy/bcentral /usr/local/bin/bcentral
+echo 'admin ALL=(root) NOPASSWD: /usr/local/bin/bcentral box add *, /usr/local/bin/bcentral box revoke *, /usr/local/bin/bcentral box list' | sudo tee /etc/sudoers.d/bcentral-cli
+sudo chmod 440 /etc/sudoers.d/bcentral-cli
+sudo bcentral box list                          # "no box is paired with this hub"
+```
+
+(If step 2 gave `admin` unrestricted sudo, this line is what to narrow it to once the host is set
+up.)
+
+The first device enrols on `https://hub.<domain>` with the admin password ("Enrol this device")
+and lets the others in with codes; the box's pairing (below) brings the association's passwords
+over, so after the first box has paired the hashes in `hub.env` are history.
+
+### 6. Backups
+
+`bcentral backup` takes a consistent copy of the store inside the container (hub/README.md);
+`backup.sh` runs it nightly, encrypts the file with [age](https://age-encryption.org) to the
+association's **backup key** and ships it off the host, keeping 30 days. The private half of the
+key is made on the admin workstation and kept with the kit's paper, never on the host; the host
+gets the public half only.
+
+On the workstation:
+
+```
+age-keygen -o bcentral-backup-key.txt        # prints "Public key: age1…"; the file is the secret — print it, keep it offline
+```
+
+On the host:
+
+```
+sudo apt-get install -y age rclone                     # rclone only for a cloud destination
+sudo install -m 755 ~/bcentral/deploy/backup.sh /usr/local/bin/bcentral-backup
+sudo install -m 755 ~/bcentral/deploy/restore.sh /usr/local/bin/bcentral-restore
+sudo install -d -m 700 /etc/bcentral
+sudo tee /etc/bcentral/backup.env > /dev/null << 'EOF'
+BCENTRAL_DEPLOY_DIR=/opt/bcentral
+AGE_RECIPIENT=age1…                          # the public key from age-keygen
+BACKUP_DIR=/var/backups/bcentral
+BACKUP_REMOTE=offsite:bcentral-backups       # an rclone remote (sudo rclone config), or instead:
+# BACKUP_SCP=backup@other-host:/srv/bcentral  # an scp target reachable with root's ssh key
+RETENTION_DAYS=30
+EOF
+sudo chmod 600 /etc/bcentral/backup.env
+sudo install -m 644 ~/bcentral/deploy/bcentral-backup.service ~/bcentral/deploy/bcentral-backup.timer /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now bcentral-backup.timer
+sudo bcentral-backup                                   # once by hand: "took …", "encrypted to …", "copied to …"
+sudo systemctl list-timers bcentral-backup.timer
+```
+
+What is kept where: 7 days of plain copies inside the hub's volume (`/data/backups`, for a quick
+restore without the key), 30 days of `.age` files under `/var/backups/bcentral` and at the
+destination. The backup holds the hub's private key and the association's password hashes: the
+encryption is what makes it safe to leave on someone else's storage. `bcentral-backup --dry-run`
+prints every command without running one.
+
+### 7. Restore — and the drill
+
+Restoring is `restore.sh` with the backup key brought to the host for the occasion and removed
+afterwards (`shred -u`). **The drill, into a second container** — do it once after setting up and
+once a year, so the day it matters is not the first time:
+
+```
+scp bcentral-backup-key.txt admin@hub.<domain>:/tmp/key.txt
+sudo bcentral-restore /var/backups/bcentral/bcentral-<stamp>.sqlite.age --identity /tmp/key.txt --volume bcentral-restore-drill
+sudo docker run --rm -v bcentral-restore-drill:/data "$(sed -n 's/^BCENTRAL_HUB_IMAGE=//p' /opt/bcentral/.env)" identity
+sudo docker compose -f /opt/bcentral/docker-compose.yml exec hub dotnet bcentral.dll identity    # the same id: the backup is whole
+sudo docker volume rm bcentral-restore-drill
+shred -u /tmp/key.txt
+```
+
+**For real**, into the running deployment: the same command without `--volume`. It stops the
+hub, moves `bcentral.sqlite` and its `-wal`/`-shm` aside as `*.before-restore-<stamp>`, puts the
+backup in place, starts the hub and prints its identity. Sessions are in the file, so the devices
+stay logged in; nonces and rate-limit windows start afresh (hub/README.md, "Backup and restore").
+
+### 8. Adding a box — `box-add.sh`, on the admin workstation
+
+A box needs three things from outside itself: a public name, a DNS token that may write exactly
+one TXT record (for its certificate), and a pairing code from the internet hub. `box-add.sh`
+makes all three and prints them once, for the wizard; it runs on the admin workstation (bash,
+curl, jq, ssh) and **never on a hub** — the deSEC management token stays on the workstation.
+
+Once, by hand:
+
+1. A [deSEC](https://desec.io) account; create the domain `box.<domain>` there.
+2. At the registrar, delegate it: `NS` records for `box` → `ns1.desec.io` and `ns2.desec.org`
+   (the two nameservers deSEC shows for the domain). This is the one thing done with the
+   registrar's key, and it is done in the registrar's web console.
+3. In deSEC, a token with `perm_manage_tokens` and the domain permissions ("the management
+   token"); put it in the workstation's shell as `DESEC_MANAGE_TOKEN` (a password manager, not a
+   file in the repository).
+
+Then, per box:
+
+```
+export DESEC_MANAGE_TOKEN=…
+deploy/box-add.sh gvf                    # BCENTRAL_DOMAIN and BCENTRAL_HUB_HOST default to bcentral.dk and hub.bcentral.dk
+```
+
+It creates `A gvf.box.<domain> → 192.168.4.1` (the box's own address on its wifi — harmless
+publicly, and what a client that ignores the box's DNS resolves), a deSEC token `box-gvf` whose
+default policy denies every write and whose one policy allows writing `_acme-challenge.gvf TXT`,
+and asks the internet hub for a pairing code over ssh (`sudo bcentral box add gvf`). The token and
+the code go into the wizard's last step (provider deSEC); nothing is written to a file.
+`--dry-run` prints every request instead of sending it (`box/check.sh` compares that with
+`deploy/golden/`).
+
+On the box, `lego` then obtains the certificate for `gvf.box.<domain>` with DNS-01 through that
+token, and renews it whenever the box has an uplink (`box/README.md`, "The certificate"). The
+internet hub never sees the token or the key.
+
+### 9. A lost box — `box-remove.sh`
+
+`deploy/box-remove.sh gvf` is docs/security.md's lost-box procedure, on the workstation: it
+deletes the token and the records at deSEC, revokes the box's hub device on the internet hub
+(`sudo bcentral box revoke gvf`: its sessions die, nothing it signs is accepted, it is no longer a
+peer, its name leaves the CORS allowlist), and tries to revoke the box's certificates — a fresh
+ACME account on the workstation proves DNS-01 control of the name with the management token
+(RFC 8555 §7.6), the unexpired certificates for the name are fetched from the CT logs
+(crt.sh), and `lego … revoke` is run for each. That step needs `lego` on the workstation; if it is
+missing or the CA refuses, the script says so and exits 1, and the remaining exposure is the
+certificate's lifetime, at most 90 days. Then, from the remaining box's portal: the staff and
+admin passwords and the wifi passphrase are changed, and the remaining boxes are paired again
+(`app/README.md`, "A box is lost").
+
+### Upgrading
+
+A new hub release is a new digest in `.env`, then `sudo bcentral-backup && sudo docker compose
+pull && sudo docker compose up -d`. A migration newer than the store runs on the way up.
 
 ## The app on GitHub Pages
 

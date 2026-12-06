@@ -1,0 +1,13 @@
+# The box's certificate (P4-11): `box-cert run` issues the first certificate for the box name when
+# there is none and renews it when fewer than 30 days are left (lego on the box, DNS-01 with the
+# wizard's token; the key stays under /data/lego). Started daily by box-cert.timer, and by the agent
+# on apply and on every uplink-up until the first issuance succeeds.
+[Unit]
+Description=BCentral box: certificate issue or renew
+After=box-data.service box-uplink.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/bcentral/box-cert run
+TimeoutStartSec=1h

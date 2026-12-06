@@ -134,6 +134,9 @@ describe("the box portal's screens (P4-10)", () => {
     }
     expect(page).toContain("boxPortal.putConfig(toBoxConfig(drafts))");
     expect(page).toContain("boxPortal.apply()");
+    // The manual provider's TXT record to publish, on the certificate card (P4-11).
+    expect(page).toContain("{#if status.cert.pendingChallenge}");
+    expect(page).toContain("<dd><code>{status.cert.pendingChallenge.value}</code></dd>");
     expect(page).toContain("<DevicesCard />");
     expect(page).toContain("boxPortal.pair(pairUrl, pairCode)");
     expect(page).toContain("boxPortal.syncPeerNow(peer.id)");

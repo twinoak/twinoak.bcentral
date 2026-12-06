@@ -626,6 +626,20 @@ class Apply(unittest.TestCase):
         self.assertIn("BOX_CERT_PROVIDER=manual\n", self.system.files[agent.BOX_ENV])
         self.assertIn("BOX_SETUP_PASSPHRASE=bcentral-setup\n", self.system.files[agent.BOX_ENV])
 
+    def test_the_certificate_item_starts_box_cert_only_with_the_uplink_up(self):
+        start = ["systemctl", "start", "--no-block", "box-cert.service"]
+        # No uplink yet (the wizard applies before the uplink is up): nothing is started.
+        self.agent.apply(json.loads(json.dumps(EXAMPLE)), "portal")
+        self.assertNotIn(start, self.system.commands)
+        # With the uplink up the apply starts the issuance (and later the renewal check: "renew now").
+        self.system.files[agent.UPLINK_FILE] = "wlan-up wifi up\n"
+        self.system.commands.clear()
+        result = self.agent.apply(json.loads(json.dumps(EXAMPLE)), "portal")
+        self.assertEqual("unchanged", self.results(result)["certificate"], "box.env already holds the token")
+        self.assertEqual(1, self.system.commands.count(start))
+        # lego is never run by the agent itself: the apply must answer within the hub's 30 s.
+        self.assertNotIn("lego", [c[0] for c in self.system.commands])
+
 
 # --- status against a fake system --------------------------------------------------------------------
 
@@ -633,6 +647,8 @@ class Apply(unittest.TestCase):
 def box_with_everything(system: FakeSystem) -> None:
     """Every source of status.json present, so every block is written."""
     box_with_setup_files(system)
+    # box.env as the agent left it after the wizard's apply (the provider line, P4-11).
+    system.files[agent.BOX_ENV] = render.cert_env(BOX_ENV_SETUP, "desec", "pQ7xJ3mK9vL2nR8tW4yB6cD1fG5h")
     system.files[agent.MODE_ENV] = render.mode_env("operational", "gvf", "bcentral.dk")
     system.files[agent.PRESENCE_FILE] = f"{int(NOW) - 100}\n"
     system.files[agent.UPLINK_FILE] = "wlan-up wifi up\n"
@@ -698,6 +714,27 @@ class Status(unittest.TestCase):
         self.assertTrue(doc["radio"]["devicePresent"])
         self.assertEqual(89, doc["cert"]["daysLeft"])
         self.assertEqual("ok", doc["cert"]["lastRenewalResult"])
+        self.assertEqual("desec", doc["cert"]["provider"])
+        self.assertIsNone(doc["cert"]["pendingChallenge"])
+
+    def test_the_manual_providers_pending_record_is_in_the_cert_block(self):
+        system = FakeSystem()
+        box_with_setup_files(system)
+        system.files[agent.BOX_ENV] = BOX_ENV_SETUP + "BOX_CERT_PROVIDER=manual\n"
+        system.files[agent.CERT_PENDING] = json.dumps({"name": "_acme-challenge.gvf.box.bcentral.dk", "type": "TXT", "value": "MsijOYZxqyjGnFGwhjrhfg-Xgbl5r68WPda0J9EgqqI", "since": "2025-12-06T05:40:00Z"})
+        system.files[agent.CERT_RENEWAL] = json.dumps({"at": "2025-12-05T03:00:00Z", "result": "failed: time limit exceeded"})
+        box = agent.Agent(system, log=lambda text: None)
+        box.applied = json.loads(json.dumps(EXAMPLE))
+        block = box.status(NOW)["cert"]
+        self.assertEqual("manual", block["provider"])
+        self.assertIsNone(block["daysLeft"], "no certificate yet")
+        self.assertEqual({"name": "_acme-challenge.gvf.box.bcentral.dk", "type": "TXT", "value": "MsijOYZxqyjGnFGwhjrhfg-Xgbl5r68WPda0J9EgqqI", "since": "2025-12-06T05:40:00Z"}, block["pendingChallenge"])
+        self.assertEqual("failed: time limit exceeded", block["lastRenewalResult"])
+        # A record without the fields is not shown half; nothing pending once the file is gone.
+        system.files[agent.CERT_PENDING] = json.dumps({"garbage": True})
+        self.assertIsNone(box.status(NOW)["cert"]["pendingChallenge"])
+        del system.files[agent.CERT_PENDING]
+        self.assertIsNone(box.status(NOW)["cert"]["pendingChallenge"])
 
     def test_blocks_are_omitted_when_the_hardware_is_not_there(self):
         system = FakeSystem()
@@ -790,6 +827,49 @@ class Loop(unittest.TestCase):
         self.assertIn(["systemctl", "restart", "box-hub.service"], self.system.commands)
         self.assertEqual("operational", json.loads(self.system.files[agent.STATUS_JSON])["mode"])
         self.assertEqual(89, json.loads(self.system.files[agent.STATUS_JSON])["cert"]["daysLeft"])
+
+    def test_uplink_up_starts_the_first_issuance_until_a_certificate_exists(self):
+        start = ["systemctl", "start", "--no-block", "box-cert.service"]
+        self.system.files[agent.APPLIED_JSON] = json.dumps(EXAMPLE)
+        self.agent.start()
+        self.assertNotIn(start, self.system.commands, "no uplink at boot: nothing started")
+        self.system.commands.clear()
+        self.agent.tick(NOW)
+        self.assertNotIn(start, self.system.commands)
+        # The uplink comes up: one start, and only one while it stays up.
+        self.system.files[agent.UPLINK_FILE] = "wlan-up wifi up\n"
+        self.agent.tick(NOW + 2)
+        self.assertEqual(1, self.system.commands.count(start))
+        self.agent.tick(NOW + 4)
+        self.assertEqual(1, self.system.commands.count(start))
+        # Down and up again before any certificate arrived: another try.
+        del self.system.files[agent.UPLINK_FILE]
+        self.agent.tick(NOW + 6)
+        self.system.files[agent.UPLINK_FILE] = "wlan-up wifi up\n"
+        self.agent.tick(NOW + 8)
+        self.assertEqual(2, self.system.commands.count(start))
+        # With a certificate for the box name in place, an uplink-up starts nothing (the timer renews).
+        self.system.files[agent.CERT_FULLCHAIN] = "-----BEGIN CERTIFICATE-----\n"
+        self.system.files[agent.CERT_PRIVKEY] = "-----BEGIN EC PRIVATE KEY-----\n"
+        self.system.respond(["openssl", "x509", "-in", agent.CERT_FULLCHAIN], OPENSSL_X509)
+        self.system.commands.clear()
+        del self.system.files[agent.UPLINK_FILE]
+        self.agent.tick(NOW + 10)
+        self.system.files[agent.UPLINK_FILE] = "wlan-up wifi up\n"
+        self.agent.tick(NOW + 12)
+        self.assertNotIn(start, self.system.commands)
+        # The certificate's arrival re-applied the configuration (the mode switch) without
+        # starting a second run for a certificate that is already there.
+        self.assertIn("apply (certificate): mode applied", "\n".join(self.logs))
+        # A box with no configuration applied yet (before the wizard) starts nothing on uplink-up.
+        self.agent.applied = None
+        self.system.files[agent.BOX_ENV] = BOX_ENV_SETUP
+        del self.system.files[agent.CERT_FULLCHAIN]
+        del self.system.files[agent.UPLINK_FILE]
+        self.agent.tick(NOW + 14)
+        self.system.files[agent.UPLINK_FILE] = "wlan-up wifi up\n"
+        self.agent.tick(NOW + 16)
+        self.assertNotIn(start, self.system.commands)
 
     def test_low_battery_warns_in_status_then_powers_off_cleanly(self):
         soc = {"value": 0x0A80}  # 10.5 %

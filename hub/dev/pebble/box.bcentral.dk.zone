@@ -1,0 +1,7 @@
+; The test zone of the Pebble compose (P4-11): box.bcentral.dk as lego sees it through CoreDNS.
+; Its one nameserver is pebble-challtestsrv (10.30.50.3), which answers the TXT challenge records.
+$ORIGIN box.bcentral.dk.
+$TTL 60
+@   IN SOA ns.box.bcentral.dk. hostmaster.bcentral.dk. 2026120501 3600 600 86400 60
+@   IN NS  ns.box.bcentral.dk.
+ns  IN A   10.30.50.3

@@ -1,29 +1,45 @@
-# The internet hub (P4-03). Caddy terminates TLS for hub.<domain> and reverse-proxies the hub,
-# which listens on the compose network only. Everything the hub needs is in deploy/README.md;
-# copy deploy/hub.env.example to hub.env and fill it in before `docker compose up -d`.
+# The internet hub (P4-03; hardened, pinned and documented end to end by P4-11). Caddy terminates
+# TLS for hub.<domain> with its own automatic certificate (HTTP-01) and proxies to the hub, which
+# listens on the compose network only: no port of the hub is published, not even on the host's
+# loopback — the CLI reaches it with `docker compose exec` (deploy/bcentral). Both containers run
+# with a read-only root, no capabilities (Caddy keeps NET_BIND_SERVICE for 80 and 443), no new
+# privileges, and images by digest; the hub as the image's own non-root user.
 #
-# The box runs the same hub service from its own compose file (P4-08), without Caddy here:
+# Variables: .env (deploy/env.example) holds BCENTRAL_HOST and BCENTRAL_HUB_IMAGE; hub.env
+# (deploy/hub.env.example) is the hub's environment. deploy/README.md walks through a host from
+# an empty Debian to a running hub, backups and restore.
+#
+# The box runs the same hub service from its own compose file (box/compose), without Caddy here:
 # the box's Caddy belongs to the box image.
+name: bcentral
 
 services:
   hub:
-    # Pin by digest in production (docs/security.md): image: ghcr.io/twinoak/bcentral-hub@sha256:…
-    image: ghcr.io/twinoak/bcentral-hub:${BCENTRAL_IMAGE_TAG:-latest}
+    image: ${BCENTRAL_HUB_IMAGE:?set in .env to ghcr.io/twinoak/bcentral-hub@sha256:... (deploy/README.md)}
     restart: unless-stopped
+    # The image's own user (hub/Dockerfile); it owns /data.
+    user: "10001:10001"
     env_file: hub.env
     environment:
       BCENTRAL_ROLE: internet
-      BCENTRAL_TRUSTED_PROXIES: 172.16.0.0/12
+      # Caddy's address on the fixed compose network: its X-Forwarded-* headers are believed.
+      BCENTRAL_TRUSTED_PROXIES: 172.31.0.0/24
     volumes:
+      # The hub's only writable mount: the store, its backups, nothing else.
       - hub-data:/data
     read_only: true
     tmpfs:
-      - /tmp
+      - /tmp:size=64m,mode=1777
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
     expose:
       - "8080"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     healthcheck:
       test: ["CMD", "dotnet", "bcentral.dll", "identity"]
       interval: 30s
@@ -31,8 +47,8 @@ services:
       retries: 3
 
   caddy:
-    # caddy:2 — pin by digest in production.
-    image: caddy:2
+    # caddy:2.11.9 (docker.io/library/caddy:2 on 2026-12-06); Dependabot proposes moves.
+    image: caddy@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
     restart: unless-stopped
     depends_on:
       - hub
@@ -41,15 +57,31 @@ services:
       - "443:443"
       - "443:443/udp"
     environment:
-      BCENTRAL_HOST: ${BCENTRAL_HOST:-hub.bcentral.dk}
+      BCENTRAL_HOST: ${BCENTRAL_HOST:?set in .env (deploy/README.md)}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # Caddy's certificates and its running configuration.
       - caddy-data:/data
       - caddy-config:/config
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
     cap_drop: [ALL]
     cap_add: [NET_BIND_SERVICE]
     security_opt:
       - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  default:
+    # A fixed subnet, so the hub's trusted-proxy range is literal.
+    ipam:
+      config:
+        - subnet: 172.31.0.0/24
 
 volumes:
   hub-data:

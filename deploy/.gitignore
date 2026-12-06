@@ -1,0 +1,3 @@
+# The deployment's own files, never committed (deploy/README.md): copied from the examples.
+.env
+hub.env

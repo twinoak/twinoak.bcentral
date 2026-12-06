@@ -13,7 +13,8 @@ public sealed record DeviceRow(string AssociationId, JsonObject Device, string? 
 // request, so a revocation is seen on the next call.
 public sealed record SessionRow(string DeviceId, DateTimeOffset ExpiresAt, JsonObject Session, JsonObject Device);
 
-public sealed record AssociationRow(string? StaffPasswordHash, string? AdminPasswordHash, bool RequireSignatures);
+// The association's hashes and when either was last set (the wire spelling; a peer's push wins by it).
+public sealed record AssociationRow(string? StaffPasswordHash, string? AdminPasswordHash, bool RequireSignatures, string UpdatedAt);
 
 // One open enrolment code (invitation or pairing), read hub-wide for the constant-time compare.
 public sealed record InvitationRow(

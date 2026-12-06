@@ -98,7 +98,21 @@ public sealed partial class SqliteStore
         {
             return null;
         }
-        return new AssociationRow(rows.IsDBNull(0) ? null : rows.GetString(0), rows.IsDBNull(1) ? null : rows.GetString(1), rows.GetInt64(2) != 0);
+        return new AssociationRow(rows.IsDBNull(0) ? null : rows.GetString(0), rows.IsDBNull(1) ? null : rows.GetString(1), rows.GetInt64(2) != 0, rows.GetString(3));
+    }
+
+    // A peer's version of both hashes (POST /sync/passwords): taken when `updatedAt` (the wire
+    // spelling, Timestamps.Wire) is newer than what is held; false when ours is as new or newer.
+    public bool ReplacePasswordHashesIfNewer(string associationId, string staffPasswordHash, string adminPasswordHash, string updatedAt)
+    {
+        using var connection = Connect();
+        return Execute(connection, null, Sql.AssociationReplaceHashesIfNewer, p =>
+        {
+            Tenant(p, associationId);
+            p.AddWithValue("@staff_password_hash", staffPasswordHash);
+            p.AddWithValue("@admin_password_hash", adminPasswordHash);
+            p.AddWithValue("@updated_at", updatedAt);
+        }) > 0;
     }
 
     // `role` is "staff" or "admin" (PasswordChange.role).

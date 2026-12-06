@@ -1,0 +1,15 @@
+Removing box gvf (gvf.box.bcentral.dk): token and records at deSEC, the hub device on hub.bcentral.dk, the certificates
+DRY-RUN GET https://desec.io/api/v1/auth/tokens/
+DRY-RUN DELETE https://desec.io/api/v1/auth/tokens/<id of token box-gvf>/
+  deSEC token box-gvf deleted
+DRY-RUN DELETE https://desec.io/api/v1/domains/box.bcentral.dk/rrsets/gvf/A/
+DRY-RUN DELETE https://desec.io/api/v1/domains/box.bcentral.dk/rrsets/_acme-challenge.gvf/TXT/
+  A gvf.box.bcentral.dk and _acme-challenge.gvf TXT deleted
+DRY-RUN ssh hub.bcentral.dk sudo bcentral box revoke gvf
+DRY-RUN lego --accept-tos --email box-admin@bcentral.dk --path <workdir>/lego --server https://acme-v02.api.letsencrypt.org/directory --dns desec --domains gvf.box.bcentral.dk run   (DESEC_TOKEN=$DESEC_MANAGE_TOKEN; proves control of the name)
+DRY-RUN GET https://crt.sh/?q=gvf.box.bcentral.dk&output=json   (every unexpired certificate for the name)
+DRY-RUN GET https://crt.sh/?d=<id>   (each certificate, PEM)
+DRY-RUN lego --accept-tos --email box-admin@bcentral.dk --path <workdir>/lego --server https://acme-v02.api.letsencrypt.org/directory --domains gvf.box.bcentral.dk revoke --reason 0   (each certificate, in turn, as <workdir>/lego/certificates/gvf.box.bcentral.dk.crt)
+
+Now, from the remaining box's portal (Settings -> Box): change the staff password, the admin
+password and the wifi passphrase, and pair the remaining boxes again (app/README.md, "A box is lost").

@@ -30,6 +30,50 @@ public static class SyncRoutes
             .Operation("pushDevices", [(200, "PushResult"), (400, "Error"), (401, "Error"), (403, "Error"), (413, "Error")], body: "DevicesPush");
         app.MapPost("/sync/entries", PushEntries)
             .Operation("pushEntries", [(200, "PushResult"), (400, "Error"), (401, "Error"), (403, "Error"), (413, "Error")], body: "journal");
+        app.MapPost("/sync/passwords", PushPasswords)
+            .Operation("pushPasswords", [(204, null), (400, "Error"), (401, "Error"), (403, "Error")], body: "PasswordHashes");
+    }
+
+    // A paired hub pushes the association's two hashes (P4-11): the newest updatedAt wins, and a
+    // role whose hash changed is logged out here, as POST /admin/password does.
+    private static async Task<IResult> PushPasswords(HttpContext context, SqliteStore store, Audit audit, ILogger<SqliteStore> logger)
+    {
+        var (session, error) = Guard.Hub(context);
+        if (error is not null)
+        {
+            return error;
+        }
+        var (body, bodyError) = await Bodies.Shaped(context, "PasswordHashes");
+        if (bodyError is not null)
+        {
+            return bodyError;
+        }
+        var associationId = session!.AssociationId;
+        var held = store.Association(associationId);
+        var staff = Fields.RequireString(body!, "staffPasswordHash");
+        var admin = Fields.RequireString(body!, "adminPasswordHash");
+        var updatedAt = Timestamps.Wire(Timestamps.Parse(Fields.RequireString(body!, "updatedAt")));
+        if (!store.ReplacePasswordHashesIfNewer(associationId, staff, admin, updatedAt))
+        {
+            return Results.NoContent();
+        }
+        var changed = new List<string>();
+        if (held?.StaffPasswordHash != staff)
+        {
+            store.DeleteSessionsForRole(associationId, Roles.Staff);
+            changed.Add(Roles.Staff);
+        }
+        if (held?.AdminPasswordHash != admin)
+        {
+            store.DeleteSessionsForRole(associationId, Roles.Admin);
+            changed.Add(Roles.Admin);
+        }
+        foreach (var role in changed)
+        {
+            audit.Write(context, associationId, AuditEvents.PasswordChanged, session.DeviceId, role: role, detail: "synced from peer " + session.DeviceId);
+        }
+        logger.LogInformation("password hashes taken from peer {Peer}: {Roles} changed", session.DeviceId, changed.Count == 0 ? "no role" : string.Join(" and ", changed));
+        return Results.NoContent();
     }
 
     private static IResult Summary(HttpContext context, SqliteStore store, HubIdentityInfo hub)

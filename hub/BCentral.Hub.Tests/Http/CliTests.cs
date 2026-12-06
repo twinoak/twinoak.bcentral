@@ -1,9 +1,15 @@
+using System.Net;
+using System.Text.Json.Nodes;
 using BCentral.Hub.Auth;
+using BCentral.Hub.Core.Journal;
+using BCentral.Hub.Http;
+using BCentral.Hub.Peers;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace BCentral.Hub.Tests.Http;
 
-// The CLI's new commands: hash-password and box add.
+// The CLI's commands: hash-password, box add, box revoke, box list.
 public sealed class CliTests : IDisposable
 {
     private readonly TempStore temp = new();
@@ -45,6 +51,73 @@ public sealed class CliTests : IDisposable
 
         var badName = Cli.Run(["box", "add", "Not Valid", "--data", temp.Directory], new StringWriter(), new StringWriter(), new StringReader(""));
         Assert.Equal(1, badName);
+
+        var listed = new StringWriter();
+        Assert.Equal(0, Cli.Run(["box", "list", "--data", temp.Directory, "--contract", Fixtures.ContractDirectory], listed, stderr, new StringReader("")));
+        Assert.Contains("pending  gvf", listed.ToString(), StringComparison.Ordinal);
+        Assert.Contains("no box is paired", listed.ToString(), StringComparison.Ordinal);
+        Assert.Equal(2, Cli.Run(["box"], new StringWriter(), new StringWriter(), new StringReader("")));
+        Assert.Equal(2, Cli.Run(["box", "frobnicate", "gvf"], new StringWriter(), new StringWriter(), new StringReader("")));
+    }
+
+    // `bcentral box revoke <short>` on the internet hub: the lost box's hub device is revoked as
+    // DELETE /admin/devices/{id} would do it, its peer row is gone, and the box can no longer log in.
+    [Fact]
+    public async Task Box_revoke_revokes_the_paired_box_and_box_list_shows_it()
+    {
+        var association = Ulids.New();
+        using var internet = new HubFixture(HubOptions.RoleInternet, associationId: association, name: "hub", extra: new Dictionary<string, string> { ["BCENTRAL_PUBLIC_URL"] = "https://hub.bcentral.dk" });
+        using var box = new HubFixture(HubOptions.RoleBox, associationId: association, name: "gvf") { PeerTarget = internet };
+        _ = internet.NewClient();
+        var (code, _) = internet.Services.GetRequiredService<Invitations>().MintPairing(association, "gvf");
+        var admin = box.NewClient();
+        await admin.EnrollWithAdminPassword();
+        var paired = await admin.Post("/peers/pair", new JsonObject { ["url"] = "https://hub.bcentral.dk", ["code"] = code });
+        Assert.Equal(HttpStatusCode.Created, paired.StatusCode);
+        var peer = await HubClient.Json(paired);
+        var loginDevice = box.Store.GetMeta(Peering.LoginDeviceKey(Fields.RequireString(peer, "id")))!;
+
+        var asBox = internet.NewClient();
+        asBox.Key.ImportParameters(DeviceKeys.FromPkcs8(box.Store.HubKey().Pkcs8PrivateKey).ExportParameters(true));
+        asBox.DeviceId = loginDevice;
+        await asBox.LoginOrThrow();
+        Assert.Equal(HttpStatusCode.OK, (await asBox.Get("/sync/summary")).StatusCode);
+
+        var listed = new StringWriter();
+        Assert.Equal(0, Cli.Run(["box", "list", "--data", internet.DataDirectory, "--contract", Fixtures.ContractDirectory], listed, new StringWriter(), new StringReader("")));
+        Assert.Contains($"box      gvf              {loginDevice}", listed.ToString(), StringComparison.Ordinal);
+        Assert.Contains("active", listed.ToString(), StringComparison.Ordinal);
+
+        var unknown = Cli.Run(["box", "revoke", "nosuchbox", "--data", internet.DataDirectory, "--contract", Fixtures.ContractDirectory], new StringWriter(), new StringWriter(), new StringReader(""));
+        Assert.Equal(1, unknown);
+
+        var stdout = new StringWriter();
+        var revoked = Cli.Run(["box", "revoke", "gvf", "--data", internet.DataDirectory, "--contract", Fixtures.ContractDirectory], stdout, new StringWriter(), new StringReader(""));
+        Assert.Equal(0, revoked);
+        Assert.Contains(loginDevice, stdout.ToString(), StringComparison.Ordinal);
+
+        // The running hub sees it: the box's session answers device_revoked, its login is refused,
+        // the peer row and the CORS allowance are gone.
+        var next = await asBox.Get("/sync/summary");
+        Assert.Equal(HttpStatusCode.Unauthorized, next.StatusCode);
+        Assert.Equal(ErrorCodes.DeviceRevoked, await HubClient.Code(next));
+        var login = await asBox.Login();
+        Assert.Equal(HttpStatusCode.Forbidden, login.StatusCode);
+        Assert.Equal(ErrorCodes.DeviceRevoked, await HubClient.Code(login));
+        var internetAdmin = internet.NewClient();
+        await internetAdmin.EnrollWithAdminPassword("internet admin");
+        Assert.Empty(await HubClient.JsonArray(await internetAdmin.Get("/peers")));
+        var device = (await HubClient.JsonArray(await internetAdmin.Get("/admin/devices"))).Select(d => (JsonObject)d!).Single(d => Fields.String(d, "deviceId") == loginDevice);
+        Assert.True(device["revoked"]!.GetValue<bool>());
+        internet.Services.GetRequiredService<PeerDirectory>().Invalidate();
+        Assert.False(internet.Services.GetRequiredService<PeerDirectory>().IsAllowedOrigin("https://gvf.box.bcentral.dk"));
+        var audit = await HubClient.Json(await internetAdmin.Get("/admin/audit?limit=50"));
+        Assert.Contains(audit["rows"]!.AsArray(), r => Fields.String((JsonObject)r!, "event") == AuditEvents.DeviceRevoked && Fields.String((JsonObject)r!, "deviceId") == loginDevice);
+
+        listed = new StringWriter();
+        Assert.Equal(0, Cli.Run(["box", "list", "--data", internet.DataDirectory, "--contract", Fixtures.ContractDirectory], listed, new StringWriter(), new StringReader("")));
+        Assert.Contains($"revoked  gvf              {loginDevice}", listed.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("active", listed.ToString(), StringComparison.Ordinal);
     }
 
     [Fact]
