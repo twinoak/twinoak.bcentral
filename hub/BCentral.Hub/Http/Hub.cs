@@ -12,8 +12,9 @@ public sealed class HubIdentityInfo : IDisposable
     public HubIdentityInfo(SqliteStore store, HubOptions options)
     {
         HubId = store.Identity.DeviceId;
+        // The same key the store signs the hub's own entries with (P4-16).
         Key = DeviceKeys.FromPkcs8(store.HubKey().Pkcs8PrivateKey);
-        PublicKey = DeviceKeys.ToJwk(Key);
+        PublicKey = store.PublicKey;
         Name = options.Name;
         Role = options.Role;
     }

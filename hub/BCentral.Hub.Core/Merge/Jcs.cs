@@ -8,15 +8,22 @@ namespace BCentral.Hub.Core.Merge;
 // RFC 8785, the JSON Canonicalization Scheme: members sorted by their UTF-16 code units, no
 // whitespace, strings escaped as ES6 JSON.stringify does, numbers as ES6 Number::toString.
 // Two uses: the tiebreak between two versions of a mutable object with the same updatedAt
-// (sync-protocol.md, "Incidents, the register and the devices") and, from P4-16, the bytes a
-// signature covers.
-public static class Canonical
+// (sync-protocol.md, "Incidents, the register and the devices") and the bytes a signature
+// covers (sync-protocol.md, "Signatures"; P4-16). The app's lib/jcs.ts is the same function;
+// contract/examples/jcs/vectors.json holds the RFC's test vectors both sides pass.
+public static class Jcs
 {
     public static string Serialize(JsonNode? node)
     {
         var builder = new StringBuilder();
         Write(node, builder);
         return builder.ToString();
+    }
+
+    // The canonical form as UTF-8: what a signature is made over (Signing.EntryBytes).
+    public static byte[] Bytes(JsonNode? node)
+    {
+        return Encoding.UTF8.GetBytes(Serialize(node));
     }
 
     // Code point order, as the protocol says ("sorts higher by code point"), which is not the
@@ -59,6 +66,8 @@ public static class Canonical
             case JsonObject obj:
                 into.Append('{');
                 var first = true;
+                // RFC 8785 §3.2.3: property names sorted by their UTF-16 code units — what
+                // StringComparer.Ordinal compares.
                 foreach (var pair in obj.OrderBy(p => p.Key, StringComparer.Ordinal))
                 {
                     if (!first)
@@ -110,11 +119,13 @@ public static class Canonical
                 break;
             case JsonValueKind.Number:
                 // The node may wrap a parsed element or a CLR number; its JSON text is the one
-                // reading that works for all of them.
+                // reading that works for all of them. An integer written without a fraction or an
+                // exponent is itself (within the 2^53 the RFC allows); everything else goes
+                // through the double and ES6's shortest round-trip form.
                 var raw = value.ToJsonString();
-                if (long.TryParse(raw, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var integer))
+                if (!raw.Contains('.') && !raw.Contains('e') && !raw.Contains('E') && long.TryParse(raw, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var integer) && Math.Abs(integer) <= MaxSafeInteger)
                 {
-                    into.Append(integer.ToString(CultureInfo.InvariantCulture));
+                    into.Append(integer == 0 ? "0" : integer.ToString(CultureInfo.InvariantCulture));
                 }
                 else
                 {
@@ -125,6 +136,9 @@ public static class Canonical
                 throw new ArgumentException($"unexpected value kind {value.GetValueKind()}", nameof(value));
         }
     }
+
+    // 2^53 - 1: beyond it the RFC's I-JSON numbers lose precision and the double path decides.
+    private const long MaxSafeInteger = 9007199254740991;
 
     // ES6 JSON.stringify: only `"`, `\` and the control characters are escaped; the short forms
     // for \b \t \n \f \r, \u00xx lowercase for the rest; everything else literal.

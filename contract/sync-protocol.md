@@ -133,24 +133,48 @@ first and pushes.
 
 ### Signatures
 
-Every entry may carry a `signature` (`journal.schema.json`, optional since 2026-12-05; made
-mandatory by P4-16). The rules, so that every implementation signs the same bytes:
+Every entry carries a `signature` (`journal.schema.json`; optional in the schema since
+2026-12-05, verified and required by every hub since 2026-12-06, P4-16). The rules, so that
+every implementation signs the same bytes:
 
 - **Canonical form**: RFC 8785 (JSON Canonicalization Scheme) over the entry object **without
-  the `signature` property** — members sorted by code point, no whitespace, the number and
-  string serialisation of the RFC. Nothing is normalised first: the entry is signed as it
-  will be stored.
+  the `signature` property** — members sorted by their UTF-16 code units, no whitespace, the
+  number and string serialisation of the RFC (ES6 `JSON.stringify`'s) — as UTF-8. Nothing is
+  normalised first: the entry is signed as it will be stored. The app's `lib/jcs.ts` and the
+  hub's `Merge/Jcs.cs` are the same function; `examples/jcs/vectors.json` holds the RFC's test
+  vectors both pass, and `examples/jcs/signed-entry.json` one entry signed by WebCrypto with a
+  test key that the hub verifies (and the other way round).
 - **Algorithm**: ECDSA with P-256 and SHA-256; the signature is `r || s` (64 bytes) as
   base64url without padding (86 characters) — the same encoding as the login signature.
 - **Key**: the enrolment key of the device named in `deviceId` — the browser's key for
-  everything it creates, the **hub's own key** for the radio facts the hub writes. A device
-  that re-enrols keeps its `deviceId`, and the hub keeps its previous keys, so old entries
-  still verify.
-- **Verification on ingest** (`/sync/entries`, peer sync) and on export checking is turned on
-  by P4-16: an entry whose signature does not verify against the claimed device's key is
-  rejected `bad_signature`; an unsigned entry is rejected `signature_required` once the
-  association's `requireSignatures` flag is on. **Until then hubs accept unsigned entries**,
-  and a hub that verifies accepts a signed entry that verifies and rejects one that does not.
+  everything it creates (signed when the entry is stored, online or offline alike), the
+  **hub's own key** for the radio facts the hub writes (signed in the transaction that stores
+  them; the key is the one `GET /.well-known/bcentral-hub.json` publishes and the hub's own
+  device row of role `hub` carries, so every peer verifies them). **Key rotation**: a device
+  whose key store is lost re-enrols with `deviceId` in the enrol body and keeps its id; the hub
+  moves the old key to the device row's `previousKeys`, so the entries it signed still verify,
+  and the new key signs from now on. Revocation keeps the key: what a revoked device signed
+  before still verifies; only its logins and new entries are refused.
+- **Verification on ingest** — `POST /sync/entries` and a peer's `GET /sync/since` page alike,
+  through the same rule: once the device is known (else `unknown_device`), an entry whose
+  signature does not verify against the device's current or previous keys is rejected
+  `bad_signature`, and an unsigned entry `signature_required` while the association's
+  `requireSignatures` flag is on — which it is for every association (the migration turned it
+  on; a new association starts with it on). The signature is judged **before** the questions
+  of who pushes (`not_your_device`, `device_revoked`, `hub_only`): an entry that claims another
+  device's id and carries a signature that device never made is `bad_signature`, whoever
+  pushes it; a relayed entry with the right device's own signature is still `not_your_device`
+  from a staff session. The flag off (a store method, no route) lets unsigned entries through;
+  a signature that is there must verify whatever the flag says.
+- **Verification after the fact**: the export envelope may carry `devices` — the devices the
+  app last pulled from `GET /sync/devices`, in the schema's smaller `device` shape (id, name,
+  role, current key, previous keys, revoked) — so anyone holding the file checks it with
+  `bcentral verify <export.json>` (the hub project's CLI; `--data` adds the hub's own devices,
+  `verify --store` checks the hub's own journal). A box also offers the check on its status
+  page (`GET /box/verify-journal`, the same verifier). The report counts verified, failed,
+  unsigned and unknown-device entries, names each failing entry by id, device and `deviceSeq`
+  (never a text or a signature), and lists the gaps in each device's `deviceSeq` run — what the
+  gap-free numbering was for. A push ignores an envelope's `devices`.
 
 Incidents, register entries and devices are not signed (they are mutable; phase 5 if wanted).
 

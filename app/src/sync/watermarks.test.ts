@@ -20,6 +20,7 @@ describe("watermarks per hub", () => {
       devices: { A: 11, B: 2 },
       registerSince: "2026-10-28T18:05:00Z",
       incidentsSince: "2026-10-28T18:00:00Z",
+      devicesSince: null,
       pushedSince: null,
       lastEventId: 1042,
     });

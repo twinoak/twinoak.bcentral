@@ -20,8 +20,8 @@
   } from "../lib/boxStatus.ts";
   import { hashFor } from "../lib/router.svelte.ts";
   import { showToast } from "../lib/toast.svelte.ts";
-  import type { PowerSample } from "../sync/boxTypes.ts";
-  import { auth, boxPortal, sync } from "../sync/index.ts";
+  import type { JournalVerification, PowerSample } from "../sync/boxTypes.ts";
+  import { auth, boxErrorText, boxPortal, sync } from "../sync/index.ts";
   import Icon from "../components/Icon.svelte";
 
   const SPARK_W = 240;
@@ -32,6 +32,11 @@
   let probing = $state(false);
   let probeResult: boolean | null = $state(null);
   let copyError: string | null = $state(null);
+  // "Verify journal" (P4-16): the box checks every entry's signature; the report is shown as
+  // one line, the devices, and the entries that do not verify.
+  let verifying = $state(false);
+  let verification: JournalVerification | null = $state.raw(null);
+  let verifyError: string | null = $state(null);
 
   const status = $derived(boxPortal.status());
   const blocks = $derived(statusBlocks(status));
@@ -103,6 +108,19 @@
       probeResult = await boxPortal.probe(internetHub);
     } finally {
       probing = false;
+    }
+  }
+
+  async function verifyJournal() {
+    verifying = true;
+    verifyError = null;
+    try {
+      verification = await boxPortal.verifyJournal();
+    } catch (failure) {
+      verification = null;
+      verifyError = t("box.status.verify.error", { error: boxErrorText(failure) });
+    } finally {
+      verifying = false;
     }
   }
 </script>
@@ -258,6 +276,108 @@
         {/if}
       </section>
     {/each}
+
+    <!-- The journal's signatures (P4-16): one button, the verdict, the devices, what fails. -->
+    <section class="card block" aria-labelledby="block-journal" data-journal-verification>
+      <h2 id="block-journal" class="card-title">
+        <span>{t("box.status.verify.title")}</span>
+        {#if verification !== null}
+          <span class="title-end">
+            <span class="count">
+              {t("box.status.verify.checkedAt", { time: formatAt(verification.at) })}
+            </span>
+          </span>
+        {/if}
+      </h2>
+      <p class="msg">{t("box.status.verify.help")}</p>
+      <div class="form-actions">
+        <button
+          type="button"
+          class="btn"
+          disabled={verifying}
+          onclick={verifyJournal}
+          data-verify-journal
+        >
+          <Icon name="check" />{verifying
+            ? t("box.status.verify.running")
+            : t("box.status.verify.action")}
+        </button>
+      </div>
+      {#if verifyError !== null}
+        <p class="msg msg-danger" role="alert"><Icon name="warning" />{verifyError}</p>
+      {/if}
+      {#if verification !== null}
+        {#if verification.ok}
+          <p class="msg msg-ok" role="status" data-verify-result="ok">
+            <Icon name="check" />{t("box.status.verify.ok", { n: verification.entries })}
+          </p>
+        {:else}
+          <p class="msg msg-danger" role="status" data-verify-result="failed">
+            <Icon name="warning" />{t("box.status.verify.failed", {
+              n: verification.entries,
+              failed: verification.failed,
+              unsigned: verification.unsigned,
+              unknown: verification.unknownDevices,
+            })}
+          </p>
+        {/if}
+        <div class="table-box">
+          <table class="table">
+            <thead>
+              <tr>
+                <th scope="col">{t("box.status.column.device")}</th>
+                <th scope="col">{t("box.status.column.role")}</th>
+                <th scope="col">{t("box.status.column.entries")}</th>
+                <th scope="col">{t("box.status.column.verified")}</th>
+                <th scope="col">{t("box.status.column.failed")}</th>
+                <th scope="col">{t("box.status.column.unsigned")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each verification.devices as device (device.deviceId)}
+                <tr data-verify-device={device.deviceId}>
+                  <td>{device.name}</td>
+                  <td>{device.role}</td>
+                  <td>{device.entries}</td>
+                  <td>{device.verified}</td>
+                  <td>{device.failed}</td>
+                  <td>{device.unsigned}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+        {#if verification.failures.length > 0}
+          <h3>{t("box.status.verify.failures")}</h3>
+          <ul class="verify-list">
+            {#each verification.failures as failure (failure.id)}
+              <li data-verify-failure={failure.id}>
+                {t("box.status.verify.failure", {
+                  id: failure.id,
+                  device: failure.deviceId,
+                  seq: failure.deviceSeq,
+                  reason: t(`box.status.verify.reason.${failure.reason}`),
+                })}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+        {#if verification.gaps.length > 0}
+          <h3>{t("box.status.verify.gaps")}</h3>
+          <ul class="verify-list">
+            {#each verification.gaps as gap (`${gap.deviceId}:${gap.afterSeq}`)}
+              <li>
+                {t("box.status.verify.gap", {
+                  device: gap.deviceId,
+                  after: gap.afterSeq,
+                  before: gap.beforeSeq,
+                })}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      {/if}
+    </section>
   </div>
 </div>
 
@@ -322,5 +442,10 @@
 
   .table-box {
     max-height: 16rem;
+  }
+
+  .verify-list {
+    margin: 0;
+    padding-left: var(--s-4);
   }
 </style>

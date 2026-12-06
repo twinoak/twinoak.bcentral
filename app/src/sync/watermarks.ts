@@ -11,6 +11,8 @@ export interface HubWatermarks {
   devices: Record<string, number>;
   registerSince: string | null;
   incidentsSince: string | null;
+  // The newest updatedAt of the device rows pulled (P4-16: the keys the export carries).
+  devicesSince: string | null;
   pushedSince: string | null;
   lastEventId: number | null;
 }
@@ -20,6 +22,7 @@ export function emptyWatermarks(): HubWatermarks {
     devices: {},
     registerSince: null,
     incidentsSince: null,
+    devicesSince: null,
     pushedSince: null,
     lastEventId: null,
   };
@@ -56,6 +59,7 @@ export function parseWatermarks(text: string | undefined): HubWatermarks {
     devices,
     registerSince: timestamp(parsed["registerSince"]),
     incidentsSince: timestamp(parsed["incidentsSince"]),
+    devicesSince: timestamp(parsed["devicesSince"]),
     pushedSince: timestamp(parsed["pushedSince"]),
     lastEventId: typeof lastEventId === "number" && lastEventId >= 0 ? lastEventId : null,
   };

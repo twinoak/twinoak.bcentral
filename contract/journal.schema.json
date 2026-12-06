@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/twinoak/twinoak.bcentral/contract/journal.schema.json",
   "title": "BCentral journal",
-  "description": "Draft of 2026-10-28, batchId added 2026-10-29, point added 2026-11-16, register entries are contacts with an optional radio and the status chain is mesh-only since 2026-11-16; roger and #n dropped 2026-12-05; points carry assignments and entries carry pointIds since 2026-12-05; optional device signature since 2026-12-05; updatedAt required on incidents and register entries since 2026-12-05 (P4-01, the sync contract's one change to this schema: they are the two mutable shapes, and a peer replaces its copy by the newest updatedAt — sync-protocol.md). The data the app stores, exports and syncs to a hub. Entries are append-only and immutable; status is derived from status_change entries, never stored on the thing it describes. Every id is a ULID minted at creation, so objects can be created offline on any device and merged by union.",
+  "description": "Draft of 2026-10-28, batchId added 2026-10-29, point added 2026-11-16, register entries are contacts with an optional radio and the status chain is mesh-only since 2026-11-16; roger and #n dropped 2026-12-05; points carry assignments and entries carry pointIds since 2026-12-05; optional device signature since 2026-12-05; updatedAt required on incidents and register entries since 2026-12-05 (P4-01, the sync contract's one change to this schema: they are the two mutable shapes, and a peer replaces its copy by the newest updatedAt — sync-protocol.md); since 2026-12-06 (P4-16) every hub verifies the signature on ingest and an export may carry `devices`, the public keys a reader needs to verify it. The data the app stores, exports and syncs to a hub. Entries are append-only and immutable; status is derived from status_change entries, never stored on the thing it describes. Every id is a ULID minted at creation, so objects can be created offline on any device and merged by union.",
   "type": "object",
   "properties": {
     "format": { "const": "bcentral-journal" },
@@ -11,7 +11,8 @@
     "exportedAt": { "type": "string", "format": "date-time" },
     "incidents": { "type": "array", "items": { "$ref": "#/$defs/incident" } },
     "register": { "type": "array", "items": { "$ref": "#/$defs/registerEntry" } },
-    "entries": { "type": "array", "items": { "$ref": "#/$defs/journalEntry" } }
+    "entries": { "type": "array", "items": { "$ref": "#/$defs/journalEntry" } },
+    "devices": { "type": "array", "items": { "$ref": "#/$defs/device" }, "description": "Optional (P4-16): the devices whose entries the file holds, with their public keys, so anyone holding the file can verify every signature (`bcentral verify <export.json>`). Written by the app from the hub's device list as it last synced it; absent in a sync push (device rows travel by POST /sync/devices only) and ignored by a hub that receives one." }
   },
   "required": ["format", "version", "deviceId", "exportedAt", "incidents", "register", "entries"],
   "additionalProperties": false,
@@ -21,6 +22,32 @@
       "type": "string",
       "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
       "description": "Crockford base32 ULID, 26 characters, time-ordered"
+    },
+    "devicePublicKey": {
+      "type": "object",
+      "description": "An ECDSA P-256 public key as a JWK (RFC 7517): the enrolment key of a device (a browser, a hub). The only key format of the API (sync-api.openapi.yaml DevicePublicKey) and of an export's devices.",
+      "properties": {
+        "kty": { "const": "EC" },
+        "crv": { "const": "P-256" },
+        "x": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" },
+        "y": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" }
+      },
+      "required": ["kty", "crv", "x", "y"],
+      "additionalProperties": false
+    },
+    "device": {
+      "type": "object",
+      "description": "What a verifier needs of a device (P4-16): its id as entries name it, its current public key and the keys earlier enrolments used (a re-enrolment keeps the deviceId and moves the old key here, so old entries still verify), its name and role for the report, and whether it has been revoked (a revoked device's key still verifies what it signed before). A subset of the hub API's Device.",
+      "properties": {
+        "deviceId": { "$ref": "#/$defs/ulid" },
+        "name": { "type": "string", "minLength": 1 },
+        "role": { "type": "string", "enum": ["staff", "admin", "hub"] },
+        "publicKey": { "$ref": "#/$defs/devicePublicKey" },
+        "previousKeys": { "type": "array", "items": { "$ref": "#/$defs/devicePublicKey" } },
+        "revoked": { "type": "boolean" }
+      },
+      "required": ["deviceId", "name", "role", "publicKey"],
+      "additionalProperties": false
     },
     "publicKey": {
       "type": "string",
@@ -102,7 +129,7 @@
         "batchId": { "$ref": "#/$defs/ulid", "description": "Set on every message_out created by one send-to-all; the journal view groups them. Absent on a single send." },
         "pointIds": { "type": "array", "items": { "$ref": "#/$defs/ulid" }, "uniqueItems": true, "description": "The points (da: punkter) this entry is tagged with. Set at creation and never changed: on a message_out, the point the operator was in when sending (if any); on a message_in, the points the sender's register entry was assigned to at that moment; on a note, what the operator chose. Absent = untagged, which is normal." },
         "assigned": { "type": "boolean", "description": "assignment only: true = the register entry is assigned to the point from this entry's timestamp on; false = released." },
-        "signature": { "type": "string", "pattern": "^[A-Za-z0-9_-]{86}$", "description": "Optional (introduced 2026-12-05, mandatory from the task that turns signing on): ECDSA P-256 signature, base64url without padding, by the creating device's enrolment key over the RFC 8785 (JCS) canonical form of this entry without the signature field. Verified by the hub against the device's public key on ingest and by anyone holding the export." },
+        "signature": { "type": "string", "pattern": "^[A-Za-z0-9_-]{86}$", "description": "ECDSA P-256 signature (SHA-256, r||s), base64url without padding, by the creating device's enrolment key — the browser's for what it writes, the hub's own for the radio facts it writes — over the RFC 8785 (JCS) canonical form of this entry without the signature field, as UTF-8. Optional in the schema since 2026-12-05; since 2026-12-06 (P4-16) every hub verifies it on ingest against the device's current and previous keys (bad_signature) and refuses an unsigned entry (signature_required) — so every entry a client or a hub writes carries one — and anyone holding the export verifies it with `bcentral verify`." },
         "text": { "type": "string" },
         "refersTo": { "$ref": "#/$defs/ulid", "description": "Another entry (reply, status change, correction) or an incident (status change)" },
         "newStatus": {

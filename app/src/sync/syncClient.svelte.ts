@@ -23,8 +23,15 @@
 // hubs in memory with fake timers; sync/index.ts builds the app's.
 
 import type { JournalStore } from "../store/journalStore.ts";
-import type { Envelope, Incident, JournalEntry, RegisterEntry } from "../store/types.ts";
+import type {
+  Envelope,
+  ExportDevice,
+  Incident,
+  JournalEntry,
+  RegisterEntry,
+} from "../store/types.ts";
 import type { SessionOutcome } from "./auth.svelte.ts";
+import type { Device } from "./boxTypes.ts";
 import { HubRequestError, HubUnreachableError, type HubClient } from "./hubClient.ts";
 import {
   backoffMs,
@@ -133,6 +140,33 @@ type RoundOutcome = "ok" | "login" | "unreachable" | "setup" | "error";
 export const LOCAL_WRITE_DELAY_MS = 300;
 export const PAGE_SIZE = 500;
 const WATCHDOG_SLACK_MS = 5_000;
+
+function isDeviceRow(value: unknown): value is Device {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as Device).deviceId === "string" &&
+    typeof (value as Device).name === "string" &&
+    typeof (value as Device).role === "string" &&
+    typeof (value as Device).publicKey === "object" &&
+    (value as Device).publicKey !== null
+  );
+}
+
+// The hub's Device row as the export carries it (contract: $defs/device): the id, name and
+// role, the current key and the keys earlier enrolments used, the revocation.
+export function exportDevice(device: Device): ExportDevice {
+  return {
+    deviceId: device.deviceId,
+    name: device.name,
+    role: device.role,
+    publicKey: device.publicKey,
+    ...(device.previousKeys !== undefined && device.previousKeys.length > 0
+      ? { previousKeys: device.previousKeys }
+      : {}),
+    ...(device.revoked ? { revoked: true } : {}),
+  };
+}
 
 export function createSyncClient(deps: SyncDeps): SyncClient {
   let phase: SyncPhase = $state("idle");
@@ -265,6 +299,12 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
           deps.onBox?.(hub, data);
           break;
         case "device":
+          // A device row as the hub now holds it (an enrolment, a re-enrolment, a revocation, a
+          // row a peer brought): into the store's device list (P4-16: the export's keys), like
+          // a pulled one — and to the portal's list.
+          if (isDeviceRow(data)) {
+            await store.mergeDevices([exportDevice(data)]);
+          }
           deps.onDevice?.(hub, data);
           break;
         case "peer":
@@ -327,7 +367,7 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
   async function pullMutable<T extends { updatedAt: string }>(
     client: HubClient,
     path: string,
-    field: "register" | "incidents",
+    field: "register" | "incidents" | "devices",
     since: string | null,
     apply: (item: T) => Promise<boolean>,
   ): Promise<string | null> {
@@ -442,14 +482,35 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
           async (incident) => (await store.mergeIncident(incident)) === "accepted",
         );
       }
+      // The devices too (P4-16): their keys go into the export, so a reader can verify it.
+      // Kept in the store's meta in the export's shape; nothing on a screen reads them.
+      if (summary.devicesUpdatedAt !== null && summary.devicesUpdatedAt !== marks.devicesSince) {
+        marks.devicesSince = await pullMutable<Device>(
+          client,
+          "/sync/devices",
+          "devices",
+          marks.devicesSince,
+          async (device) => {
+            await store.mergeDevices([exportDevice(device)]);
+            return false;
+          },
+        );
+      }
 
       // Then every other device's entries above this client's watermark for (hub, device).
       // This device's own entries are held here already: what the hub has of them is the
-      // push's business below.
+      // push's business below — unless the hub holds more of this device than the store does
+      // (P4-16: a browser that lost its store and re-enrolled under its old id): then its own
+      // entries are pulled, so the counter catches up and the next write continues the run.
       const mine = deps.deviceId();
       let pulled = 0;
       for (const device of summary.devices) {
         if (device.deviceId === mine) {
+          const have = await store.lastDeviceSeq();
+          if (device.maxSeq > have) {
+            log(`own device: the hub holds up to ${device.maxSeq}, this store ${have}; pulling`);
+            pulled += await pullEntries(client, store, mine, have, device.maxSeq);
+          }
           continue;
         }
         const have = marks.devices[device.deviceId] ?? 0;

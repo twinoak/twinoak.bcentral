@@ -6,9 +6,11 @@
 import { monotonicFactory } from "ulid";
 import type { IDBPObjectStore } from "idb";
 import { newerWins } from "../lib/canonical.ts";
+import { entrySigningMessage } from "../lib/entrySignature.ts";
 import {
   counter,
   META_DEVICE_SEQ,
+  META_DEVICES,
   META_LAST_PRINT_AT,
   openDatabase,
   type JournalDatabase,
@@ -28,6 +30,7 @@ import {
   ENVELOPE_VERSION,
   type Clock,
   type Envelope,
+  type ExportDevice,
   type Incident,
   type JournalEntry,
   type NewIncident,
@@ -37,6 +40,11 @@ import {
   type Status,
 } from "./types.ts";
 
+// The signer of this device's entries (P4-16): the signature over the entry's canonical form,
+// or null while this browser has no key yet (nothing is recorded before enrolment, but a store
+// opened without one still works, as the tests' do).
+export type EntrySigner = (message: string) => Promise<string | null>;
+
 export interface JournalStoreOptions {
   // IndexedDB database name. The app uses one; tests use a fresh name per test.
   name: string;
@@ -45,6 +53,9 @@ export interface JournalStoreOptions {
   // (settings, P4-06), which the store is opened before.
   deviceId: string | (() => string);
   clock: Clock;
+  // Signs every entry appendEntry stores with the device key (lib/entrySignature.ts); absent,
+  // entries are stored unsigned (a hub that requires signatures refuses them).
+  sign?: EntrySigner;
 }
 
 // What changed in the store, for the listeners (P4-06): the sync client pushes after a local
@@ -71,7 +82,9 @@ const ulid = mintId;
 // IndexedDB would keep the key and JSON would drop it, so strip them before validating: what
 // is validated is exactly what is stored and exported.
 function withoutUndefined<T extends object>(value: T): T {
-  return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined)) as unknown as T;
+  return Object.fromEntries(
+    Object.entries(value).filter(([, v]) => v !== undefined),
+  ) as unknown as T;
 }
 
 // idb creates a transaction's `done` promise eagerly with no handler on it, so a transaction
@@ -116,11 +129,19 @@ export class DuplicatePublicKeyError extends Error {
   }
 }
 
-type RegisterWriteStore = IDBPObjectStore<JournalDb, ("register" | "meta")[], "register", "readwrite">;
+type RegisterWriteStore = IDBPObjectStore<
+  JournalDb,
+  ("register" | "meta")[],
+  "register",
+  "readwrite"
+>;
 
 // Inside the write transaction, so a concurrent write cannot slip in between check and put.
 // Only among the entries that have a key: a contact without a radio is not in the index.
-async function assertPublicKeyFree(register: RegisterWriteStore, entry: RegisterEntry): Promise<void> {
+async function assertPublicKeyFree(
+  register: RegisterWriteStore,
+  entry: RegisterEntry,
+): Promise<void> {
   if (entry.publicKey === undefined) {
     return;
   }
@@ -134,6 +155,7 @@ export class JournalStore {
   readonly clock: Clock;
   private readonly db: JournalDatabase;
   private readonly readDeviceId: () => string;
+  private readonly sign: EntrySigner | null;
   private readonly listeners = new Set<StoreListener>();
 
   constructor(db: JournalDatabase, options: JournalStoreOptions) {
@@ -141,6 +163,7 @@ export class JournalStore {
     const id = options.deviceId;
     this.readDeviceId = typeof id === "string" ? () => id : id;
     this.clock = options.clock;
+    this.sign = options.sign ?? null;
   }
 
   // This device's id as it is now (empty until the hub has enrolled the browser, P4-06).
@@ -189,26 +212,22 @@ export class JournalStore {
 
   // The single write path for journal entries, a radio message_out included (its text is the
   // caller's, as it goes on the air: outgoing.ts). Assigns id (ULID), deviceId, deviceSeq
-  // (gap-free, from meta, in the same transaction as the write), timestamp and clockTrust;
+  // (gap-free, from meta), timestamp and clockTrust; signs with the device key (P4-16);
   // validates; stores. A message_in whose dedupeKey is already stored is not stored again:
   // the existing entry is returned instead.
+  //
+  // The signature is made over the whole entry, deviceSeq included, and WebCrypto's promise
+  // cannot be awaited inside an IndexedDB transaction (the transaction commits when no request
+  // of its own is pending). So the next number is read, the entry is built and signed, and the
+  // write transaction then checks that the counter is still where it was read — if another
+  // write slipped in between, the entry is built again on the new number. Writes from one page
+  // are serial in practice; the check keeps the run gap-free if they are not.
   async appendEntry(input: NewJournalEntry): Promise<JournalEntry> {
     const reading = this.clock();
-    const tx = this.db.transaction(["entries", "meta"], "readwrite");
-    try {
-      const entries = tx.objectStore("entries");
-      const meta = tx.objectStore("meta");
-
-      if (input.type === "message_in" && input.dedupeKey !== undefined) {
-        const existing = await entries.index("by-dedupeKey").get(input.dedupeKey);
-        if (existing !== undefined) {
-          await tx.done;
-          return existing;
-        }
-      }
-
-      const deviceSeq = counter(await meta.get(META_DEVICE_SEQ)) + 1;
-      const entry = withoutUndefined({
+    for (;;) {
+      const held = await this.lastDeviceSeq();
+      const deviceSeq = held + 1;
+      const entry: JournalEntry = withoutUndefined({
         ...input,
         id: ulid(),
         deviceId: this.deviceId,
@@ -216,16 +235,40 @@ export class JournalStore {
         timestamp: reading.timestamp,
         clockTrust: reading.clockTrust,
       });
+      if (this.sign !== null) {
+        const signature = await this.sign(entrySigningMessage(entry));
+        if (signature !== null) {
+          entry.signature = signature;
+        }
+      }
       assertValid(validateJournalEntry, entry, "journalEntry");
 
-      await entries.add(entry);
-      await meta.put(deviceSeq, META_DEVICE_SEQ);
-      await tx.done;
+      const tx = this.db.transaction(["entries", "meta"], "readwrite");
+      try {
+        const entries = tx.objectStore("entries");
+        const meta = tx.objectStore("meta");
+
+        if (input.type === "message_in" && input.dedupeKey !== undefined) {
+          const existing = await entries.index("by-dedupeKey").get(input.dedupeKey);
+          if (existing !== undefined) {
+            await tx.done;
+            return existing;
+          }
+        }
+        if (counter(await meta.get(META_DEVICE_SEQ)) !== held) {
+          // Another write took this number while the signature was made: once more.
+          await abortQuietly(tx);
+          continue;
+        }
+        await entries.add(entry);
+        await meta.put(deviceSeq, META_DEVICE_SEQ);
+        await tx.done;
+      } catch (error) {
+        await abortQuietly(tx);
+        throw error;
+      }
       this.changed("entry", false);
       return entry;
-    } catch (error) {
-      await abortQuietly(tx);
-      throw error;
     }
   }
 
@@ -342,6 +385,34 @@ export class JournalStore {
 
   async lastDeviceSeq(): Promise<number> {
     return counter(await this.db.get("meta", META_DEVICE_SEQ));
+  }
+
+  // --- devices (meta, P4-16) -------------------------------------------------------------
+
+  // The association's devices as the hub last listed them (the sync client pulls
+  // /sync/devices), kept in the export's shape so the file carries the keys a reader verifies
+  // its signatures with. By deviceId; a pulled row replaces the held one (the hub's list is the
+  // newest by construction: the pull is by updatedAt).
+  async devices(): Promise<ExportDevice[]> {
+    const stored = await this.db.get("meta", META_DEVICES);
+    if (typeof stored !== "string") {
+      return [];
+    }
+    try {
+      const parsed: unknown = JSON.parse(stored);
+      return Array.isArray(parsed) ? (parsed as ExportDevice[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async mergeDevices(devices: readonly ExportDevice[]): Promise<void> {
+    const byId = new Map((await this.devices()).map((device) => [device.deviceId, device]));
+    for (const device of devices) {
+      byId.set(device.deviceId, withoutUndefined(device));
+    }
+    const sorted = [...byId.values()].sort((a, b) => (a.deviceId < b.deviceId ? -1 : 1));
+    await this.db.put("meta", JSON.stringify(sorted), META_DEVICES);
   }
 
   // --- print (meta, P1-04) --------------------------------------------------------------
@@ -595,12 +666,14 @@ export class JournalStore {
   // in one transaction, validated before it is handed out. With `scope`, only the incidents
   // of that kind (drills, or real ones) and their entries (P1-05: drill journals are kept
   // apart in exports); the register is shared and always complete. Without it, everything.
+  // The devices the hub listed ride along (P4-16), so the file verifies on its own.
   async exportEnvelope(scope?: { drill: boolean }): Promise<Envelope> {
     const tx = this.db.transaction(["incidents", "register", "entries"], "readonly");
     let incidents = await tx.objectStore("incidents").getAll();
     const register = await tx.objectStore("register").getAll();
     let entries = await tx.objectStore("entries").getAll();
     await tx.done;
+    const devices = await this.devices();
 
     if (scope !== undefined) {
       incidents = incidents.filter((incident) => (incident.drill === true) === scope.drill);
@@ -616,6 +689,7 @@ export class JournalStore {
       incidents,
       register,
       entries,
+      ...(devices.length > 0 ? { devices } : {}),
     };
     assertValid(validateEnvelope, envelope, "envelope");
     return envelope;

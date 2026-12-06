@@ -23,7 +23,7 @@ public sealed class StoreTests : IDisposable
     {
         using var connection = new SqliteConnection($"Data Source={temp.Store.Path}");
         connection.Open();
-        Assert.Equal(["0001_initial", "0002_auth_events"], Migrator.Applied(connection));
+        Assert.Equal(["0001_initial", "0002_auth_events", "0003_signatures"], Migrator.Applied(connection));
         Assert.Empty(Migrator.Apply(connection));
         using var command = connection.CreateCommand();
         command.CommandText = "PRAGMA journal_mode";
@@ -122,8 +122,8 @@ public sealed class StoreTests : IDisposable
         Assert.Equal(temp.Store.Identity.DeviceId, copy.Identity.DeviceId);
         Assert.Equal(13, copy.AllEntries(Fixtures.Tenant).Count);
         Assert.Equal(
-            temp.Store.AllEntries(Fixtures.Tenant).Select(Canonical.Serialize),
-            copy.AllEntries(Fixtures.Tenant).Select(Canonical.Serialize));
+            temp.Store.AllEntries(Fixtures.Tenant).Select(Jcs.Serialize),
+            copy.AllEntries(Fixtures.Tenant).Select(Jcs.Serialize));
 
         // The same second again is not overwritten.
         Assert.Throws<IOException>(() => temp.Store.Backup(backups, at));

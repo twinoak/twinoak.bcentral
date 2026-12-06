@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { boxRig } from "../test-support/boxRig.ts";
 import { ADMIN_PASSWORD } from "../test-support/fakeHub.ts";
 import { NET } from "../test-support/syncRig.ts";
-import { BoxActionError, translateBoxError } from "./box.svelte.ts";
+import { BoxActionError, createBoxPortal, translateBoxError } from "./box.svelte.ts";
 import { HubRequestError, HubUnreachableError } from "./hubClient.ts";
 
 const config = {
@@ -174,6 +174,83 @@ describe("the box portal", () => {
     box.reachable = false;
     const offline = await portal.listDevices().catch((error: unknown) => error);
     expect((offline as BoxActionError).code).toBe("offline");
+  });
+
+  it("verifies the journal on the box (P4-16): every signed entry passes, an unsigned or tampered one is named", async () => {
+    const rig = await boxRig({ mode: "operational" });
+    const { auth, portal, box, store } = rig;
+    await auth.start();
+    await auth.enrolWithAdminPassword(ADMIN_PASSWORD, "Admin laptop");
+    const incident = await store.createIncident({ name: "Strømsvigt", createdBy: "Thomas" });
+    const note = await store.appendEntry({
+      incidentId: incident.id,
+      operator: "Thomas",
+      type: "note",
+      text: "signeret",
+    });
+    expect(note.signature).toBeDefined();
+    const pushed = (await rig.client(box.origin).post("/sync/entries", {
+      format: "bcentral-journal",
+      version: 1,
+      deviceId: rig.deviceId(),
+      exportedAt: "2026-12-05T10:00:00Z",
+      incidents: [incident],
+      register: [],
+      entries: [note],
+    })) as { accepted: number; rejected: unknown[] };
+    expect(pushed.accepted).toBe(2);
+    expect(pushed.rejected).toEqual([]);
+
+    const ok = await portal.verifyJournal();
+    expect(ok.ok).toBe(true);
+    expect(ok).toMatchObject({
+      entries: 1,
+      verified: 1,
+      failed: 0,
+      unsigned: 0,
+      unknownDevices: 0,
+    });
+    expect(ok.devices).toEqual([
+      {
+        deviceId: rig.deviceId(),
+        name: "Admin laptop",
+        role: "admin",
+        known: true,
+        revoked: false,
+        entries: 1,
+        verified: 1,
+        failed: 0,
+        unsigned: 0,
+        maxSeq: 1,
+      },
+    ]);
+    // An unsigned entry and a tampered copy that got into the hub's store are named, never shown.
+    box.hold(
+      {
+        ...note,
+        id: "01JEJ0000000000000000UNS1G",
+        deviceSeq: 2,
+        signature: undefined,
+      } as typeof note,
+      false,
+    );
+    box.hold({ ...note, id: "01JEJ0000000000000000TAMP3", deviceSeq: 4, text: "rettet" }, false);
+    const failed = await portal.verifyJournal();
+    expect(failed.ok).toBe(false);
+    expect(failed).toMatchObject({ entries: 3, verified: 1, failed: 1, unsigned: 1 });
+    expect(failed.failures.map((f) => [f.id, f.reason])).toEqual([
+      ["01JEJ0000000000000000UNS1G", "unsigned"],
+      ["01JEJ0000000000000000TAMP3", "bad_signature"],
+    ]);
+    expect(failed.gaps).toEqual([{ deviceId: rig.deviceId(), afterSeq: 2, beforeSeq: 4 }]);
+    expect(JSON.stringify(failed)).not.toContain("rettet");
+    // Elsewhere the refusal keeps the hub's code: on the internet hub, where this browser has
+    // no session, the guard answers first (as on the hub: session, then not_a_box).
+    const elsewhere = await createBoxPortal({ client: () => rig.client(NET), now: rig.now })
+      .verifyJournal()
+      .catch((error: unknown) => error);
+    expect((elsewhere as BoxActionError).code).toBe("session_required");
+    expect((elsewhere as BoxActionError).status).toBe(401);
   });
 
   it("translates the two client errors and anything else into one error with a code", () => {

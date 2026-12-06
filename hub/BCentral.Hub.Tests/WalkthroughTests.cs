@@ -50,18 +50,18 @@ public sealed class WalkthroughTests : IDisposable
         var page = temp.Store.Since(Fixtures.Tenant, Fixtures.Device, 0, 500);
         Assert.NotNull(page);
         Assert.Null(page.NextSeq);
-        var expected = walkthrough["entries"]!.AsArray().Select(node => Canonical.Serialize(node)).ToList();
-        var actual = page.Entries.Select(entry => Canonical.Serialize(entry)).ToList();
+        var expected = walkthrough["entries"]!.AsArray().Select(node => Jcs.Serialize(node)).ToList();
+        var actual = page.Entries.Select(entry => Jcs.Serialize(entry)).ToList();
         Assert.Equal(expected, actual);
 
         // The envelope rebuilt from the store is the walkthrough, object for object.
         var incidents = temp.Store.AllIncidents(Fixtures.Tenant);
         var register = temp.Store.AllRegisterEntries(Fixtures.Tenant);
-        Assert.Equal(Canonical.Serialize(walkthrough["incidents"]), Canonical.Serialize(new JsonArray(incidents.ToArray<JsonNode>())));
-        Assert.Equal(Canonical.Serialize(walkthrough["register"]), Canonical.Serialize(new JsonArray(register.ToArray<JsonNode>())));
+        Assert.Equal(Jcs.Serialize(walkthrough["incidents"]), Jcs.Serialize(new JsonArray(incidents.ToArray<JsonNode>())));
+        Assert.Equal(Jcs.Serialize(walkthrough["register"]), Jcs.Serialize(new JsonArray(register.ToArray<JsonNode>())));
         var rebuilt = Fixtures.Envelope(Fixtures.Device, incidents, register, page.Entries);
         rebuilt["exportedAt"] = walkthrough["exportedAt"]!.DeepClone();
-        Assert.Equal(Canonical.Serialize(walkthrough), Canonical.Serialize(rebuilt));
+        Assert.Equal(Jcs.Serialize(walkthrough), Jcs.Serialize(rebuilt));
         Fixtures.Validator.Assert(Core.Validation.SchemaShape.Envelope, rebuilt);
     }
 

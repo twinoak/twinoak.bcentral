@@ -144,18 +144,47 @@ public static class AuthRoutes
             return Errors.Conflict(ErrorCodes.PublicKeyInUse, "This key is already an enrolled device.");
         }
 
-        var deviceId = Ulids.New();
-        var device = Devices.New(deviceId, associationId, deviceName, role, publicKey, now, enrolledBy, voucherDeviceId, hub.HubId);
+        // A re-enrolment (P4-16): the body names the deviceId the device had, and the proof above
+        // let it into that device's association. The device keeps its id, the key it had goes to
+        // previousKeys so its old entries still verify, and the new key signs from now on. The
+        // claimed device must exist here, not be revoked, and have the role the proof gives.
+        var claimed = Fields.String(body, "deviceId");
+        JsonObject? known = null;
+        if (claimed is not null)
+        {
+            var row = store.Device(associationId, claimed);
+            if (row is null)
+            {
+                audit.Write(context, associationId, AuditEvents.EnrolFailed, claimed, detail: ErrorCodes.DeviceNotEnrolled);
+                return Errors.Forbidden(ErrorCodes.DeviceNotEnrolled, "No device with this id is enrolled here; enrol without deviceId for a new one.");
+            }
+            if (Devices.IsRevoked(row.Device))
+            {
+                audit.Write(context, associationId, AuditEvents.EnrolFailed, claimed, detail: ErrorCodes.DeviceRevoked);
+                return Errors.Forbidden(ErrorCodes.DeviceRevoked, "This device has been revoked.");
+            }
+            if (Devices.Role(row.Device) != role)
+            {
+                audit.Write(context, associationId, AuditEvents.EnrolFailed, claimed, detail: ErrorCodes.RoleNotClaimable);
+                return Errors.Forbidden(ErrorCodes.RoleNotClaimable, "The proof gives another role than this device has.");
+            }
+            known = row.Device;
+        }
+
+        var deviceId = claimed ?? Ulids.New();
+        var device = known is null
+            ? Devices.New(deviceId, associationId, deviceName, role, publicKey, now, enrolledBy, voucherDeviceId, hub.HubId)
+            : Devices.Rotated(known, publicKey, deviceName, now);
         store.UpsertDevice(associationId, device, thumbprint);
         store.TouchDevice(associationId, deviceId, now);
         if (invitation is not null)
         {
             invitations.MarkUsed(invitation);
         }
-        audit.Write(context, associationId, AuditEvents.Enrolled, deviceId, voucherDeviceId, role, enrolledBy);
+        audit.Write(context, associationId, AuditEvents.Enrolled, deviceId, voucherDeviceId, role, known is null ? enrolledBy : enrolledBy + " re-enrolled");
         events.Publish(associationId, EventNames.Device, device);
 
-        if (role == Roles.Hub)
+        if (role == Roles.Hub && known is null)
         {
             // The internet hub side of pairing: the box is listed as a peer under its name
             // (CORS allowlist, /auth/me hubs). Its hubId here is the device the box logs in as.
@@ -171,7 +200,7 @@ public static class AuthRoutes
             audit.Write(context, associationId, AuditEvents.PeerPaired, deviceId, detail: Fields.RequireString(peer, "id"));
             events.Publish(associationId, EventNames.Peer, peer);
         }
-        else
+        else if (role != Roles.Hub)
         {
             sessions.Create(context, associationId, device);
         }

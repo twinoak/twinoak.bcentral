@@ -164,13 +164,17 @@ internal static class Sql
 
     // --- associations (P4-03) ---------------------------------------------------------------
 
+    // A new association requires signatures (P4-16; migration 0003 turned the flag on for the
+    // ones that existed).
     public const string AssociationInsertIfMissing = """
-        INSERT INTO associations (association_id, staff_password_hash, admin_password_hash, created_at, updated_at)
-        VALUES (@association_id, @staff_password_hash, @admin_password_hash, @now, @now)
+        INSERT INTO associations (association_id, staff_password_hash, admin_password_hash, require_signatures, created_at, updated_at)
+        VALUES (@association_id, @staff_password_hash, @admin_password_hash, 1, @now, @now)
         ON CONFLICT (association_id) DO NOTHING
         """;
 
     public const string AssociationById = "SELECT staff_password_hash, admin_password_hash, require_signatures, updated_at FROM associations WHERE association_id = @association_id";
+
+    public const string AssociationSetRequireSignatures = "UPDATE associations SET require_signatures = @require_signatures WHERE association_id = @association_id";
 
     public const string AssociationSetStaffHash = "UPDATE associations SET staff_password_hash = @hash, updated_at = @now WHERE association_id = @association_id";
 

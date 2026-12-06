@@ -22,8 +22,8 @@ API (P4-09): `/box/*` on a box, talking to the host-side agent through files (be
 
 | Project | Holds |
 | --- | --- |
-| `BCentral.Hub` | the executable: `serve` (default) and the CLI (`backup`, `identity`, `hash-password`, `box add`, `box revoke`, `box list`); `Http/` (host, options, limits, middleware, errors, static app), `Contract/` (the OpenAPI document, request validation, route metadata), `Auth/`, `Sync/`, `Events/`, `Peers/` (pairing, the peer directory for CORS, `PeerClient` — this hub as a client of a peer: the hub-role login and the password push), `Radio/` (the `/radio/*` routes and the fan-out of radio facts to `/events`), `Box/` (the `/box/*` routes, the files shared with the agent, the merged status and the `box` event) |
-| `BCentral.Hub.Core` | `Store/` (migrations, `SqliteStore`, `Migrator`), `Validation/` (`SchemaValidator` over `contract/journal.schema.json`), `Merge/` (`Union`, `NewestWins`, RFC 8785 `Canonical`), `Derive/` (status chain, points, undelivered, corrections), `Journal/` (the contract's words and field readers), `Radio/` (`Protocol/` — every constant, frame helper, parser and payload builder of the companion protocol —, `CompanionLink`, `Transports/` serial and TCP, `RadioSupervisor`, `RadioOptions`, `RadioState`; P4-05: `Compose`, `RadioJournal`, `CompanionContacts`, `Outbox`, `Inbox`, `SendQueue`, `RadioService`, `RadioStateJson`) |
+| `BCentral.Hub` | the executable: `serve` (default) and the CLI (`backup`, `identity`, `hash-password`, `box add`, `box revoke`, `box list`, `verify`); `Http/` (host, options, limits, middleware, errors, static app), `Contract/` (the OpenAPI document, request validation, route metadata), `Auth/`, `Sync/`, `Events/`, `Peers/` (pairing, the peer directory for CORS, `PeerClient` — this hub as a client of a peer: the hub-role login and the password push), `Radio/` (the `/radio/*` routes and the fan-out of radio facts to `/events`), `Box/` (the `/box/*` routes, the files shared with the agent, the merged status and the `box` event) |
+| `BCentral.Hub.Core` | `Store/` (migrations, `SqliteStore`, `Migrator`), `Validation/` (`SchemaValidator` over `contract/journal.schema.json`), `Merge/` (`Union`, `NewestWins`, RFC 8785 `Jcs`), `Derive/` (status chain, points, undelivered, corrections), `Journal/` (the contract's words and field readers; P4-16: `Signing` — the keys, the P1363 signatures, an entry's bytes —, `DeviceKeyRing`, `Signatures` the ingest rule, `JournalVerifier` the check after the fact), `Radio/` (`Protocol/` — every constant, frame helper, parser and payload builder of the companion protocol —, `CompanionLink`, `Transports/` serial and TCP, `RadioSupervisor`, `RadioOptions`, `RadioState`; P4-05: `Compose`, `RadioJournal`, `CompanionContacts`, `Outbox`, `Inbox`, `SendQueue`, `RadioService`, `RadioStateJson`) |
 | `BCentral.Hub.Tests` | xunit: the store, the merge rules, a property test for union, tenancy, the derivations; `Http/` hosts the hub in process and tests every route against the contract, the radio routes against the fake companion; `Radio/` the protocol with the app's fixtures, the link over an in-memory transport and over TCP against the fake companion, the supervisor, the compose and contact-policy rules |
 | `BCentral.Hub.FakeCompanion` | a TCP companion for tests and demos: `FakeCompanionServer` and `CompanionScript` in process, and a console app (`dotnet run --project BCentral.Hub.FakeCompanion -- --port 5000`) that takes `silent`, `resume`, `drop`, `down`, `up` and `msg <text>` on stdin and, with `--control-port`, over TCP (P4-07's harness) |
 
@@ -65,9 +65,32 @@ the CLI commands are `dotnet run --project BCentral.Hub -- <command>`:
 | `box add <short>` | a one-time pairing code for the box `<short>` (24 hours); run on the internet hub |
 | `box revoke <short>` | the lost box's hub device revoked (as `DELETE /admin/devices/{id}` would: the running hub answers its next call 401 `device_revoked`, closes its streams at the next heartbeat) and its peer row removed, so its name leaves the CORS allowlist and `/auth/me`'s `hubs`; `deploy/box-remove.sh` calls it (P4-11) |
 | `box list` | the paired boxes with their hub device, state and last-seen; the pending pairing codes; the revoked boxes |
+| `verify <export.json>` | P4-16: every entry's signature in an export checked against the devices the file carries (`-` reads stdin; `--data` adds this hub's devices); one line per device, one per failing entry (id, device, `deviceSeq`, reason — never a text or a signature), one per gap in a device's `deviceSeq` run, then the verdict; exit 0 when every entry verifies against a known device, 1 otherwise |
+| `verify --store` | the same check over this hub's own journal and devices (what `GET /box/verify-journal` answers on a box) |
 
 Options: `--data <dir>` (`BCENTRAL_DATA`, default `./data`), `--backups <dir>`, `--contract <dir>`
 (`BCENTRAL_CONTRACT`, `/contract`, or the repository's `contract/`).
+
+## Signed entries (P4-16)
+
+Every entry the hub stores carries a `signature` (`contract/sync-protocol.md`, "Signatures"):
+ECDSA P-256 over the RFC 8785 canonical form of the entry without the field (`Core/Merge/Jcs.cs`;
+the app's `lib/jcs.ts` is the same function, and `contract/examples/jcs/` holds the vectors both
+pass and an entry WebCrypto signed that the hub verifies). `Core/Journal/Signing.cs` is the one
+place that signs and verifies — the JWK ↔ key conversions, the P1363 `r||s` base64url encoding, the
+entry's bytes — and `Auth/DeviceKeys` is its view for the login signature. The hub's own entries
+(the radio facts) are signed in `Writer.AppendHubEntry` with the key `SqliteStore` holds, the one
+`/.well-known/bcentral-hub.json` publishes and the hub's own device row carries, so a peer verifies
+them like any device's. On ingest (`Sync/Ownership`, used by `POST /sync/entries` and by the peer
+round's pull) the order is: unknown device → the signature (`bad_signature`, or
+`signature_required` while the association's `require_signatures` flag is on — migration 0003
+turned it on everywhere, a new association starts with it on, `SqliteStore.SetRequireSignatures`
+turns it off for an operator who must) → `not_your_device` → `device_revoked` → `hub_only`. A
+re-enrolment (`POST /auth/enroll` with `deviceId`) keeps the device's id and moves its key to
+`previousKeys` (`Devices.Rotated`), so old entries verify against the ring of keys
+(`DeviceKeyRing`); a revocation keeps the key too. `Core/Journal/JournalVerifier` is the check after
+the fact — the CLI's `verify` and `GET /box/verify-journal` — over an export's `devices` or the
+store's; its report names ids, never a text or a signature.
 
 ## Pairing and the passwords (P4-11)
 

@@ -170,11 +170,13 @@ public static class Union
     }
 
     // The envelope's frame must have the contract's shape; the objects inside are judged one by
-    // one. Validating a copy with the three arrays emptied checks exactly the frame.
+    // one. Validating a copy with the arrays emptied checks exactly the frame. An export's
+    // `devices` (P4-16: the keys a verifier needs) are read by the verifier only; a push never
+    // takes device rows from an envelope (devices travel by POST /sync/devices, hubs only).
     public static void CheckFrame(SchemaValidator validator, JsonObject envelope)
     {
         var frame = Fields.Clone(envelope);
-        foreach (var name in new[] { "incidents", "register", "entries" })
+        foreach (var name in new[] { "incidents", "register", "entries", "devices" })
         {
             if (frame[name] is JsonArray)
             {

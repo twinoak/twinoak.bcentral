@@ -133,6 +133,55 @@ describe("the login gate", () => {
     expect(rig.auth.phase()).toBe("setup");
   });
 
+  it("key rotation (P4-16): a browser that lost its key but kept its id re-enrols under the same id; an id the hub does not know is enrolled afresh", async () => {
+    await rig.auth.start();
+    await rig.enrol();
+    const id = rig.deviceId();
+    const oldKey = rig.box.devices.get(id)!.publicKey;
+    // The key store is gone; the settings still say which device this is.
+    await rig.store.deleteMeta("deviceKey");
+    rig.box.sessions.clear();
+    expect(await rig.auth.ensureSession(BOX)).toBe("enrol");
+    rig.box.mintInvitation("555555", new Date(START + 300_000).toISOString());
+    expect(await rig.auth.enrol("555555", "Test browser (again)")).toBe(true);
+    // The same id, a new key, the old one kept for the entries it signed.
+    expect(rig.deviceId()).toBe(id);
+    const device = rig.box.devices.get(id)!;
+    expect(device.publicKey).not.toEqual(oldKey);
+    expect(device.previousKeys).toEqual([oldKey]);
+    expect(rig.box.auditKinds).toContain("enrolled:invitation re-enrolled");
+    const enrol = rig.box.requestsTo("/auth/enroll").at(-1)!.body as { deviceId?: string };
+    expect(enrol.deviceId).toBe(id);
+    expect(rig.auth.phase()).toBe("loggedIn");
+    // Logging in with the new key works; the hub list is as before.
+    rig.box.sessions.clear();
+    expect(await rig.auth.ensureSession(BOX)).toBe("ok");
+
+    // The hub does not know the id (a box that was reset): the claim is refused and the
+    // browser enrols as a new device with the same code.
+    await rig.store.deleteMeta("deviceKey");
+    rig.box.sessions.clear();
+    rig.box.devices.delete(id);
+    rig.box.mintInvitation("666666", new Date(START + 300_000).toISOString());
+    expect(await rig.auth.enrol("666666", "Test browser (new)")).toBe(true);
+    expect(rig.deviceId()).not.toBe(id);
+    expect(rig.box.devices.has(rig.deviceId())).toBe(true);
+    const attempts = rig.box
+      .requestsTo("/auth/enroll")
+      .slice(-2)
+      .map((r) => (r.body as { deviceId?: string }).deviceId);
+    expect(attempts).toEqual([id, undefined]);
+    // A browser that still holds its key never claims an id: the hub mints one for the key.
+    rig.box.mintInvitation("777777", new Date(START + 300_000).toISOString());
+    const fresh = await syncRig();
+    fresh.box.mintInvitation("777777", new Date(START + 300_000).toISOString());
+    expect(await fresh.auth.enrol("777777", "Fresh")).toBe(true);
+    expect(
+      (fresh.box.requestsTo("/auth/enroll").at(-1)!.body as { deviceId?: string }).deviceId,
+    ).toBeUndefined();
+    fresh.store.close();
+  });
+
   it("a logged-in device mints an invitation and logs out", async () => {
     await rig.auth.start();
     await rig.enrol();

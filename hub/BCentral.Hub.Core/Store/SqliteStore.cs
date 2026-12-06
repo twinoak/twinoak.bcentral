@@ -21,21 +21,49 @@ public sealed partial class SqliteStore
     private const int BusyTimeoutSeconds = 10;
 
     private readonly string connectionString;
+    // The hub's own signing key (P4-16): every entry the hub writes is signed with it in the
+    // transaction that stores it. One handle, guarded: ECDsa is not thread-safe, and the radio
+    // service and the HTTP layer write from different threads.
+    private readonly System.Security.Cryptography.ECDsa signingKey;
+    private readonly object signingGate = new();
 
-    private SqliteStore(string path, SchemaValidator validator, HubIdentity identity)
+    private SqliteStore(string path, SchemaValidator validator, HubIdentity identity, HubKey hubKey)
     {
         Path = path;
         Validator = validator;
         Identity = identity;
         connectionString = ConnectionString(path);
+        signingKey = Signing.FromPkcs8(hubKey.Pkcs8PrivateKey);
     }
 
     public string Path { get; }
     public SchemaValidator Validator { get; }
     public HubIdentity Identity { get; }
 
+    // The hub's public key as a JWK: the one GET /.well-known/bcentral-hub.json publishes and
+    // the hub's own device row carries, so every peer verifies the hub's entries against it.
+    public JsonObject PublicKey
+    {
+        get
+        {
+            lock (signingGate)
+            {
+                return Signing.ToJwk(signingKey);
+            }
+        }
+    }
+
+    // The signature of one of the hub's own entries (Signing.SignEntry with the hub's key).
+    public string SignOwnEntry(JsonObject entry)
+    {
+        lock (signingGate)
+        {
+            return Signing.SignEntry(signingKey, entry);
+        }
+    }
+
     // Opens (creating the file and applying the migrations when needed) and mints the hub's
-    // own deviceId on the first start.
+    // own deviceId and signing key on the first start.
     public static SqliteStore Open(string path, SchemaValidator validator)
     {
         var directory = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path));
@@ -55,7 +83,8 @@ public sealed partial class SqliteStore
             MetaPut(connection, transaction, MetaHubDeviceSeq, "0");
             transaction.Commit();
         }
-        return new SqliteStore(path, validator, new HubIdentity(deviceId));
+        var hubKey = HubKey(connection);
+        return new SqliteStore(path, validator, new HubIdentity(deviceId), hubKey);
     }
 
     // The data directory's store file (BCENTRAL_DATA, /data in the image).
@@ -337,10 +366,10 @@ public sealed partial class SqliteStore
     // --- the hub's own entries --------------------------------------------------------------
 
     // The single write path for an entry the hub creates itself (P4-05: radio facts): stamps
-    // id, deviceId and the next gap-free deviceSeq in the same transaction as the insert, then
-    // validates and stores. A mesh message_in whose dedupeKey is already held is not stored
-    // again; the held entry is returned instead. The draft carries everything else (timestamp,
-    // clockTrust, operator, type, …).
+    // id, deviceId and the next gap-free deviceSeq in the same transaction as the insert, signs
+    // it with the hub's own key (P4-16), then validates and stores. A mesh message_in whose
+    // dedupeKey is already held is not stored again; the held entry is returned instead. The
+    // draft carries everything else (timestamp, clockTrust, operator, type, …).
     public JsonObject AppendHubEntry(string associationId, JsonObject draft)
     {
         return Transact(writer => writer.AppendHubEntry(associationId, draft));
@@ -624,6 +653,8 @@ public sealed partial class SqliteStore
             entry["id"] = Ulids.New();
             entry["deviceId"] = store.Identity.DeviceId;
             entry["deviceSeq"] = seq;
+            entry.Remove(Signing.SignatureField);
+            entry[Signing.SignatureField] = store.SignOwnEntry(entry);
             var outcome = AppendEntry(associationId, entry);
             if (outcome != EntryOutcome.Accepted)
             {

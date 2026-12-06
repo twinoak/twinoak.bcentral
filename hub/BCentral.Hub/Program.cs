@@ -2,8 +2,12 @@
 // on the store directly — `backup` (a dated copy under the data directory's backups/), `identity`
 // (the hub's own deviceId), `hash-password` (a PBKDF2 hash for the environment), `box add <short>`
 // (a hub pairing code for the box of that name), `box revoke <short>` (the lost box's hub device
-// revoked, as DELETE /admin/devices/{id} would, and its peer row removed), `box list`.
+// revoked, as DELETE /admin/devices/{id} would, and its peer row removed), `box list`, and
+// `verify <export.json>` (every signature of an export checked against the devices in it, P4-16;
+// `verify --store` checks the hub's own journal).
 
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using BCentral.Hub.Auth;
 using BCentral.Hub.Core.Journal;
 using BCentral.Hub.Core.Store;
@@ -64,6 +68,8 @@ internal static class Cli
                     }
                 case "box":
                     return Boxes.Run(args, stdout, stderr);
+                case "verify":
+                    return Verify.Run(args, stdout, stderr, stdin);
                 default:
                     stderr.WriteLine($"unknown command '{args[0]}'");
                     stderr.Write(Usage());
@@ -96,6 +102,9 @@ internal static class Cli
               box add <short>        print a one-time pairing code (24 h) for the box named <short>; run on the internet hub
               box revoke <short>     revoke the lost box's hub device (its sessions die, nothing it signs is accepted) and forget it as a peer
               box list               the paired boxes, the pending pairing codes and the revoked boxes
+              verify <export.json>   check every entry's signature against the devices in the export (- reads stdin);
+                                     with --data the hub's own devices are consulted too; exit 0 when every entry verifies
+              verify --store         the same check over this hub's own journal and devices
 
             options
               --data <dir>       the data directory (default: $BCENTRAL_DATA, else ./data); holds bcentral.sqlite
@@ -110,6 +119,8 @@ internal static class Cli
     internal sealed class Options
     {
         public string Data { get; private set; } = Environment.GetEnvironmentVariable(DataVariable) ?? "data";
+        // Whether --data was given on the command line (verify opens the store only then).
+        public bool DataGiven { get; private set; }
         public string? Backups { get; private set; }
         public string? Contract { get; private set; } = Environment.GetEnvironmentVariable(BCentral.Hub.Core.Config.ContractLocator.EnvironmentVariable);
 
@@ -124,6 +135,7 @@ internal static class Cli
                 {
                     case "--data":
                         options.Data = value;
+                        options.DataGiven = true;
                         break;
                     case "--backups":
                         options.Backups = value;
@@ -262,6 +274,88 @@ internal static class Boxes
             stdout.WriteLine("no box is paired with this hub");
         }
         return 0;
+    }
+}
+
+// `bcentral verify <export.json> | - | --store` (P4-16): the journal shown to be the work of the
+// devices it names and nothing else. An export is validated against the contract's schema, then
+// every entry's signature is checked against the keys of the devices the export carries
+// (`devices`, written by the app from the hub's device list; current and previous keys alike)
+// and, with --data, the hub's own devices; --store checks the hub's own journal. The report is
+// one line per device, one per failing entry (its id, device and deviceSeq — never a text or a
+// signature), one per gap in a device's deviceSeq run, and the verdict. Exit 0 when every entry
+// carries a signature that verifies against a known device, 1 otherwise, 2 for usage.
+internal static class Verify
+{
+    public static int Run(string[] args, TextWriter stdout, TextWriter stderr, TextReader stdin)
+    {
+        if (args.Length < 2)
+        {
+            stderr.WriteLine("usage: bcentral verify <export.json> | - | --store   [--data <dir>] [--contract <dir>]");
+            return 2;
+        }
+        var target = args[1];
+        var options = Cli.Options.Parse(args.Skip(2));
+        if (target == "--store")
+        {
+            var store = Cli.OpenStore(options);
+            var home = store.HomeAssociationId(Environment.GetEnvironmentVariable("BCENTRAL_ASSOCIATION_ID"));
+            var report = JournalVerifier.Verify(store.AllEntries(home), store.AllDevices(home).Select(row => row.Device));
+            stderr.WriteLine($"the journal of association {home} on this hub, {report.Entries} entries");
+            return Print(report, stdout);
+        }
+
+        string text;
+        try
+        {
+            text = target == "-" ? stdin.ReadToEnd() : File.ReadAllText(target);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            stderr.WriteLine($"cannot read {target}: {error.Message}");
+            return 1;
+        }
+        JsonObject envelope;
+        try
+        {
+            envelope = Fields.ParseObject(text);
+        }
+        catch (JsonException error)
+        {
+            stderr.WriteLine($"{target} is not JSON: {error.Message}");
+            return 1;
+        }
+        var validator = SchemaValidator.Load(options.Contract);
+        var failure = validator.Check(SchemaShape.Envelope, envelope);
+        if (failure is not null)
+        {
+            stderr.WriteLine($"{target} is not a journal export: {failure}");
+            return 1;
+        }
+        var entries = envelope["entries"]!.AsArray().OfType<JsonObject>().ToList();
+        var devices = new List<JsonObject>();
+        if (options.DataGiven)
+        {
+            // The hub's rows first, so a device the export names wins when both carry it.
+            var store = Cli.OpenStore(options);
+            var home = store.HomeAssociationId(Environment.GetEnvironmentVariable("BCENTRAL_ASSOCIATION_ID"));
+            devices.AddRange(store.AllDevices(home).Select(row => row.Device));
+        }
+        if (envelope["devices"] is JsonArray carried)
+        {
+            devices.AddRange(carried.OfType<JsonObject>());
+        }
+        stderr.WriteLine($"{target}: exported by device {Fields.String(envelope, "deviceId")} at {Fields.String(envelope, "exportedAt")}, {entries.Count} entries, {devices.Count} device keys to check against");
+        return Print(JournalVerifier.Verify(entries, devices), stdout);
+    }
+
+    private static int Print(JournalVerifier.Report report, TextWriter stdout)
+    {
+        foreach (var line in report.Lines())
+        {
+            stdout.WriteLine(line);
+        }
+        return report.Ok ? 0 : 1;
     }
 }
 

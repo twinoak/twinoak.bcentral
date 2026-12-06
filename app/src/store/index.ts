@@ -5,6 +5,7 @@
 import { settings, updateSettings } from "../lib/settings.svelte.ts";
 import { now } from "../lib/clock.svelte.ts";
 import { currentIncidentId, onCurrentIncidentChange } from "../lib/currentIncident.svelte.ts";
+import { loadDeviceKey } from "../lib/deviceKey.ts";
 import { openJournalStore, type JournalStore } from "./journalStore.ts";
 import { createDrillMode, type DrillMode } from "./drillMode.svelte.ts";
 import { downloadEnvelope, downloadText } from "./export.ts";
@@ -41,9 +42,27 @@ export const DATABASE_NAME = "bcentral";
 
 let opening: Promise<JournalStore> | undefined;
 
+// Every entry this device writes is signed with its device key (P4-16, lib/entrySignature.ts):
+// the key lives in the store's own `meta`, so the signer reads it from the store it signs for.
+// Null while this browser has no key (nothing is recorded before enrolment anyway).
+async function signWithDeviceKey(message: string): Promise<string | null> {
+  if (opening === undefined) {
+    return null;
+  }
+  const key = await loadDeviceKey(await opening);
+  return key === null ? null : await key.sign(message);
+}
+
 export function journalStore(): Promise<JournalStore> {
   if (opening === undefined) {
-    opening = openJournalStore({ name: DATABASE_NAME, deviceId: settings.deviceId, clock: now });
+    // The device id is read at every write: the hub mints it at enrolment, after the store
+    // is open (P4-06).
+    opening = openJournalStore({
+      name: DATABASE_NAME,
+      deviceId: () => settings.deviceId,
+      clock: now,
+      sign: signWithDeviceKey,
+    });
   }
   return opening;
 }

@@ -19,7 +19,7 @@ public static class NewestWins
         {
             return byTime > 0;
         }
-        return Canonical.CompareCodePoints(Canonical.Serialize(candidate), Canonical.Serialize(held)) > 0;
+        return Jcs.CompareCodePoints(Jcs.Serialize(candidate), Jcs.Serialize(held)) > 0;
     }
 
     // The winner among two versions.

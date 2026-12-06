@@ -7,6 +7,8 @@ import {
   uniqueDatabaseName,
 } from "../test-support/testStore.ts";
 import { loadWalkthrough } from "../test-support/walkthrough.ts";
+import { createDeviceKey } from "../lib/deviceKey.ts";
+import { verifyEntrySignature } from "../lib/entrySignature.ts";
 import { dedupeKey } from "./dedupeKey.ts";
 import { envelopeFilename } from "./export.ts";
 import { DrillChangeError } from "./journalStore.ts";
@@ -513,6 +515,91 @@ describe("incidents and register", () => {
     expect(all.incidents).toStrictEqual([real, drill]);
     expect(all.entries).toStrictEqual([realNote, drillOrder, drillNote]);
     expect(envelopeFilename(all)).not.toMatch(/-drill/);
+    store.close();
+  });
+});
+
+describe("signed entries (P4-16)", () => {
+  it("appendEntry signs with the device key; the signature verifies against the key's JWK and fails on a changed copy", async () => {
+    const store = await openTestStore({ sign: true });
+    // No key yet: stored unsigned (nothing is recorded before enrolment in the app).
+    const before = await store.appendEntry(note("before the key"));
+    expect(before.signature).toBeUndefined();
+    const key = await createDeviceKey(store, crypto.subtle);
+    const entry = await store.appendEntry(note("signed"));
+    expect(entry.signature).toMatch(/^[A-Za-z0-9_-]{86}$/);
+    expect(entry.deviceSeq).toBe(2);
+    expect(await verifyEntrySignature(key.publicKey, entry)).toBe(true);
+    // Stored as signed; a copy with one byte changed does not verify.
+    const stored = (await store.getEntry(entry.id))!;
+    expect(stored.signature).toBe(entry.signature);
+    expect(await verifyEntrySignature(key.publicKey, { ...stored, text: "signed." })).toBe(false);
+    expect(await verifyEntrySignature(key.publicKey, { ...stored, deviceSeq: 3 })).toBe(false);
+    // The run is gap-free and every later entry is signed too.
+    const third = await store.appendEntry(note("third"));
+    expect(third.deviceSeq).toBe(3);
+    expect(await verifyEntrySignature(key.publicKey, third)).toBe(true);
+    // Two writes started together take consecutive numbers, both signed over their own number.
+    const [a, b] = [store.appendEntry(note("a")), store.appendEntry(note("b"))];
+    const resolved = [await a, await b];
+    expect(resolved.map((e) => e.deviceSeq).sort()).toEqual([4, 5]);
+    for (const each of resolved) {
+      expect(await verifyEntrySignature(key.publicKey, each)).toBe(true);
+    }
+    expect(await store.lastDeviceSeq()).toBe(5);
+    store.close();
+  });
+
+  it("a store without a signer stores entries unsigned; a merged entry keeps the signature it came with", async () => {
+    const store = await openTestStore();
+    const own = await store.appendEntry(note("plain"));
+    expect(own.signature).toBeUndefined();
+    const walkthrough = loadWalkthrough();
+    const theirs = { ...walkthrough.entries[5]!, signature: "A".repeat(86) };
+    expect(await store.mergeEntry(theirs)).toBe("accepted");
+    expect((await store.getEntry(theirs.id))?.signature).toBe("A".repeat(86));
+    store.close();
+  });
+
+  it("the export carries the devices the hub listed, in the contract's shape, and validates", async () => {
+    const walkthrough = loadWalkthrough();
+    const store = await openTestStore({ deviceId: walkthrough.deviceId });
+    await store.importEnvelope(walkthrough);
+    expect(await store.devices()).toEqual([]);
+    expect((await store.exportEnvelope()).devices).toBeUndefined();
+    const key = { kty: "EC" as const, crv: "P-256" as const, x: "a".repeat(43), y: "b".repeat(43) };
+    const older = {
+      kty: "EC" as const,
+      crv: "P-256" as const,
+      x: "c".repeat(43),
+      y: "d".repeat(43),
+    };
+    await store.mergeDevices([
+      { deviceId: walkthrough.deviceId, name: "Thomas' laptop", role: "staff", publicKey: older },
+      { deviceId: "01JEJ00000000000000000B0X1", name: "gvf", role: "hub", publicKey: key },
+    ]);
+    // A later row for the same device replaces the held one (a re-enrolment moved the key).
+    await store.mergeDevices([
+      {
+        deviceId: walkthrough.deviceId,
+        name: "Thomas' laptop",
+        role: "staff",
+        publicKey: key,
+        previousKeys: [older],
+        revoked: false,
+      },
+    ]);
+    const devices = await store.devices();
+    expect(devices.map((d) => d.deviceId)).toEqual([
+      walkthrough.deviceId,
+      "01JEJ00000000000000000B0X1",
+    ]);
+    expect(devices[0]?.previousKeys).toEqual([older]);
+    const exported = await store.exportEnvelope();
+    expect(validateEnvelope(exported)).toBe(true);
+    expect(exported.devices).toEqual(devices);
+    // A scoped export carries them too (the keys belong to the file, not to an incident).
+    expect((await store.exportEnvelope({ drill: true })).devices).toEqual(devices);
     store.close();
   });
 });

@@ -153,14 +153,16 @@ public sealed class PeerRound
             var watermark = (JsonObject)node!;
             peerDevices[Fields.RequireString(watermark, "deviceId")] = Fields.RequireInteger(watermark, "maxSeq");
         }
-        var judge = new Ownership(new Session(associationId, peerHubId, Roles.Hub, peerName, "", clock.Now), store.AllDevices(associationId)).Judge;
+        // The peer's entries pass the same rules as a push from a hub session: the device must be
+        // known here (the devices were pulled first), its signature must verify (P4-16).
+        using var rule = new Ownership(new Session(associationId, peerHubId, Roles.Hub, peerName, "", clock.Now), store.AllDevices(associationId), store.Association(associationId)?.RequireSignatures ?? true);
         foreach (var (deviceId, maxSeq) in peerDevices.OrderBy(d => d.Key, StringComparer.Ordinal))
         {
             if (deviceId == hub.HubId)
             {
                 continue;
             }
-            error = await PullEntries(deviceId, maxSeq, judge);
+            error = await PullEntries(deviceId, maxSeq, rule.Judge);
             if (error is not null)
             {
                 return error;

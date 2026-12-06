@@ -66,6 +66,9 @@ export interface AuthDeps {
   client: (origin: string) => HubClient;
   store: () => Promise<JournalStore>;
   deviceId: () => string;
+  // The origin the stored device id was enrolled on (settings.enrolledOn), for the re-enrolment
+  // rule below; absent, the own origin.
+  enrolledOn?: () => string | null;
   setEnrolled: (deviceId: string, origin: string, deviceName: string) => void;
   now: () => number;
   // The announced hub list, remembered across starts (so the list is there when the own
@@ -309,25 +312,45 @@ export function createAuth(deps: AuthDeps): Auth {
     return await ensureSession(deps.origin);
   }
 
-  // The key this browser enrols with: the one it has (the id the hub mints is for this key),
-  // or a new one.
-  async function enrolmentKey(): Promise<DeviceKey> {
-    const store = await deps.store();
-    return (await loadDeviceKey(store, deps.subtle)) ?? (await createDeviceKey(store, deps.subtle));
-  }
-
-  // POST /auth/enroll with one of the three proofs; the id the hub minted.
+  // POST /auth/enroll with one of the three proofs; the id the hub minted — or kept.
+  //
+  // Key rotation (P4-16, contract/sync-protocol.md "Signatures"): a browser whose key store was
+  // lost (IndexedDB evicted) but whose device id survived in the settings asks the hub to keep
+  // the id with its new key, so the entries the old key signed stay this device's and verify
+  // against the key the hub moves to `previousKeys`. The hub accepts that for a device it knows
+  // in the proof's association; if it does not know the id (another hub, a reset box) the
+  // enrolment is done again as a new device. A browser that still holds its key enrols with it
+  // (the id the hub minted is for this key); a browser with no id and no key gets both.
   async function postEnrol(
     origin: string,
     proof: Record<string, unknown>,
     deviceName: string,
   ): Promise<string> {
-    const deviceKey = await enrolmentKey();
-    const answer = (await deps.client(origin).post("/auth/enroll", {
-      ...proof,
-      deviceName,
-      publicKey: deviceKey.publicKey,
-    })) as { deviceId: string; role: string; associationId: string };
+    const store = await deps.store();
+    const existing = await loadDeviceKey(store, deps.subtle);
+    const heldId = deps.deviceId();
+    const enrolledOn = deps.enrolledOn?.() ?? origin;
+    const keepId = existing === null && heldId !== "" && enrolledOn === origin ? heldId : null;
+    const deviceKey = existing ?? (await createDeviceKey(store, deps.subtle));
+    const body: Record<string, unknown> = { ...proof, deviceName, publicKey: deviceKey.publicKey };
+    const client = deps.client(origin);
+    let answer: { deviceId: string; role: string; associationId: string };
+    try {
+      answer = (await client.post(
+        "/auth/enroll",
+        keepId === null ? body : { ...body, deviceId: keepId },
+      )) as typeof answer;
+    } catch (error) {
+      if (
+        keepId === null ||
+        !(error instanceof HubRequestError) ||
+        error.code !== "device_not_enrolled"
+      ) {
+        throw error;
+      }
+      // The hub does not know the old id: a new device, then.
+      answer = (await client.post("/auth/enroll", body)) as typeof answer;
+    }
     deps.setEnrolled(answer.deviceId, origin, deviceName);
     return answer.deviceId;
   }
@@ -380,6 +403,10 @@ export function createAuth(deps: AuthDeps): Auth {
         case "locked_out":
         case "rate_limited":
           show("enrol", origin, "locked_out", retryAfter(error));
+          return false;
+        case "device_revoked":
+          // A re-enrolment of a device the hub revoked (P4-16): it stays revoked.
+          show("enrol", origin, "revoked");
           return false;
         default:
           show("enrol", origin, "other");
