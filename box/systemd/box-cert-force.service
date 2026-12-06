@@ -1,0 +1,13 @@
+# "Renew now" (P4-18): `box-cert force` renews the box's certificate whatever the days left (Let's
+# Encrypt's rate limits apply). Started by the agent when the hub writes cert-renew.flag for the
+# portal's certificate card; never enabled, never on a timer — the daily check is box-cert.timer's.
+# One run at a time with box-cert.service (the script's flock).
+[Unit]
+Description=BCentral box: renew the certificate now
+After=box-data.service box-uplink.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/bcentral/box-cert force
+TimeoutStartSec=1h

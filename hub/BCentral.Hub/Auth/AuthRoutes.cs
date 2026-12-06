@@ -107,6 +107,14 @@ public static class AuthRoutes
             role = invitation.Role;
             enrolledBy = role == Roles.Hub ? Devices.EnrolledBy.Pairing : Devices.EnrolledBy.Invitation;
             voucherDeviceId = invitation.VoucherDeviceId;
+            if (role == Roles.Hub && invitation.Name is not null && invitation.Name != deviceName)
+            {
+                // A pairing code is minted for one box name (`bcentral box add <short>`): a box of
+                // another name is told so (P4-18), and the code is kept for the right box — it
+                // was the right code, so it is no wrong guess either.
+                audit.Write(context, associationId, AuditEvents.EnrolFailed, detail: ErrorCodes.NameMismatch);
+                return Errors.Forbidden(ErrorCodes.NameMismatch, "The pairing code was minted for another box name.");
+            }
         }
         else if (adminPassword is not null)
         {
@@ -128,14 +136,9 @@ public static class AuthRoutes
         }
         else
         {
-            var resolution = sessions.Resolve(context);
-            if (!options.IsSetup || resolution.Session is null || !resolution.Session.IsSetup)
-            {
-                return Errors.InvalidBody("", "One of code or adminPassword is required (or a setup session on a box in setup mode).");
-            }
-            associationId = home.AssociationId;
-            role = Roles.Admin;
-            enrolledBy = Devices.EnrolledBy.Setup;
+            // The contract's schema demands one of the two; a setup session is no proof (P4-18:
+            // the wizard enrols nobody, the first device comes in with the admin password).
+            return Errors.InvalidBody("", "One of code or adminPassword is required.");
         }
 
         var thumbprint = DeviceKeys.Thumbprint(publicKey);

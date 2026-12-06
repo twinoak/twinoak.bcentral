@@ -189,6 +189,9 @@ public static class PeerRoutes
                 }
                 return enrolResponse.StatusCode switch
                 {
+                    // The peer minted the code for another box name (P4-18): the admin must mint
+                    // one for the name the wizard gave this box, or the box was misnamed.
+                    HttpStatusCode.Forbidden when peerCode == ErrorCodes.NameMismatch => Errors.Forbidden(ErrorCodes.NameMismatch, "The peer minted the pairing code for another box name than this box's."),
                     HttpStatusCode.Forbidden => Errors.Forbidden(ErrorCodes.BadCode, "The peer refused the code."),
                     HttpStatusCode.Gone => Errors.Gone(peerCode is ErrorCodes.CodeUsed or ErrorCodes.CodeExpired ? peerCode : ErrorCodes.CodeExpired, "The peer says the code is gone."),
                     _ => new ErrorResult(502, ErrorCodes.PeerUnreachable, "The peer answered the enrolment with " + ((int)enrolResponse.StatusCode).ToString(System.Globalization.CultureInfo.InvariantCulture) + "."),

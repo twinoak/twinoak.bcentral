@@ -171,6 +171,38 @@ public sealed class PeerTests
         Assert.Equal(ErrorCodes.PeerUnreachable, await HubClient.Code(unreachable));
     }
 
+    // P4-18: a pairing code is minted for one box name; a box of another name is told so, the code
+    // is kept for the right box and counts as no wrong guess.
+    [Fact]
+    public async Task A_code_minted_for_another_box_name_is_name_mismatch_and_the_code_survives()
+    {
+        var association = Ulids.New();
+        using var internet = InternetHub(association);
+        using var wrongBox = new HubFixture(HubOptions.RoleBox, associationId: association, name: "second") { PeerTarget = internet };
+        using var rightBox = new HubFixture(HubOptions.RoleBox, associationId: association, name: "gvf") { PeerTarget = internet };
+        _ = internet.NewClient();
+        var (code, _) = internet.Services.GetRequiredService<Invitations>().MintPairing(association, "gvf");
+
+        var wrongAdmin = wrongBox.NewClient();
+        await wrongAdmin.EnrollWithAdminPassword();
+        var refused = await wrongAdmin.Post("/peers/pair", new JsonObject { ["url"] = InternetUrl, ["code"] = code });
+        Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
+        Assert.Equal(ErrorCodes.NameMismatch, await HubClient.Code(refused));
+        Assert.Empty(await HubClient.JsonArray(await wrongAdmin.Get("/peers")));
+        Assert.Empty(internet.Store.Peers(association));
+        var internetAdmin = internet.NewClient();
+        await internetAdmin.EnrollWithAdminPassword("internet admin");
+        var audit = await HubClient.Json(await internetAdmin.Get("/admin/audit?limit=50"));
+        Assert.Contains(audit["rows"]!.AsArray(), r => Fields.String((JsonObject)r!, "event") == AuditEvents.EnrolFailed && Fields.String((JsonObject)r!, "detail") == ErrorCodes.NameMismatch);
+
+        // The right box pairs with the same code afterwards.
+        var rightAdmin = rightBox.NewClient();
+        await rightAdmin.EnrollWithAdminPassword();
+        var paired = await rightAdmin.Post("/peers/pair", new JsonObject { ["url"] = InternetUrl, ["code"] = code });
+        Assert.Equal(HttpStatusCode.Created, paired.StatusCode);
+        Assert.Equal("https://gvf.box.bcentral.dk", Fields.String(Assert.Single(internet.Store.Peers(association)), "url"));
+    }
+
     // The pairing is kept when the hashes cannot be pushed: the peer row says why (P4-12's round
     // pushes them again). Here the box pairs with a url that is not the peer's public origin, so
     // the peer refuses the signed login.

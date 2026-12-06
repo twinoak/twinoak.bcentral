@@ -80,17 +80,25 @@ describe("the box portal's screens (P4-10)", () => {
     expect(page).toMatch(
       /t\("box\.wizard\.done\.switching",\s*\{\s*ssid: drafts\.ssid,\s*url: wizard\.boxUrl\(\),?\s*\}\)/,
     );
-    expect(page).toContain("data-enrol-skipped");
+    // The first-device rule (P4-18): the done screen's three steps, no enrolment anywhere.
+    expect(page).toContain("data-first-device");
+    expect(page).not.toContain("data-enrol-skipped");
     expect(page).toContain("data-done-cert={certState}");
     expect(page).toContain("setKitLabel(wizard.label())");
     expect(page).toContain("data-wifi-scan");
+    // The welcome step: the password field opens with the button (the public presence poll).
+    expect(page).toContain("disabled={!wizard.canLogin()}");
+    expect(page).toContain('data-presence="open"');
+    expect(page).toContain('data-presence="closed"');
+    expect(page).toContain('t("box.wizard.welcome.pressed")');
     // No placeholder of P4-06 is left.
     expect(page).not.toContain("portal.pending");
     const machine = read("lib/wizard.svelte.ts");
     expect(machine).toMatch(
       /export const WIZARD_STEPS: readonly WizardStep\[\] = \[\s*"welcome",\s*"association",\s*"wifi",\s*"uplink",\s*"passwords",?\s*\];/,
     );
-    expect(machine).toContain("deps.auth.enrolAsSetup(deps.deviceName)");
+    expect(machine).toContain("presence = await deps.box.presence()");
+    expect(machine).not.toMatch(/enrolAsSetup|enrolSkipped|canEnrol|deviceName/);
     expect(machine).toContain("deps.box.putConfig(toBoxConfig(drafts))");
     expect(machine).toContain("deps.box.apply()");
     expect(machine).toContain("deps.box.pair(pairing.url, pairing.code)");
@@ -137,6 +145,10 @@ describe("the box portal's screens (P4-10)", () => {
     // The manual provider's TXT record to publish, on the certificate card (P4-11).
     expect(page).toContain("{#if status.cert.pendingChallenge}");
     expect(page).toContain("<dd><code>{status.cert.pendingChallenge.value}</code></dd>");
+    // "Renew now" (P4-18) on the same card.
+    expect(page).toContain("boxPortal.renewCertificate()");
+    expect(page).toContain("data-cert-renew");
+    expect(page).toContain('t("box.cert.renewNow")');
     expect(page).toContain("<DevicesCard />");
     expect(page).toContain("boxPortal.pair(pairUrl, pairCode)");
     expect(page).toContain("boxPortal.syncPeerNow(peer.id)");
@@ -178,7 +190,8 @@ describe("the box portal's screens (P4-10)", () => {
     const auth = read("sync/auth.svelte.ts");
     expect(auth).toContain("enrolWithAdminPassword(adminPassword: string, deviceName: string)");
     expect(auth).toContain("setupLogin(setupPassword: string): Promise<Me>");
-    expect(auth).toContain("enrolAsSetup(deviceName: string): Promise<string>");
+    // The setup session is no enrolment proof since P4-18.
+    expect(auth).not.toContain("enrolAsSetup");
     const chips = read("components/StatusChips.svelte");
     expect(chips).toContain("uplink: boxStatus === null ? null : uplinkChip(boxStatus.uplink)");
     expect(chips).toContain("cert: boxStatus === null ? null : certChip(boxStatus.cert)");
@@ -208,12 +221,23 @@ describe("the box portal's screens (P4-10)", () => {
     expect(en["box.status.notFitted"]).toBe("not fitted");
     expect(en["box.label.onlineWithin"]).toContain("{days} days");
     expect(en["portal.pending"]).toBeUndefined();
+    // P4-18: the wizard enrols nobody, the button is watched live, the certificate renews now.
+    expect(en["box.wizard.done.enrolSkipped"]).toBeUndefined();
+    expect(en["box.apply.phase.enrolling"]).toBeUndefined();
+    expect(da["box.devices.column.vouchedBy"]).toBe("Lukket ind af");
     for (const key of [
       "enrol.admin.toggle",
       "enrol.admin.action",
       "settings.box.open",
       "popover.uplink.down",
       "popover.cert.danger",
+      "box.wizard.welcome.pressed",
+      "box.wizard.welcome.setupPasswordLocked",
+      "box.wizard.done.firstDevice.enrol",
+      "box.wizard.pairing.uplinkTimeout",
+      "box.cert.renewNow",
+      "box.error.renewal_running",
+      "box.error.name_mismatch",
     ]) {
       expect(en[key], key).toBeDefined();
       expect(da[key], key).toBeDefined();

@@ -225,7 +225,8 @@ services() {
 		systemctl enable "$u.service" > /dev/null 2>&1 || systemctl enable "$u.service"
 	done
 	# The daily certificate renewal check (P4-11); the service itself is started by the timer and
-	# by the agent, never enabled.
+	# by the agent, never enabled. box-cert-force.service (the portal's "renew now", P4-18) is
+	# started by the agent on the hub's cert-renew.flag and never enabled either.
 	systemctl enable box-cert.timer > /dev/null 2>&1 || systemctl enable box-cert.timer
 	for u in ssh resize2fs_once regenerate_ssh_host_keys dphys-swapfile avahi-daemon bluetooth hciuart \
 		apt-daily.timer apt-daily-upgrade.timer man-db.timer; do

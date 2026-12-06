@@ -37,6 +37,9 @@ export const ADMIN_PASSWORD = "admin-regn-kort-4-vest";
 // The internet hub of docker-compose.e2e.yml (P4-12): its origin as the box pairs with it and
 // as a browser at home opens it (playwright.config.ts resolves the name to 127.0.0.1).
 export const INTERNET_URL = "https://internet:8443";
+// The box in setup mode of the same stack (P4-18, first-device.spec.ts): a freshly flashed box as
+// a browser on the setup wifi finds it, plain HTTP.
+export const SETUP_URL = `http://localhost:${process.env["E2E_SETUP_PORT"] ?? "8081"}`;
 
 // --- the fake and the stack -----------------------------------------------------------------
 
@@ -97,6 +100,25 @@ export function setUplink(up: boolean): void {
     "exec",
     "-T",
     "hub",
+    "sh",
+    "-c",
+    `printf '%s' '${status}' > /data/status.json.tmp && mv /data/status.json.tmp /data/status.json`,
+  );
+}
+
+// The box agent of the setup-mode box is the test too (P4-18): the presence window — a press on
+// the box's button, ten minutes — written into its status.json as the agent writes it.
+export function setPresence(open: boolean): void {
+  const until = open ? new Date(Date.now() + 10 * 60_000).toISOString() : null;
+  const status = JSON.stringify({
+    mode: "setup",
+    at: new Date().toISOString(),
+    presence: { open, until },
+  });
+  compose(
+    "exec",
+    "-T",
+    "setup",
     "sh",
     "-c",
     `printf '%s' '${status}' > /data/status.json.tmp && mv /data/status.json.tmp /data/status.json`,

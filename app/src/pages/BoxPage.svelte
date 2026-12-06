@@ -66,6 +66,9 @@
   let rebootAsked = $state(false);
   let resetConfirm = $state("");
   let resetDone = $state(false);
+  // "Renew now" (P4-18): the refusal's sentence, and the time the box took the request.
+  let renewError: string | null = $state(null);
+  let renewStartedAt: string | null = $state(null);
 
   const status = $derived(boxPortal.status());
   const admin = $derived(isAdmin());
@@ -218,6 +221,21 @@
       await loadPeers();
     } catch (failure) {
       pairError = boxErrorText(failure);
+    } finally {
+      busy = false;
+    }
+  }
+
+  // POST /box/certificate/renew: the agent runs lego now; the card's rows move when it is done.
+  async function renewNow() {
+    busy = true;
+    renewError = null;
+    try {
+      await boxPortal.renewCertificate();
+      renewStartedAt = new Date().toISOString();
+      showToast(t("box.cert.renewStarted"));
+    } catch (failure) {
+      renewError = boxErrorText(failure);
     } finally {
       busy = false;
     }
@@ -545,6 +563,29 @@
                 : ""}
             </dd>
           </dl>
+          <!-- Renew now (P4-18): lego runs on the box; the rows above follow the status. -->
+          <div class="form-actions">
+            <button
+              type="button"
+              class="btn"
+              disabled={busy}
+              onclick={() => void renewNow()}
+              data-cert-renew
+            >
+              <Icon name="retry" />{t("box.cert.renewNow")}
+            </button>
+          </div>
+          {#if renewError !== null}
+            <p class="msg msg-danger" role="alert" data-cert-renew-error>
+              <Icon name="warning" />{renewError}
+            </p>
+          {:else if renewStartedAt !== null}
+            <p class="msg" role="status" data-cert-renew-started>
+              <Icon name="update" />{t("box.cert.renewRunning", {
+                at: formatInstant(renewStartedAt),
+              })}
+            </p>
+          {/if}
           {#if status.cert.pendingChallenge}
             <!-- The manual provider (P4-11): the box waits for this record at the DNS provider. -->
             <div class="msg msg-warn" data-cert-pending>

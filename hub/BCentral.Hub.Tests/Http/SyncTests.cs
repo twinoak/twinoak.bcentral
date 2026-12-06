@@ -373,9 +373,10 @@ public sealed class SyncTests : IClassFixture<HubFixture>
         Assert.Equal(ErrorCodes.DeviceNotEnrolled, await HubClient.Code(before));
 
         // A peer (role hub) pushes the device row; a staff session may not.
+        // The code is minted for a box name and the box enrols under it (P4-18: name_mismatch otherwise).
         var pairing = hubB.Services.GetRequiredService<Invitations>().MintPairing(association, "boxa").Code;
         var peer = hubB.NewClient();
-        await peer.EnrollWithCode(pairing, "a");
+        await peer.EnrollWithCode(pairing, "boxa");
         await peer.LoginOrThrow();
         var me = await HubClient.Json(await peer.Get("/auth/me"));
         Assert.Equal(Roles.Hub, Fields.String(me, "role"));

@@ -78,6 +78,47 @@ describe("the box portal", () => {
     expect((refused as BoxActionError).details["pointer"]).toBe("/wifi/ssid");
     expect(await portal.version()).toMatchObject({ imageVersion: "0.5.0" });
     expect((await portal.identity()).domain).toBe("bcentral.dk");
+    // The public presence route is a box in setup mode's only: here (operational) it is 404,
+    // read as null (P4-18).
+    expect(await portal.presence()).toBeNull();
+  });
+
+  it("reads the presence window without a session on a box in setup mode, and renews the certificate on an operational one (P4-18)", async () => {
+    const setup = await boxRig();
+    expect(await setup.portal.presence()).toEqual({ open: false, until: null });
+    setup.box.pressButton();
+    const open = await setup.portal.presence();
+    expect(open?.open).toBe(true);
+    expect(typeof open?.until).toBe("string");
+    expect(setup.browser.jars.get(setup.box.origin)).toBeUndefined();
+    // Renewing in setup mode is 503 setup_mode (the wizard's apply issues the first certificate).
+    await setup.auth.start();
+    await setup.auth.enrolWithAdminPassword(ADMIN_PASSWORD, "Admin laptop");
+    const tooEarly = await setup.portal.renewCertificate().catch((error: unknown) => error);
+    expect((tooEarly as BoxActionError).code).toBe("setup_mode");
+    expect((tooEarly as BoxActionError).status).toBe(503);
+
+    const rig = await boxRig({ mode: "operational" });
+    const { auth, portal, box } = rig;
+    await auth.start();
+    await auth.enrolWithAdminPassword(ADMIN_PASSWORD, "Admin laptop");
+    // Nothing saved: 404.
+    const nothing = await portal.renewCertificate().catch((error: unknown) => error);
+    expect((nothing as BoxActionError).code).toBe("not_found");
+    await portal.putConfig(config);
+    box.boxStatus = {
+      mode: "operational",
+      at: "2026-12-06T10:00:00Z",
+      presence: { open: false, until: null },
+      cert: { name: "gvf.box.bcentral.dk", daysLeft: 12, lastRenewalResult: "ok" },
+    };
+    const cert = await portal.renewCertificate();
+    expect(cert).toEqual({ name: "gvf.box.bcentral.dk", daysLeft: 12, lastRenewalResult: "ok" });
+    expect(box.renewCalls).toBe(1);
+    box.renewRunning = true;
+    const running = await portal.renewCertificate().catch((error: unknown) => error);
+    expect((running as BoxActionError).code).toBe("renewal_running");
+    expect((running as BoxActionError).status).toBe(409);
   });
 
   it("lists and revokes devices, changes a password, reboots, and factory-resets only with the button", async () => {

@@ -61,6 +61,14 @@ HOSTAPD_ALL_STA = (
 )
 LEASES = "1765010000 aa:bb:cc:dd:ee:01 192.168.4.23 thomas-laptop 01:aa:bb:cc:dd:ee:01\n1765010000 aa:bb:cc:dd:ee:02 192.168.4.24 * *\n"
 IW_LINK = "Connected to 11:22:33:44:55:66 (on wlan-up)\n\tSSID: Hjemmenet\n\tfreq: 5500\n\tsignal: -58 dBm\n\ttx bitrate: 433.3 MBit/s\n"
+# `iw dev wlan-up scan` (P4-18): the house's network on both bands, a neighbour, a hidden one.
+IW_SCAN = (
+    "BSS 11:22:33:44:55:66(on wlan-up)\n\tTSF: 1 usec\n\tfreq: 5500\n\tsignal: -58.00 dBm\n\tSSID: Hjemmenet\n"
+    "BSS 11:22:33:44:55:67(on wlan-up)\n\tfreq: 2437\n\tsignal: -49.50 dBm\n\tSSID: Hjemmenet\n"
+    "BSS aa:bb:cc:dd:ee:ff(on wlan-up)\n\tfreq: 2412\n\tsignal: -80.00 dBm\n\tSSID: Nabo\n"
+    "BSS 00:11:22:33:44:55(on wlan-up)\n\tfreq: 5180\n\tsignal: -70.00 dBm\n\tSSID: \n"
+    "BSS 00:11:22:33:44:56(on wlan-up)\n\tfreq: 5180\n\tsignal: -71.00 dBm\n\tSSID: \\x00\\x00\\x00\n"
+)
 IP_ADDR = json.dumps([
     {"ifname": "lo", "operstate": "UNKNOWN", "address": "00:00:00:00:00:00", "addr_info": [{"family": "inet", "local": "127.0.0.1"}]},
     {"ifname": "eth0", "operstate": "DOWN", "address": "d8:3a:dd:00:00:01", "addr_info": []},
@@ -407,6 +415,13 @@ class Parsers(unittest.TestCase):
     def test_uplink_readings(self):
         self.assertEqual({"ssid": "Hjemmenet", "signal": -58}, parse.iw_link(IW_LINK))
         self.assertEqual({}, parse.iw_link("Not connected.\n"))
+        # The scan (P4-18): one entry per name, the stronger access point, strongest first, no hidden ones.
+        self.assertEqual(
+            [{"ssid": "Hjemmenet", "signal": -50, "band": "2.4 GHz"}, {"ssid": "Nabo", "signal": -80, "band": "2.4 GHz"}],
+            parse.iw_scan(IW_SCAN),
+        )
+        self.assertEqual([], parse.iw_scan(""))
+        self.assertEqual([{"ssid": "Kun5", "signal": None, "band": "5 GHz"}], parse.iw_scan("BSS 00:00:00:00:00:01(on wlan-up)\n\tfreq: 5180\n\tSSID: Kun5\n"))
         self.assertEqual({"interface": "wlan-up", "gateway": "10.0.0.1"}, parse.ip_default_route(IP_ROUTE))
         self.assertIsNone(parse.ip_default_route("[]"))
         self.assertEqual(["10.0.0.1", "1.1.1.1"], parse.nameservers("# written by box-uplink\nnameserver 10.0.0.1\nnameserver 1.1.1.1\n"))
@@ -778,7 +793,8 @@ class Status(unittest.TestCase):
         self.assertEqual("BCentral-GVF", doc["ap"]["ssid"])
         self.assertEqual(2, len(doc["ap"]["clients"]))
         self.assertEqual({"kind": "wifi", "up": True, "interface": "wlan-up", "ip": "10.0.0.17", "ssid": "Hjemmenet", "signal": -58, "gateway": "10.0.0.1", "dns": ["10.0.0.1"], "since": parse.iso(NOW - 3000), "at": parse.iso(NOW)}, doc["uplink"])
-        self.assertEqual({"source": "mains", "percent": 92, "voltage": 4.032, "minutesLeft": None, "powerOffPercent": 10, "at": parse.iso(NOW)}, doc["power"])
+        self.assertEqual({"source": "mains", "percent": 92, "voltage": 4.032, "minutesLeft": None, "powerOffPercent": 10, "history": [{"at": parse.iso(NOW), "percent": 92}], "at": parse.iso(NOW)}, doc["power"])
+        self.assertNotIn("scan", doc["uplink"], "no scan in operational mode: it would interrupt the uplink")
         self.assertEqual({"source": "ntp", "stratum": 3, "offsetMs": -0.012, "gnssFix": None, "companionOffsetSeconds": 0.4, "gnssFedAt": parse.iso(NOW - 30), "gnssOffsetMs": 0.312, "at": parse.iso(NOW)}, doc["time"])
         self.assertEqual({"dataUsedBytes": 40_960_000_000, "dataFreeBytes": 200_704_000_000, "nvmeTempC": 37.9, "smartHealthy": True, "lastBackupAt": parse.iso(NOW - 16000), "lastBackupBytes": 4096, "at": parse.iso(NOW)}, doc["disk"])
         self.assertEqual("0.5.0", doc["system"]["imageVersion"])
@@ -819,6 +835,42 @@ class Status(unittest.TestCase):
         box = agent.Agent(system, log=lambda text: None)
         doc = box.status(NOW)
         self.assertEqual({"mode": "setup", "at": parse.iso(NOW), "presence": {"open": False, "until": None}, "uplink": {"kind": "none", "up": False, "interface": None, "ip": None, "ssid": None, "signal": None, "gateway": None, "dns": [], "since": None, "at": parse.iso(NOW)}, "radio": {"devicePresent": False, "at": parse.iso(NOW)}}, doc)
+
+    def test_in_setup_mode_the_uplink_block_carries_the_scan_at_most_every_30_s(self):
+        system = FakeSystem()
+        box_with_setup_files(system)
+        system.respond(["iw", "dev", "wlan-up", "scan"], IW_SCAN)
+        box = agent.Agent(system, log=lambda text: None)
+        doc = box.status(NOW)
+        self.assertEqual("setup", doc["mode"])
+        self.assertEqual(["Hjemmenet", "Nabo"], [n["ssid"] for n in doc["uplink"]["scan"]])
+        self.assertEqual(1, system.commands.count(["iw", "dev", "wlan-up", "scan"]))
+        # Ten seconds later the list is the cached one; after 30 s the adapter is asked again, and a
+        # scan that fails (the adapter was busy) keeps the last list.
+        box.status(NOW + 10)
+        self.assertEqual(1, system.commands.count(["iw", "dev", "wlan-up", "scan"]))
+        system.respond(["iw", "dev", "wlan-up", "scan"], "", code=240, err="command failed: Device or resource busy (-16)")
+        doc = box.status(NOW + 31)
+        self.assertEqual(2, system.commands.count(["iw", "dev", "wlan-up", "scan"]))
+        self.assertEqual(["Hjemmenet", "Nabo"], [n["ssid"] for n in doc["uplink"]["scan"]])
+        # No wifi uplink adapter: no key at all (never an empty list that reads as "nothing around").
+        del system.files["/sys/class/net/wlan-up/phy80211/name"]
+        box.scan_at = None
+        self.assertNotIn("scan", box.status(NOW + 62)["uplink"])
+
+    def test_the_power_history_is_one_sample_a_minute_oldest_first(self):
+        samples = [{"at": NOW - 180 + 10 * i, "voltage": 4.0, "percent": 95.0 - i * 0.5, "soc": 0} for i in range(19)]
+        history = parse.power_history(samples, agent.POWER_HISTORY_STEP_SECONDS)
+        self.assertEqual([parse.iso(NOW - 180), parse.iso(NOW - 120), parse.iso(NOW - 60), parse.iso(NOW)], [h["at"] for h in history])
+        self.assertEqual([95, 92, 89, 86], [h["percent"] for h in history])
+        self.assertEqual([], parse.power_history([], 60))
+        # The block carries it from the ring buffer, the old sample dropped with the rest.
+        system = FakeSystem()
+        box_with_setup_files(system)
+        system.files[agent.POWER_LOG] = parse.power_log_lines([{"at": NOW - 25 * 3600, "voltage": 4.1, "percent": 99.0, "soc": 0x6300}, {"at": NOW - 120, "voltage": 4.0, "percent": 93.0, "soc": 0x5D00}])
+        system.i2c = [0x0012, 0xC9A0, 0x5B80]
+        box = agent.Agent(system, log=lambda text: None)
+        self.assertEqual([{"at": parse.iso(NOW - 120), "percent": 93}, {"at": parse.iso(NOW), "percent": 92}], box.power_block(NOW)["history"])
 
     def test_the_power_log_is_a_24_hour_ring(self):
         system = FakeSystem()
@@ -886,6 +938,19 @@ class Loop(unittest.TestCase):
         self.system.files[agent.FACTORY_RESET_FLAG] = ""
         self.agent.tick(NOW + 2)
         self.assertEqual([[agent.LIB + "/box-factory-reset", "--yes"]], self.system.commands)
+
+    def test_a_cert_renew_flag_starts_box_cert_force_and_is_answered_at_once(self):
+        self.system.files[agent.CERT_RENEW_FLAG] = "01JEJ0000000000000000REN01\n"
+        self.agent.tick(NOW)
+        self.assertEqual([["systemctl", "start", "--no-block", agent.CERT_FORCE_SERVICE]], [c for c in self.system.commands if c[:1] == ["systemctl"] and "box-cert" in c[-1]])
+        self.assertNotIn(agent.CERT_RENEW_FLAG, self.system.files, "the flag is taken")
+        result = json.loads(self.system.files[agent.CERT_RENEW_RESULT])
+        self.assertEqual({"requestId": "01JEJ0000000000000000REN01", "at": parse.iso(NOW)}, result)
+        self.assertEqual(0o644, self.system.modes[agent.CERT_RENEW_RESULT])
+        # lego itself never runs in the loop (the tick must stay at 2 s).
+        self.assertNotIn("lego", [c[0] for c in self.system.commands])
+        self.assertNotIn(agent.LIB + "/box-cert", [c[0] for c in self.system.commands])
+        self.assertIn("certificate renewal requested by the hub", "\n".join(self.logs))
 
     def test_a_new_certificate_reloads_caddy_and_switches_the_mode(self):
         self.system.files[agent.APPLIED_JSON] = json.dumps(EXAMPLE)

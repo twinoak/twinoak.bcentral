@@ -19,6 +19,7 @@ import { chromium } from "@playwright/test";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, "..");
 const hubPort = process.env.E2E_HUB_PORT ?? "8080";
+const setupPort = process.env.E2E_SETUP_PORT ?? "8081";
 const compose = ["compose", "-f", path.join(here, "docker-compose.e2e.yml"), "-p", "bcentral-e2e"];
 
 function docker(args, options = {}) {
@@ -158,6 +159,11 @@ async function main() {
       keepLogs();
       return 1;
     }
+    if (!(await waitForHub(`http://localhost:${setupPort}/healthz`, "the box in setup mode"))) {
+      console.error("e2e: the box in setup mode did not answer /healthz within 120 s");
+      keepLogs();
+      return 1;
+    }
     const require = createRequire(import.meta.url);
     const cli = require.resolve("@playwright/test/cli");
     const test = spawnSync(
@@ -166,7 +172,12 @@ async function main() {
       {
         cwd: root,
         stdio: "inherit",
-        env: { ...process.env, E2E_BROWSER_CHANNEL: channel, E2E_HUB_PORT: hubPort },
+        env: {
+          ...process.env,
+          E2E_BROWSER_CHANNEL: channel,
+          E2E_HUB_PORT: hubPort,
+          E2E_SETUP_PORT: setupPort,
+        },
       },
     );
     code = step("playwright test", test);

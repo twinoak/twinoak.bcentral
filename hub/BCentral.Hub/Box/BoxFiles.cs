@@ -23,6 +23,10 @@ public sealed class BoxFiles
     public string ApplyResult => Path.Combine(Directory, "apply-result.json");
     public string RebootFlag => Path.Combine(Directory, "reboot.flag");
     public string FactoryResetFlag => Path.Combine(Directory, "factory-reset.flag");
+    // "Renew now" (P4-18): the hub writes the flag with a request id, the agent starts
+    // `box-cert force` and answers with the result file naming the request.
+    public string CertRenewFlag => Path.Combine(Directory, "cert-renew.flag");
+    public string CertRenewResult => Path.Combine(Directory, "cert-renew-result.json");
     // The hub's latest reading of the companion's clock (P4-15), for the agent to feed to chrony.
     public string CompanionClock => Path.Combine(Directory, "companion-clock.json");
 

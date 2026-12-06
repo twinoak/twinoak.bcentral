@@ -1,6 +1,6 @@
 <script lang="ts">
   // The apply's progress (P4-10): the phases the wizard or a Settings → Box card goes through
-  // — enrolling, saving, applying, pairing — as one line, then the agent's per-item result
+  // — saving, applying, pairing — as one line, then the agent's per-item result
   // (contract ApplyResult): applied, unchanged, failed with the agent's reason, needs reboot;
   // each item a row with a chip whose tint is the outcome's pair (ok / neutral / danger /
   // warn) and the word beside it, so the state is never colour alone.
@@ -31,9 +31,7 @@
     }
   }
 
-  const running = $derived(
-    phase === "enrolling" || phase === "saving" || phase === "applying" || phase === "pairing",
-  );
+  const running = $derived(phase === "saving" || phase === "applying" || phase === "pairing");
 </script>
 
 <div class="apply" data-apply-phase={phase}>

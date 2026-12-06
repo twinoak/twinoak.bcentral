@@ -263,25 +263,32 @@ the style guide). A card with typed values has its own **Save**; a switch applie
 
 **Setting up a box.** A freshly flashed box comes up as the wifi *BCentral-setup* (passphrase on
 the kit label). Join it on an iPad, open http://192.168.4.1, and the app is the setup wizard
-(P4-10) — five steps: press the button on the box and type the setup password from the label;
-the association's name and the box's short name (its address becomes
-`https://<name>.box.bcentral.dk`); the staff wifi's name and a generated passphrase; the uplink
-(none, the house's wifi picked from the networks the box can see, a cable, a phone's tethering, an
-LTE modem with its APN); the staff and admin passwords, both generated, the pairing code
-`box-add.sh` printed (or none, to pair later) and the certificate's DNS token. **Print the kit
-label** when the secrets are on the screen: they are shown once. Apply shows what the box agent
-did item by item, then the done screen: reconnect to the staff wifi, and open the box's address
-once the certificate is there — the screen says whether it is issued, waiting for the uplink or
-still being fetched, and what to do if it does not come. On the new address the iPad is a fresh
-device: open "Enrol this device with the admin password" on the first screen (the admin
-bootstrap, also the way back in when every enrolled device is gone) and type the admin password
-from the label; then let the rest in with codes.
+(P4-10, P4-18) — five steps: press the button on the box — the screen says "the button was
+pressed" the moment the box sees it, and the setup password's field opens with it; type the
+setup password from the label; the association's name and the box's short name (its address
+becomes `https://<name>.box.bcentral.dk`; the name is checked by the internet hub at pairing, so
+use the one the pairing code was minted for); the staff wifi's name and a generated passphrase;
+the uplink (none, the house's wifi picked from the networks the box can see, a cable, a phone's
+tethering, an LTE modem with its APN); the staff and admin passwords, both generated, the pairing
+code `box-add.sh` printed (or none, to pair later) and the certificate's DNS token. **Print the
+kit label** when the secrets are on the screen: they are shown once. Apply shows what the box
+agent did item by item (and, with a pairing code, how long it has waited for the uplink before
+pairing — at most 90 s), then the done screen: reconnect to the staff wifi, and open the box's
+address once the certificate is there — the screen says whether it is issued, waiting for the
+uplink or still being fetched, and what to do if it does not come. **The wizard enrols no
+device**: a browser on `http://192.168.4.1` has no key store, so the done screen's three steps
+are the first device's — open `https://<name>.box.bcentral.dk` on any device on the staff wifi,
+choose "Enrol this device with the admin password" on the first screen (the admin bootstrap, also
+the way back in when every enrolled device is gone) and type the admin password from the label;
+that device is the association's first and an admin; then let the rest in with codes.
 
 **Settings → Box** (an admin device on an operational box): the same sections as cards with the
 values the box holds — association (the box name is fixed once operational), staff wifi with a
-new passphrase on demand, uplink, certificate (days left, the last renewal, a new token), time
-zone and SSH with one pasted public key — each with its own **Apply** that shows the agent's
-per-item result; the devices (name, role, who let it in, which hub, last seen; **Revoke**) with
+new passphrase on demand, uplink, certificate (days left, the last renewal, a new token, and
+**Renew now**, which has the box run its renewal at once; the rows follow the box's status when
+it is done, a minute or more later), time zone and SSH with one pasted public key — each with its
+own **Apply** that shows the agent's per-item result; the devices (name, role, who let it in,
+which hub, last seen; **Revoke**) with
 **Change the staff password** / **Change the admin password** (generated, shown once; applying
 logs that role out); the peers with pairing and **Sync now**; **Reboot**; and the **factory
 reset**, which needs the two typed words *and* a press on the box's button within ten minutes.

@@ -97,6 +97,7 @@ public sealed class BoxTests
             (HttpMethod.Get, "/box/config", null),
             (HttpMethod.Put, "/box/config", WizardConfig()),
             (HttpMethod.Post, "/box/apply", null),
+            (HttpMethod.Post, "/box/certificate/renew", null),
             (HttpMethod.Post, "/box/reboot", null),
             (HttpMethod.Post, "/box/factory-reset", new JsonObject { ["confirm"] = "factory reset" }),
         })
@@ -273,12 +274,10 @@ public sealed class BoxTests
 
         // The wizard's setup session is not an admin device: the two routes want one.
         Assert.Equal(HttpStatusCode.Unauthorized, (await wizard.Post("/box/reboot")).StatusCode);
-        // The wizard enrols its device as the association's first admin.
+        // The association's first admin comes in with the admin password (P4-18: the setup
+        // session enrols nobody).
         var admin = box.NewClient();
-        admin.Cookie = wizard.Cookie;
-        var enrolled = await admin.Post("/auth/enroll", new JsonObject { ["deviceName"] = "wizard iPad", ["publicKey"] = admin.Jwk });
-        Assert.Equal(HttpStatusCode.Created, enrolled.StatusCode);
-        admin.DeviceId = Fields.String(await HubClient.Json(enrolled), "deviceId");
+        await admin.EnrollWithAdminPassword("first iPad");
 
         var reboot = await admin.Post("/box/reboot");
         Assert.Equal(HttpStatusCode.Accepted, reboot.StatusCode);
@@ -301,6 +300,165 @@ public sealed class BoxTests
         Assert.True(files.Exists(files.FactoryResetFlag));
         var audit = box.Store.AuditPage(box.HomeAssociationId, null, 50);
         Assert.Contains(audit, row => Fields.String(row, "event") == AuditEvents.FactoryReset && Fields.String(row, "deviceId") == admin.DeviceId);
+    }
+
+    // P4-18: the presence window without a session, on a box in setup mode only.
+    [Fact]
+    public async Task Presence_is_public_in_setup_mode_and_404_everywhere_else()
+    {
+        using var box = new HubFixture(HubOptions.RoleBox, HubOptions.ModeSetup, name: "gvf");
+        var nobody = box.NewClient();
+        // Before the agent wrote anything: closed.
+        var early = await nobody.Get("/box/presence");
+        Assert.Equal(HttpStatusCode.OK, early.StatusCode);
+        Assert.Equal(new JsonObject { ["open"] = false, ["until"] = null }.ToJsonString(), (await HubClient.Json(early)).ToJsonString());
+        Assert.False(early.Headers.Contains("Set-Cookie"));
+        WritePresence(box, open: true);
+        var open = await HubClient.Json(await nobody.Get("/box/presence"));
+        Assert.True(open["open"]!.GetValue<bool>());
+        var until = Timestamps.Parse(Fields.RequireString(open, "until"));
+        Assert.InRange((until - box.Clock.Now.AddMinutes(10)).Duration(), TimeSpan.Zero, TimeSpan.FromSeconds(2));
+        // Only the window: nothing else of the status.
+        Assert.Equal(2, open.Count);
+        WritePresence(box, open: false);
+        Assert.False((await HubClient.Json(await nobody.Get("/box/presence")))["open"]!.GetValue<bool>());
+
+        // An operational box and an internet hub: 404, with or without a session.
+        using var operational = new HubFixture(HubOptions.RoleBox, name: "gvf");
+        WritePresence(operational, open: true);
+        var closedDoor = await operational.NewClient().Get("/box/presence");
+        Assert.Equal(HttpStatusCode.NotFound, closedDoor.StatusCode);
+        Assert.Equal(ErrorCodes.NotFound, await HubClient.Code(closedDoor));
+        var admin = operational.NewClient();
+        await admin.EnrollWithAdminPassword();
+        Assert.Equal(HttpStatusCode.NotFound, (await admin.Get("/box/presence")).StatusCode);
+        using var internet = new HubFixture();
+        Assert.Equal(HttpStatusCode.NotFound, (await internet.NewClient().Get("/box/presence")).StatusCode);
+    }
+
+    // P4-18 (found by P4-10): on a secure-context development origin the wizard holds the device
+    // cookie too, and the apply's password change ends that session. In setup mode the live setup
+    // session must still count.
+    [Fact]
+    public async Task A_dead_device_cookie_beside_a_live_setup_cookie_resolves_to_the_setup_session_in_setup_mode()
+    {
+        using var box = new HubFixture(HubOptions.RoleBox, HubOptions.ModeSetup, name: "gvf");
+        var wizard = await SetupSession(box);
+        var setupCookie = wizard.Cookie!;
+        var admin = box.NewClient();
+        await admin.EnrollWithAdminPassword("first iPad");
+        var deviceCookie = admin.Cookie!;
+        // Both cookies, the device session live: the device session wins (an admin).
+        var both = box.NewClient();
+        both.Cookie = deviceCookie + "; " + setupCookie;
+        var me = await HubClient.Json(await both.Get("/auth/me"));
+        Assert.Equal(Roles.Admin, Fields.String(me, "role"));
+        // The password change (as the apply does it) ends the admin's sessions.
+        box.Store.DeleteSessionsForRole(box.HomeAssociationId, Roles.Admin);
+        me = await HubClient.Json(await both.Get("/auth/me"));
+        Assert.True(me["authenticated"]!.GetValue<bool>());
+        Assert.Null(me["role"]);
+        Assert.Equal(HttpStatusCode.OK, (await both.Get("/box/status")).StatusCode);
+        // Without the setup cookie the dead device cookie is what it was: session_required.
+        var alone = box.NewClient();
+        alone.Cookie = deviceCookie;
+        var refused = await alone.Get("/box/status");
+        Assert.Equal(HttpStatusCode.Unauthorized, refused.StatusCode);
+        Assert.Equal(ErrorCodes.SessionRequired, await HubClient.Code(refused));
+        // In operational mode the setup cookie is never read (AppTests covers the lone cookie).
+        using var operational = new HubFixture(HubOptions.RoleBox, name: "gvf");
+        var there = operational.NewClient();
+        there.Cookie = deviceCookie + "; " + setupCookie;
+        Assert.Equal(HttpStatusCode.Unauthorized, (await there.Get("/box/status")).StatusCode);
+    }
+
+    // P4-18: "renew now" — the flag the agent takes, the 202 with the cert block, and the refusals.
+    [Fact]
+    public async Task Renew_now_hands_a_flag_to_the_agent_and_answers_with_the_cert_block()
+    {
+        using var box = new HubFixture(HubOptions.RoleBox, name: "gvf", extra: new Dictionary<string, string> { ["BCENTRAL_APPLY_TIMEOUT_SECONDS"] = "0.6" });
+        var files = box.Services.GetRequiredService<BoxFiles>();
+        var admin = box.NewClient();
+        await admin.EnrollWithAdminPassword();
+        var staff = box.NewClient();
+        await staff.EnrollWithCode(await admin.Invite());
+
+        // Admin only; nothing saved yet is 404.
+        var notAdmin = await staff.Post("/box/certificate/renew");
+        Assert.Equal(HttpStatusCode.Forbidden, notAdmin.StatusCode);
+        Assert.Equal(ErrorCodes.AdminRoleRequired, await HubClient.Code(notAdmin));
+        Assert.Equal(HttpStatusCode.NotFound, (await admin.Post("/box/certificate/renew")).StatusCode);
+        Assert.False(files.Exists(files.CertRenewFlag));
+        files.WriteJson(files.Config, WizardConfig());
+
+        // The agent takes the flag and names the request: 202 with the agent's cert block.
+        File.Copy(AgentGolden, Path.Combine(box.DataDirectory, "status.json"), overwrite: true);
+        var agent = Task.Run(async () =>
+        {
+            for (var i = 0; i < 200; i++)
+            {
+                var request = files.ReadText(files.CertRenewFlag);
+                if (request is not null)
+                {
+                    files.Delete(files.CertRenewFlag);
+                    files.WriteJson(files.CertRenewResult, new JsonObject { ["requestId"] = request.Trim(), ["at"] = Timestamps.Wire(DateTimeOffset.UtcNow) });
+                    return;
+                }
+                await Task.Delay(20);
+            }
+        });
+        var started = await admin.Post("/box/certificate/renew");
+        await agent;
+        Assert.Equal(HttpStatusCode.Accepted, started.StatusCode);
+        var cert = await HubClient.Json(started);
+        Assert.Equal("gvf.box.bcentral.dk", Fields.String(cert, "name"));
+        Assert.Equal(89, (int)Fields.Integer(cert, "daysLeft")!);
+        Assert.Equal("ok", Fields.String(cert, "lastRenewalResult"));
+        Assert.False(files.Exists(files.CertRenewFlag));
+
+        // A flag the agent has not taken: 409; an agent that never answers: 504 and the flag gone.
+        files.WriteText(files.CertRenewFlag, Ulids.New() + "\n");
+        var running = await admin.Post("/box/certificate/renew");
+        Assert.Equal(HttpStatusCode.Conflict, running.StatusCode);
+        Assert.Equal(ErrorCodes.RenewalRunning, await HubClient.Code(running));
+        files.Delete(files.CertRenewFlag);
+        var silent = await admin.Post("/box/certificate/renew");
+        Assert.Equal(HttpStatusCode.GatewayTimeout, silent.StatusCode);
+        Assert.Equal(ErrorCodes.AgentTimeout, await HubClient.Code(silent));
+        Assert.False(files.Exists(files.CertRenewFlag));
+
+        // Before the agent reports a cert block the answer names the box and nothing else.
+        File.Delete(Path.Combine(box.DataDirectory, "status.json"));
+        var bareAgent = Task.Run(async () =>
+        {
+            for (var i = 0; i < 200; i++)
+            {
+                var request = files.ReadText(files.CertRenewFlag);
+                if (request is not null)
+                {
+                    files.Delete(files.CertRenewFlag);
+                    files.WriteJson(files.CertRenewResult, new JsonObject { ["requestId"] = request.Trim(), ["at"] = Timestamps.Wire(DateTimeOffset.UtcNow) });
+                    return;
+                }
+                await Task.Delay(20);
+            }
+        });
+        var bare = await HubClient.Json(await admin.Post("/box/certificate/renew"));
+        await bareAgent;
+        Assert.Equal(new JsonObject { ["name"] = "gvf.box.bcentral.dk", ["daysLeft"] = null }.ToJsonString(), bare.ToJsonString());
+
+        // Setup mode: 503 setup_mode (the wizard's apply issues the first certificate).
+        using var setup = new HubFixture(HubOptions.RoleBox, HubOptions.ModeSetup, name: "gvf");
+        var setupAdmin = setup.NewClient();
+        await setupAdmin.EnrollWithAdminPassword();
+        var tooEarly = await setupAdmin.Post("/box/certificate/renew");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, tooEarly.StatusCode);
+        Assert.Equal(ErrorCodes.SetupMode, await HubClient.Code(tooEarly));
+        // The internet hub: not a box.
+        using var internet = new HubFixture();
+        var internetAdmin = internet.NewClient();
+        await internetAdmin.EnrollWithAdminPassword();
+        Assert.Equal(ErrorCodes.NotABox, await HubClient.Code(await internetAdmin.Post("/box/certificate/renew")));
     }
 
     [Fact]

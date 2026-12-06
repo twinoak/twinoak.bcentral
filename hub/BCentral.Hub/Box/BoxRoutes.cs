@@ -22,12 +22,16 @@ public static class BoxRoutes
     {
         app.MapGet("/box/status", Status)
             .Operation("getBoxStatus", [(200, "BoxStatus"), (401, "Error"), (501, "Error")]);
+        app.MapGet("/box/presence", GetPresence)
+            .Operation("getBoxPresence", [(200, "Presence"), (404, "Error")]);
         app.MapGet("/box/config", GetConfig)
-            .Operation("getBoxConfig", [(200, "BoxConfig"), (401, "Error"), (403, "Error"), (501, "Error")]);
+            .Operation("getBoxConfig", [(200, "BoxConfig"), (401, "Error"), (403, "Error"), (404, "Error"), (501, "Error")]);
         app.MapPut("/box/config", PutConfig)
             .Operation("putBoxConfig", [(200, "BoxConfig"), (400, "Error"), (401, "Error"), (403, "Error"), (501, "Error")], body: "BoxConfig");
         app.MapPost("/box/apply", Apply)
             .Operation("applyBoxConfig", [(200, "ApplyResult"), (401, "Error"), (403, "Error"), (409, "Error"), (501, "Error"), (504, "Error")]);
+        app.MapPost("/box/certificate/renew", RenewCertificate)
+            .Operation("renewBoxCertificate", [(202, "CertBlock"), (401, "Error"), (403, "Error"), (404, "Error"), (409, "Error"), (501, "Error"), (503, "Error"), (504, "Error")]);
         app.MapPost("/box/reboot", Reboot)
             .Operation("rebootBox", [(202, null), (401, "Error"), (403, "Error"), (501, "Error")]);
         app.MapPost("/box/factory-reset", FactoryReset)
@@ -90,6 +94,23 @@ public static class BoxRoutes
         return Wire.Ok(reader.Current());
     }
 
+    // The presence window without a session (P4-18): the wizard's welcome step shows "the button
+    // was pressed" before anyone types the setup password. A box in setup mode only — everywhere
+    // else 404, so nothing about an operational box or an internet hub is public here. What it
+    // tells someone on the setup wifi is that a button was pressed on a box they already hold
+    // the setup passphrase of.
+    private static IResult GetPresence(HubOptions options, BoxStatusReader reader)
+    {
+        if (!options.IsBox || !options.IsSetup)
+        {
+            return Errors.NotFound();
+        }
+        var status = reader.Current();
+        return Wire.Ok(status["presence"] is JsonObject presence
+            ? Fields.Clone(presence)
+            : new JsonObject { ["open"] = false, ["until"] = null });
+    }
+
     private static IResult GetConfig(HttpContext context, HubOptions options, HomeAssociation home, BoxFiles files)
     {
         var (session, error) = Guard.AdminOrSetup(context);
@@ -106,9 +127,74 @@ public static class BoxRoutes
             return Errors.NotABox();
         }
         var stored = files.ReadJson(files.Config);
-        // Nothing saved yet (a fresh box): the one error body, as the wizard expects on its first
-        // visit. Not in the contract's response list; a follow-up of the report.
+        // Nothing saved yet (a fresh box): 404 not_found, as the contract declares since P4-18 —
+        // what the wizard reads as "nothing saved yet".
         return stored is null ? Errors.NotFound() : Wire.Ok(BoxConfigs.Readable(stored));
+    }
+
+    // "Renew now" (P4-18): the agent runs P4-11's `box-cert force` for the hub, which can only
+    // write a flag; the answer is 202 with the cert block as it stands, because lego takes a
+    // minute or more and the outcome arrives in status.json (lastRenewalAt, lastRenewalResult).
+    // Admin, a box, operational mode (the wizard's apply issues the first certificate), a saved
+    // configuration; one request with the agent at a time.
+    private static async Task<IResult> RenewCertificate(HttpContext context, HubOptions options, HomeAssociation home, BoxFiles files, BoxStatusReader reader, ILogger<BoxFiles> logger)
+    {
+        var (session, error) = Guard.Admin(context);
+        if (error is not null)
+        {
+            return error;
+        }
+        if (NotHome(session!, home) is { } foreign)
+        {
+            return foreign;
+        }
+        if (!options.IsBox)
+        {
+            return Errors.NotABox();
+        }
+        if (options.IsSetup)
+        {
+            return Errors.SetupMode();
+        }
+        var config = files.ReadJson(files.Config);
+        if (config is null)
+        {
+            return Errors.NotFound();
+        }
+        if (files.Exists(files.CertRenewFlag))
+        {
+            return Errors.Conflict(ErrorCodes.RenewalRunning, "A renewal request is with the box agent; wait for its result.");
+        }
+        var requestId = Ulids.New();
+        files.WriteText(files.CertRenewFlag, requestId + "\n");
+        var started = Stopwatch.StartNew();
+        while (started.Elapsed < options.ApplyTimeout)
+        {
+            var result = files.ReadJson(files.CertRenewResult);
+            if (result is not null && Fields.String(result, "requestId") == requestId)
+            {
+                logger.LogInformation("certificate renewal started by device {Device}", session!.DeviceId);
+                return Wire.Ok(CertBlockOf(reader.Current(), config, options), 202);
+            }
+            await Task.Delay(Limits.BoxApplyPoll, context.RequestAborted);
+        }
+        if (files.ReadText(files.CertRenewFlag)?.Trim() == requestId)
+        {
+            files.Delete(files.CertRenewFlag);
+        }
+        return new ErrorResult(504, ErrorCodes.AgentTimeout, $"The box agent did not take the renewal request within {options.ApplyTimeout.TotalSeconds.ToString(CultureInfo.InvariantCulture)} s.");
+    }
+
+    // The agent's cert block, or — before the agent has reported one — the name the box holds and
+    // nothing else (never a faked field).
+    private static JsonObject CertBlockOf(JsonObject status, JsonObject config, HubOptions options)
+    {
+        if (status["cert"] is JsonObject cert)
+        {
+            return Fields.Clone(cert);
+        }
+        var boxName = config["association"] is JsonObject association ? Fields.String(association, "boxName") : null;
+        return new JsonObject { ["name"] = $"{boxName ?? options.Name}.box.{options.Domain}", ["daysLeft"] = null };
     }
 
     private static async Task<IResult> PutConfig(HttpContext context, HubOptions options, HomeAssociation home, BoxFiles files, OpenApiContract contract, SqliteStore store, ILogger<BoxFiles> logger)

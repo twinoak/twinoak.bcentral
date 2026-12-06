@@ -43,6 +43,10 @@ public static class ErrorCodes
     // Not in the contract (P4-12 report, follow-ups): the internet hub initiates no round.
     public const string NotInitiator = "not_initiator";
     public const string ApplyRunning = "apply_running";
+    // P4-18: a certificate renewal the agent has not taken yet, and a pairing code minted for
+    // another box name.
+    public const string RenewalRunning = "renewal_running";
+    public const string NameMismatch = "name_mismatch";
     public const string AgentTimeout = "agent_timeout";
     public const string SetupMode = "setup_mode";
     public const string NoRadioHere = "no_radio_here";

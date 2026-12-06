@@ -29,7 +29,8 @@ info:
 
     Routes answering without a session: `GET /auth/challenge`, `POST /auth/enroll`,
     `POST /auth/login`, `GET /.well-known/bcentral-hub.json`, `GET /healthz`,
-    `GET /version` and the app's static files.
+    `GET /version`, `GET /box/presence` (a box in setup mode only; 404 everywhere else) and
+    the app's static files.
 
     Rate limits: 429 with a `Retry-After` header and an `Error` body whose code says which
     limit (`rate_limited` per device or per IP, `locked_out` after repeated failed logins,
@@ -167,18 +168,24 @@ paths:
           (`POST /auth/invitations`), or a 16-character base32 **hub pairing code** minted by
           the internet hub's CLI (`bcentral box add`). The role comes from the code (`staff`
           or `hub`), never from the body: a body cannot claim a role.
-        - `adminPassword` — the bootstrap when no enrolled device is left (`docs/security.md`,
-          "Enrol this device"); recorded in the audit as enrolled by admin.
-        - neither, with a **setup session** (`bcentral_setup`, setup mode only): the setup
-          wizard enrols the device it runs on as the association's first; recorded as
-          enrolled by setup.
+        - `adminPassword` — the bootstrap when no enrolled device is left, and the way the
+          **first** device of an association comes in (`docs/security.md`, "Enrol this
+          device"; sync-protocol.md, "Box lifecycle"): the setup wizard enrols nobody — it runs
+          on `http://192.168.4.1`, where a browser has no key store (P4-10) — so the first
+          browser on `https://<name>` enrols with the admin password and vouches the rest in.
+          Recorded in the audit as enrolled by admin.
+
+        A setup session is **no** proof (dropped by P4-18): a body with neither field is 400
+        `invalid_body`, whatever cookie it carries.
 
         On success the hub stores the public key, name, voucher and time, writes the audit row
         (the voucher's device, or the bootstrap kind), and answers with the `deviceId` **and a
         staff session cookie in one step** (a hub-role enrolment gets no cookie: peers log in
         by challenge-response like everyone else). Codes are single use and allow 5 wrong
         guesses; 10 wrong guesses per association within 15 minutes invalidate every open code
-        and pause minting for 15 minutes.
+        and pause minting for 15 minutes. A hub pairing code is minted for a box name
+        (`bcentral box add <short>`): a box whose `deviceName` is another name is refused 403
+        `name_mismatch`, and the code is neither spent nor counted as a wrong guess.
 
         **Re-enrolment** (P4-16, key rotation): a body that names `deviceId` asks to keep that
         device's id with a new key — a browser whose key store was lost but whose id survived.
@@ -187,9 +194,7 @@ paths:
         `device_revoked`) and of the role the proof gives (403 `role_not_claimable`). The key it
         had goes to `Device.previousKeys`, so the entries it signed still verify; the new key
         signs from now on. Audited as `enrolled` with the detail `re-enrolled`.
-      security:
-        - {}
-        - setupCookie: []
+      security: []
       parameters:
         - $ref: "#/components/parameters/csrfHeader"
       requestBody:
@@ -223,9 +228,10 @@ paths:
         "403":
           description: |
             `bad_code` (a wrong guess; the code dies after the fifth), `bad_password` (the
-            bootstrap), `csrf_header_missing`, `presence_required` (setup mode without the
-            box's button pressed within 10 minutes), `role_not_claimable` (a body that names a
-            role).
+            bootstrap), `csrf_header_missing`, `role_not_claimable` (a body that names a
+            role, or a re-enrolment whose proof gives another role), `name_mismatch` (a hub
+            pairing code minted for another box name), `device_not_enrolled` and
+            `device_revoked` (a re-enrolment of an id the hub does not know, or has revoked).
           content:
             application/json:
               schema:
@@ -1122,7 +1128,10 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          description: "`bad_code` (refused by the peer), `admin_role_required`, `csrf_header_missing`."
+          description: |
+            `bad_code` (refused by the peer), `name_mismatch` (the peer minted the code for
+            another box name than this box's — `bcentral box add <short>` must name the box as
+            the wizard did), `admin_role_required`, `csrf_header_missing`.
           content:
             application/json:
               schema:
@@ -1233,6 +1242,30 @@ paths:
         "501":
           $ref: "#/components/responses/NotABox"
 
+  /box/presence:
+    get:
+      tags: [box]
+      operationId: getBoxPresence
+      summary: Whether the box's button was pressed
+      description: |
+        The presence window alone — `{open, until}` as `/box/status` carries it — **without a
+        session**, so the wizard's welcome step shows "the button was pressed" live before
+        anyone types the setup password (P4-18; P4-10 found that `/box/status` wants a session
+        the browser does not have yet). Served by a box in **setup mode only**: everywhere else
+        — operational mode, the internet hub — the answer is 404 `not_found`, and nothing else
+        about the box is public. The window says only that someone pressed a button on a box
+        whose setup wifi they are already on.
+      security: []
+      responses:
+        "200":
+          description: The window.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Presence"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /box/config:
     get:
       tags: [box]
@@ -1240,7 +1273,8 @@ paths:
       summary: The desired configuration
       description: |
         `/data/box.json` as the portal edits it, with every write-only field absent. Admin or
-        setup session.
+        setup session. A fresh box has nothing saved: 404 `not_found` until the first
+        `PUT /box/config` (what the wizard reads as "nothing saved yet").
       security:
         - sessionCookie: []
         - setupCookie: []
@@ -1255,6 +1289,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "501":
           $ref: "#/components/responses/NotABox"
     put:
@@ -1335,6 +1371,54 @@ paths:
           $ref: "#/components/responses/NotABox"
         "504":
           description: "`agent_timeout`: the agent gave no result within 30 s."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /box/certificate/renew:
+    post:
+      tags: [box]
+      operationId: renewBoxCertificate
+      summary: Renew the certificate now
+      description: |
+        The certificate card's "renew now" (P4-18): the hub asks the box agent to run P4-11's
+        `box-cert force` — lego renews whatever the days left, under Let's Encrypt's rate
+        limits — and answers **202 with the `cert` block as the box holds it now**, because
+        lego takes a minute or more (DNS-01 and the propagation check) and the renewal runs in
+        the background: `lastRenewalAt` and `lastRenewalResult` move in `/box/status` (and the
+        `box` event) when it is done, and the hook reloads Caddy. Admin role, **operational
+        mode** (503 `setup_mode` before the first certificate: the wizard's apply issues that
+        one). 404 `not_found` with no configuration saved, 409 `renewal_running` while a
+        request is still with the agent, 504 `agent_timeout` when the agent does not take the
+        request within 30 s.
+      parameters:
+        - $ref: "#/components/parameters/csrfHeader"
+      responses:
+        "202":
+          description: The renewal has been started; the certificate as it stands now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CertBlock"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: "`renewal_running`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "501":
+          $ref: "#/components/responses/NotABox"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+        "504":
+          description: "`agent_timeout`: the agent did not take the request within 30 s."
           content:
             application/json:
               schema:
@@ -1436,8 +1520,11 @@ components:
       description: |
         The setup wizard's session on a box in setup mode (plain HTTP on `192.168.4.1`, where a
         `Secure` cookie is impossible): HttpOnly, SameSite=Strict, accepted only while the hub
-        is in setup mode and only on `/auth/*`, `/box/*` and `POST /peers/pair`; every setup
-        session is dropped when the mode switches to operational.
+        is in setup mode and only on `GET /auth/me`, `POST /auth/logout`, `/box/*` and
+        `POST /peers/pair` (never as an enrolment proof); every setup session is dropped when
+        the mode switches to operational. In setup mode the hub reads it when the
+        `__Host-bcentral` cookie's session is gone too (P4-18: on a secure-context development
+        origin the apply's password change ends the device session the wizard may also hold).
 
   parameters:
     csrfHeader:
@@ -1675,7 +1762,7 @@ components:
 
     EnrollRequest:
       type: object
-      description: One of `code`, `adminPassword`, or neither with a setup session. Never a role.
+      description: Exactly one of `code` and `adminPassword` (a setup session is no proof since P4-18). Never a role.
       properties:
         code:
           type: string
@@ -1697,6 +1784,9 @@ components:
           description: A re-enrolment (P4-16) — keep this known device's id with the new key; the old key goes to `previousKeys`. Absent for a new device.
       required: [deviceName, publicKey]
       additionalProperties: false
+      anyOf:
+        - required: [code]
+        - required: [adminPassword]
       not:
         required: [code, adminPassword]
 
@@ -1856,6 +1946,11 @@ components:
             kind:
               type: string
               enum: [invitation, pairing, setup, admin]
+              description: |
+                `invitation` a staff code, `pairing` a hub pairing code, `admin` the admin
+                password (the first device of an association and the bootstrap), `setup` the
+                hub's own device row, made by the hub itself at its first start (no browser is
+                enrolled this way since P4-18).
             deviceId:
               $ref: "#/components/schemas/Ulid"
               description: The voucher's device for `invitation`; absent otherwise.
@@ -2708,7 +2803,8 @@ components:
         blocks' inner shapes are the agent's (P4-09) and may grow; the fields named here are
         the ones the portal and the chips depend on. `interfaces` and `lastApply` were added
         by P4-09 (every other block the agent writes was already named here); `cert.provider`
-        and `cert.pendingChallenge` by P4-11.
+        and `cert.pendingChallenge` by P4-11; `uplink.scan` and `power.history` by P4-18 (the
+        wizard's network list and the status page's sparkline are the box's own since then).
       properties:
         mode:
           $ref: "#/components/schemas/HubMode"
@@ -2757,47 +2853,30 @@ components:
             since:
               type: ["string", "null"]
               format: date-time
+            scan:
+              type: array
+              description: |
+                The networks the uplink adapter can see (`iw dev wlan-up scan`, P4-18),
+                strongest first, one entry per name, hidden networks left out; written in
+                setup mode only (a scan interrupts a connected uplink), for the wizard's
+                uplink step. Absent in operational mode and when the adapter is not there.
+              items:
+                type: object
+                properties:
+                  ssid:
+                    type: string
+                  signal:
+                    type: ["integer", "null"]
+                    description: dBm.
+                  band:
+                    type: ["string", "null"]
+                    description: "`2.4 GHz` or `5 GHz`."
+                required: [ssid, signal, band]
+                additionalProperties: false
           required: [kind, up]
           additionalProperties: true
         cert:
-          type: object
-          properties:
-            name:
-              type: string
-            daysLeft:
-              type: ["integer", "null"]
-            notAfter:
-              type: ["string", "null"]
-              format: date-time
-            lastRenewalAt:
-              type: ["string", "null"]
-              format: date-time
-            lastRenewalResult:
-              type: ["string", "null"]
-              description: "`ok`, or `failed: <lego's last line>`; null before the first run."
-            provider:
-              type: ["string", "null"]
-              description: The wizard's `certificate.provider` as the box holds it; null before the first apply.
-            pendingChallenge:
-              type: ["object", "null"]
-              description: |
-                The manual provider only: the TXT record the admin must publish at the DNS
-                provider while the box waits for it (up to a day); null when nothing is pending.
-              properties:
-                name:
-                  type: string
-                  description: "`_acme-challenge.<boxName>.box.<domain>`."
-                type:
-                  const: TXT
-                value:
-                  type: string
-                since:
-                  type: string
-                  format: date-time
-              required: [name, type, value, since]
-              additionalProperties: false
-          required: [name, daysLeft]
-          additionalProperties: true
+          $ref: "#/components/schemas/CertBlock"
         disk:
           type: object
           properties:
@@ -2844,6 +2923,22 @@ components:
               type: ["number", "null"]
             minutesLeft:
               type: ["integer", "null"]
+            history:
+              type: array
+              description: |
+                The last 24 hours of the charge as the agent logged it (P4-18): one sample a
+                minute, oldest first, so the status page's sparkline is the box's and not what
+                one browser happened to see. Absent when the UPS HAT is not fitted.
+              items:
+                type: object
+                properties:
+                  at:
+                    type: string
+                    format: date-time
+                  percent:
+                    type: integer
+                required: [at, percent]
+                additionalProperties: false
           required: [source]
           additionalProperties: true
         time:
@@ -2901,6 +2996,49 @@ components:
             $ref: "#/components/schemas/Peer"
       required: [mode, at, presence]
       additionalProperties: false
+
+    CertBlock:
+      type: object
+      description: |
+        The `cert` block of `BoxStatus` as the agent writes it (P4-09, P4-11), and the answer of
+        `POST /box/certificate/renew` (P4-18): the certificate the box holds for its name.
+      properties:
+        name:
+          type: string
+        daysLeft:
+          type: ["integer", "null"]
+        notAfter:
+          type: ["string", "null"]
+          format: date-time
+        lastRenewalAt:
+          type: ["string", "null"]
+          format: date-time
+        lastRenewalResult:
+          type: ["string", "null"]
+          description: "`ok`, or `failed: <lego's last line>`; null before the first run."
+        provider:
+          type: ["string", "null"]
+          description: The wizard's `certificate.provider` as the box holds it; null before the first apply.
+        pendingChallenge:
+          type: ["object", "null"]
+          description: |
+            The manual provider only: the TXT record the admin must publish at the DNS
+            provider while the box waits for it (up to a day); null when nothing is pending.
+          properties:
+            name:
+              type: string
+              description: "`_acme-challenge.<boxName>.box.<domain>`."
+            type:
+              const: TXT
+            value:
+              type: string
+            since:
+              type: string
+              format: date-time
+          required: [name, type, value, since]
+          additionalProperties: false
+      required: [name, daysLeft]
+      additionalProperties: true
 
     ApplyItem:
       type: object

@@ -26,8 +26,9 @@ public sealed class OpenApiTests : IClassFixture<HubFixture>
         var endpoints = hub.Services.GetRequiredService<EndpointDataSource>();
         var differences = HubOpenApi.Differences(contract.Index(), HubOpenApi.Generate(endpoints), ["GET /openapi.json"]);
         Assert.True(differences.Count == 0, string.Join("\n", differences));
-        // 38 operations (P4-01) plus POST /sync/passwords (P4-11) and GET /box/verify-journal (P4-16).
-        Assert.Equal(40, contract.Index().Count);
+        // 38 operations (P4-01) plus POST /sync/passwords (P4-11), GET /box/verify-journal (P4-16),
+        // GET /box/presence and POST /box/certificate/renew (P4-18).
+        Assert.Equal(42, contract.Index().Count);
     }
 
     [Fact]

@@ -1,8 +1,9 @@
-// The setup wizard's state machine (P4-10) against a box hub in memory in setup mode: the
-// button and the setup password, the five steps with their faults and defaults, the generated
-// secrets, the apply — the device enrolled as the association's first, the configuration the
-// box holds, the agent's per-item result — the pairing once the uplink is up, the certificate's
-// state and the switch to operational mode; and the two ways an apply fails.
+// The setup wizard's state machine (P4-10, P4-18) against a box hub in memory in setup mode: the
+// button watched live over the public presence route before anyone logs in, the setup password,
+// the five steps with their faults and defaults, the generated secrets, the apply — the
+// configuration the box holds, the agent's per-item result, no device enrolled (the contract's
+// first-device rule) — the pairing once the uplink is up with the time it waited, the
+// certificate's state and the switch to operational mode; and the two ways an apply fails.
 
 import { afterEach, describe, expect, it } from "vitest";
 import { PASSPHRASE_PATTERN } from "./boxConfig.ts";
@@ -17,14 +18,14 @@ afterEach(() => {
   rig = null;
 });
 
-// The first step: the button, then the setup password.
+// The first step: the button (seen over the public route), then the setup password.
 async function reachAssociation(r: BoxRig): Promise<void> {
   await r.wizard.start();
   await r.settle();
   expect(r.wizard.domain()).toBe("bcentral.dk");
   r.box.pressButton();
-  expect(await r.wizard.login("bcentral-setup")).toBe(true);
   await r.until(() => r.wizard.presenceOpen() === true);
+  expect(await r.wizard.login("bcentral-setup")).toBe(true);
   r.wizard.next();
   expect(r.wizard.step()).toBe("association");
 }
@@ -47,30 +48,44 @@ async function fillToPasswords(r: BoxRig, uplink: "none" | "wifi" = "wifi"): Pro
   expect(r.wizard.step()).toBe("passwords");
 }
 
-describe("the setup wizard (P4-10)", () => {
-  it("the welcome step waits for the button, then takes the kit label's setup password", async () => {
+describe("the setup wizard (P4-10, P4-18)", () => {
+  it("the welcome step watches the button over the public presence route before any login, and opens the password once it was pressed", async () => {
     rig = await boxRig();
     const { wizard, box } = rig;
-    await wizard.start();
-    await rig.settle();
     expect(wizard.step()).toBe("welcome");
     expect(wizard.stepNumber()).toBe(1);
-    // Before a session the status cannot be read (the contract: /box/status wants one), so the
-    // window is unknown; the login's refusal is the word on the button.
+    // Before the box answered: unknown, the field closed.
     expect(wizard.presenceOpen()).toBeNull();
+    expect(wizard.canLogin()).toBe(false);
+    await wizard.start();
+    // The box answers over GET /box/presence without a session: the button was not pressed.
+    await rig.until(() => wizard.presenceOpen() === false);
+    expect(wizard.canLogin()).toBe(false);
     expect(wizard.canProceed()).toBe(false);
+    expect(box.requestsTo("/box/presence").length).toBeGreaterThan(0);
+    expect(box.requestsTo("/box/status")).toHaveLength(0);
+    expect(rig.browser.jars.get(box.origin)).toBeUndefined();
+    // A login forced through while the window is closed is the hub's refusal.
     expect(await wizard.login("bcentral-setup")).toBe(false);
     expect(wizard.error()?.code).toBe("presence_required");
+    // The button is pressed: the next poll says so, live, and the field opens.
     box.pressButton();
+    await rig.until(() => wizard.presenceOpen() === true);
+    expect(wizard.canLogin()).toBe(true);
     // A wrong password is bad_password; the right one logs in, and the status follows.
     expect(await wizard.login("not-the-one")).toBe(false);
     expect(wizard.error()?.code).toBe("bad_password");
     expect(await wizard.login("bcentral-setup")).toBe(true);
     expect(wizard.loggedIn()).toBe(true);
+    expect(wizard.canLogin()).toBe(false);
     expect(wizard.error()).toBeNull();
     expect(wizard.presenceOpen()).toBe(true);
     expect(box.auditKinds).toContain("login:setup");
     expect(wizard.canProceed()).toBe(true);
+    // Logged in, the status is what is polled; the window closing shows there too.
+    await rig.until(() => box.requestsTo("/box/status").length > 0);
+    box.pressButton(false);
+    await rig.until(() => wizard.presenceOpen() === false);
     wizard.next();
     expect(wizard.step()).toBe("association");
     expect(wizard.stepNumber()).toBe(2);
@@ -132,8 +147,8 @@ describe("the setup wizard (P4-10)", () => {
         kind: "none",
         up: false,
         scan: [
-          { ssid: "Hjemmenet", signal: -58 },
-          { ssid: "Nabo", signal: -80 },
+          { ssid: "Hjemmenet", signal: -58, band: "2.4 GHz" },
+          { ssid: "Nabo", signal: -80, band: "2.4 GHz" },
         ],
       },
     };
@@ -151,7 +166,7 @@ describe("the setup wizard (P4-10)", () => {
     expect(wizard.faults()).toEqual({});
   });
 
-  it("the passwords step generates both, takes the pairing code and the certificate, and Apply enrols, saves, applies and watches", async () => {
+  it("the passwords step generates both, takes the pairing code and the certificate, and Apply saves, applies and watches without enrolling anybody", async () => {
     rig = await boxRig();
     const { wizard, box } = rig;
     await fillToPasswords(rig);
@@ -177,15 +192,12 @@ describe("the setup wizard (P4-10)", () => {
     expect(wizard.step()).toBe("done");
     expect(wizard.applyPhase()).toBe("watching");
     expect(wizard.error()).toBeNull();
-    // The device the wizard runs on is the association's first, enrolled by setup as admin.
-    const deviceId = wizard.deviceId();
-    expect(deviceId).not.toBeNull();
-    expect(rig.deviceId()).toBe(deviceId);
-    const device = box.devices.get(deviceId ?? "");
-    expect(device?.role).toBe("admin");
-    expect(device?.enrolledBy).toBe("setup");
-    expect(box.deviceNames.get(deviceId ?? "")).toBe("Test iPad");
-    expect(box.auditKinds).toContain("enrolled:setup");
+    // The contract's first-device rule: the wizard enrols nobody; the first device comes in
+    // with the admin password on the box's HTTPS address.
+    expect(box.devices.size).toBe(0);
+    expect(rig.deviceId()).toBe("");
+    expect(box.paths().filter((p) => p === "POST /auth/enroll")).toEqual([]);
+    expect(box.auditKinds).not.toContain("enrolled:setup");
     // The box holds what was typed: the contract's example, the passwords hashed apart.
     expect(box.boxConfig).toEqual({
       association: { name: "Grundejerforeningen Vestre Fælled", boxName: "gvf" },
@@ -236,6 +248,7 @@ describe("the setup wizard (P4-10)", () => {
     expect(wizard.step()).toBe("apply");
     expect(wizard.applyPhase()).toBe("pairing");
     expect(wizard.pairResult()).toBeNull();
+    expect(wizard.pairingWaitSeconds()).toBe(0);
     // The uplink comes up: the next poll pairs.
     box.boxStatus = { ...box.boxStatus, uplink: { kind: "wifi", up: true } };
     await rig.until(() => wizard.step() === "done");
@@ -247,7 +260,7 @@ describe("the setup wizard (P4-10)", () => {
     expect(wizard.certState()).toBe("manual");
   });
 
-  it("a code the internet hub refuses is a pairing error with a retry; an uplink that never comes up is uplink_down", async () => {
+  it("a code the internet hub refuses or minted for another name is a pairing error with a retry; an uplink that never comes up is uplink_down with the time waited", async () => {
     rig = await boxRig();
     const { wizard, box, net } = rig;
     await fillToPasswords(rig);
@@ -257,7 +270,15 @@ describe("the setup wizard (P4-10)", () => {
     await wizard.apply();
     await rig.until(() => wizard.step() === "done");
     expect(wizard.pairError()?.code).toBe("bad_code");
+    // A code minted for another box name (P4-18): name_mismatch, and the code is kept.
+    net.pairingCodes.add("OTHERNAMEOTHERN2");
+    net.pairingCodeNames.set("OTHERNAMEOTHERN2", "other");
+    wizard.pairing.code = "OTHERNAMEOTHERN2";
+    await wizard.retryPairing();
+    expect(wizard.pairError()?.code).toBe("name_mismatch");
+    expect(net.pairingCodes.has("OTHERNAMEOTHERN2")).toBe(true);
     net.pairingCodes.add("RIGHTRIGHTRIGHT2");
+    net.pairingCodeNames.set("RIGHTRIGHTRIGHT2", "gvf");
     wizard.pairing.code = "RIGHTRIGHTRIGHT2";
     await wizard.retryPairing();
     expect(wizard.pairError()).toBeNull();
@@ -272,10 +293,13 @@ describe("the setup wizard (P4-10)", () => {
     await second.wizard.apply();
     expect(second.wizard.applyPhase()).toBe("pairing");
     await second.until(() => second.wizard.step() === "done", 5_000);
-    expect(second.wizard.pairError()?.code).toBe("uplink_down");
+    const timeout = second.wizard.pairError();
+    expect(timeout?.code).toBe("uplink_down");
+    expect(timeout?.details["waitedSeconds"]).toBe(second.wizard.pairingWaitedSeconds());
+    expect(timeout?.message).toContain("did not come up within");
   });
 
-  it("an apply that the box refuses or cannot reach fails with the code, and Apply again starts over without enrolling twice", async () => {
+  it("an apply that the box refuses or cannot reach fails with the code, and Apply again starts over", async () => {
     rig = await boxRig();
     const { wizard, box } = rig;
     await fillToPasswords(rig, "none");
@@ -285,7 +309,6 @@ describe("the setup wizard (P4-10)", () => {
     expect(wizard.step()).toBe("apply");
     expect(wizard.applyPhase()).toBe("failed");
     expect(wizard.error()?.code).toBe("offline");
-    expect(wizard.deviceId()).toBeNull();
     box.reachable = true;
     // The agent refuses item by item: the result says so, the wizard is still done.
     box.applyOutcome = "failed";
@@ -296,12 +319,11 @@ describe("the setup wizard (P4-10)", () => {
       result: "failed",
       reason: "the test said so",
     });
-    expect(box.devices.size).toBe(1);
-    // A third apply (Apply again) keeps the one device: the hub's public_key_in_use is not an error.
+    expect(box.devices.size).toBe(0);
+    // A third apply (Apply again) goes through the same way.
     box.applyOutcome = "applied";
     await wizard.apply();
     expect(wizard.applyPhase()).toBe("watching");
-    expect(box.devices.size).toBe(1);
     expect(box.applyCalls).toBe(2);
     // Back from a failed apply goes to the passwords step.
     box.reachable = false;
@@ -309,19 +331,5 @@ describe("the setup wizard (P4-10)", () => {
     expect(wizard.applyPhase()).toBe("failed");
     wizard.back();
     expect(wizard.step()).toBe("passwords");
-  });
-
-  it("on a plain-http origin (no WebCrypto key store) the enrolment is skipped and said, and the apply goes on", async () => {
-    rig = await boxRig({ canEnrol: () => false });
-    const { wizard, box } = rig;
-    await fillToPasswords(rig, "none");
-    wizard.drafts.certProvider = "manual";
-    await wizard.apply();
-    expect(wizard.step()).toBe("done");
-    expect(wizard.enrolSkipped()).toBe(true);
-    expect(wizard.deviceId()).toBeNull();
-    expect(box.devices.size).toBe(0);
-    expect(box.boxConfig).not.toBeNull();
-    expect(box.applyCalls).toBe(1);
   });
 });

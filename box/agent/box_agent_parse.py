@@ -114,6 +114,37 @@ def iw_link(text: str) -> dict:
     return out
 
 
+def iw_scan(text: str) -> list:
+    """`iw dev <iface> scan` (P4-18): one entry per network name — {ssid, signal (dBm), band} —
+    strongest first; of two access points with one name the stronger one; hidden networks (an
+    empty or NUL-filled SSID) left out, as the wizard cannot offer them."""
+    networks = {}
+    current = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if raw.startswith("BSS "):
+            current = {"ssid": None, "signal": None, "band": None}
+            continue
+        if current is None:
+            continue
+        if line.startswith("freq: "):
+            match = re.match(r"freq:\s+(\d+)", line)
+            if match:
+                current["band"] = "5 GHz" if int(match.group(1)) >= 4900 else "2.4 GHz"
+        elif line.startswith("signal: "):
+            match = re.match(r"signal:\s+(-?\d+(?:\.\d+)?)\s+dBm", line)
+            if match:
+                current["signal"] = int(round(float(match.group(1))))
+        elif line.startswith("SSID: "):
+            ssid = line[len("SSID: "):]
+            if ssid and "\\x00" not in ssid:
+                current["ssid"] = ssid
+                held = networks.get(ssid)
+                if held is None or (current["signal"] or -1000) > (held["signal"] or -1000):
+                    networks[ssid] = dict(current)
+    return sorted(networks.values(), key=lambda n: (-(n["signal"] if n["signal"] is not None else -1000), n["ssid"]))
+
+
 def ip_addr(json_text: str) -> list:
     """`ip -j addr show`: every interface with its MAC, operstate and IPv4 addresses."""
     out = []
@@ -439,6 +470,19 @@ def minutes_left(samples: list) -> int | None:
 def power_log_lines(samples: list) -> str:
     """/data/power.log: one sample per line, `<unix> <voltage> <percent> <soc word>`."""
     return "".join(f"{int(s['at'])} {s['voltage']:.3f} {s['percent']:.2f} {s['soc']}\n" for s in samples)
+
+
+def power_history(samples: list, step_seconds: float) -> list:
+    """The charge over time for the status page's sparkline (P4-18, contract BoxStatus.power.history):
+    one sample per `step_seconds` of the log, oldest first, as {at, percent}."""
+    out = []
+    last = None
+    for sample in sorted(samples, key=lambda s: s["at"]):
+        if last is not None and sample["at"] < last + step_seconds:
+            continue
+        last = sample["at"]
+        out.append({"at": iso(sample["at"]), "percent": int(round(sample["percent"]))})
+    return out
 
 
 def power_log_parse(text: str, keep_since: float) -> list:
