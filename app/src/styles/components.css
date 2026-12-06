@@ -1414,6 +1414,242 @@ button.chip:hover {
   stroke-width: 1;
 }
 
+/* --- The board (P4-13) ---------------------------------------------------------------------- */
+
+/* The projector view: one screen, no shell, on the page background; the root is 28 or 36 px
+   (tokens.css `data-board`), so every component below is the journal's at wall size. The pointer
+   hides after three seconds at rest (`data-idle`), and the one button (full screen) goes with
+   it; nothing else on the board is a control. */
+.board {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  height: 100vh;
+  padding: var(--s-3) var(--s-4);
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.board[data-idle="true"] {
+  cursor: none;
+}
+
+.board[data-idle="true"] .board-fullscreen {
+  visibility: hidden;
+}
+
+/* The header: the incident (the drill chip beside it, the drill pair over the whole header
+   while a drill is current, as the shell's bar), then the chips — radio, uplink on a box, the
+   operator on duty, live — wrapping in the middle, the clock and the one button at the right. */
+.board-head {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content max-content;
+  align-items: center;
+  gap: var(--s-2) var(--s-4);
+  padding: var(--s-2) var(--s-4);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-2);
+  background: var(--surface);
+}
+
+:root[data-drill="true"] .board-head {
+  background: var(--drill-bg);
+  color: var(--drill);
+}
+
+.board-incident {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  min-width: 0;
+  max-width: 18rem;
+  font-size: var(--fs-24);
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.board-incident-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.board-clock {
+  font-size: var(--fs-40);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.board-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+/* The staleness band: the one full-width band of the design (docs/design.md "As built"), warn
+   while the stream has been silent for 30 s, danger when no hub answers. */
+.board-band {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  margin: 0;
+  padding: var(--s-3) var(--s-4);
+  border-radius: var(--r-2);
+  font-size: var(--fs-24);
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.board-band[data-tint="warn"] {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.board-band[data-tint="danger"] {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+:root[data-contrast="high"] .board-band {
+  box-shadow: inset 0 0 0 2px currentColor;
+}
+
+/* The three columns at 1600 px and up — the latest lines take half the width, since a journal
+   row has four cells — stacked below (a pixel rule: it is about the screen, not the type size);
+   each a card whose list fills it and is cut, never scrolled. */
+.board-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 2fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: var(--s-3);
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+@media (max-width: 1599px) {
+  .board-columns {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
+  }
+}
+
+.board-col {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: var(--s-3) var(--s-4);
+  overflow: hidden;
+}
+
+.board-col .card-title {
+  margin-bottom: var(--s-1);
+}
+
+.board-col .rows-box {
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+/* The board's rows are the journal's, denser (a hair of padding, s-2 between the cells) so
+   twelve one-line rows fit a 1080 px wall at 28 px, every text on one line, and nothing tints
+   under a pointer that is not there. */
+.board .rows > * {
+  gap: var(--s-1) var(--s-2);
+  padding: 0.125rem var(--s-3);
+}
+
+.board .rows > :hover {
+  background: transparent;
+}
+
+/* The body at the base size (28 px here; the journal's 18 px step would be 31.5 and cost the
+   twelfth row), the meta lines a step up from the journal's 13 (24.5 px, legible at a quarter). */
+.board .row-body {
+  font-size: var(--fs-16);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.board .row-meta {
+  font-size: var(--fs-14);
+}
+
+/* The latest lines: the journal's four cells with the slots at 3 rem (the 13 px labels are
+   22.75 px here and fit), the who cell kept short so the text keeps the rest. */
+.board-latest {
+  --slot-w: 3rem;
+}
+
+.board-latest .row-who {
+  max-width: 7rem;
+}
+
+/* Open points: title | age, the origin line under them; the title may take two lines (it is
+   the whole point); a point closed in the last ten minutes struck through in the meta grey. */
+.board-points {
+  grid-template-columns: minmax(0, 1fr) max-content;
+}
+
+.board-points .row-body {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+}
+
+.board-origin {
+  grid-column: 1 / -1;
+}
+
+.board .rows > [data-closed="true"] .row-body,
+.board .rows > [data-closed="true"] .row-time {
+  text-decoration: line-through;
+  color: var(--ink-2);
+}
+
+/* Undelivered messages: recipient | state on the first line, the text | age on the second. */
+.board-undelivered {
+  grid-template-columns: minmax(0, 1fr) max-content;
+}
+
+.board-undelivered .row-who {
+  max-width: none;
+}
+
+.board-undelivered .row-time {
+  justify-self: end;
+}
+
+/* Quiet radios: a strip of chips at the bottom, the quietest first — one line of them (the
+   count in the title says how many there are; what does not fit the line is not shown), so the
+   columns keep their twelve rows. */
+.board-quiet {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-3);
+  flex: none;
+  padding: var(--s-3) var(--s-4);
+}
+
+.board-quiet-chips {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  gap: var(--s-2) var(--s-3);
+  height: 1.5rem;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.board-quiet .card-title {
+  flex: none;
+  margin: 0;
+  white-space: nowrap;
+}
+
 /* --- Getting in (P4-06) ------------------------------------------------------------------- */
 
 /* The six boxes of an invitation code on the enrol card: one digit each, tabular, centred. */

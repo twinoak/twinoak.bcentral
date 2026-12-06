@@ -18,8 +18,10 @@
 // leaves), the handover with a given-up row open, the register as its list, with the Add contact
 // form open and filtered to the contacts without a radio (P3-06), the journal at the largest
 // size and in high contrast, the two long pages whole, the three print pages as A4 PDFs too, and
-// (P4-06) the enrol card a browser that is not yet a device sees. No hub serves the preview, so
-// every capture shows the app as an enrolled device with the box away: "Not connected to the
+// (P4-06) the enrol card a browser that is not yet a device sees, and (P4-13) the board at
+// 1920 × 1080 at both of its sizes against the mocked box hub, so the stream is live, the radio
+// connected and the clock the box's. No hub serves the preview, so
+// every other capture shows the app as an enrolled device with the box away: "Not connected to the
 // box" in the bar, the MeshCore tab disabled with its reason, records working on the cache. The files
 // go to tasks/phase-2/reports/screens/ and are
 // committed, so the reviewer can look at every screen without running the app. On the way
@@ -48,6 +50,10 @@ const SIZES = [
   [1280, 720],
   [1440, 900],
 ];
+// The projector (P4-13): the board alone is captured at this size.
+const BOARD_SIZE = [1920, 1080];
+const BOARD = "#/board";
+const BOARD_XL = "#/board?size=xl";
 // The moment every capture is taken at: the evening of the walkthrough.
 const NOW = "2026-10-28T19:45:00Z";
 const A4_MARGIN = { top: "15mm", right: "15mm", bottom: "15mm", left: "15mm" };
@@ -436,6 +442,7 @@ async function run() {
       await captureSize(browser, base, { envelope, realId, drillId }, width, height);
       await captureBox(browser, base, width, height);
     }
+    await captureBoard(browser, base, { envelope, realId });
   } finally {
     await browser.close();
     await server.close();
@@ -849,8 +856,15 @@ function goldenStatus() {
 // One mocked box hub per page: `state.mode` decides what /auth/me says; the routes are the
 // contract's, with the little the screens read.
 function mockBoxHub(page, origin, state) {
+  // Every answer carries the hub's Date header at the fixed clock: the board reads the box's
+  // time off it (P4-13).
   const json = (route, body, status = 200) =>
-    route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+    route.fulfill({
+      status,
+      contentType: "application/json",
+      headers: { Date: new Date(NOW).toUTCString() },
+      body: JSON.stringify(body),
+    });
   const error = (route, status, code) => json(route, { code, message: code }, status);
   const self = { url: origin, role: "box", name: "gvf", hubId: BOX_HUB_ID };
   const net = { url: "https://hub.bcentral.dk", role: "internet", name: "hub", hubId: NET_HUB_ID };
@@ -1263,6 +1277,94 @@ async function captureBox(browser, base, width, height) {
     await shot("settings-box");
     await context2.close();
   }
+}
+
+// --- the board (P4-13) ---------------------------------------------------------------------------
+//
+// The projector view at 1920 × 1080, at both sizes (`?size=l`, the default, and `?size=xl`),
+// against the mocked box hub in operational mode — so the stream is live, the radio connected,
+// the uplink chip there and the clock the box's off the mock's Date header — and the seeded
+// journal of captureSize: its open point and the two closed ones (closed over ten minutes
+// before the fixed clock, so gone from the board), the undelivered messages with the half-drained
+// send-to-all as one row, the latest twelve lines, the quiet radios.
+
+async function captureBoard(browser, base, data) {
+  const [width, height] = BOARD_SIZE;
+  const size = `${width}x${height}`;
+  const origin = new URL(base).origin;
+  const golden = goldenStatus();
+  const operational = {
+    mode: "operational",
+    setupLoggedIn: true,
+    buttonPressed: false,
+    pendingStreams: [],
+    config: null,
+    status() {
+      return {
+        ...golden,
+        mode: "operational",
+        radio: { ...golden.radio, state: "connected" },
+        peers: [],
+      };
+    },
+  };
+  const context = await browser.newContext({
+    viewport: { width, height },
+    deviceScaleFactor: 1,
+    locale: "da-DK",
+    timezoneId: "Europe/Copenhagen",
+    reducedMotion: "reduce",
+  });
+  // The projector's browser: an enrolled device (the seed's, so the store's counters follow its
+  // entries), Danish, the incident chosen once on this browser.
+  await context.addInitScript(
+    ({ deviceId, incidentId }) => {
+      localStorage.setItem(
+        "bcentral.settings",
+        JSON.stringify({
+          operatorName: "Thomas",
+          deviceId,
+          enrolledOn: location.origin,
+          deviceName: "Projektoren",
+        }),
+      );
+      localStorage.setItem("bcentral.language", "da");
+      localStorage.setItem("bcentral.currentIncidentId", incidentId);
+      Object.defineProperty(navigator.storage, "persist", { value: async () => true });
+    },
+    { deviceId: data.envelope.deviceId, incidentId: data.realId },
+  );
+  const page = await context.newPage();
+  page.setDefaultTimeout(20_000);
+  page.on("pageerror", (error) => pageErrors.push(`${size}: ${error.message}`));
+  await page.clock.setFixedTime(new Date(NOW));
+  await mockBoxHub(page, origin, operational);
+  const shot = async (name) => {
+    await page.evaluate(() => document.fonts.ready);
+    const file = join(outDir, `${name}-${size}.png`);
+    await page.screenshot({ path: file, animations: "disabled", caret: "hide" });
+    written.push(file);
+    console.log(file);
+  };
+
+  // Seed on the journal route, then the board: live, the radio connected, the box's clock.
+  await page.goto(`${base}?seed#/journal`);
+  await page.waitForFunction(() => window.__bcentral !== undefined);
+  await page.evaluate((envelope) => window.__bcentral.seed(envelope), data.envelope);
+  await page.goto(`${base}?seed${BOARD}`);
+  await page.locator("[data-board]").waitFor();
+  await page.locator('[data-board][data-freshness="live"]').waitFor();
+  await page.locator('[data-chip="radio"][data-tint="neutral"]').waitFor();
+  await page.locator('[data-chip="uplink"]').waitFor();
+  await page.locator('[data-board-clock="hub"]').waitFor();
+  await page.locator("[data-board-latest] > li").first().waitFor();
+  await page.locator("[data-board-undelivered] > li").first().waitFor();
+  await shot("board");
+  // The extra-large size for a big room: the hash's query is re-read on the change.
+  await page.goto(`${base}?seed${BOARD_XL}`);
+  await page.locator('[data-board][data-size="xl"]').waitFor();
+  await shot("board-xl");
+  await context.close();
 }
 
 await run();

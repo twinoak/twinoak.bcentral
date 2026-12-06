@@ -54,7 +54,10 @@ the private key never leaving the box), the internet hub has a documented, harde
 with encrypted off-host backups (`deploy/`), and pairing carries the association's passwords to
 both hubs. The box keeps the internet hub's journal complete by itself (P4-12): a sync round
 every minute while its uplink is up, at once when the uplink comes up, nothing while it is down;
-the "Last synced" chip says "Internet hub: 40 s ago" or "waiting for uplink". The browser radio
+the "Last synced" chip says "Internet hub: 40 s ago" or "waiting for uplink". The board (P4-13)
+is the projector in the staff room: `#/board` on any enrolled browser shows the open points, the
+undelivered messages, the latest lines, the quiet radios and the radio and box state, live over
+the box's event stream, large, with nothing to click. The browser radio
 layer of phases 0–3 is retired to the branch `archive/browser-radio`.
 Start with [docs/brainstorm-2026-10-28.md](docs/brainstorm-2026-10-28.md), then [contract/](contract/),
 then [spec/ROADMAP.md](spec/ROADMAP.md) and [tasks/](tasks/).
