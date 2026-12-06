@@ -1,0 +1,21 @@
+﻿# P4-13 attempt 1 - exit 0 - 44 min - session 96538e00-cc44-41e9-9f94-878110c0b5f1 - turns 279 - cost USD 27.95884725
+
+P4-13 is done and committed as `22032f9` on `task/P4-13-board`. The working tree is clean, the Docker stack is down, and no browser or preview process of mine is left running.
+
+**What was built**
+
+- **The board** at `#/board`, rendered without the shell: a header with the incident (drill chip and tint), the box's clock, the radio and uplink chips, the operator on duty and a live chip; a full-width staleness band after 30 s without a word from the stream (danger when no hub answers); three columns (open points with recently closed ones struck through, undelivered messages with a running send-to-all as one row showing "12/25 leveret", the latest twelve journal rows with their status slots) and a quiet-radio strip. One button and the `F` key for full screen, nothing else to click, the pointer hidden after 3 s.
+- **The clock** is this PC's clock plus the offset read off the `Date` header of `/auth/me`, recalibrated when the stream is live and every ten minutes. A warn chip says when it is still the PC's.
+- **Sizes** via `?size=l|xl` set 28 or 36 px on the root, so the whole component scale follows. Nothing on the board is under 20 px.
+- Settings gained an "Open the board" card, the catalogs 19 keys in both languages, the screenshot set two 1920├ù1080 captures, and the docs their paragraphs.
+
+**Verify**, all in the foreground: check (635 files, 0 errors), lint clean, tests 70 files / 703 passed with the contrast check, build ok, screenshots 92 files with no page error. The live acceptance against the hub image built from this tree and the fake companion passed all nine steps: a point closed on the laptop left the board in 387 ms, a send-all drained visibly 0/3 ÔåÆ 1/3 ÔåÆ 2/3 ÔåÆ gone, the band appeared 2 ms after the hub container stopped and cleared 540 ms after it started, and a note typed afterwards reached the board without a reload.
+
+**Worth knowing for the reviewer**
+
+- The 25 % readability view and the band capture sit beside the report in `tasks/phase-4/reports/`. At a quarter size the titles, times, names and texts read; the chip words and meta lines are the limit.
+- At `xl` on a 1080p wall only five of the twelve lines fit. That tradeoff is in the report's open questions.
+- The run also restored the 36 missing 1440├ù900 captures that an earlier session had dropped.
+- The report flags four candidates for `docs/decisions.md` and lists follow-ups, the first being that the `Date` header is not readable cross-origin, so a board failed over to the internet hub falls back to the PC's clock.
+
+## stderr
