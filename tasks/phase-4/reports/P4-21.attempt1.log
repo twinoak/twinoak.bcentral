@@ -1,0 +1,33 @@
+﻿# P4-21 attempt 1 - exit 0 - 24 min - session e70c894e-135c-48c2-9a85-022ab9b53602 - turns 117 - cost USD 9.7075155
+
+P4-21 is done and committed on its branch as dab5c60, one commit ahead of main, with a clean tree and nothing of mine running.
+
+**What was built**
+
+- The e2e runner now hashes the three fixture passwords with the hub image's own `hash-password` before `up`, writes them single-quoted to the ignored file `e2e/.env`, and reads them back from all three hub containers after `up`. The compose file takes the hashes through interpolation variables, so its seven literals are gone.
+- The passwords are defined once in the e2e support module, which the runner imports by node's type stripping. The root package now states node 22.18 as the floor for that reason.
+- The hub fixture test gained a second rule: no password hash literal in any file git would let in, with Markdown excepted. It scans tracked plus untracked-not-ignored files, and a planted literal in both spellings is caught by a theory over a temp tree.
+- The gitleaks configuration gained the rule `bcentral-password-hash` with the same regex. The hook test refuses a staged hash literal and proves which rule did it. The ignore file lists the seven historical fingerprints.
+- The conventions, the security doc and the box check script carry the rule. The decisions row already existed from the task commit.
+
+**Verify results**
+
+| Command | Result |
+| --- | --- |
+| acceptance grep | exit 1, nothing printed |
+| `npm run e2e` | 21 passed, run twice |
+| `dotnet test` | 332 passed, format and build clean |
+| `box/check.sh` | all passed in its container |
+| hooks job in a container | all passed, history scan clean |
+
+**Two findings worth knowing**
+
+The seven fingerprints are spread across three commits, not the one the task named, because gitleaks reads the lines each commit added. The report lists them.
+
+A required-variable form for the hashes would have broken `down` and `build` on a fresh clone, since those run before the image that computes the hashes exists. The runner's read-back step is the loud failure instead, and the report says so under decisions.
+
+**Still open for the reviewer**
+
+The manual acceptance line remains: close secret-scanning alert #1 as "used in tests". The reason is written in the report under decisions.
+
+## stderr
