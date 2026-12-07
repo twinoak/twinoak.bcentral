@@ -1,7 +1,8 @@
 <script lang="ts">
   // The association's devices (P4-10, admin): every enrolled device with its name, role, who
   // vouched for it (an invitation's voucher, the setup wizard, the admin bootstrap, a pairing),
-  // the hub it was enrolled on, when it was last seen here, revoked or not; Revoke per device
+  // the hub it was enrolled on, when it was last seen here, its live sessions on this hub
+  // (P5-03), revoked or not; Revoke per device
   // (sticky: its sessions end at once, the other hubs learn it in their next round). Under the
   // list the two password changes — staff and admin — each generated, shown once and applied
   // with POST /admin/password, which logs that role out everywhere on this hub (the admin's own
@@ -142,6 +143,7 @@
             <th scope="col">{t("box.devices.column.vouchedBy")}</th>
             <th scope="col">{t("box.devices.column.hub")}</th>
             <th scope="col">{t("box.devices.column.lastSeen")}</th>
+            <th scope="col" class="num">{t("box.devices.column.sessions")}</th>
             <th scope="col">{t("box.devices.column.actions")}</th>
           </tr>
         </thead>
@@ -158,6 +160,9 @@
               <td>{voucherText(device)}</td>
               <td>{hubName(device.enrolledOnHub)}</td>
               <td>{formatInstant(device.lastSeenAt)}</td>
+              <td class="num" data-sessions={device.sessions}
+                >{device.sessions ?? t("box.status.none")}</td
+              >
               <td>
                 {#if device.revoked}
                   <span class="chip chip-danger"

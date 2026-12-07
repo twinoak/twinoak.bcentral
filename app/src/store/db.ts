@@ -10,8 +10,14 @@
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
 import type { Incident, JournalEntry, RegisterEntry } from "./types.ts";
 
-// 1: P0-02 layout. 2: P0-03 adds the unique by-publicKey index on register.
-export const DATABASE_VERSION = 2;
+// 1: P0-02 layout. 2: P0-03 adds the unique by-publicKey index on register. 3: P5-03 deletes what
+// P4-00 stopped using from `meta`: the folder handle and the per-recipient counters.
+export const DATABASE_VERSION = 3;
+
+// The dropped keys of `meta`: the folder handle of P0-06 and one counter per recipient, the
+// prefix followed by the register entry's id.
+const DROPPED_JOURNAL_FOLDER = "journalFolder";
+const DROPPED_SEQ_NO_PREFIX = "seqNo:";
 
 export const META_DEVICE_SEQ = "deviceSeq";
 // ISO timestamp of the last print of the journal (P1-04: "since last print").
@@ -39,9 +45,7 @@ export interface StoredDeviceKey {
 }
 
 // What `meta` holds: the counter is a number, the last print time and the watermarks strings,
-// the device key its pair. Each key has one type; `counter()` reads a counter key. (The
-// per-recipient counters and the folder handle of earlier phases were dropped in P4-00; a key
-// left behind in an older database is never read.)
+// the device key its pair. Each key has one type; `counter()` reads a counter key.
 export type MetaValue = number | string | StoredDeviceKey;
 
 // A counter key's value: 0 while the key is absent. A counter key never holds anything but a
@@ -78,7 +82,7 @@ export async function openDatabase(name: string): Promise<JournalDatabase> {
   return await openDB<JournalDb>(name, DATABASE_VERSION, {
     // Runs once per browser, from whatever version is on disk (0 for a new database) up to
     // DATABASE_VERSION; each step is applied in order.
-    upgrade(db, oldVersion, _newVersion, tx) {
+    async upgrade(db, oldVersion, _newVersion, tx) {
       if (oldVersion < 1) {
         db.createObjectStore("incidents", { keyPath: "id" });
         db.createObjectStore("register", { keyPath: "id" });
@@ -91,6 +95,14 @@ export async function openDatabase(name: string): Promise<JournalDatabase> {
       }
       if (oldVersion < 2) {
         tx.objectStore("register").createIndex("by-publicKey", "publicKey", { unique: true });
+      }
+      if (oldVersion < 3) {
+        const meta = tx.objectStore("meta");
+        for (const key of await meta.getAllKeys()) {
+          if (key === DROPPED_JOURNAL_FOLDER || key.startsWith(DROPPED_SEQ_NO_PREFIX)) {
+            await meta.delete(key);
+          }
+        }
       }
     },
   });

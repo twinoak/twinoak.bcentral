@@ -40,8 +40,8 @@
   }
 </script>
 
-<section class="card" aria-labelledby="open-heading" data-open-items>
-  <h2 id="open-heading" class="card-title">
+<section class="card" aria-labelledby="undelivered-heading" data-undelivered>
+  <h2 id="undelivered-heading" class="card-title">
     {t("journal.undelivered.title")}
     <span class="count">{count}</span>
   </h2>

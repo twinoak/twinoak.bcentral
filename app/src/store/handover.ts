@@ -100,11 +100,11 @@ export interface CourierHandoff {
 // The decision "send by courier" on a given-up radio message, recorded from the New record
 // tab (P3-01): a plain message_out on a non-radio transport to the same recipient, and a point
 // opened on it so the follow-up is not lost (P3-07: a courier copy has no status chain to
-// watch; "the courier is not back" is a point). The reason on the original ("sent via
-// Courier", a given-up by hand, P4-00) is a mesh status change and therefore the hub's to
+// watch; "the courier is not back" is a point). The reason on the original
+// (handoff.ts, a given-up by hand, P4-00) is a mesh status change and therefore the hub's to
 // write (P4-06, sync/index.ts resendByHand asks it after this). The original stays given up —
-// that is what a radio message that did not get through is — and the copy's point is the
-// follow-up. The radio is refused: a copy over the mesh is a Retry, not a resend; and only a
+// that is what a radio message that did not get through is — and leaves the lists that ask for
+// a decision (P5-03): the copy's point is the follow-up. The radio is refused: a copy over the mesh is a Retry, not a resend; and only a
 // radio message can be given up, so only one can be resent this way.
 export async function resendByHand(
   store: JournalStore,

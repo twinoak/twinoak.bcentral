@@ -11,7 +11,8 @@
 //                (P3-07) — its follow-up is a point; a delivered one is done (text-protocol.md
 //                v2: delivered is the end of the chain)
 //   givenUp      radio message_out entries whose status is given_up: the ones that need a
-//                decision (retry, send by courier, or leave it)
+//                decision (retry, send by courier, or leave it); one already sent by courier
+//                is decided and not here (P5-03)
 //   unanswered   message_in entries nobody has answered: no message_out carries their id as
 //                refersTo (a reply, P1-02); nothing in their text is read
 //   quiet        contacts with a radio not heard from within the blind time, quietest first
@@ -21,6 +22,7 @@ import {
   WAITING_STATUSES,
   buildTimeline,
   compareEntries,
+  isHandedOver,
   openPoints,
   pointsFor,
   sortedByLastHeard,
@@ -60,7 +62,9 @@ export function undeliveredOrders(views: readonly MessageView[]): MessageView[] 
 }
 
 export function givenUpOrders(views: readonly MessageView[]): MessageView[] {
-  return oldestFirst(views.filter((view) => view.status === "given_up"));
+  return oldestFirst(
+    views.filter((view) => view.status === "given_up" && !isHandedOver(view.strip)),
+  );
 }
 
 function answeredIds(entries: readonly JournalEntry[]): Set<string> {

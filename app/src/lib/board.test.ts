@@ -6,6 +6,7 @@
 
 import { describe, expect, it } from "vitest";
 import { buildTimeline, pointsFor } from "../store/journalView.ts";
+import { handoffReason } from "../store/handoff.ts";
 import { handoverNoteText } from "../store/handover.ts";
 import type { Incident, JournalEntry } from "../store/types.ts";
 import { loadWalkthrough } from "../test-support/walkthrough.ts";
@@ -101,20 +102,14 @@ describe("which incident the board shows", () => {
   };
   const newer: Incident = walkthrough.incidents[0]!;
 
-  it("is the selected one when it exists, whatever its state", () => {
-    expect(pickBoardIncident([older, newer], new Set([newer.id]), older.id)).toBe(older);
-  });
-
-  it("else the newest open one", () => {
-    expect(pickBoardIncident([older, newer], new Set([older.id, newer.id]), null)).toBe(newer);
-    expect(
-      pickBoardIncident([older, newer], new Set([older.id]), "01JB8ZK3QX9V2M4N6P8R0T5999"),
-    ).toBe(older);
+  it("is the open one, the newest should two be open (P5-03: the browser's selection is not read)", () => {
+    expect(pickBoardIncident([older, newer], new Set([older.id]))).toBe(older);
+    expect(pickBoardIncident([older, newer], new Set([older.id, newer.id]))).toBe(newer);
   });
 
   it("else none", () => {
-    expect(pickBoardIncident([older, newer], new Set(), null)).toBeNull();
-    expect(pickBoardIncident([], new Set(), null)).toBeNull();
+    expect(pickBoardIncident([older, newer], new Set())).toBeNull();
+    expect(pickBoardIncident([], new Set())).toBeNull();
   });
 });
 
@@ -231,6 +226,16 @@ describe("the undelivered column", () => {
       state: "givenUp",
       progress: { delivered: 2, total: 3, givenUp: 1 },
     });
+    // The one that gave up is sent by courier (P5-03): nothing is left to decide.
+    const reason = handoffReason("courier") ?? "";
+    const handed = change(c, "given_up", "2026-10-28T19:41:30Z", reason);
+    expect(boardUndelivered(buildTimeline([...given, handed]))).toEqual([]);
+    // With another recipient still out, the row stays and counts no give-up.
+    const stillOut = [...running, change(c, "given_up", "2026-10-28T19:41:30Z", reason)];
+    expect(boardUndelivered(buildTimeline(stillOut))[0]).toMatchObject({
+      state: "waiting",
+      progress: { delivered: 1, total: 3, givenUp: 0 },
+    });
     const done = [
       ...given,
       change(c, "sent", "2026-10-28T19:42:00Z"),
@@ -284,8 +289,9 @@ describe("the staleness band", () => {
     expect(boardFreshness("live", now - BOARD_STALE_AFTER_MS - 1, now)).toBe("silent");
   });
 
-  it("is silent when the client lost the stream, offline when no hub answers, logged out behind the gate", () => {
-    expect(boardFreshness("stale", now - 5_000, now)).toBe("silent");
+  it("is lost when the client lost the stream and silent 30 s later, offline when no hub answers, logged out behind the gate", () => {
+    expect(boardFreshness("stale", now - 5_000, now)).toBe("lost");
+    expect(boardFreshness("stale", now - BOARD_STALE_AFTER_MS - 1, now)).toBe("silent");
     expect(boardFreshness("unreachable", now - 5_000, now)).toBe("offline");
     expect(boardFreshness("loggedOut", null, now)).toBe("loggedOut");
     expect(boardFreshness("setup", null, now)).toBe("loggedOut");

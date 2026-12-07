@@ -69,6 +69,9 @@ export interface QueueState {
   gapSeconds: number;
   batches: QueueBatch[];
   errors: Record<string, string>;
+  // Message id -> the hub's own estimate of when it goes out at the earliest. Not in the
+  // contract yet: the queue page uses it when a hub serves it (lib/queueEstimate.ts).
+  earliestAt?: Record<string, string>;
 }
 
 // The hub's latest reading of the companion's clock (P4-15): companion minus hub in ms, the

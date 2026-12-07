@@ -21,7 +21,7 @@ export interface BoxConfig {
   };
   staffPassword?: string;
   adminPassword?: string;
-  certificate: { provider: CertificateProvider; token?: string };
+  certificate: { provider: CertificateProvider; token?: string; email?: string };
   timezone: string;
   ssh?: { enabled: boolean; authorizedKey?: string };
 }
@@ -58,6 +58,8 @@ export interface InterfaceBlock extends Timed {
   role: "ap" | "uplink" | "ethernet" | "wifi" | "tether" | "lte" | "container" | "other";
   mac?: string | null;
   ipv4?: string | null;
+  // The kernel driver (P4-19), e.g. "mt76x2u"; null or absent when the agent names none.
+  driver?: string | null;
   state: string;
 }
 
@@ -245,6 +247,8 @@ export interface Device {
   revokedAt?: string;
   updatedAt: string;
   lastSeenAt?: string;
+  // The device's live sessions on the hub that answers (P5-02).
+  sessions?: number;
 }
 
 // What GET /box/verify-journal answers (P4-16, contract JournalVerification): every entry of the

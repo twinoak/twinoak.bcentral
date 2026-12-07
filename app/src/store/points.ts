@@ -6,8 +6,10 @@
 //
 // One point per origin entry (the contract): a second "open" on the same entry is refused,
 // and reopening uses the point that exists. Closing needs a reason (the journal says why a
-// follow-up was taken off the list); reopening needs none.
+// follow-up was taken off the list); reopening needs none. Closing releases everybody on the
+// point, one release each (P5-03); reopening assigns nobody.
 
+import { assignedContacts, releaseContact } from "./assignments.ts";
 import type { JournalStore } from "./journalStore.ts";
 import { latestStatusChange } from "./status.ts";
 import type { JournalEntry } from "./types.ts";
@@ -88,7 +90,10 @@ export interface ClosePointInput {
 }
 
 // Appends status_change -> closed referring to the point, with the reason in text. Refuses
-// when the point is not in the store or is already closed.
+// when the point is not in the store or is already closed. Then one release per contact assigned
+// to the point (P5-03): a radio whose point is closed is free, and its next message is not tagged
+// with it. The close comes first: should a release fail, the point is closed all the same and
+// the contact is released by hand, which a closed point allows.
 export async function closePoint(
   store: JournalStore,
   point: JournalEntry,
@@ -99,7 +104,8 @@ export async function closePoint(
   if (!(await isPointOpen(store, stored.id))) {
     throw new PointError(`point ${stored.id} is already closed`);
   }
-  return await store.appendEntry({
+  const assigned = assignedContacts(await store.entriesReferringTo(stored.id), stored.id);
+  const closed = await store.appendEntry({
     incidentId: stored.incidentId,
     operator: input.operator,
     type: "status_change",
@@ -107,9 +113,14 @@ export async function closePoint(
     newStatus: "closed",
     text: reason,
   });
+  for (const registerEntryId of assigned) {
+    await releaseContact(store, stored, { operator: input.operator, registerEntryId });
+  }
+  return closed;
 }
 
 // Appends status_change -> reopened referring to the point. Refuses when the point is open.
+// Nobody is assigned by it: who was on the point before has been released.
 export async function reopenPoint(
   store: JournalStore,
   point: JournalEntry,

@@ -32,7 +32,7 @@ const JOURNAL_FILES = [
   "components/Timeline.svelte",
   "components/ComposeForm.svelte",
   "components/ManualEntryForm.svelte",
-  "components/OpenItemsPanel.svelte",
+  "components/UndeliveredPanel.svelte",
   "components/PointsPanel.svelte",
   "components/PointAssignments.svelte",
   "components/LastHeardPanel.svelte",
@@ -90,13 +90,21 @@ describe("the journal screen", () => {
       /roger|seqNo|#n |unconfirmed|mirror|journal folder|closeByHand|isClosable|lateRoger|closeMessage|journalFolder|showDirectoryPicker|FileSystemDirectoryHandle|applyIncoming|parseRoger|chooseFolder/i;
     for (const file of sourceFiles(srcDir)) {
       // This test carries the words; statusChips.test.ts names the clock chip's "unconfirmed"
-      // case (the operator's clock, not a message's roger).
-      if (file.endsWith("journal.test.ts") || file.endsWith("statusChips.test.ts")) {
+      // case (the operator's clock, not a message's roger); db.test.ts tests the migration that
+      // deletes the old keys, which names them (P5-03).
+      if (/[\\/](journal|statusChips|db)\.test\.ts$/.test(file)) {
         continue;
       }
       const lines = readFileSync(file, "utf8").split("\n");
       for (const [index, line] of lines.entries()) {
         if (file.endsWith("types.ts") && index < 40 && line.startsWith("//")) {
+          continue;
+        }
+        // The two keys the version 3 migration deletes (P5-03).
+        if (file.endsWith("db.ts") && line.startsWith("const DROPPED_")) {
+          continue;
+        }
+        if (file.endsWith("db.ts") && line.includes("key === DROPPED_")) {
           continue;
         }
         expect(line, `${file}:${index + 1}`).not.toMatch(gone);
@@ -257,7 +265,7 @@ describe("the journal screen", () => {
     expect(handover.match(/<RowHistory/g)).toHaveLength(3);
     expect(handover).toContain("openRow = openRow === id ? null : id");
     expect(handover).toContain('onShortcut("cancel"');
-    expect(read("components/OpenItemsPanel.svelte")).toContain("onselect(item.message.id)");
+    expect(read("components/UndeliveredPanel.svelte")).toContain("onselect(item.message.id)");
     expect(read("pages/JournalPage.svelte")).toContain("timeline?.scrollToEntry(id)");
   });
 
@@ -301,7 +309,7 @@ describe("the journal screen", () => {
     expect(page).toMatch(
       /<PointsPanel\s+\{points\}\s+\{labels\}\s+register=\{sortedRegister\}\s+\{assignments\}\s+filter=\{filter\?\.id \?\? null\}\s+onfilter=\{filterTo\}\s+onselect=\{showEntry\}\s+onclose=\{closePointWith\}/,
     );
-    expect(page.indexOf("<PointsPanel")).toBeLessThan(page.indexOf("<OpenItemsPanel"));
+    expect(page.indexOf("<PointsPanel")).toBeLessThan(page.indexOf("<UndeliveredPanel"));
     // The Points card: a jump button per open point with the age and the origin, Close with
     // the reason in place, the closed ones behind a toggle.
     const panel = read("components/PointsPanel.svelte");
@@ -646,8 +654,8 @@ describe("the journal screen", () => {
   });
 
   it("every screen reads a text through currentText (P3-02)", () => {
-    expect(read("components/OpenItemsPanel.svelte")).toContain("{item.text}");
-    expect(read("components/OpenItemsPanel.svelte")).not.toContain("item.message.text");
+    expect(read("components/UndeliveredPanel.svelte")).toContain("{item.text}");
+    expect(read("components/UndeliveredPanel.svelte")).not.toContain("item.message.text");
     const handover = read("pages/HandoverPage.svelte");
     expect(handover.match(/currentText\(view\.entry, view\.corrections\)/g)).toHaveLength(2);
     expect(handover).toContain("correctionsByTarget(entries)");
@@ -665,7 +673,7 @@ describe("the journal screen", () => {
     expect(handover.match(/<StatusColumnHead \/>/g)).toHaveLength(2);
     expect(handover).toContain('<span class="row-meta age" title={t("handover.column.age")}');
     expect(handover).not.toContain('class="row-strip strip"');
-    const open = read("components/OpenItemsPanel.svelte");
+    const open = read("components/UndeliveredPanel.svelte");
     expect(open).toContain("<StatusSlots strip={item.strip} />");
     expect(open).not.toContain("statusChip");
     // The queue's table keeps its chip, with the column's symbol in it instead of the dot
@@ -887,8 +895,9 @@ describe("the journal screen", () => {
     expect(print).toContain('{view.status === null ? "" : t(`journal.status.${view.status}`)}');
     for (const catalog of ["i18n/en.json", "i18n/da.json"]) {
       const text = read(catalog);
-      expect(text, catalog).toMatch(/"handover\.givenUp\.resentReason": "[^"]*\{via\}"/);
-      expect(text, catalog).not.toMatch(/"handover\.givenUp\.resent(Done|Reason)": "[^"]*\{n\}/);
+      // The reason is a fixed text since P5-03 (store/handoff.ts), no translation.
+      expect(text, catalog).not.toContain("handover.givenUp.resentReason");
+      expect(text, catalog).not.toMatch(/"handover\.givenUp\.resentDone": "[^"]*\{n\}/);
     }
     // The dead code and strings are gone from every source under src/.
     const gone = [
@@ -953,7 +962,7 @@ describe("the journal screen", () => {
     expect(compose).not.toMatch(/radioReady &&\s*!busy/);
     expect(compose).toContain("disabled={disabledReason !== null}");
     // The help line on the "Undelivered messages" card while the hub's queue is paused.
-    const open = read("components/OpenItemsPanel.svelte");
+    const open = read("components/UndeliveredPanel.svelte");
     expect(open).toContain("{#if pausedCount > 0}");
     expect(open).toContain('{t("journal.undelivered.paused", { n: pausedCount })}');
     expect(read("pages/JournalPage.svelte")).toContain('queue.phase === "paused"');
@@ -961,7 +970,7 @@ describe("the journal screen", () => {
     const en = JSON.parse(read("i18n/en.json")) as Record<string, string>;
     const da = JSON.parse(read("i18n/da.json")) as Record<string, string>;
     expect(en["journal.undelivered.paused"]).toBe(
-      "{n} waiting — no radio connected. Open a message to give it up by hand.",
+      "{n} wait for the radio: open one to give it up.",
     );
     expect(da["journal.undelivered.paused"]).toContain("{n} venter");
     expect(en["radio.error.transmitting"]).toBeDefined();
@@ -1019,7 +1028,7 @@ describe("the journal screen", () => {
     expect(timeline).toContain('<Icon name="close" />{t("journal.action.status")}');
     expect(read("lib/shortcuts.ts")).not.toMatch(/closeMessage|"l":|\bL\b/);
     // The side card: undelivered messages, a jump button per row and nothing else on it.
-    const open = read("components/OpenItemsPanel.svelte");
+    const open = read("components/UndeliveredPanel.svelte");
     expect(open).toContain('{t("journal.undelivered.title")}');
     expect(open).toContain("UndeliveredItem");
     expect(open).not.toMatch(/canClose|onclose|data-close-form|row-actions/);
@@ -1027,7 +1036,7 @@ describe("the journal screen", () => {
     // Over the filtered list since P4-14 (`shown` is every entry while no point is selected).
     expect(journal).toContain("undeliveredItems(shown)");
     expect(journal).toContain(
-      "<OpenItemsPanel groups={undelivered} {labels} {pausedCount} onselect={showEntry} />",
+      "<UndeliveredPanel groups={undelivered} {labels} {pausedCount} onselect={showEntry} />",
     );
     expect(journal).not.toMatch(/closeByHand|canClose/);
     // The journal view: the list is pending, sent and given up, oldest first; the handover's
@@ -1106,7 +1115,7 @@ describe("the journal screen", () => {
   });
 
   it("the side cards are cards with the count in the title", () => {
-    for (const file of ["components/OpenItemsPanel.svelte", "components/LastHeardPanel.svelte"]) {
+    for (const file of ["components/UndeliveredPanel.svelte", "components/LastHeardPanel.svelte"]) {
       const text = read(file);
       expect(text, file).toContain('class="card"');
       expect(text, file).toContain('class="count"');

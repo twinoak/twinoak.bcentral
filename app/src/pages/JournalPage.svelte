@@ -62,7 +62,7 @@
   import Icon from "../components/Icon.svelte";
   import LastHeardPanel from "../components/LastHeardPanel.svelte";
   import ManualEntryForm from "../components/ManualEntryForm.svelte";
-  import OpenItemsPanel from "../components/OpenItemsPanel.svelte";
+  import UndeliveredPanel from "../components/UndeliveredPanel.svelte";
   import PointsPanel from "../components/PointsPanel.svelte";
   import SetupCard from "../components/SetupCard.svelte";
   import Timeline from "../components/Timeline.svelte";
@@ -469,7 +469,7 @@
         onrelease={release}
         readOnly={readOnly || !incidentOpen}
       />
-      <OpenItemsPanel groups={undelivered} {labels} {pausedCount} onselect={showEntry} />
+      <UndeliveredPanel groups={undelivered} {labels} {pausedCount} onselect={showEntry} />
       <LastHeardPanel rows={heardRows} />
     </aside>
   </div>

@@ -163,7 +163,7 @@
 
 <section class="card" aria-labelledby="points-heading" data-points>
   <h2 id="points-heading" class="card-title" title={t("journal.points.help")}>
-    <span
+    <span class="title-text"
       >{t("journal.points.title")}
       <span class="count">({t("journal.points.openCount", { n: open.length })})</span></span
     >
@@ -309,6 +309,17 @@
   /* Layout only. */
   h3 {
     margin: var(--s-3) 0 var(--s-1);
+  }
+
+  /* In the 320 px column the title and its buttons do not fit one line: the buttons move to
+     a second one together, and neither breaks inside itself (P5-03). */
+  .card-title {
+    flex-wrap: wrap;
+  }
+
+  .title-text,
+  .card-actions {
+    white-space: nowrap;
   }
 
   .card-actions {

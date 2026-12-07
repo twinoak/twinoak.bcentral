@@ -131,10 +131,11 @@ function networkBlock(status: BoxStatus): StatusBlock {
   if (interfaces !== undefined) {
     tables.push({
       key: "interfaces",
-      columns: ["name", "role", "mac", "ipv4", "state"],
+      columns: ["name", "role", "driver", "mac", "ipv4", "state"],
       rows: interfaces.map((item) => [
         item.name,
         t(`box.role.${item.role}`),
+        text(item.driver),
         text(item.mac),
         text(item.ipv4),
         item.state,

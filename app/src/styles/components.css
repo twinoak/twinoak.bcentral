@@ -646,6 +646,12 @@ button.chip:hover {
   grid-template-columns: minmax(0, 1fr) max-content;
 }
 
+/* Incoming messages alone (the handover's unanswered list, P5-03): time | who | body, with no
+   status column to keep empty and a shorter who, so the text has the room. */
+.rows-in {
+  grid-template-columns: max-content fit-content(9rem) minmax(0, 1fr);
+}
+
 /* One column of monospaced 13 px lines (the radio log, newest first). */
 .rows-log {
   grid-template-columns: minmax(0, 1fr);
@@ -1575,6 +1581,46 @@ button.chip:hover {
   }
 }
 
+/* The extra-large size below 2200 px (P5-03): at 36 px half a 1920 px wall is too narrow for a
+   journal row, so the latest lines go under the other two, across the width. Height is what is
+   short then: the header's chips get one line of their own and the cards less padding. */
+@media (min-width: 1600px) and (max-width: 2199px) {
+  :root[data-board-size="xl"] .board-head {
+    grid-template-columns: minmax(0, 1fr) max-content max-content;
+  }
+
+  :root[data-board-size="xl"] .board-incident {
+    max-width: none;
+  }
+
+  :root[data-board-size="xl"] .board-chips {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+
+  :root[data-board-size="xl"] .board-columns {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  :root[data-board-size="xl"] .board-col[data-board-col="latest"] {
+    grid-column: 1 / -1;
+  }
+
+  :root[data-board-size="xl"] .board-col {
+    padding: var(--s-2) var(--s-4);
+  }
+
+  /* One line of quiet radios: a second would cost the latest lines one of their few rows. */
+  :root[data-board-size="xl"] .board-quiet {
+    padding: var(--s-2) var(--s-4);
+  }
+
+  :root[data-board-size="xl"] .board-quiet-chips {
+    max-height: 1.5rem;
+  }
+}
+
 .board-col {
   display: flex;
   flex-direction: column;
@@ -1675,9 +1721,9 @@ button.chip:hover {
   justify-self: end;
 }
 
-/* Quiet radios: a strip of chips at the bottom, the quietest first — one line of them (the
-   count in the title says how many there are; what does not fit the line is not shown), so the
-   columns keep their twelve rows. */
+/* Quiet radios: a strip of chips at the bottom, the quietest first — one line of them, a second
+   when they need it (P5-03); the count in the title says how many there are, and what does not
+   fit two lines is not shown. */
 .board-quiet {
   display: flex;
   align-items: baseline;
@@ -1691,7 +1737,7 @@ button.chip:hover {
   flex: 1 1 auto;
   flex-wrap: wrap;
   gap: var(--s-2) var(--s-3);
-  height: 1.5rem;
+  max-height: calc(2 * 1.5rem + var(--s-2));
   min-width: 0;
   overflow: hidden;
 }

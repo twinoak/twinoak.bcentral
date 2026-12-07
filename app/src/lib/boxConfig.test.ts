@@ -3,8 +3,18 @@
 // fills in, and the BoxConfig the drafts become — the contract's own example when the example's
 // values are typed.
 
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
+  APN_PATTERN,
+  ASSOCIATION_NAME_PATTERN,
+  BOX_NAME_PATTERN,
+  CERT_EMAIL_PATTERN,
+  CERT_TOKEN_PATTERN,
+  PASSPHRASE_PATTERN,
+  SSH_KEY_PATTERN,
+  SSID_PATTERN,
+  TIMEZONE_PATTERN,
   boxUrl,
   browserTimezone,
   checkAll,
@@ -87,7 +97,50 @@ describe("the configuration's rules", () => {
     expect(checkAll(later, false, false)).toEqual({ certToken: "certToken" });
   });
 
-  it("the agent's rule refuses what the contract's pattern allows: quotes, hashes, backslashes, semicolons, edge spaces", () => {
+  it("every pattern is the contract's, character for character", () => {
+    const contract = readFileSync(
+      new URL("../../../contract/sync-api.openapi.yaml", import.meta.url),
+      "utf8",
+    );
+    const patterns = new Set(
+      [...contract.matchAll(/^\s+pattern: (".*")$/gm)].map((match) => JSON.parse(match[1] ?? "")),
+    );
+    for (const pattern of [
+      BOX_NAME_PATTERN,
+      ASSOCIATION_NAME_PATTERN,
+      SSID_PATTERN,
+      PASSPHRASE_PATTERN,
+      APN_PATTERN,
+      TIMEZONE_PATTERN,
+      SSH_KEY_PATTERN,
+      CERT_TOKEN_PATTERN,
+      CERT_EMAIL_PATTERN,
+    ]) {
+      // A JS literal escapes the slash, a JSON string does not.
+      const source = pattern.source.replaceAll("\\/", "/");
+      expect(patterns.has(source), source).toBe(true);
+    }
+  });
+
+  it("the certificate's e-mail is optional with every provider, checked when typed and sent only then", () => {
+    expect(toBoxConfig(example).certificate.email).toBeUndefined();
+    const typed = { ...example, certEmail: "drift@example.org" };
+    expect(checkAll(typed, true, false)).toEqual({});
+    expect(toBoxConfig(typed).certificate.email).toBe("drift@example.org");
+    expect(draftsFrom(toBoxConfig(typed)).certEmail).toBe("drift@example.org");
+    const manual = { ...typed, certProvider: "manual" as const };
+    expect(toBoxConfig(manual).certificate).toEqual({
+      provider: "manual",
+      email: "drift@example.org",
+    });
+    for (const bad of ["drift", "drift@", "a b@example.org", "drift@example.org\n"]) {
+      expect(checkAll({ ...manual, certEmail: bad }, true, false), bad).toEqual({
+        certEmail: "certEmail",
+      });
+    }
+  });
+
+  it("the contract's pattern refuses what the agent cannot render: quotes, hashes, backslashes, semicolons, edge spaces", () => {
     expect(checkSsid("BCentral-GVF")).toBeNull();
     expect(checkSsid("Café Wifi")).toBeNull();
     expect(checkSsid("BCentral#GVF")).toBe("ssidUnsafe");

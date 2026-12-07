@@ -6,7 +6,8 @@
 // then the apply: the configuration is saved (PUT /box/config), applied (POST /box/apply, the
 // agent's per-item result), the box is paired with the internet hub when a code was typed and
 // the uplink is up, and the status is watched for the uplink, the certificate and the switch to
-// operational mode. The wizard enrols no device (the contract's first-device rule: a browser on
+// operational mode; once the box has switched the polling stops for good (P5-03: nothing answers
+// here any more) and the screen sends the operator to the new address. The wizard enrols no device (the contract's first-device rule: a browser on
 // http://192.168.4.1 has no key store; the first browser on https://<name> comes in with the
 // admin password). Every rule a field obeys is lib/boxConfig.ts's (the contract's patterns);
 // every refusal keeps the hub's code so the screen says one sentence.
@@ -151,6 +152,8 @@ export function createWizard(deps: WizardDeps): Wizard {
   let pairResult: Peer | null = $state.raw(null);
   let pairError: BoxActionError | null = $state.raw(null);
   let pairingWaited = $state(0);
+  // The box has left setup mode: nothing is polled any more.
+  let switched = $state(false);
   let stopPolling: (() => void) | null = null;
 
   const status = () => deps.box.status();
@@ -162,6 +165,9 @@ export function createWizard(deps: WizardDeps): Wizard {
   }
 
   async function start(): Promise<void> {
+    if (switched) {
+      return;
+    }
     if (stopPolling === null) {
       const timer = setInterval(() => void tick(), deps.pollMs ?? STATUS_POLL_MS);
       stopPolling = () => clearInterval(timer);
@@ -336,13 +342,35 @@ export function createWizard(deps: WizardDeps): Wizard {
     }
   }
 
+  // Whether the box has switched. The switch drops every setup session and moves the box to
+  // HTTPS, so the status seldom says it itself: without one the public presence route is asked
+  // (404 outside setup mode), and a box that had its certificate and no longer answers here has
+  // gone to its own name (http://192.168.4.1 redirects there, which a page cannot follow).
+  async function hasSwitched(current: BoxStatus | null): Promise<boolean> {
+    if (current !== null) {
+      return current.mode === "operational";
+    }
+    const left = await deps.box.leftSetup();
+    return left ?? certState(status(), false) === "issued";
+  }
+
   async function tick(): Promise<void> {
+    if (switched) {
+      return;
+    }
     if (!loggedIn) {
       // Before a session the window is the one public fact of a box in setup mode.
       presence = await deps.box.presence();
       return;
     }
     const current = await deps.box.refreshStatus();
+    if (applyPhase === "watching") {
+      if (await hasSwitched(current)) {
+        switched = true;
+        stop();
+      }
+      return;
+    }
     if (applyPhase !== "pairing" || pairingStarted || pairingStartedAt === null) {
       return;
     }
@@ -426,9 +454,10 @@ export function createWizard(deps: WizardDeps): Wizard {
     pairError: () => pairError,
     pairingWaitedSeconds: () => pairingWaited,
     pairingWaitSeconds: () => Math.round(uplinkWaitMs / 1000),
-    certState: () => certState(status(), drafts.certProvider === "manual"),
+    // A box switches only with its certificate in place.
+    certState: () => (switched ? "issued" : certState(status(), drafts.certProvider === "manual")),
     uplinkUp: () => status()?.uplink?.up === true,
-    modeSwitched: () => status()?.mode === "operational",
+    modeSwitched: () => switched,
     boxUrl: () => boxUrl(drafts.boxName, domain),
     label,
     start,
