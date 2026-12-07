@@ -1,0 +1,21 @@
+﻿# P5-03 attempt 1 - exit 0 - 25 min - model claude-opus-5-5 - session 3ebb0eda-66b7-4d43-ab29-69985723011f - turns 325 - cost USD 16.224688199999996 - models used: claude-opus-5-5
+
+P5-03 is built and committed as `f38ae63` on `task/P5-03-app-polish-and-contract-client-side`, not merged. The tree is clean, and no process or container from this run is left.
+
+**Verify**
+- **App:** check, lint, test and build all exit 0, with 773 tests passed.
+- **Screenshots:** the set was regenerated with the final styling.
+- **e2e:** 22 of 22 passed, including the new step for the courier handoff and the point close.
+- **Not run:** `dotnet test`. The only hub change is the app build line in its Dockerfile, which the e2e run builds.
+
+**Before setting up a box with this build:** leave the wizard's new certificate e-mail field empty until P5-05 is in. The box agent doesn't know that field yet, so a filled-in address should make Apply fail. I read this from the agent's code and did not try it.
+
+**Worth knowing**
+- **One deviation:** at size `xl` on screens 1600ÔÇô2199 px wide, the board's quiet-radio strip stays on one line instead of two. Even so, a 1920 ├ù 1080 projector shows only two full rows of the latest list and part of a third. At size `l` it shows twelve.
+- **Retry all:** the queue's button still includes messages that went by courier, because the hub doesn't know the new rule.
+- **Old courier handoffs:** messages with the English reason "sent via Courier" stay in the undelivered lists; only the Danish reasons are recognised.
+- **Open tabs:** a browser tab still running the old version holds back the database upgrade until it is closed or reloaded.
+
+The report, `tasks/phase-5/reports/P5-03.md`, has the rest, including the Danish texts for P5-08 and two questions for you: whether `xl` is worth keeping at 1920 ├ù 1080, and whether "Retry all" should skip couriered messages.
+
+## stderr
