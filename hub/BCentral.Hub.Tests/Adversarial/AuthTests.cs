@@ -254,7 +254,7 @@ public sealed class AuthTests
         Assert.Equal(hashBefore, rig.Hub.Store.Association(rig.A)!.AdminPasswordHash);
         // Nor the hubs' routes: devices and passwords are pushed by peers only.
         Assert.Equal(ErrorCodes.HubRoleRequired, await HubClient.Code(await staff.Post("/sync/devices", new JsonObject { ["hubId"] = rig.Hub.HubId, ["devices"] = new JsonArray() })));
-        Assert.Equal(ErrorCodes.HubRoleRequired, await HubClient.Code(await staff.Post("/sync/passwords", new JsonObject { ["staffPasswordHash"] = hashBefore, ["adminPasswordHash"] = hashBefore, ["updatedAt"] = HubClient.NowPlus(TimeSpan.FromHours(1)) })));
+        Assert.Equal(ErrorCodes.HubRoleRequired, await HubClient.Code(await staff.Post("/sync/association", new JsonObject { ["staffPasswordHash"] = hashBefore, ["adminPasswordHash"] = hashBefore, ["requireSignatures"] = false, ["updatedAt"] = HubClient.NowPlus(TimeSpan.FromHours(1)) })));
         rig.AssertNoSecretLogged("staff-takes-the-admin-password");
     }
 

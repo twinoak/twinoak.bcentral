@@ -30,6 +30,11 @@ public enum UpsertOutcome
     DrillChanged,
 }
 
+// A client's write of an incident or a register entry under the hub's stamp (P5-02): the
+// outcome, and the version the hub holds afterwards — the stamped copy when Accepted, the held
+// one when Known, null when refused.
+public sealed record StampedUpsert(UpsertOutcome Outcome, JsonObject? Stored);
+
 public sealed record DeviceWatermark(string DeviceId, long MaxSeq);
 
 // GET /sync/summary minus the event sequence, which belongs to the HTTP layer (P4-03).

@@ -38,7 +38,14 @@ public sealed record PushResult(
     IReadOnlyList<RejectedObject> Rejected,
     IReadOnlyList<JsonObject> AcceptedIncidents,
     IReadOnlyList<JsonObject> AcceptedRegister,
-    IReadOnlyList<JsonObject> AcceptedEntries);
+    IReadOnlyList<JsonObject> AcceptedEntries)
+{
+    // The incidents and register entries stored under the hub's own stamp (a client's push,
+    // P5-02): what the client sent as updatedAt and what the hub wrote instead.
+    public IReadOnlyList<StampedObject> Stamped { get; init; } = [];
+}
+
+public sealed record StampedObject(string Kind, string Id, string ClientUpdatedAt, string HubUpdatedAt);
 
 // The envelope itself did not have the contract's shape (format, version, deviceId, exportedAt
 // and the three arrays): the whole body is refused — 400 invalid_body on the wire.
@@ -65,13 +72,18 @@ public static class Union
     // return a reject reason (not_your_device, unknown_device, hub_only, device_revoked,
     // bad_signature, signature_required) or null to let it through. Null: no rule, every
     // valid entry is taken — what a trusted import (the CLI, the tests) does.
-    public static PushResult Import(SqliteStore store, string associationId, JsonObject envelope, Func<JsonObject, string?>? ownership = null)
+    //
+    // `stamp` is the hub's clock when the envelope is a client's (a staff or admin session,
+    // P5-02): the updatedAt of its incidents and register entries is not asked, a version whose
+    // content is new is stored under the hub's stamp, and the accepted lists carry the stamped
+    // copies. Null — a hub's push, a trusted import — keeps every stamp and lets the newest win.
+    public static PushResult Import(SqliteStore store, string associationId, JsonObject envelope, Func<JsonObject, string?>? ownership = null, DateTimeOffset? stamp = null)
     {
         CheckFrame(store.Validator, envelope);
-        return store.Transact(writer => Import(writer, associationId, envelope, ownership));
+        return store.Transact(writer => Import(writer, associationId, envelope, ownership, stamp));
     }
 
-    public static PushResult Import(SqliteStore.Writer writer, string associationId, JsonObject envelope, Func<JsonObject, string?>? ownership = null)
+    public static PushResult Import(SqliteStore.Writer writer, string associationId, JsonObject envelope, Func<JsonObject, string?>? ownership = null, DateTimeOffset? stamp = null)
     {
         var accepted = 0;
         var known = 0;
@@ -79,16 +91,24 @@ public static class Union
         var acceptedIncidents = new List<JsonObject>();
         var acceptedRegister = new List<JsonObject>();
         var acceptedEntries = new List<JsonObject>();
+        var stamped = new List<StampedObject>();
 
         foreach (var incident in Objects(envelope, "incidents", RejectKinds.Incident, rejected))
         {
             try
             {
-                switch (writer.UpsertIncident(associationId, incident))
+                var upsert = stamp is null
+                    ? new StampedUpsert(writer.UpsertIncident(associationId, incident), incident)
+                    : writer.IngestIncident(associationId, incident, stamp.Value);
+                switch (upsert.Outcome)
                 {
                     case UpsertOutcome.Accepted:
                         accepted++;
-                        acceptedIncidents.Add(incident);
+                        acceptedIncidents.Add(upsert.Stored!);
+                        if (stamp is not null)
+                        {
+                            stamped.Add(Stamped(RejectKinds.Incident, incident, upsert.Stored!));
+                        }
                         break;
                     case UpsertOutcome.Known:
                         known++;
@@ -108,11 +128,18 @@ public static class Union
         {
             try
             {
-                switch (writer.UpsertRegisterEntry(associationId, entry))
+                var upsert = stamp is null
+                    ? new StampedUpsert(writer.UpsertRegisterEntry(associationId, entry), entry)
+                    : writer.IngestRegisterEntry(associationId, entry, stamp.Value);
+                switch (upsert.Outcome)
                 {
                     case UpsertOutcome.Accepted:
                         accepted++;
-                        acceptedRegister.Add(entry);
+                        acceptedRegister.Add(upsert.Stored!);
+                        if (stamp is not null)
+                        {
+                            stamped.Add(Stamped(RejectKinds.Register, entry, upsert.Stored!));
+                        }
                         break;
                     case UpsertOutcome.Known:
                         known++;
@@ -166,7 +193,12 @@ public static class Union
             }
         }
 
-        return new PushResult(accepted, known, rejected, acceptedIncidents, acceptedRegister, acceptedEntries);
+        return new PushResult(accepted, known, rejected, acceptedIncidents, acceptedRegister, acceptedEntries) { Stamped = stamped };
+    }
+
+    private static StampedObject Stamped(string kind, JsonObject sent, JsonObject stored)
+    {
+        return new StampedObject(kind, Fields.RequireString(stored, "id"), Fields.RequireString(sent, "updatedAt"), Fields.RequireString(stored, "updatedAt"));
     }
 
     // The envelope's frame must have the contract's shape; the objects inside are judged one by

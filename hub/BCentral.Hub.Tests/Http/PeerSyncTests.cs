@@ -3,6 +3,7 @@ using System.Net;
 using System.Text.Json.Nodes;
 using BCentral.Hub.Auth;
 using BCentral.Hub.Core.Journal;
+using BCentral.Hub.Core.Merge;
 using BCentral.Hub.Events;
 using BCentral.Hub.Http;
 using BCentral.Hub.Peers;
@@ -230,10 +231,12 @@ public sealed class PeerSyncTests
         Assert.Equal(5, Entries(rig.Internet, rig.Association));
         Assert.NotNull(rig.Internet.Store.Device(rig.Association, rig.BoxAdmin.DeviceId!));
         Assert.Equal(Roles.Hub, Devices.Role(rig.Internet.Store.Device(rig.Association, rig.Box.HubId)!.Device));
-        // The counts: 2 register + 3 devices (the internet hub itself, its admin, the box's login
-        // device) + 1 incident + 2 notes pulled; 2 devices + 1 incident + 3 notes pushed.
+        // The counts: 2 register + 3 devices (the internet hub itself, its admin, and the box's
+        // own row as the pairing made it there — the same id, P5-02) + 1 incident + 2 notes
+        // pulled; 1 device (the table's laptop; the box's own row is the one the internet hub
+        // already holds) + 1 incident + 3 notes pushed.
         Assert.Equal(8, first["pulled"]!.GetValue<int>());
-        Assert.Equal(6, first["pushed"]!.GetValue<int>());
+        Assert.Equal(5, first["pushed"]!.GetValue<int>());
         Assert.Null(first["error"]);
 
         // The round was visible: `peer` events with syncing true and then the outcome.
@@ -403,6 +406,155 @@ public sealed class PeerSyncTests
         Assert.Equal(ErrorCodes.DeviceRevoked, Fields.String(rig.LastAttempt()!, "error"));
         Assert.Equal(1, Entries(rig.Internet, rig.Association));
         Assert.Equal(2, Entries(rig.Box, rig.Association));
+    }
+
+    // P5-02 (P4-12's two rows for one key): pairing enrols the box under its own hubId, so the
+    // device the box logs in as, the device its entries carry and the device `bcentral box list`
+    // shows are one row on both hubs — and revoking it refuses what the box signs, not only its
+    // logins.
+    [Fact]
+    public async Task The_box_is_one_device_row_on_both_hubs_and_box_revoke_refuses_what_it_signs()
+    {
+        await using var rig = new Rig();
+        await rig.Start();
+        var tableIncident = Ulids.New();
+        await rig.BoxAdmin.Push(Fixtures.Envelope(rig.BoxAdmin.DeviceId!,
+            [Incident(tableIncident, "Ved bordet", rig.BoxAdmin.DeviceId!, "2026-12-06T10:00:00Z")],
+            [],
+            [Note(rig.BoxAdmin.DeviceId!, 1, tableIncident, "bord 1", "2026-12-06T10:01:00Z")]));
+        await rig.Pair();
+        var pairingAttempt = Fields.RequireString(rig.LastAttempt()!, "at");
+        rig.Box.SetUplink(true);
+        await rig.RoundAfter(pairingAttempt, "the first round");
+        Assert.True(rig.LastAttempt()!["ok"]!.GetValue<bool>(), Fields.Serialize(rig.LastAttempt()!));
+
+        // One key, one row, one id — on the internet hub and on the box, and the same version.
+        var boxKey = DeviceKeys.Thumbprint(rig.Box.Store.PublicKey);
+        var rows = new List<JsonObject>();
+        foreach (var hub in new[] { rig.Internet, rig.Box })
+        {
+            var row = Assert.Single(hub.Store.AllDevices(rig.Association), d => DeviceKeys.Thumbprint(Devices.PublicKey(d.Device)) == boxKey);
+            Assert.Equal(rig.Box.HubId, Fields.String(row.Device, "deviceId"));
+            Assert.Equal(Roles.Hub, Devices.Role(row.Device));
+            // Two hubs, two hub devices: the internet hub's own and the box's.
+            Assert.Equal(2, hub.Store.AllDevices(rig.Association).Count(d => Devices.Role(d.Device) == Roles.Hub));
+            rows.Add(row.Device);
+        }
+        Assert.Equal(Fields.Serialize(rows[0]), Fields.Serialize(rows[1]));
+        Assert.Equal(rig.Box.HubId, rig.LoginDeviceId);
+        Assert.Equal(rig.Box.HubId, Fields.String(Assert.Single(rig.Internet.Store.Peers(rig.Association)), "hubId"));
+
+        // What the box itself writes (the radio facts) carries that id and passes on the internet hub.
+        JsonObject OwnNote(string text)
+        {
+            return rig.Box.Store.AppendHubEntry(rig.Association, new JsonObject
+            {
+                ["incidentId"] = tableIncident,
+                ["timestamp"] = Timestamps.Wire(rig.Box.Clock.Now),
+                ["clockTrust"] = ClockTrusts.Unknown,
+                ["operator"] = "hub",
+                ["type"] = EntryTypes.Note,
+                ["text"] = text,
+            });
+        }
+
+        var before = OwnNote("boksens egen, før tabet");
+        Assert.Equal(rig.Box.HubId, Fields.String(before, "deviceId"));
+        var firstAt = Fields.RequireString(rig.LastAttempt()!, "at");
+        Assert.Equal(HttpStatusCode.Accepted, (await rig.BoxAdmin.Post($"/peers/{rig.PeerId}/sync-now")).StatusCode);
+        await rig.RoundAfter(firstAt, "the round with the box's own entry");
+        Assert.True(rig.LastAttempt()!["ok"]!.GetValue<bool>(), Fields.Serialize(rig.LastAttempt()!));
+        Assert.NotNull(rig.Internet.Store.Entry(rig.Association, Fields.RequireString(before, "id")));
+
+        // `bcentral box list` shows that row, and `bcentral box revoke` revokes it.
+        var listed = new StringWriter();
+        Assert.Equal(0, Cli.Run(["box", "list", "--data", rig.Internet.DataDirectory, "--contract", Fixtures.ContractDirectory], listed, new StringWriter(), new StringReader("")));
+        Assert.Contains($"box      gvf              {rig.Box.HubId}", listed.ToString(), StringComparison.Ordinal);
+        Assert.Equal(0, Cli.Run(["box", "revoke", "gvf", "--data", rig.Internet.DataDirectory, "--contract", Fixtures.ContractDirectory], new StringWriter(), new StringWriter(), new StringReader("")));
+        Assert.True(Devices.IsRevoked(rig.Internet.Store.Device(rig.Association, rig.Box.HubId)!.Device));
+
+        // The lost box keeps writing; its round is refused from that moment.
+        var after = OwnNote("boksens egen, efter tabet");
+        var goodAt = Fields.RequireString(rig.LastAttempt()!, "at");
+        Assert.Equal(HttpStatusCode.Accepted, (await rig.BoxAdmin.Post($"/peers/{rig.PeerId}/sync-now")).StatusCode);
+        await rig.RoundAfter(goodAt, "the refused round");
+        Assert.Equal(ErrorCodes.DeviceRevoked, Fields.String(rig.LastAttempt()!, "error"));
+        Assert.Null(rig.Internet.Store.Entry(rig.Association, Fields.RequireString(after, "id")));
+
+        // And by any other road: another paired hub that relays the lost box's entry — signed
+        // with the box's own key, a signature that verifies — is told device_revoked for it.
+        // (With P4-12's two rows the revoked one was the login device, and this entry, carried
+        // by the other row, went in.)
+        var relayCode = rig.Internet.Services.GetRequiredService<Invitations>().MintPairing(rig.Association, "second").Code;
+        var relay = rig.Internet.NewClient();
+        await relay.EnrollWithCode(relayCode, "second");
+        await relay.LoginOrThrow();
+        var relayed = await relay.Push(Fixtures.Envelope(relay.DeviceId!, [], [], [Fields.Clone(after)]));
+        var rejected = (JsonObject)Assert.Single(relayed["rejected"]!.AsArray())!;
+        Assert.Equal(RejectReasons.DeviceRevoked, Fields.String(rejected, "reason"));
+        Assert.Equal(0, relayed["accepted"]!.GetValue<long>());
+        Assert.Null(rig.Internet.Store.Entry(rig.Association, Fields.RequireString(after, "id")));
+    }
+
+    // P5-02: the association data goes both ways in a round. A password changed at home reaches
+    // the table (P4-12 pushed the box's hashes and never took the internet hub's), and the
+    // signature rule cannot be off on one hub of the association and on on the other.
+    [Fact]
+    public async Task A_password_changed_on_the_internet_hub_and_the_signature_rule_reach_the_box_in_a_round()
+    {
+        await using var rig = new Rig();
+        await rig.Start();
+        await rig.Pair();
+        var pairingAttempt = Fields.RequireString(rig.LastAttempt()!, "at");
+        rig.Box.SetUplink(true);
+        await rig.RoundAfter(pairingAttempt, "the first round");
+        Assert.True(rig.LastAttempt()!["ok"]!.GetValue<bool>(), Fields.Serialize(rig.LastAttempt()!));
+        var staff = rig.Box.NewClient();
+        await staff.EnrollWithCode(await rig.BoxAdmin.Invite(), "a laptop at the table");
+        Assert.Equal(HttpStatusCode.OK, (await staff.Get("/sync/summary")).StatusCode);
+
+        // At home the admin changes the staff password; the clocks have moved on since pairing.
+        rig.MoveClocks(TimeSpan.FromSeconds(2));
+        var changed = await rig.InternetAdmin.Post("/admin/password", new JsonObject { ["role"] = Roles.Staff, ["newPassword"] = "hjemme-kaffe-lygte-9" });
+        Assert.Equal(HttpStatusCode.NoContent, changed.StatusCode);
+        var atHome = rig.Internet.Store.Association(rig.Association)!;
+        Assert.NotEqual(atHome.StaffPasswordHash, rig.Box.Store.Association(rig.Association)!.StaffPasswordHash);
+
+        var firstAt = Fields.RequireString(rig.LastAttempt()!, "at");
+        Assert.Equal(HttpStatusCode.Accepted, (await rig.BoxAdmin.Post($"/peers/{rig.PeerId}/sync-now")).StatusCode);
+        await rig.RoundAfter(firstAt, "the round after the change at home");
+        Assert.True(rig.LastAttempt()!["ok"]!.GetValue<bool>(), Fields.Serialize(rig.LastAttempt()!));
+        var atTable = rig.Box.Store.Association(rig.Association)!;
+        Assert.Equal(atHome.StaffPasswordHash, atTable.StaffPasswordHash);
+        Assert.Equal(atHome.AdminPasswordHash, atTable.AdminPasswordHash);
+        Assert.Equal(atHome.UpdatedAt, atTable.UpdatedAt);
+        // The staff role is logged out at the table, the admin is not, and the new password logs in.
+        Assert.Equal(HttpStatusCode.Unauthorized, (await staff.Get("/sync/summary")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await rig.BoxAdmin.Get("/sync/summary")).StatusCode);
+        Assert.Equal(ErrorCodes.BadPassword, await HubClient.Code(await staff.Login(HubFixture.StaffPassword)));
+        Assert.Equal(HttpStatusCode.OK, (await staff.Login("hjemme-kaffe-lygte-9")).StatusCode);
+        Assert.Contains(rig.Box.Store.AuditPage(rig.Association, null, 50), row => Fields.String(row, "event") == AuditEvents.PasswordChanged && Fields.String(row, "role") == Roles.Staff && Fields.String(row, "detail") == "synced from peer " + rig.Internet.HubId);
+
+        // The signature rule turned off on the box by its operator is the association's newest
+        // version: the next round carries it to the internet hub.
+        rig.MoveClocks(TimeSpan.FromSeconds(2));
+        rig.Box.Store.SetRequireSignatures(rig.Association, false, rig.Box.Clock.Now);
+        var secondAt = Fields.RequireString(rig.LastAttempt()!, "at");
+        Assert.Equal(HttpStatusCode.Accepted, (await rig.BoxAdmin.Post($"/peers/{rig.PeerId}/sync-now")).StatusCode);
+        await rig.RoundAfter(secondAt, "the round with the rule off");
+        Assert.False(rig.Internet.Store.Association(rig.Association)!.RequireSignatures);
+        // Turned on again at home: back to the box with the round after.
+        rig.MoveClocks(TimeSpan.FromSeconds(2));
+        rig.Internet.Store.SetRequireSignatures(rig.Association, true, rig.Internet.Clock.Now);
+        var thirdAt = Fields.RequireString(rig.LastAttempt()!, "at");
+        Assert.Equal(HttpStatusCode.Accepted, (await rig.BoxAdmin.Post($"/peers/{rig.PeerId}/sync-now")).StatusCode);
+        await rig.RoundAfter(thirdAt, "the round with the rule on again");
+        Assert.True(rig.Box.Store.Association(rig.Association)!.RequireSignatures);
+        // No hash in either hub's log.
+        foreach (var line in rig.Box.Logs.Lines.Concat(rig.Internet.Logs.Lines))
+        {
+            Assert.DoesNotContain("pbkdf2-sha256$", line, StringComparison.Ordinal);
+        }
     }
 
     [Fact]

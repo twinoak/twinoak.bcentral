@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json.Nodes;
+using BCentral.Hub.Auth;
 using BCentral.Hub.Core.Journal;
 using BCentral.Hub.Core.Merge;
 using BCentral.Hub.Events;
@@ -147,32 +148,121 @@ public sealed class LimitsTests
     }
 
     [Fact]
-    public async Task Two_hundred_invitations_in_a_minute_are_minted_and_the_hub_is_healthy()
+    public async Task Two_hundred_invitations_in_a_minute_are_three_open_codes_and_197_refusals_and_the_hub_is_healthy()
     {
-        // The contract has no cap on open codes (docs/threat-model.md names the gap): each is
-        // single use, five minutes, five guesses; the per-address request rate is the only brake.
+        // The caps on open codes (sync-protocol.md, P5-02; P4-17 minted all two hundred): three
+        // per minting device, ten per association. Six digits against five guesses a code is
+        // only as good as the number of codes open at once.
         var voucher = rig.Hub.NewClient();
         await voucher.EnrollWithCode(await rig.AdminA.Invite(), "a generous voucher");
         rig.Secret(voucher.Cookie);
-        var codes = new HashSet<string>(StringComparer.Ordinal);
+        var codes = new List<string>();
+        var refusals = 0;
         for (var i = 0; i < 200; i++)
         {
             var response = await voucher.Post("/auth/invitations");
-            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
-            var code = Fields.RequireString(await HubClient.Json(response), "code");
-            Assert.Matches("^[0-9]{6}$", code);
-            Assert.True(codes.Add(code), "two open codes are never equal");
-            rig.Secret(code);
+            if (response.StatusCode == HttpStatusCode.Created)
+            {
+                var code = Fields.RequireString(await HubClient.Json(response), "code");
+                Assert.Matches("^[0-9]{6}$", code);
+                Assert.DoesNotContain(code, codes);
+                codes.Add(code);
+                rig.Secret(code);
+                continue;
+            }
+            Assert.Equal((HttpStatusCode)429, response.StatusCode);
+            var error = await HubClient.Json(response);
+            Assert.Equal(ErrorCodes.InvitationsPaused, Fields.String(error, "code"));
+            // Retry-After is the time until the first of the three expires: within the code's
+            // five minutes, and the header says what the body says.
+            var retry = int.Parse(Assert.Single(response.Headers.GetValues("Retry-After")), System.Globalization.CultureInfo.InvariantCulture);
+            Assert.InRange(retry, 1, (int)Limits.InvitationLifetime.TotalSeconds);
+            Assert.Equal(retry, (int)Fields.Integer((JsonObject)error["details"]!, "retryAfterSeconds")!);
+            refusals++;
         }
-        Assert.Equal(200, codes.Count);
+        Assert.Equal(Limits.OpenInvitationsPerDevice, codes.Count);
+        Assert.Equal(200 - Limits.OpenInvitationsPerDevice, refusals);
+        Assert.Equal(Limits.OpenInvitationsPerDevice, rig.Hub.Store.OpenInvitations(rig.A, Roles.Staff, rig.Hub.Clock.Now).Count(i => i.VoucherDeviceId == voucher.DeviceId));
         await AdversarialRig.AssertHealthy(voucher);
-        // Every one is a real, single-use code: the first enrols, the second use is gone.
+
+        // A used code stops counting: the first enrols a newcomer, a second use is gone, and
+        // the voucher may mint exactly one more.
         var newcomer = rig.Hub.NewClient();
-        await newcomer.EnrollWithCode(codes.First(), "one of two hundred");
+        await newcomer.EnrollWithCode(codes[0], "one of three");
         rig.Secret(newcomer.Cookie);
         var again = rig.Hub.NewClient();
-        Assert.Equal(HttpStatusCode.Gone, (await again.Post("/auth/enroll", new JsonObject { ["code"] = codes.First(), ["deviceName"] = "x", ["publicKey"] = again.Jwk })).StatusCode);
+        Assert.Equal(HttpStatusCode.Gone, (await again.Post("/auth/enroll", new JsonObject { ["code"] = codes[0], ["deviceName"] = "x", ["publicKey"] = again.Jwk })).StatusCode);
+        var fourth = await voucher.Invite();
+        rig.Secret(fourth);
+        Assert.Equal((HttpStatusCode)429, (await voucher.Post("/auth/invitations")).StatusCode);
+
+        // The cap is the device's own: another device of the association still mints, and the
+        // other association's open codes are not counted with A's.
+        rig.Secret(await newcomer.Invite());
+        Assert.DoesNotContain(rig.Hub.Store.OpenInvitations(rig.B, Roles.Staff, rig.Hub.Clock.Now), i => i.VoucherDeviceId == voucher.DeviceId);
         rig.AssertNoSecretLogged();
+    }
+
+    [Fact]
+    public async Task The_eleventh_open_invitation_of_an_association_is_refused_whoever_asks()
+    {
+        // An association of its own, so the count is this test's: four devices mint three, three,
+        // three and one — ten open codes — and the fifth device's first is refused.
+        var association = Ulids.New();
+        using var own = new HubFixture(HubOptions.RoleInternet, associationId: association, name: "caps");
+        var admin = own.NewClient();
+        await admin.EnrollWithAdminPassword();
+        var devices = new List<HubClient> { admin };
+        for (var i = 0; i < 4; i++)
+        {
+            var device = own.NewClient();
+            await device.EnrollWithCode(await admin.Invite(), "device " + i);
+            devices.Add(device);
+        }
+        var minted = 0;
+        foreach (var device in devices.Take(4))
+        {
+            while (minted < Limits.OpenInvitationsPerAssociation)
+            {
+                var response = await device.Post("/auth/invitations");
+                if (response.StatusCode != HttpStatusCode.Created)
+                {
+                    Assert.Equal(ErrorCodes.InvitationsPaused, await HubClient.Code(response));
+                    break;
+                }
+                minted++;
+            }
+        }
+        Assert.Equal(Limits.OpenInvitationsPerAssociation, minted);
+        Assert.Equal(Limits.OpenInvitationsPerAssociation, own.Store.OpenInvitations(association, Roles.Staff, own.Clock.Now).Count);
+        var eleventh = await devices[4].Post("/auth/invitations");
+        Assert.Equal((HttpStatusCode)429, eleventh.StatusCode);
+        Assert.Equal(ErrorCodes.InvitationsPaused, await HubClient.Code(eleventh));
+        Assert.True(eleventh.Headers.Contains("Retry-After"));
+        // A pairing code is the CLI's and counts against neither cap.
+        own.Services.GetRequiredService<Invitations>().MintPairing(association, "boxc");
+        Assert.Equal(Limits.OpenInvitationsPerAssociation, own.Store.OpenInvitations(association, Roles.Staff, own.Clock.Now).Count);
+
+        // The codes expire: five minutes on, nothing counts and minting resumes.
+        own.Clock.Offset = Limits.InvitationLifetime + TimeSpan.FromSeconds(1);
+        Assert.Empty(own.Store.OpenInvitations(association, Roles.Staff, own.Clock.Now));
+        // The sessions are thirty days; the device mints again.
+        Assert.Equal(HttpStatusCode.Created, (await devices[4].Post("/auth/invitations")).StatusCode);
+
+        // Ten wrong guesses still kill every open code and pause minting (the P4-03 rule).
+        await devices[4].Invite();
+        var guesser = own.NewClient();
+        var real = own.Store.RecentInvitations(own.Clock.Now).Select(i => i.Code).ToHashSet(StringComparer.Ordinal);
+        var guesses = Enumerable.Range(0, 1000).Select(n => n.ToString("D6", System.Globalization.CultureInfo.InvariantCulture)).Where(code => !real.Contains(code)).Take(Limits.InvitationGuessesBeforePause).ToList();
+        for (var i = 0; i < guesses.Count; i++)
+        {
+            guesser.Ip = "10.99.0." + (i + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            await guesser.Post("/auth/enroll", new JsonObject { ["code"] = guesses[i], ["deviceName"] = "guess", ["publicKey"] = guesser.Jwk });
+        }
+        Assert.Empty(own.Store.OpenInvitations(association, Roles.Staff, own.Clock.Now));
+        var paused = await admin.Post("/auth/invitations");
+        Assert.Equal((HttpStatusCode)429, paused.StatusCode);
+        Assert.Equal(ErrorCodes.InvitationsPaused, await HubClient.Code(paused));
     }
 
     [Fact]
@@ -209,26 +299,76 @@ public sealed class LimitsTests
     }
 
     [Fact]
-    public async Task A_label_with_control_characters_is_taken_by_the_schema_as_it_stands()
+    public async Task A_label_with_control_characters_is_invalid_schema_and_nothing_is_stored()
     {
-        // The register's `label` has no pattern in journal.schema.json: a label with control
-        // characters is stored as typed (docs/threat-model.md names the gap and the proposal).
+        // journal.schema.json's singleLine and multiLine patterns (P5-02; P4-17 found the label
+        // stored as typed): no control character in a text field, tab and the line ends in the
+        // two multi-line ones only.
         var staff = rig.StaffA;
-        var label = "Hans\u0007\u001b[31m\u0000";
-        var entry = new JsonObject
+        JsonObject RegisterEntry(string field, string value)
         {
-            ["id"] = Ulids.New(),
-            ["label"] = label,
-            ["createdAt"] = "2026-12-06T10:00:00Z",
-            ["createdOnDevice"] = staff.DeviceId,
-            ["updatedAt"] = "2026-12-06T10:00:00Z",
+            var entry = new JsonObject
+            {
+                ["id"] = Ulids.New(),
+                ["label"] = "Hans",
+                ["createdAt"] = "2026-12-06T10:00:00Z",
+                ["createdOnDevice"] = staff.DeviceId,
+                ["updatedAt"] = "2026-12-06T10:00:00Z",
+            };
+            entry[field] = value;
+            return entry;
+        }
+
+        var refused = new List<(JsonObject Entry, string Pointer)>
+        {
+            (RegisterEntry("label", "Hans\u0007\u001b[31m\u0000"), "/label"),
+            (RegisterEntry("label", "Hans\u007f"), "/label"),
+            // A single-line field takes no line end either — not in the middle, not as its last
+            // character (the pattern's end is the end of the string, not of a line).
+            (RegisterEntry("label", "Hans\nJensen"), "/label"),
+            (RegisterEntry("label", "Hans\n"), "/label"),
+            (RegisterEntry("label", "Hans\tJensen"), "/label"),
+            (RegisterEntry("person", "Hans\u0001Jensen"), "/person"),
+            (RegisterEntry("phone", "+45 12\u001b34"), "/phone"),
+            (RegisterEntry("street", "Strandvejen\r\n4"), "/street"),
+            (RegisterEntry("role", "pumpe\u0000hold"), "/role"),
+            (RegisterEntry("notes", "nøgle hos naboen\u0008"), "/notes"),
+            (RegisterEntry("notes", "bell\u0007"), "/notes"),
         };
-        var result = await staff.Push(Fixtures.Envelope(staff.DeviceId!, [], [entry], []));
-        Assert.Equal(1, result["accepted"]!.GetValue<long>());
-        Assert.Equal(label, Fields.String(rig.Hub.Store.RegisterEntry(rig.A, Fields.RequireString(entry, "id"))!, "label"));
-        // It comes back exactly as stored, JSON-escaped on the wire, and the hub stays healthy.
-        var page = await HubClient.Json(await staff.Get("/sync/register?since=2026-12-06T09:00:00Z"));
-        Assert.Contains(page["register"]!.AsArray(), r => Fields.String((JsonObject)r!, "label") == label);
+        foreach (var (entry, pointer) in refused)
+        {
+            var result = await staff.Push(Fixtures.Envelope(staff.DeviceId!, [], [entry], []));
+            Assert.Equal(0, result["accepted"]!.GetValue<long>());
+            var rejected = (JsonObject)Assert.Single(result["rejected"]!.AsArray())!;
+            Assert.Equal(RejectKinds.Register, Fields.String(rejected, "kind"));
+            Assert.Equal(RejectReasons.InvalidSchema, Fields.String(rejected, "reason"));
+            Assert.Equal(pointer, Fields.String(rejected, "pointer"));
+            Assert.Null(rig.Hub.Store.RegisterEntry(rig.A, Fields.RequireString(entry, "id")));
+        }
+
+        // Notes are multi-line: tab, line feed and carriage return are text, and so is every
+        // printable character of any script.
+        var notes = RegisterEntry("notes", "nøgle hos naboen\r\n\tring først — 做得好");
+        var taken = await staff.Push(Fixtures.Envelope(staff.DeviceId!, [], [notes], []));
+        Assert.Equal(1, taken["accepted"]!.GetValue<long>());
+        Assert.Equal("nøgle hos naboen\r\n\tring først — 做得好", Fields.String(rig.Hub.Store.RegisterEntry(rig.A, Fields.RequireString(notes, "id"))!, "notes"));
+
+        // An entry's operator and text follow the same two rules.
+        var seq = rig.NextSeqA();
+        var bell = AdversarialRig.Note(staff.DeviceId!, seq, IncidentA, "vand i kælderen\u0007");
+        bell["signature"] = staff.Sign(bell);
+        var bellResult = (JsonObject)Assert.Single((await staff.Push(Fixtures.Envelope(staff.DeviceId!, [], [], [bell])))["rejected"]!.AsArray())!;
+        Assert.Equal(RejectReasons.InvalidSchema, Fields.String(bellResult, "reason"));
+        Assert.Equal("/text", Fields.String(bellResult, "pointer"));
+        var named = AdversarialRig.Note(staff.DeviceId!, seq, IncidentA, "vand i kælderen");
+        named["operator"] = "Anne\nhub";
+        named["signature"] = staff.Sign(named);
+        var namedResult = (JsonObject)Assert.Single((await staff.Push(Fixtures.Envelope(staff.DeviceId!, [], [], [named])))["rejected"]!.AsArray())!;
+        Assert.Equal("/operator", Fields.String(namedResult, "pointer"));
+        var lines = AdversarialRig.Note(staff.DeviceId!, seq, IncidentA, "vand i kælderen\n\tpumpe bestilt");
+        lines["signature"] = staff.Sign(lines);
+        Assert.Equal(1, (await staff.Push(Fixtures.Envelope(staff.DeviceId!, [], [], [lines])))["accepted"]!.GetValue<long>());
+
         await AdversarialRig.AssertHealthy(staff);
         AssertNotLogged("\u001b[31m");
         rig.AssertNoSecretLogged();

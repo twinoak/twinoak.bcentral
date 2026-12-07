@@ -24,11 +24,61 @@ public sealed class OpenApiTests : IClassFixture<HubFixture>
     {
         var contract = hub.Services.GetRequiredService<OpenApiContract>();
         var endpoints = hub.Services.GetRequiredService<EndpointDataSource>();
-        var differences = HubOpenApi.Differences(contract.Index(), HubOpenApi.Generate(endpoints), ["GET /openapi.json"]);
+        // No exemption (P5-02): GET /openapi.json is an operation of the contract like the rest.
+        var differences = HubOpenApi.Differences(contract.Index(), HubOpenApi.Generate(endpoints), []);
         Assert.True(differences.Count == 0, string.Join("\n", differences));
-        // 38 operations (P4-01) plus POST /sync/passwords (P4-11), GET /box/verify-journal (P4-16),
-        // GET /box/presence and POST /box/certificate/renew (P4-18).
-        Assert.Equal(42, contract.Index().Count);
+        // 38 operations (P4-01) plus POST /sync/passwords (P4-11; POST /sync/association since
+        // P5-02), GET /box/verify-journal (P4-16), GET /box/presence and
+        // POST /box/certificate/renew (P4-18), GET /openapi.json (P5-02).
+        Assert.Equal(43, contract.Index().Count);
+        Assert.Contains("GET /openapi.json", contract.Index().Select(pair => pair.Key));
+        Assert.Contains("POST /sync/association", contract.Index().Select(pair => pair.Key));
+        Assert.DoesNotContain("POST /sync/passwords", contract.Index().Select(pair => pair.Key));
+    }
+
+    // The patterns the contract spells for text (P5-02), judged by the hub's validator exactly
+    // as the app's ajv judges them: no control characters, the line ends in multi-line fields
+    // only, and a single-line pattern that ends at the end of the string — .NET's `$` would let
+    // a final line feed through, so the schema does not use it there.
+    [Fact]
+    public void The_text_patterns_refuse_control_characters_in_every_request_shape()
+    {
+        var contract = hub.Services.GetRequiredService<OpenApiContract>();
+        JsonObject Send(string text, string operatorName)
+        {
+            return new JsonObject { ["incidentId"] = Fixtures.Incident, ["counterpartyId"] = Fixtures.Hans, ["text"] = text, ["operator"] = operatorName };
+        }
+
+        Assert.Null(contract.Check("SendRequest", Send("Kom til nr. 4\nmed pumpen\t(stor)", "Anne")));
+        Assert.Equal("/text", contract.Check("SendRequest", Send("Kom\u0007", "Anne"))!.Pointer);
+        Assert.Equal("/text", contract.Check("SendRequest", Send("Kom\u001b[31m", "Anne"))!.Pointer);
+        Assert.Equal("/text", contract.Check("SendRequest", Send("", "Anne"))!.Pointer);
+        Assert.Equal("/operator", contract.Check("SendRequest", Send("Kom", "Anne\n"))!.Pointer);
+        Assert.Equal("/operator", contract.Check("SendRequest", Send("Kom", "An\tne"))!.Pointer);
+        Assert.Equal("/operator", contract.Check("SendRequest", Send("Kom", "Anne\u0000"))!.Pointer);
+        var all = new JsonObject { ["incidentId"] = Fixtures.Incident, ["counterpartyIds"] = new JsonArray(Fixtures.Hans), ["text"] = "Alle\u007f", ["operator"] = "Anne" };
+        Assert.Equal("/text", contract.Check("SendAllRequest", all)!.Pointer);
+        Assert.Equal("/text", contract.Check("GiveUpRequest", new JsonObject { ["messageId"] = Ulids.New(), ["operator"] = "Anne", ["text"] = "ingen kontakt\u0008" })!.Pointer);
+        Assert.Null(contract.Check("GiveUpRequest", new JsonObject { ["messageId"] = Ulids.New(), ["operator"] = "Anne", ["text"] = "ingen kontakt" }));
+
+        // The wifi patterns spell the agent's rule (P4-09): no `"`, `#`, `\` or `;` in an SSID,
+        // no `\` or `;` in a passphrase, no space at either end, no control character anywhere.
+        foreach (var ssid in new[] { "GVF stab", "Værket-5G", "a" })
+        {
+            Assert.Null(contract.Check("Ssid", JsonValue.Create(ssid)));
+        }
+        foreach (var ssid in new[] { " GVF", "GVF ", "GVF\"stab", "GVF#1", "GVF\\1", "GVF;1", "GVF\n", "GVF\u0007", "", new string('a', 33) })
+        {
+            Assert.NotNull(contract.Check("Ssid", JsonValue.Create(ssid)));
+        }
+        foreach (var passphrase in new[] { "korrekt-hest-batteri-7", "med mellemrum og \"citat\" #1" })
+        {
+            Assert.Null(contract.Check("Passphrase", JsonValue.Create(passphrase)));
+        }
+        foreach (var passphrase in new[] { " korrekt-hest", "korrekt-hest ", "korrekt\\hest", "korrekt;hest", "korrekt-hest\n", "kort", "korrekt-hæst-7", new string('a', 64) })
+        {
+            Assert.NotNull(contract.Check("Passphrase", JsonValue.Create(passphrase)));
+        }
     }
 
     [Fact]

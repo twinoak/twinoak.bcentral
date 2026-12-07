@@ -24,6 +24,6 @@ Rules the schema encodes:
 - an `assignment` puts a register entry on a point (`refersTo` the point, `counterpartyId` the contact, `assigned` true) or releases it (false); the current assignments are the latest entry per pair; a `message_in` is tagged (`pointIds`) with its sender's current assignments at arrival, a `message_out` and a `note` with the point the operator chose — set at creation, never changed (P4-14)
 - one incident (da: *indsats*, the operation) is open per hub at a time; what goes on at once are points inside it
 - a send-to-all stamps one `batchId` on every `message_out` it creates; a single send has none
-- an incident and a register entry are the two mutable shapes: each carries `updatedAt`, set by the writer at every write, and a peer keeps the newest version (`sync-protocol.md`)
+- an incident and a register entry are the two mutable shapes: each carries `updatedAt`, stamped by the hub that takes the write from a client (P5-02; the client's own value is ignored), and a peer keeps the newest hub stamp (`sync-protocol.md`)
 - incoming mesh messages carry a dedupe key (sender key + sender timestamp + text) so a radio retry or a sync replay never produces two entries
 - every entry carries a `signature` by the device that created it (P4-16): ECDSA P-256 over the RFC 8785 canonical form of the entry without the signature field; a hub verifies it on ingest against the device's current and previous keys and refuses what does not verify; an export may carry `devices` (the keys) so anyone holding it can check it with `bcentral verify`

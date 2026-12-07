@@ -162,6 +162,9 @@ internal static class Sql
 
     public const string SessionLiveForDevice = "SELECT 1 FROM sessions WHERE association_id = @association_id AND device_id = @device_id AND expires_at > @now LIMIT 1";
 
+    // Device.sessions (P5-02): how many live sessions each device holds on this hub.
+    public const string SessionsLiveCounts = "SELECT device_id, COUNT(*) FROM sessions WHERE association_id = @association_id AND expires_at > @now GROUP BY device_id";
+
     // --- associations (P4-03) ---------------------------------------------------------------
 
     // A new association requires signatures (P4-16; migration 0003 turned the flag on for the
@@ -174,17 +177,31 @@ internal static class Sql
 
     public const string AssociationById = "SELECT staff_password_hash, admin_password_hash, require_signatures, updated_at FROM associations WHERE association_id = @association_id";
 
-    public const string AssociationSetRequireSignatures = "UPDATE associations SET require_signatures = @require_signatures WHERE association_id = @association_id";
+    // The flag is association data and travels by newest updatedAt (POST /sync/association,
+    // P5-02), so setting it stamps the row like a password change does.
+    public const string AssociationSetRequireSignatures = "UPDATE associations SET require_signatures = @require_signatures, updated_at = @now WHERE association_id = @association_id";
+
+    // Equal updatedAt on both hubs: each keeps its own hashes, and the requirement is on if
+    // either has it on. The stamp stays, so the two rows stay equal in time.
+    public const string AssociationRequireSignaturesOn = "UPDATE associations SET require_signatures = 1 WHERE association_id = @association_id AND updated_at = @updated_at AND require_signatures = 0";
 
     public const string AssociationSetStaffHash = "UPDATE associations SET staff_password_hash = @hash, updated_at = @now WHERE association_id = @association_id";
 
     public const string AssociationSetAdminHash = "UPDATE associations SET admin_password_hash = @hash, updated_at = @now WHERE association_id = @association_id";
 
-    // A peer's hashes replace ours only when they are newer (POST /sync/passwords, P4-11): both
-    // columns and the time in one statement, the row count says whether they were taken.
-    public const string AssociationReplaceHashesIfNewer = """
-        UPDATE associations SET staff_password_hash = @staff_password_hash, admin_password_hash = @admin_password_hash, updated_at = @updated_at
+    // A peer's association data replaces ours only when it is newer (POST /sync/association,
+    // P5-02; the hashes alone since P4-11): the columns and the time in one statement, the row
+    // count says whether they were taken.
+    public const string AssociationReplaceIfNewer = """
+        UPDATE associations SET staff_password_hash = @staff_password_hash, admin_password_hash = @admin_password_hash, require_signatures = @require_signatures, updated_at = @updated_at
         WHERE association_id = @association_id AND updated_at < @updated_at
+        """;
+
+    // A hub that holds no hash for a role has no version of its own to defend: it takes the
+    // peer's whatever the stamps. The row count says whether that was the case.
+    public const string AssociationReplaceIfIncomplete = """
+        UPDATE associations SET staff_password_hash = @staff_password_hash, admin_password_hash = @admin_password_hash, require_signatures = @require_signatures, updated_at = @updated_at
+        WHERE association_id = @association_id AND (staff_password_hash IS NULL OR admin_password_hash IS NULL)
         """;
 
     // --- invitations (P4-03) ----------------------------------------------------------------
@@ -204,6 +221,14 @@ internal static class Sql
     // A wrong guess cannot be attributed to a tenant either: every open code counts it, and the
     // sixth kills the code (HubWideStatements).
     public const string InvitationsCountWrongGuessAnyTenant = "UPDATE invitations SET wrong_guesses = wrong_guesses + 1, dead = CASE WHEN wrong_guesses + 1 > @allowed THEN 1 ELSE dead END WHERE used_at IS NULL AND dead = 0";
+
+    // The open codes of one role with who minted each and when it expires, soonest first: what
+    // the caps on open invitation codes count (P5-02).
+    public const string InvitationsOpen = """
+        SELECT voucher_device_id, expires_at FROM invitations
+        WHERE association_id = @association_id AND role = @role AND used_at IS NULL AND dead = 0 AND expires_at > @now
+        ORDER BY expires_at
+        """;
 
     public const string InvitationsKillOpen = "UPDATE invitations SET dead = 1 WHERE association_id = @association_id AND used_at IS NULL AND dead = 0";
 

@@ -189,6 +189,14 @@ public sealed class BoxTests
         again["certificate"] = new JsonObject { ["provider"] = "manual" };
         Assert.Equal(HttpStatusCode.OK, (await wizard.Send(HttpMethod.Put, "/box/config", again)).StatusCode);
         Assert.Null(Fields.ParseObject(File.ReadAllText(files.Config))["certificate"]!["token"]);
+        // The certificate's contact address (P5-02) is stored and read back; one that is not an
+        // address is refused.
+        again["certificate"] = new JsonObject { ["provider"] = "manual", ["email"] = "vagt@gvf.example" };
+        Assert.Equal(HttpStatusCode.OK, (await wizard.Send(HttpMethod.Put, "/box/config", again)).StatusCode);
+        Assert.Equal("vagt@gvf.example", Fields.String((JsonObject)Fields.ParseObject(File.ReadAllText(files.Config))["certificate"]!, "email"));
+        Assert.Equal("vagt@gvf.example", Fields.String((JsonObject)(await HubClient.Json(await wizard.Get("/box/config")))["certificate"]!, "email"));
+        again["certificate"] = new JsonObject { ["provider"] = "manual", ["email"] = "vagt uden snabel-a\n" };
+        Assert.Equal(HttpStatusCode.BadRequest, (await wizard.Send(HttpMethod.Put, "/box/config", again)).StatusCode);
 
         // No secret in the logs.
         foreach (var secret in new[] { "stab-kaffe-lygte-9-nord", "admin-regn-kort-4-vest", "test-desec-token-not-real-0001", "korrekt-hest-batteri-7", "sommerhus2026" })

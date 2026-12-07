@@ -30,50 +30,38 @@ public static class SyncRoutes
             .Operation("pushDevices", [(200, "PushResult"), (400, "Error"), (401, "Error"), (403, "Error"), (413, "Error")], body: "DevicesPush");
         app.MapPost("/sync/entries", PushEntries)
             .Operation("pushEntries", [(200, "PushResult"), (400, "Error"), (401, "Error"), (403, "Error"), (413, "Error")], body: "journal");
-        app.MapPost("/sync/passwords", PushPasswords)
-            .Operation("pushPasswords", [(204, null), (400, "Error"), (401, "Error"), (403, "Error")], body: "PasswordHashes");
+        app.MapPost("/sync/association", PushAssociation)
+            .Operation("pushAssociation", [(200, "AssociationData"), (400, "Error"), (401, "Error"), (403, "Error")], body: "AssociationData");
     }
 
-    // A paired hub pushes the association's two hashes (P4-11): the newest updatedAt wins, and a
-    // role whose hash changed is logged out here, as POST /admin/password does.
-    private static async Task<IResult> PushPasswords(HttpContext context, SqliteStore store, Audit audit, ILogger<SqliteStore> logger)
+    // A paired hub pushes the association data — the two hashes (P4-11) and requireSignatures
+    // (P5-02): the newest updatedAt wins, a role whose hash changed is logged out here, as
+    // POST /admin/password does, and the answer is what this hub holds after the merge, so the
+    // caller takes a newer version back the same way (AssociationSync).
+    private static async Task<IResult> PushAssociation(HttpContext context, SqliteStore store, Audit audit, ILogger<SqliteStore> logger)
     {
         var (session, error) = Guard.Hub(context);
         if (error is not null)
         {
             return error;
         }
-        var (body, bodyError) = await Bodies.Shaped(context, "PasswordHashes");
+        var (body, bodyError) = await Bodies.Shaped(context, "AssociationData");
         if (bodyError is not null)
         {
             return bodyError;
         }
         var associationId = session!.AssociationId;
-        var held = store.Association(associationId);
-        var staff = Fields.RequireString(body!, "staffPasswordHash");
-        var admin = Fields.RequireString(body!, "adminPasswordHash");
-        var updatedAt = Timestamps.Wire(Timestamps.Parse(Fields.RequireString(body!, "updatedAt")));
-        if (!store.ReplacePasswordHashesIfNewer(associationId, staff, admin, updatedAt))
+        var outcome = AssociationSync.Take(store, associationId, body!);
+        if (outcome.Taken)
         {
-            return Results.NoContent();
+            foreach (var role in outcome.RolesLoggedOut)
+            {
+                audit.Write(context, associationId, AuditEvents.PasswordChanged, session.DeviceId, role: role, detail: "synced from peer " + session.DeviceId);
+            }
+            logger.LogInformation("association data taken from peer {Peer}: {Roles} changed", session.DeviceId, outcome.RolesLoggedOut.Count == 0 ? "no password" : string.Join(" and ", outcome.RolesLoggedOut));
         }
-        var changed = new List<string>();
-        if (held?.StaffPasswordHash != staff)
-        {
-            store.DeleteSessionsForRole(associationId, Roles.Staff);
-            changed.Add(Roles.Staff);
-        }
-        if (held?.AdminPasswordHash != admin)
-        {
-            store.DeleteSessionsForRole(associationId, Roles.Admin);
-            changed.Add(Roles.Admin);
-        }
-        foreach (var role in changed)
-        {
-            audit.Write(context, associationId, AuditEvents.PasswordChanged, session.DeviceId, role: role, detail: "synced from peer " + session.DeviceId);
-        }
-        logger.LogInformation("password hashes taken from peer {Peer}: {Roles} changed", session.DeviceId, changed.Count == 0 ? "no role" : string.Join(" and ", changed));
-        return Results.NoContent();
+        // After the merge both hashes are held: the body's, or this hub's own newer ones.
+        return Wire.Ok(AssociationSync.Body(store.Association(associationId))!);
     }
 
     private static IResult Summary(HttpContext context, SqliteStore store, HubIdentityInfo hub)
@@ -218,8 +206,10 @@ public static class SyncRoutes
                 rejected.Add(Rejected(id, RejectKinds.Device, RejectReasons.InvalidSchema, "/associationId"));
                 continue;
             }
+            // lastSeenAt and sessions are one hub's own facts about a device; they never travel.
             var stored = Fields.Clone(device);
             stored.Remove("lastSeenAt");
+            stored.Remove("sessions");
             var outcome = store.UpsertDevice(associationId, stored, DeviceKeys.Thumbprint(Devices.PublicKey(stored)));
             if (outcome == UpsertOutcome.Accepted)
             {
@@ -244,8 +234,10 @@ public static class SyncRoutes
     }
 
     // The envelope: validated, unioned (Core), each entry under the ownership rule, each accepted
-    // object fanned out as an event.
-    private static async Task<IResult> PushEntries(HttpContext context, SqliteStore store, EventBus events, Audit audit, RadioService radio)
+    // object fanned out as an event. A client's incidents and register entries are stored under
+    // this hub's stamp (P5-02): the updatedAt it sent is not asked, and is logged at Debug. A
+    // hub's push keeps its stamps — another hub set them — and the newest wins.
+    private static async Task<IResult> PushEntries(HttpContext context, SqliteStore store, EventBus events, Audit audit, RadioService radio, IClock clock, ILogger<SqliteStore> logger)
     {
         var (session, error) = Guard.Device(context);
         if (error is not null)
@@ -266,11 +258,15 @@ public static class SyncRoutes
         PushResult result;
         try
         {
-            result = Union.Import(store, associationId, envelope, rule.Judge);
+            result = Union.Import(store, associationId, envelope, rule.Judge, session.IsHub ? null : clock.Now);
         }
         catch (InvalidEnvelopeError invalid)
         {
             return Errors.InvalidBody(invalid.Failure.Pointer, invalid.Failure.Message);
+        }
+        foreach (var stamped in result.Stamped)
+        {
+            logger.LogDebug("{Kind} {Id} from device {Device}: the client's updatedAt {Client} is ignored, stamped {Stamp}", stamped.Kind, stamped.Id, session.DeviceId, stamped.ClientUpdatedAt, stamped.HubUpdatedAt);
         }
         foreach (var rejection in result.Rejected.Where(r => r.Kind == RejectKinds.Entry))
         {

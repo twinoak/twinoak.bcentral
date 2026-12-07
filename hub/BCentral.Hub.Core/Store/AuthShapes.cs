@@ -29,6 +29,9 @@ public sealed record InvitationRow(
     bool Used,
     bool Dead);
 
+// One open code as the caps count it (P5-02): who minted it and when it stops counting.
+public sealed record OpenInvitation(string? VoucherDeviceId, DateTimeOffset ExpiresAt);
+
 // One ring row of GET /events: the hub-wide sequence, the event name and the JSON data as text.
 public sealed record EventRow(long Seq, string Event, string At, string Data);
 

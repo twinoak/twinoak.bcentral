@@ -155,7 +155,9 @@ internal static class Cli
 
 // `bcentral box add|revoke|list`: the internet hub's side of a box's life (deploy/box-add.sh and
 // box-remove.sh call these over ssh). A box is the peer row the pairing enrolment made under
-// https://<short>.box.<domain> and the hub-role device that row names.
+// https://<short>.box.<domain> and the hub-role device that row names — since P5-02 the box's
+// own hubId, the one row its entries carry, so `box revoke` refuses what the box signs as well
+// as its logins.
 internal static class Boxes
 {
     private const string NamePattern = "^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$";

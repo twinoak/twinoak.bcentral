@@ -40,8 +40,10 @@ public static class ErrorCodes
     public const string AlreadyPaired = "already_paired";
     public const string SyncRunning = "sync_running";
     public const string UplinkDown = "uplink_down";
-    // Not in the contract (P4-12 report, follow-ups): the internet hub initiates no round.
+    // The internet hub initiates no round (in the contract since P5-02).
     public const string NotInitiator = "not_initiator";
+    // P5-02: the peer's identity names another association than this box's.
+    public const string AssociationMismatch = "association_mismatch";
     public const string ApplyRunning = "apply_running";
     // P4-18: a certificate renewal the agent has not taken yet, and a pairing code minted for
     // another box name.

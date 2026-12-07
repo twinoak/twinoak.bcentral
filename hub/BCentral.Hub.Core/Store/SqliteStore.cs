@@ -595,6 +595,92 @@ public sealed partial class SqliteStore
                     return UpsertOutcome.Known;
                 }
             }
+            WriteIncident(associationId, incident);
+            return UpsertOutcome.Accepted;
+        }
+
+        // A client's write of an incident (sync-protocol.md, "Incidents, the register and the
+        // devices", P5-02): the client's updatedAt is not asked. Content the hub already holds
+        // is Known and the held stamp stays; anything else is the association's newest version
+        // and is stored under the hub's own stamp. `Stored` is what the hub holds afterwards
+        // (null when the version was refused).
+        public StampedUpsert IngestIncident(string associationId, JsonObject incident, DateTimeOffset now)
+        {
+            store.Validator.Assert(SchemaShape.Incident, incident);
+            var id = Fields.RequireString(incident, "id");
+            var held = QueryOne(connection, transaction, Sql.IncidentById, p =>
+            {
+                Tenant(p, associationId);
+                p.AddWithValue("@id", id);
+            });
+            if (held is not null)
+            {
+                if ((Fields.Boolean(held, "drill") ?? false) != (Fields.Boolean(incident, "drill") ?? false))
+                {
+                    return new StampedUpsert(UpsertOutcome.DrillChanged, null);
+                }
+                if (SameContent(incident, held))
+                {
+                    return new StampedUpsert(UpsertOutcome.Known, held);
+                }
+            }
+            var stamped = Stamp(incident, held, now);
+            WriteIncident(associationId, stamped);
+            return new StampedUpsert(UpsertOutcome.Accepted, stamped);
+        }
+
+        // The same for a register entry.
+        public StampedUpsert IngestRegisterEntry(string associationId, JsonObject entry, DateTimeOffset now)
+        {
+            store.Validator.Assert(SchemaShape.RegisterEntry, entry);
+            var id = Fields.RequireString(entry, "id");
+            var held = QueryOne(connection, transaction, Sql.RegisterById, p =>
+            {
+                Tenant(p, associationId);
+                p.AddWithValue("@id", id);
+            });
+            if (held is not null && SameContent(entry, held))
+            {
+                return new StampedUpsert(UpsertOutcome.Known, held);
+            }
+            var stamped = Stamp(entry, held, now);
+            WriteRegisterEntry(associationId, stamped);
+            return new StampedUpsert(UpsertOutcome.Accepted, stamped);
+        }
+
+        // Whether two versions say the same thing: everything but updatedAt, compared in
+        // canonical form so that member order and number spelling do not count.
+        private static bool SameContent(JsonObject a, JsonObject b)
+        {
+            var left = Fields.Clone(a);
+            var right = Fields.Clone(b);
+            left.Remove("updatedAt");
+            right.Remove("updatedAt");
+            return Merge.Jcs.Serialize(left) == Merge.Jcs.Serialize(right);
+        }
+
+        // A copy under the hub's stamp: the hub's clock, and never at or before the stamp of the
+        // version it replaces (one millisecond after it when the clock is not ahead), so the
+        // new version is the newest on every hub that held the old one.
+        private static JsonObject Stamp(JsonObject value, JsonObject? held, DateTimeOffset now)
+        {
+            var at = Timestamps.Parse(Timestamps.Wire(now));
+            if (held is not null)
+            {
+                var heldAt = Timestamps.Parse(Fields.RequireString(held, "updatedAt"));
+                if (at <= heldAt)
+                {
+                    at = Timestamps.Parse(Timestamps.Wire(heldAt)).AddMilliseconds(1);
+                }
+            }
+            var stamped = Fields.Clone(value);
+            stamped["updatedAt"] = Timestamps.Wire(at);
+            return stamped;
+        }
+
+        private void WriteIncident(string associationId, JsonObject incident)
+        {
+            var id = Fields.RequireString(incident, "id");
             Execute(connection, transaction, Sql.IncidentUpsert, p =>
             {
                 Tenant(p, associationId);
@@ -603,7 +689,6 @@ public sealed partial class SqliteStore
                 p.AddWithValue("@drill", (Fields.Boolean(incident, "drill") ?? false) ? 1 : 0);
                 p.AddWithValue("@json", Fields.Serialize(incident));
             });
-            return UpsertOutcome.Accepted;
         }
 
         // The newest-updatedAt rule for a register entry.
@@ -620,6 +705,13 @@ public sealed partial class SqliteStore
             {
                 return UpsertOutcome.Known;
             }
+            WriteRegisterEntry(associationId, entry);
+            return UpsertOutcome.Accepted;
+        }
+
+        private void WriteRegisterEntry(string associationId, JsonObject entry)
+        {
+            var id = Fields.RequireString(entry, "id");
             Execute(connection, transaction, Sql.RegisterUpsert, p =>
             {
                 Tenant(p, associationId);
@@ -629,7 +721,6 @@ public sealed partial class SqliteStore
                 p.AddWithValue("@updated_at", Timestamps.Sortable(Fields.RequireString(entry, "updatedAt")));
                 p.AddWithValue("@json", Fields.Serialize(entry));
             });
-            return UpsertOutcome.Accepted;
         }
 
         // See SqliteStore.AppendHubEntry.

@@ -1,7 +1,9 @@
 # Sync protocol
 
 Version 1, 2026-12-05 (P4-01); the first-device rule, `GET /box/presence`,
-`POST /box/certificate/renew` and `name_mismatch` since 2026-12-06 (P4-18). The words behind
+`POST /box/certificate/renew` and `name_mismatch` since 2026-12-06 (P4-18); the hub's stamp on
+incidents and register entries, the invitation caps, `POST /sync/association`, pairing under
+the box's own id and the association check since 2026-12-07 (P5-02). The words behind
 `sync-api.openapi.yaml`: how a journal gets
 from every device to every other device, who may write what, and what a client does when
 the hub is away. The shapes and status codes are in the OpenAPI file; the journal's shapes
@@ -34,7 +36,8 @@ further from it — the browser calls the hub, the box calls the internet hub.
   new entry. The union of two sets of entries is the merge; there is nothing to resolve.
 - **Incident**, **register entry**, **device** — the three *mutable* shapes. Each carries
   `updatedAt`, and a peer keeps the newest version ("Incidents, the register and the
-  devices" below).
+  devices" below). For an incident and a register entry the stamp is the **hub's**, set when
+  the hub takes the write in; for a device it is the hub's by construction.
 - **Envelope** — the export file's shape (`format`, `version`, `deviceId`, `exportedAt`,
   `incidents`, `register`, `entries`), also the body of `POST /sync/entries`.
 - **Watermark** — the highest `deviceSeq` a party holds for one device; for the mutable
@@ -54,7 +57,12 @@ of two proofs to `POST /auth/enroll`:
    `POST /auth/invitations` and read out across the table (vouching; the voucher's device is
    in the audit row); valid five minutes, single use, five wrong guesses kill it, ten wrong
    guesses in the association within fifteen minutes kill every open code and pause minting
-   for fifteen minutes;
+   for fifteen minutes. **Open codes are capped** (P5-02): at most three open codes minted by
+   one device and ten in the association at any moment; the next mint is refused 429
+   `invitations_paused` with `Retry-After` — the seconds until the first of the counting codes
+   expires (the later of the two when both caps are met). A code stops counting when it is
+   used, killed or expired. Six digits against five guesses a code is only as good as the
+   number of codes open at once, and nobody at a table needs more than three;
 2. the **admin password** — the way the association's **first** device comes in, and the
    bootstrap when no enrolled device is left (`docs/security.md`, "Enrol this device");
    audited as enrolled by admin.
@@ -71,6 +79,18 @@ A hub is enrolled on another hub the same way, with a **pairing code** (16 base3
 kept. The role of the new device comes from the code — `staff` for an invitation, `hub` for a
 pairing code — never from the body: an enrol body that names a role is refused.
 
+A hub is enrolled **under its own `hubId`** (P5-02): the box sends its `hubId` as the enrol
+body's `deviceId`, so the device row the internet hub makes is the row the box's entries
+carry — one key, one row, on every hub of the association (P4-12 had the internet hub mint a
+second id for the same key). `bcentral box list` shows that row and `bcentral box revoke`
+revokes it, and with it every entry the box signs from that moment. A box that pairs again
+with the same id and the same key (a new code after its peer row was removed) is taken as the
+same device; a revoked one is refused `device_revoked`. Before it spends the code the box
+compares the association id in the peer's identity document
+(`GET /.well-known/bcentral-hub.json` → `associationId`) with its own: two hubs of different
+associations are refused 409 `association_mismatch` at `POST /peers/pair`, with nothing sent
+(P4-12 let the pairing through and every later round failed with `unknown_incident`).
+
 Enrolment answers with the `deviceId` **and**, for a staff device, a session in the same step,
 so the newcomer is journaling the moment the code is accepted.
 
@@ -83,11 +103,18 @@ hub's); the device signs `nonce + "|" + origin + "|" + unixTime` and posts the s
 The **staff password** is asked for once per device per hub — the first time a device meets a
 hub, and again whenever its session has expired — and never within a live session. The hub
 says when it wants it (401 `password_required`). The password is the same on every hub of an
-association: the box pushes the association's two hashes — never a password — with
-`POST /sync/passwords` right after pairing and in every round, the newest `updatedAt` wins on
-both sides, and a change by `POST /admin/password` travels the same way (the receiving hub
-logs that role out). So one login per hub origin is all a device ever does. Role `hub` has no
-password: a peer logs in by signature alone.
+association: the box pushes the **association data** — the two hashes, never a password, and
+the `requireSignatures` flag — with `POST /sync/association` right after pairing and in every
+round. The newest `updatedAt` wins; the route answers with the version the receiver holds
+after the merge and the box applies that answer by the same rule, so a change by
+`POST /admin/password` on either hub is on both after one round (a hub that takes a changed
+hash logs that role out). On equal `updatedAt` each side keeps its own hashes, and
+`requireSignatures` is on if either has it on — a peer can turn the requirement on but never
+off without being the newer version. A hub that holds no hash for a role (an internet hub
+started without one) has no version of its own and takes the peer's whatever the stamps. (The
+route was `POST /sync/passwords` before P5-02 and
+carried the hashes one way only.) So one login per hub origin is all a device ever does. Role
+`hub` has no password: a peer logs in by signature alone.
 
 ### Three roles
 
@@ -173,7 +200,9 @@ every implementation signs the same bytes:
   device's id and carries a signature that device never made is `bad_signature`, whoever
   pushes it; a relayed entry with the right device's own signature is still `not_your_device`
   from a staff session. The flag off (a store method, no route) lets unsigned entries through;
-  a signature that is there must verify whatever the flag says.
+  a signature that is there must verify whatever the flag says. The flag is association data
+  and travels with the password hashes (`POST /sync/association`), so a box paired to an
+  internet hub cannot be the one hub of the association that takes unsigned entries.
 - **Verification after the fact**: the export envelope may carry `devices` — the devices the
   app last pulled from `GET /sync/devices`, in the schema's smaller `device` shape (id, name,
   role, current key, previous keys, revoked) — so anyone holding the file checks it with
@@ -217,23 +246,48 @@ sessions and the entries it holds: a client can be wiped and start again from st
 Nothing in a round harms a repeat of it. Ids are ULIDs minted at creation; `(deviceId,
 deviceSeq)` is unique; an entry pushed twice is `known` the second time; a mesh `message_in`
 whose `dedupeKey` is already held is `known` under its new id (the companion's retry and a
-replay look the same); an incident or register entry with an `updatedAt` not newer than the
-held one is `known`. A round that dies halfway leaves both stores valid, and the next round
+replay look the same); an incident or register entry a client pushes whose content equals the
+held one (everything but `updatedAt`) is `known` and the held stamp stays, so a repeated push
+never makes a version look newer than it is; between hubs, one with an `updatedAt` not newer
+than the held one is `known`. A round that dies halfway leaves both stores valid, and the next round
 finishes it, because watermarks are per device, not per round.
 
 ### Incidents, the register and the devices
 
 These are the three mutable shapes, and the rule is the same for all three:
 
-> The version with the newest `updatedAt` wins. On equal `updatedAt`, the version whose RFC
-> 8785 canonical form sorts higher (by code point) wins. The loser is replaced, not merged.
+> The version with the newest **hub stamp** wins. On equal stamps, the version whose RFC 8785
+> canonical form sorts higher (by code point) wins. The loser is replaced, not merged.
 
-`updatedAt` is **set by the writer at every write**, create and edit alike; a client that
-edits a contact stamps its own time. Equal timestamps to the millisecond from two writers are
-a rare accident; the canonical-form rule exists so that every peer, given the same two
-versions, keeps the same one and the association never diverges. (The task wording "higher
-device ULID wins" was not used: a row carries no writer-device field and the envelope's
-`deviceId` changes as a row is relayed, so it would not be deterministic.)
+The stamp is `updatedAt`, and **a hub sets it** (P5-02; before, the writer did, and a laptop
+whose clock was an hour ahead won every edit for an hour):
+
+- A **client** (a `staff` or `admin` session) still sends `updatedAt` in what it pushes — the
+  schema requires the field and the client's own store orders by it until its next pull — but
+  the hub **ignores the value** (and logs it at Debug). A pushed incident or register entry
+  whose content differs from the held version, or that the hub does not hold, is taken as the
+  association's newest: the hub stamps it with its own clock, never at or before the stamp of
+  the version it replaces (one millisecond after it when the hub's clock is not ahead), stores
+  it, and sends it out with that stamp (`incident` / `register` event, the next pull). One
+  whose content is the same is `known` and nothing changes. Between two clients of one hub the
+  last write to **arrive** wins, which is what two people at one table expect; a client that
+  was offline for an hour and pushes an old edit overwrites a newer one made meanwhile — the
+  price of having no trustworthy client clock.
+- A client **applies what it pulls** by the rule above and takes the hub's stamp with it: after
+  a push it pulls its own write back with the hub's `updatedAt`.
+- **Between hubs** (a `hub` session's push, and what a hub pulls from its peer) the stamp is
+  kept as it is and the rule decides: a hub never re-stamps another hub's version, or two hubs
+  would hand one edit back and forth for ever. Two hubs that each took a different edit of one
+  contact while apart keep the one stamped last; hub clocks are disciplined (NTP or the GNSS
+  reference, "Time" below), which is why the stamp is theirs.
+- **Devices** were always stamped by the hub that changed the row (enrolment, rename, revoke,
+  key rotation) and follow the same rule.
+
+Equal stamps to the millisecond from two hubs are a rare accident; the canonical-form rule
+exists so that every peer, given the same two versions, keeps the same one and the association
+never diverges. (The task wording "higher device ULID wins" was not used: a row carries no
+writer-device field and the envelope's `deviceId` changes as a row is relayed, so it would not
+be deterministic.)
 
 Two things are not covered by newest-wins, on purpose:
 
@@ -355,8 +409,9 @@ the box's hub-role session:
 1. `GET /sync/summary` on the peer.
 2. Pull register, devices, incidents (`since` per shape, per peer), then entries per device
    above the box's watermark for `(peer, device)`.
-3. Push: devices with `POST /sync/devices`, the association's password hashes with
-   `POST /sync/passwords` (the peer keeps the newest `updatedAt`), then one envelope per batch
+3. Push: devices with `POST /sync/devices`, the association data (password hashes and
+   `requireSignatures`) with `POST /sync/association` (the peer keeps the newest `updatedAt`
+   and answers with what it holds; the box applies the answer), then one envelope per batch
    of up to 1000 entries with `POST /sync/entries` — every device the box holds that the peer's
    summary lacks or is behind on, in `deviceSeq` order, plus the incidents and register entries
    newer than the peer's watermark. A `hub` session may push any device's entries, so the
@@ -370,7 +425,8 @@ internet hub.
 
 The round runs **every 60 seconds while the box's uplink is up**, at once when the uplink
 comes up, and never while it is down (`status.json`, P4-09); `POST /peers/{id}/sync-now` runs
-one now. A round interrupted after a pull and before the push leaves both stores valid, and
+one now on the box, and on the internet hub answers 409 `not_initiator` (it never calls
+anyone). A round interrupted after a pull and before the push leaves both stores valid, and
 the next round finishes it. Entries from a hub whose device the other side has revoked are
 refused from the moment of revocation (`device_revoked`), whatever their timestamps.
 
@@ -406,11 +462,12 @@ Rules that follow from the table:
   operational rule this design adds.
 - A box in setup mode is not a peer and holds no journal: pairing (`POST /peers/pair`) may be
   done from the wizard, but the first round runs when the box is operational and the uplink
-  is up. Pairing itself already logs the box in on the internet hub once and pushes the
-  association's password hashes (`POST /sync/passwords`), so the same passwords log in on both
-  from that moment.
-- Lost box: on the internet hub, `DELETE /admin/devices/{id}` of the box's hub device revokes
-  it like any device — its sessions die, nothing it signs is accepted from that moment, the
+  is up. Pairing itself already logs the box in on the internet hub once and exchanges the
+  association data (`POST /sync/association`), so the same passwords log in on both from that
+  moment. The two hubs must be of one association (409 `association_mismatch` otherwise).
+- Lost box: on the internet hub, `bcentral box revoke <short>` or `DELETE /admin/devices/{id}`
+  of the box's hub device — the row with the box's own `hubId`, the one its entries carry —
+  revokes it like any device — its sessions die, nothing it signs is accepted from that moment, the
   remaining boxes see it revoked in their next round; its certificate and DNS token are
   revoked by `box-remove.sh` (P4-11); the staff and wifi passphrases are rotated from the
   remaining box's portal.
@@ -423,12 +480,15 @@ that clock (`CMD_GET_DEVICE_TIME`, whole seconds). The chain from there:
 
 - The **hub** reads the companion's clock on connect and every 60 s against its own, and shows
   the latest reading as `RadioState.companionClock` (`epochSeconds`, `sampledAt`, `offsetMs`,
-  `gnssFix`). On a box it also writes the reading to the file the agent reads
-  (`/data/hub/companion-clock.json`, the same shape). The hub sets the companion's clock from
+  `gnssFix`). `gnssFix` is `true`, `false` or `null` (not known) — the same three values in
+  `RadioState.companionClock` and in `BoxStatus.time` (P5-02; the first said the word `unknown`
+  before). On a box it also writes the reading to the file the agent reads
+  (`/data/hub/companion-clock.json`; that file is the hub's and the agent's own and still
+  spells "not known" as the word `unknown` until the agent reads `null`, P5-05). The hub sets the companion's clock from
   the box only while the companion reports no GNSS fix **and** the box's own clock is
   NTP-synchronised; a companion with a fix is left alone.
 - The **box agent** hands every new reading to `chrony` through a `SOCK` reference clock
-  (`refid GNSS`) when `gnssFix` is `true`, or when it is `unknown` and the reading agrees with
+  (`refid GNSS`) when `gnssFix` is `true`, or when it is not known and the reading agrees with
   the box's clock within 2 s (the firmware the hub speaks today reports no fix, so this is the
   path in use). `chrony` prefers an NTP server while the uplink is up and compares the two;
   without one it disciplines the box's clock from the GNSS reference; with neither it serves
@@ -451,14 +511,14 @@ YAML; `message` is English for logs; `details` carries the facts (`bytes` and `m
 
 | Code | When |
 | --- | --- |
-| 400 | the body does not validate (`invalid_body`, `invalid_field`), or the text is too long |
+| 400 | the body does not validate (`invalid_body`, `invalid_field`) — a control character in a text field, or a `pointIds` id that is not a point of the message's incident (`pointer` `/pointIds`), included — or the text is too long |
 | 401 | no session, expired session, revoked device; login failures (`password_required`, `bad_signature`, `bad_nonce`, `stale_time`, `bad_password`) |
 | 403 | the role may not (`admin_role_required`, `hub_role_required`), the CSRF header is missing, the device is not enrolled or is revoked at login, the presence window is closed, a wrong code, a pairing code minted for another box name (`name_mismatch`) |
-| 404 | no such id **in this tenant**; `GET /box/config` on a fresh box with nothing saved; `GET /box/presence` anywhere but a box in setup mode |
-| 409 | the state does not allow it (`transmitting`, `delivered_is_final`, `wrong_status`, `already_queued`, `not_queued`, `recipient_has_no_radio`, `incident_closed`, `already_paired`, `sync_running`, `apply_running`, `renewal_running`) |
+| 404 | no such id **in this tenant**; `GET /box/config` and `POST /box/apply` on a fresh box with nothing saved; `GET /box/presence` anywhere but a box in setup mode |
+| 409 | the state does not allow it (`transmitting`, `delivered_is_final`, `wrong_status`, `already_queued`, `not_queued`, `recipient_has_no_radio`, `contact_not_loadable`, `incident_closed`, `already_paired`, `association_mismatch`, `not_initiator`, `sync_running`, `apply_running`, `renewal_running`) |
 | 410 | a code that was used or has expired |
 | 413 | the body is too large: 1 MiB on `/sync/entries`, 16 KiB elsewhere |
-| 429 | a rate limit, with `Retry-After`: `rate_limited` (per device, per IP), `locked_out` (failed logins), `invitations_paused` |
+| 429 | a rate limit, with `Retry-After`: `rate_limited` (per device, per IP), `locked_out` (failed logins), `invitations_paused` (ten wrong guesses, or the cap on open codes: three per device, ten per association) |
 | 501 | a box route on a hub that is not a box (`not_a_box`) |
 | 502 | the peer did not answer or answered nonsense (`peer_unreachable`) |
 | 503 | the route is not served in setup mode (`setup_mode`); no radio on this hub (`no_radio_here`, with the url of the hub that has one — relaying is phase 5); the store is unavailable |
@@ -563,7 +623,9 @@ Content-Type: application/json
 ```
 
 Thirteen entries accepted (the box had none of this device). The incident and Hans are `known`:
-the incident's `updatedAt` equals the box's, Hans's too — nothing newer. Had the laptop pushed
+their content is what the box already holds (the `updatedAt` the laptop sends is not asked;
+had the laptop edited Hans, the box would have stamped the edit with its own clock and the
+laptop would have pulled it back with that stamp). Had the laptop pushed
 the walkthrough's `message_in` entries from Hans under its own `deviceId` while claiming
 `transport: mesh`, each would have come back as
 `{"id": "01JB8ZK3QX9V2M4N6P8R0T2W57", "kind": "entry", "reason": "hub_only"}` and the other

@@ -8,7 +8,8 @@ namespace BCentral.Hub.Auth;
 // Enrolment codes: a 6-digit staff invitation (vouching, 5 minutes) or a 16-character base32 hub
 // pairing code (the CLI, 24 hours). Single use; a code that has taken more than five wrong
 // guesses dies; ten wrong guesses within fifteen minutes kill every open code and pause minting
-// for fifteen minutes. An enrol body cannot name a tenant, so the compare runs over every recent
+// for fifteen minutes; at most three open invitation codes per minting device and ten per
+// association (P5-02, CappedForSeconds). An enrol body cannot name a tenant, so the compare runs over every recent
 // code hub-wide and in constant time, and a wrong guess counts against every open code: with one
 // association per hub (phase 4) this is exactly the contract's rule.
 public sealed class Invitations
@@ -49,6 +50,34 @@ public sealed class Invitations
             }
             return Math.Max(1, (int)Math.Ceiling(left.TotalSeconds));
         }
+    }
+
+    // The caps on open invitation codes (sync-protocol.md, "Devices, not passwords", P5-02): at
+    // most Limits.OpenInvitationsPerDevice minted by one device and
+    // Limits.OpenInvitationsPerAssociation in the association at any moment. Null while another
+    // may be minted; else the seconds until one of the counting codes expires — for a cap that
+    // is met, its soonest; the later of the two when both are met, since both must give way.
+    // Pairing codes are the CLI's and are not counted.
+    public int? CappedForSeconds(string associationId, string voucherDeviceId)
+    {
+        var now = clock.Now;
+        var open = store.OpenInvitations(associationId, Roles.Staff, now);
+        var own = open.Where(i => i.VoucherDeviceId == voucherDeviceId).ToList();
+        DateTimeOffset? until = null;
+        if (own.Count >= Limits.OpenInvitationsPerDevice)
+        {
+            until = own[own.Count - Limits.OpenInvitationsPerDevice].ExpiresAt;
+        }
+        if (open.Count >= Limits.OpenInvitationsPerAssociation)
+        {
+            var association = open[open.Count - Limits.OpenInvitationsPerAssociation].ExpiresAt;
+            until = until is null || association > until ? association : until;
+        }
+        if (until is null)
+        {
+            return null;
+        }
+        return Math.Max(1, (int)Math.Ceiling((until.Value - now).TotalSeconds));
     }
 
     public (string Code, DateTimeOffset ExpiresAt) MintStaff(string associationId, string voucherDeviceId)

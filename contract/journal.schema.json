@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/twinoak/twinoak.bcentral/contract/journal.schema.json",
   "title": "BCentral journal",
-  "description": "Draft of 2026-10-28, batchId added 2026-10-29, point added 2026-11-16, register entries are contacts with an optional radio and the status chain is mesh-only since 2026-11-16; roger and #n dropped 2026-12-05; points carry assignments and entries carry pointIds since 2026-12-05; optional device signature since 2026-12-05; updatedAt required on incidents and register entries since 2026-12-05 (P4-01, the sync contract's one change to this schema: they are the two mutable shapes, and a peer replaces its copy by the newest updatedAt — sync-protocol.md); since 2026-12-06 (P4-16) every hub verifies the signature on ingest and an export may carry `devices`, the public keys a reader needs to verify it. The data the app stores, exports and syncs to a hub. Entries are append-only and immutable; status is derived from status_change entries, never stored on the thing it describes. Every id is a ULID minted at creation, so objects can be created offline on any device and merged by union.",
+  "description": "Draft of 2026-10-28, batchId added 2026-10-29, point added 2026-11-16, register entries are contacts with an optional radio and the status chain is mesh-only since 2026-11-16; roger and #n dropped 2026-12-05; points carry assignments and entries carry pointIds since 2026-12-05; optional device signature since 2026-12-05; updatedAt required on incidents and register entries since 2026-12-05 (P4-01, the sync contract's one change to this schema: they are the two mutable shapes, and a peer replaces its copy by the newest updatedAt — sync-protocol.md); since 2026-12-06 (P4-16) every hub verifies the signature on ingest and an export may carry `devices`, the public keys a reader needs to verify it; since 2026-12-07 (P5-02) the texts people read carry no control characters (singleLine, multiLine) and updatedAt is stamped by the hub that takes a client's write. The data the app stores, exports and syncs to a hub. Entries are append-only and immutable; status is derived from status_change entries, never stored on the thing it describes. Every id is a ULID minted at creation, so objects can be created offline on any device and merged by union.",
   "type": "object",
   "properties": {
     "format": { "const": "bcentral-journal" },
@@ -54,6 +54,16 @@
       "pattern": "^[0-9a-f]{64}$",
       "description": "MeshCore node public key, 32 bytes as lowercase hex"
     },
+    "singleLine": {
+      "type": "string",
+      "pattern": "^[^\\x00-\\x1F\\x7F]*(?![\\s\\S])",
+      "description": "A text people read on one line (P5-02): no control characters at all (U+0000–U+001F, U+007F). The pattern ends in (?![\\s\\S]) — the end of the string and nothing else — instead of $, because $ also matches before a final line feed in some regular-expression engines (.NET, Python), and a contract pattern must mean the same in every one."
+    },
+    "multiLine": {
+      "type": "string",
+      "pattern": "^[^\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F]*$",
+      "description": "A text people read that may run over several lines (P5-02): tab, line feed and carriage return are allowed, no other control character (U+0000–U+0008, U+000B, U+000C, U+000E–U+001F, U+007F)."
+    },
     "clockTrust": {
       "type": "string",
       "enum": ["ntp", "manual", "unknown"],
@@ -73,7 +83,7 @@
         "createdAt": { "type": "string", "format": "date-time" },
         "clockTrust": { "$ref": "#/$defs/clockTrust" },
         "createdOnDevice": { "$ref": "#/$defs/ulid" },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Set by the writer at every write, create and edit alike (P4-01, 2026-12-05). An incident is mutable (its name; the drill flag is fixed); a peer that holds two versions keeps the one with the newest updatedAt, and on equal timestamps the one whose RFC 8785 canonical form sorts higher (sync-protocol.md, 'Incidents and the register')." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "An incident is mutable (its name; the drill flag is fixed). A client sets updatedAt at every write, create and edit alike (P4-01); the hub that takes the write from a client stamps its own time over it on ingest (P5-02, 2026-12-07) — hubs have trusted time, clients do not — and a hub that holds two versions keeps the one with the newest hub stamp, and on equal stamps the one whose RFC 8785 canonical form sorts higher (sync-protocol.md, 'Incidents, the register and the devices')." },
         "createdBy": { "type": "string", "description": "Operator name as typed" },
         "drill": { "type": "boolean", "description": "True for an exercise (øvelse): every outgoing text of the incident is prefixed 'ØVELSE ' (text-protocol.md), and the incident is kept apart from real ones in lists and exports. Fixed at creation; absent means a real incident." }
       },
@@ -87,20 +97,20 @@
       "properties": {
         "id": { "$ref": "#/$defs/ulid" },
         "publicKey": { "$ref": "#/$defs/publicKey" },
-        "label": { "type": "string", "minLength": 1, "description": "What the staff call them: a person's name, or 'radio #7' until handed out" },
-        "person": { "type": "string" },
-        "phone": { "type": "string", "description": "As typed; no format is enforced" },
-        "street": { "type": "string" },
-        "role": { "type": "string" },
+        "label": { "$ref": "#/$defs/singleLine", "type": "string", "minLength": 1, "description": "What the staff call them: a person's name, or 'radio #7' until handed out" },
+        "person": { "$ref": "#/$defs/singleLine" },
+        "phone": { "$ref": "#/$defs/singleLine", "description": "As typed; no format is enforced beyond 'no control characters'" },
+        "street": { "$ref": "#/$defs/singleLine" },
+        "role": { "$ref": "#/$defs/singleLine" },
         "origin": {
           "type": "string",
           "enum": ["issued", "adhoc", "private"],
           "description": "Of the radio, so only with a publicKey: issued = handed out per street by the association; adhoc = from the stack kept at the staff; private = bought by the person"
         },
-        "notes": { "type": "string" },
+        "notes": { "$ref": "#/$defs/multiLine" },
         "createdAt": { "type": "string", "format": "date-time" },
         "createdOnDevice": { "$ref": "#/$defs/ulid" },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Set by the writer at every write, create and edit alike (P4-01, 2026-12-05). A register entry is mutable; a peer that holds two versions keeps the one with the newest updatedAt, and on equal timestamps the one whose RFC 8785 canonical form sorts higher (sync-protocol.md, 'Incidents and the register')." }
+        "updatedAt": { "type": "string", "format": "date-time", "description": "A register entry is mutable. A client sets updatedAt at every write, create and edit alike (P4-01); the hub that takes the write from a client stamps its own time over it on ingest (P5-02, 2026-12-07) — hubs have trusted time, clients do not — and a hub that holds two versions keeps the one with the newest hub stamp, and on equal stamps the one whose RFC 8785 canonical form sorts higher (sync-protocol.md, 'Incidents, the register and the devices')." }
       },
       "required": ["id", "label", "createdAt", "createdOnDevice", "updatedAt"],
       "additionalProperties": false,
@@ -119,7 +129,7 @@
         "deviceSeq": { "type": "integer", "minimum": 1, "description": "Per-device running number, gap-free. Lets a reader see whether anything is missing from one device's run." },
         "timestamp": { "type": "string", "format": "date-time" },
         "clockTrust": { "$ref": "#/$defs/clockTrust" },
-        "operator": { "type": "string", "minLength": 1, "description": "Who at the staff recorded this" },
+        "operator": { "$ref": "#/$defs/singleLine", "type": "string", "minLength": 1, "description": "Who at the staff recorded this" },
         "type": {
           "type": "string",
           "enum": ["message_out", "message_in", "note", "status_change", "correction", "point", "assignment"]
@@ -130,7 +140,7 @@
         "pointIds": { "type": "array", "items": { "$ref": "#/$defs/ulid" }, "uniqueItems": true, "description": "The points (da: punkter) this entry is tagged with. Set at creation and never changed: on a message_out, the point the operator was in when sending (if any); on a message_in, the points the sender's register entry was assigned to at that moment; on a note, what the operator chose. Absent = untagged, which is normal." },
         "assigned": { "type": "boolean", "description": "assignment only: true = the register entry is assigned to the point from this entry's timestamp on; false = released." },
         "signature": { "type": "string", "pattern": "^[A-Za-z0-9_-]{86}$", "description": "ECDSA P-256 signature (SHA-256, r||s), base64url without padding, by the creating device's enrolment key — the browser's for what it writes, the hub's own for the radio facts it writes — over the RFC 8785 (JCS) canonical form of this entry without the signature field, as UTF-8. Optional in the schema since 2026-12-05; since 2026-12-06 (P4-16) every hub verifies it on ingest against the device's current and previous keys (bad_signature) and refuses an unsigned entry (signature_required) — so every entry a client or a hub writes carries one — and anyone holding the export verifies it with `bcentral verify`." },
-        "text": { "type": "string" },
+        "text": { "$ref": "#/$defs/multiLine", "description": "What was written, sent or received. No control characters but tab, line feed and carriage return (P5-02); an incoming radio text that carries another one is stored with U+FFFD in its place (text-protocol.md), its dedupeKey still over the text as received." },
         "refersTo": { "$ref": "#/$defs/ulid", "description": "Another entry (reply, status change, correction) or an incident (status change)" },
         "newStatus": {
           "type": "string",

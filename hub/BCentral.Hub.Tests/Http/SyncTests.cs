@@ -85,13 +85,13 @@ public sealed class SyncTests : IClassFixture<HubFixture>
 
         // The flag off: the unsigned entry is taken, the modified one is still refused — a
         // signature that is there must verify.
-        own.Store.SetRequireSignatures(association, false);
+        own.Store.SetRequireSignatures(association, false, own.Clock.Now);
         var again = await HubClient.Json(await client.Post("/sync/entries", envelope));
         var rejectedAgain = again["rejected"]!.AsArray().Select(r => (JsonObject)r!).ToDictionary(r => Fields.RequireString(r, "id"), r => Fields.RequireString(r, "reason"));
         Assert.Equal(RejectReasons.BadSignature, rejectedAgain[client.Id(Fixtures.W.Note)]);
         Assert.False(rejectedAgain.ContainsKey(client.Id(Fixtures.W.Courier2)));
         Assert.NotNull(own.Store.Entry(association, client.Id(Fixtures.W.Courier2)));
-        own.Store.SetRequireSignatures(association, true);
+        own.Store.SetRequireSignatures(association, true, own.Clock.Now);
         Assert.True(own.Store.Association(association)!.RequireSignatures);
     }
 
@@ -210,14 +210,16 @@ public sealed class SyncTests : IClassFixture<HubFixture>
     {
         var client = hub.NewClient();
         await client.EnrollWithAdminPassword();
+        var before = hub.Clock.Now.AddSeconds(-1);
         await client.Push(client.OwnWalkthrough());
 
         var summary = await HubClient.Json(await client.Get("/sync/summary"));
         Assert.Equal(hub.HubId, Fields.String(summary, "hubId"));
         var mine = summary["devices"]!.AsArray().Select(d => (JsonObject)d!).Single(d => Fields.String(d, "deviceId") == client.DeviceId);
         Assert.Equal(12, mine["maxSeq"]!.GetValue<long>());
-        Assert.Equal("2026-10-28T18:00:00Z", Fields.String(summary, "incidentsUpdatedAt"));
-        Assert.Equal("2026-10-28T18:05:00Z", Fields.String(summary, "registerUpdatedAt"));
+        // The newest stamps are the hub's own (P5-02), not the walkthrough's 18:00 and 18:05.
+        Assert.True(Timestamps.Parse(Fields.RequireString(summary, "incidentsUpdatedAt")) > before);
+        Assert.True(Timestamps.Parse(Fields.RequireString(summary, "registerUpdatedAt")) > before);
         Assert.NotNull(Fields.String(summary, "devicesUpdatedAt"));
         Assert.True(summary["eventSeq"]!.GetValue<long>() > 0);
 
@@ -232,10 +234,11 @@ public sealed class SyncTests : IClassFixture<HubFixture>
         Assert.Equal(client.Id(Fixtures.W.IncidentClosed), Fields.String((JsonObject)page2["entries"]![2]!, "id"));
 
         var incidents = await HubClient.Json(await client.Get("/sync/incidents"));
-        Assert.Contains(incidents["incidents"]!.AsArray(), i => Fields.String((JsonObject)i!, "id") == client.Id(Fixtures.Incident));
+        var incident = incidents["incidents"]!.AsArray().Select(i => (JsonObject)i!).Single(i => Fields.String(i, "id") == client.Id(Fixtures.Incident));
         Assert.Null(incidents["next"]);
-        var none = await HubClient.Json(await client.Get("/sync/incidents?since=2026-10-28T18:00:00Z"));
-        Assert.Empty(none["incidents"]!.AsArray());
+        // `since` is the hub's stamp: after the incident's own, it is not on the page.
+        var after = await HubClient.Json(await client.Get("/sync/incidents?since=" + Uri.EscapeDataString(Fields.RequireString(incident, "updatedAt"))));
+        Assert.DoesNotContain(after["incidents"]!.AsArray(), i => Fields.String((JsonObject)i!, "id") == client.Id(Fixtures.Incident));
         var register = await HubClient.Json(await client.Get("/sync/register?since=2026-10-28T18:00:00Z"));
         Assert.Contains(register["register"]!.AsArray(), r => Fields.String((JsonObject)r!, "id") == client.Id(Fixtures.Hans) && Fields.String((JsonObject)r!, "label") == "Hans");
 
@@ -257,6 +260,101 @@ public sealed class SyncTests : IClassFixture<HubFixture>
         Assert.Equal(HttpStatusCode.BadRequest, (await client.Get("/sync/incidents?since=yesterday")).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await client.Get("/sync/register?next=not-a-cursor")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await client.Get($"/sync/since?device={Fixtures.Device}&seq=0")).StatusCode);
+    }
+
+    [Fact]
+    public async Task A_client_s_updatedAt_is_ignored_the_hub_stamps_and_a_hub_s_stamp_is_kept()
+    {
+        // A hub of its own: the Debug lines and the stamps are this test's alone.
+        var association = Ulids.New();
+        using var own = new HubFixture(HubOptions.RoleInternet, associationId: association, name: "stamp");
+        var client = own.NewClient();
+        await client.EnrollWithAdminPassword();
+        var before = own.Clock.Now.AddSeconds(-1);
+        var envelope = client.OwnWalkthrough();
+        await client.Push(envelope);
+        var hansId = client.Id(Fixtures.Hans);
+        var incidentId = client.Id(Fixtures.Incident);
+
+        // Stored under the hub's stamp, not the walkthrough's 18:05 and 18:00.
+        var first = Stamp(own.Store.RegisterEntry(association, hansId)!);
+        Assert.True(first > before && first <= own.Clock.Now.AddSeconds(1));
+        var incidentStamp = Stamp(own.Store.Incident(association, incidentId)!);
+        Assert.True(incidentStamp > before && incidentStamp <= own.Clock.Now.AddSeconds(1));
+        // The pull gives the stamp out, and the client's value is logged at Debug and nowhere above.
+        var pulled = (await HubClient.Json(await client.Get("/sync/register")))["register"]!.AsArray().Select(r => (JsonObject)r!).Single(r => Fields.String(r, "id") == hansId);
+        Assert.Equal(first, Stamp(pulled));
+        Assert.Contains(own.Logs.Lines, line => line.StartsWith("Debug ", StringComparison.Ordinal) && line.Contains(hansId, StringComparison.Ordinal) && line.Contains("2026-10-28T18:05:00Z", StringComparison.Ordinal) && line.Contains("ignored", StringComparison.Ordinal));
+        Assert.DoesNotContain(own.Logs.Lines, line => !line.StartsWith("Debug ", StringComparison.Ordinal) && !line.StartsWith("Trace ", StringComparison.Ordinal) && line.Contains("2026-10-28T18:05:00Z", StringComparison.Ordinal));
+
+        // The same content again — whatever updatedAt it claims — is known, and the stamp stays.
+        var same = Fields.Clone((JsonObject)envelope["register"]![0]!);
+        same["updatedAt"] = "2099-01-01T00:00:00Z";
+        var known = await client.Push(Fixtures.Envelope(client.DeviceId!, [], [same], []));
+        Assert.Equal(0, known["accepted"]!.GetValue<long>());
+        Assert.Equal(1, known["known"]!.GetValue<long>());
+        Assert.Equal(first, Stamp(own.Store.RegisterEntry(association, hansId)!));
+
+        // An edit from a laptop whose clock is a lifetime ahead is stamped now, not in 2099.
+        var ahead = Fields.Clone(same);
+        ahead["street"] = "Strandvejen 4";
+        var taken = await client.Push(Fixtures.Envelope(client.DeviceId!, [], [ahead], []));
+        Assert.Equal(1, taken["accepted"]!.GetValue<long>());
+        var second = Stamp(own.Store.RegisterEntry(association, hansId)!);
+        Assert.True(second > first && second <= own.Clock.Now.AddSeconds(1));
+        Assert.Equal("Strandvejen 4", Fields.String(own.Store.RegisterEntry(association, hansId)!, "street"));
+
+        // An edit from a laptop whose clock stopped in 2000 is the newest all the same: the last
+        // write to arrive wins, and its stamp is after the one it replaces.
+        var behind = Fields.Clone(same);
+        behind["street"] = "Strandvejen 6";
+        behind["updatedAt"] = "2000-01-01T00:00:00Z";
+        var late = await client.Push(Fixtures.Envelope(client.DeviceId!, [], [behind], []));
+        Assert.Equal(1, late["accepted"]!.GetValue<long>());
+        var third = Stamp(own.Store.RegisterEntry(association, hansId)!);
+        Assert.True(third > second);
+        Assert.Equal("Strandvejen 6", Fields.String(own.Store.RegisterEntry(association, hansId)!, "street"));
+
+        // An incident: a rename is stamped, a flipped drill flag is refused as before.
+        var renamed = Fields.Clone((JsonObject)envelope["incidents"]![0]!);
+        renamed["name"] = "Skybrud, omdøbt";
+        renamed["updatedAt"] = "2001-01-01T00:00:00Z";
+        Assert.Equal(1, (await client.Push(Fixtures.Envelope(client.DeviceId!, [renamed], [], [])))["accepted"]!.GetValue<long>());
+        Assert.True(Stamp(own.Store.Incident(association, incidentId)!) > incidentStamp);
+        var flipped = Fields.Clone(renamed);
+        flipped["drill"] = !(Fields.Boolean(renamed, "drill") ?? false);
+        var refused = (JsonObject)Assert.Single((await client.Push(Fixtures.Envelope(client.DeviceId!, [flipped], [], [])))["rejected"]!.AsArray())!;
+        Assert.Equal("/drill", Fields.String(refused, "pointer"));
+
+        // Between hubs the stamp is kept and the newest wins: a hub session's older version is
+        // known, its newer one is stored exactly as stamped.
+        var pairing = own.Services.GetRequiredService<Invitations>().MintPairing(association, "boxs").Code;
+        var peer = own.NewClient();
+        await peer.EnrollWithCode(pairing, "boxs");
+        await peer.LoginOrThrow();
+        var older = Fields.Clone(behind);
+        older["street"] = "Strandvejen 8";
+        older["updatedAt"] = Timestamps.Wire(third.AddMinutes(-1));
+        var stale = await peer.Push(Fixtures.Envelope(peer.DeviceId!, [], [older], []));
+        Assert.Equal(1, stale["known"]!.GetValue<long>());
+        Assert.Equal("Strandvejen 6", Fields.String(own.Store.RegisterEntry(association, hansId)!, "street"));
+        var newer = Fields.Clone(older);
+        newer["updatedAt"] = "2099-06-01T12:00:00.000Z";
+        var fresh = await peer.Push(Fixtures.Envelope(peer.DeviceId!, [], [newer], []));
+        Assert.Equal(1, fresh["accepted"]!.GetValue<long>());
+        Assert.Equal("2099-06-01T12:00:00.000Z", Fields.String(own.Store.RegisterEntry(association, hansId)!, "updatedAt"));
+
+        // And a client's edit after that is still the newest: one millisecond after the stamp it
+        // replaces when the hub's clock is not ahead of it.
+        var last = Fields.Clone(same);
+        last["street"] = "Strandvejen 10";
+        Assert.Equal(1, (await client.Push(Fixtures.Envelope(client.DeviceId!, [], [last], [])))["accepted"]!.GetValue<long>());
+        Assert.Equal("2099-06-01T12:00:00.001Z", Fields.String(own.Store.RegisterEntry(association, hansId)!, "updatedAt"));
+    }
+
+    private static DateTimeOffset Stamp(JsonObject obj)
+    {
+        return Timestamps.Parse(Fields.RequireString(obj, "updatedAt"));
     }
 
     [Fact]
