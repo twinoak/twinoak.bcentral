@@ -28,7 +28,7 @@ public sealed class BoxTests
             ["uplink"] = new JsonObject { ["kind"] = "wifi", ["wifi"] = new JsonObject { ["ssid"] = "Hjemmenet", ["passphrase"] = "sommerhus2026" } },
             ["staffPassword"] = "stab-kaffe-lygte-9-nord",
             ["adminPassword"] = "admin-regn-kort-4-vest",
-            ["certificate"] = new JsonObject { ["provider"] = "desec", ["token"] = "pQ7xJ3mK9vL2nR8tW4yB6cD1fG5h" },
+            ["certificate"] = new JsonObject { ["provider"] = "desec", ["token"] = "test-desec-token-not-real-0001" },
             ["timezone"] = "Europe/Copenhagen",
             ["ssh"] = new JsonObject { ["enabled"] = false },
         };
@@ -174,7 +174,7 @@ public sealed class BoxTests
         var onDisk = Fields.ParseObject(File.ReadAllText(files.Config));
         Assert.Null(onDisk["staffPassword"]);
         Assert.Null(onDisk["adminPassword"]);
-        Assert.Equal("pQ7xJ3mK9vL2nR8tW4yB6cD1fG5h", Fields.String((JsonObject)onDisk["certificate"]!, "token"));
+        Assert.Equal("test-desec-token-not-real-0001", Fields.String((JsonObject)onDisk["certificate"]!, "token"));
         var read = await HubClient.Json(await wizard.Get("/box/config"));
         Assert.Equal(Fields.Serialize(answer), Fields.Serialize(read));
 
@@ -184,14 +184,14 @@ public sealed class BoxTests
         again.Remove("adminPassword");
         ((JsonObject)again["certificate"]!).Remove("token");
         Assert.Equal(HttpStatusCode.OK, (await wizard.Send(HttpMethod.Put, "/box/config", again)).StatusCode);
-        Assert.Equal("pQ7xJ3mK9vL2nR8tW4yB6cD1fG5h", Fields.String((JsonObject)Fields.ParseObject(File.ReadAllText(files.Config))["certificate"]!, "token"));
+        Assert.Equal("test-desec-token-not-real-0001", Fields.String((JsonObject)Fields.ParseObject(File.ReadAllText(files.Config))["certificate"]!, "token"));
         // A new provider without a token: no token.
         again["certificate"] = new JsonObject { ["provider"] = "manual" };
         Assert.Equal(HttpStatusCode.OK, (await wizard.Send(HttpMethod.Put, "/box/config", again)).StatusCode);
         Assert.Null(Fields.ParseObject(File.ReadAllText(files.Config))["certificate"]!["token"]);
 
         // No secret in the logs.
-        foreach (var secret in new[] { "stab-kaffe-lygte-9-nord", "admin-regn-kort-4-vest", "pQ7xJ3mK9vL2nR8tW4yB6cD1fG5h", "korrekt-hest-batteri-7", "sommerhus2026" })
+        foreach (var secret in new[] { "stab-kaffe-lygte-9-nord", "admin-regn-kort-4-vest", "test-desec-token-not-real-0001", "korrekt-hest-batteri-7", "sommerhus2026" })
         {
             Assert.DoesNotContain(box.Logs.Lines, line => line.Contains(secret, StringComparison.Ordinal));
         }

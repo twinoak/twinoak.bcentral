@@ -32,7 +32,7 @@ const example: ConfigDrafts = {
   staffPassword: "stab-kaffe-lygte-9-nord",
   adminPassword: "admin-regn-kort-4-vest",
   certProvider: "desec",
-  certToken: "pQ7xJ3mK9vL2nR8tW4yB6cD1fG5h",
+  certToken: "test-desec-token-not-real-0001",
   timezone: "Europe/Copenhagen",
 };
 
@@ -45,7 +45,7 @@ describe("the configuration's rules", () => {
       uplink: { kind: "wifi", wifi: { ssid: "Hjemmenet", passphrase: "sommerhus2026" } },
       staffPassword: "stab-kaffe-lygte-9-nord",
       adminPassword: "admin-regn-kort-4-vest",
-      certificate: { provider: "desec", token: "pQ7xJ3mK9vL2nR8tW4yB6cD1fG5h" },
+      certificate: { provider: "desec", token: "test-desec-token-not-real-0001" },
       timezone: "Europe/Copenhagen",
       ssh: { enabled: false },
     });

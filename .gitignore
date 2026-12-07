@@ -5,3 +5,22 @@ e2e/test-results/
 e2e/playwright-report/
 # The internet hub's self-signed certificate, written by e2e/run.mjs for each run (P4-12).
 e2e/.certs/
+
+# Secrets never enter the repository (SECURITY.md, tasks/CONVENTIONS.md "Secrets"). The one
+# tracked fixture of this shape is box/agent/golden/box.env.golden, with "not-real" values only.
+*.env
+!*.env.example
+# Tracked non-secrets that share the suffix (a golden, a check container's env, Pebble's public test CA):
+!box/agent/golden/mode-operational.env
+!box/compose/check.env
+!hub/dev/pebble/pebble.minica.pem
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.age
+.lego/
+lego/
+/data/
+deploy/secrets/

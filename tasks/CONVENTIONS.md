@@ -91,3 +91,25 @@ Short, because they are read before every task.
   against the contract's pattern before it is rendered; every external program is called
   with an argument list, never a shell string; config files are written whole and renamed
   into place; golden tests include hostile inputs that must render nothing.
+
+## Secrets — every phase
+
+- No real credential, ever, anywhere in the tree: not in code, tests, fixtures, examples,
+  screenshots, reports or logs. Real values live only where they are used (`/data/box.env`
+  on a box, the internet hub's environment file, the administrator's shell for
+  `box-add.sh`), and those paths are in `.gitignore` (`*.env`, keys, `.lego/`, `/data/`).
+- A fake token or key in a test, fixture or example **contains the words `not-real`**
+  (`test-desec-token-not-real-0001`); gitleaks allows exactly that shape and nothing else,
+  with no path exceptions, so a value that merely looks random fails the hook. Fake
+  passphrases are diceware words (`korrekt-hest-batteri-7`) and come only from the seed data.
+- Three layers, all deterministic: `.githooks/pre-commit` (staged changes) and
+  `.githooks/pre-push` (every commit leaving the machine, `--no-verify` included) run
+  gitleaks with `.gitleaks.toml`; CI runs gitleaks over the whole history and fails the
+  build; GitHub secret scanning with push protection is on for the repository.
+  `run-all.ps1` sets `core.hooksPath` and refuses to start without `gitleaks` on the PATH
+  (`winget install Gitleaks.Gitleaks`); a fresh clone runs
+  `git config core.hooksPath .githooks` once (README).
+- Screenshots and example data come from the seeded fake data only, never from a real box
+  or a real register.
+- If a real credential lands anyway: rotate it first, then purge (`git filter-repo`), force
+  push, and write it in `docs/decisions.md`. A rewrite is hygiene, not a remedy.

@@ -14,7 +14,7 @@ const config = {
   association: { name: "Grundejerforeningen Vestre Fælled", boxName: "gvf" },
   wifi: { ssid: "BCentral-GVF", passphrase: "korrekt-hest-batteri-7" },
   uplink: { kind: "wifi" as const, wifi: { ssid: "Hjemmenet", passphrase: "sommerhus2026" } },
-  certificate: { provider: "desec" as const, token: "pQ7xJ3mK9vL2nR8tW4yB6cD1fG5h" },
+  certificate: { provider: "desec" as const, token: "test-desec-token-not-real-0001" },
   timezone: "Europe/Copenhagen",
   ssh: { enabled: false },
 };
@@ -53,7 +53,7 @@ describe("the box portal", () => {
     expect(saved.certificate).toEqual({ provider: "desec" });
     expect(box.boxConfig?.["certificate"]).toEqual({
       provider: "desec",
-      token: "pQ7xJ3mK9vL2nR8tW4yB6cD1fG5h",
+      token: "test-desec-token-not-real-0001",
     });
     const read = await portal.getConfig();
     expect(read?.wifi.passphrase).toBe("korrekt-hest-batteri-7");
@@ -61,7 +61,7 @@ describe("the box portal", () => {
     await portal.putConfig({ ...config, certificate: { provider: "desec" } });
     expect(box.boxConfig?.["certificate"]).toEqual({
       provider: "desec",
-      token: "pQ7xJ3mK9vL2nR8tW4yB6cD1fG5h",
+      token: "test-desec-token-not-real-0001",
     });
     const result = await portal.apply();
     expect(result.items).toHaveLength(8);
@@ -148,8 +148,8 @@ describe("the box portal", () => {
     portal.noteListChange();
     expect(portal.listRevision()).toBe(1);
 
-    await portal.changePassword("staff", "ny-kaffe-lygte-9-nord");
-    expect(box.passwordChanges).toEqual([{ role: "staff", newPassword: "ny-kaffe-lygte-9-nord" }]);
+    await portal.changePassword("staff", "not-real-ny-kaffe-lygte-9");
+    expect(box.passwordChanges).toEqual([{ role: "staff", newPassword: "not-real-ny-kaffe-lygte-9" }]);
     const short = await portal.changePassword("admin", "short").catch((error: unknown) => error);
     expect((short as BoxActionError).code).toBe("invalid_body");
 

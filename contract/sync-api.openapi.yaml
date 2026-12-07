@@ -3341,7 +3341,7 @@ components:
         adminPassword: "admin-regn-kort-4-vest"
         certificate:
           provider: desec
-          token: "pQ7xJ3mK9vL2nR8tW4yB6cD1fG5h"
+          token: "test-desec-token-not-real-0001"
         timezone: "Europe/Copenhagen"
         ssh:
           enabled: false

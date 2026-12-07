@@ -31,7 +31,7 @@ EXAMPLE = {
     "association": {"name": "Grundejerforeningen Vestre Fælled", "boxName": "gvf"},
     "wifi": {"ssid": "BCentral-GVF", "passphrase": "korrekt-hest-batteri-7"},
     "uplink": {"kind": "wifi", "wifi": {"ssid": "Hjemmenet", "passphrase": "sommerhus2026"}},
-    "certificate": {"provider": "desec", "token": "pQ7xJ3mK9vL2nR8tW4yB6cD1fG5h"},
+    "certificate": {"provider": "desec", "token": "test-desec-token-not-real-0001"},
     "timezone": "Europe/Copenhagen",
     "ssh": {"enabled": False},
 }
@@ -308,7 +308,7 @@ HOSTILE = [
     ("an APN with a space", {**with_("/uplink/kind", "lte"), "uplink": {"kind": "lte", "lte": {"apn": "internet; rm -rf /"}}}, "uplink", "/uplink/lte/apn"),
     ("a url field with http://", {**EXAMPLE, "url": "http://evil.example"}, "association", "/url"),
     ("a password in the file", {**EXAMPLE, "staffPassword": "stab-kaffe-lygte-9-nord"}, "passwords", "/staffPassword"),
-    ("a token with a quote", with_("/certificate/token", 'pQ7xJ3mK9vL2"nR8tW4yB6cD1fG5h'), "certificate", "/certificate/token"),
+    ("a token with a quote", with_("/certificate/token", 'test-token-not-real"-0001'), "certificate", "/certificate/token"),
     ("a time zone with ..", with_("/timezone", "Europe/../../etc/passwd"), "timezone", "/timezone"),
     ("an SSH key with a newline in the comment", {**EXAMPLE, "ssh": {"enabled": True, "authorizedKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGb9 thomas\nevil"}}, "ssh", "/ssh/authorizedKey"),
     ("an uplink of kind wifi without the wifi object", {**EXAMPLE, "uplink": {"kind": "wifi"}}, "uplink", "/uplink/wifi"),
@@ -398,17 +398,17 @@ class Renderers(unittest.TestCase):
         self.check("box-uplink-lte.nmconnection", render.nm_lte("internet"))
 
     def test_box_env_keeps_the_other_lines_and_switches_providers(self):
-        with_desec = render.cert_env(BOX_ENV_SETUP, "desec", "pQ7xJ3mK9vL2nR8tW4yB6cD1fG5h")
-        self.check("box.env", with_desec)
+        with_desec = render.cert_env(BOX_ENV_SETUP, "desec", "test-desec-token-not-real-0001")
+        self.check("box.env.golden", with_desec)
         self.assertTrue(with_desec.startswith(BOX_ENV_SETUP))
-        with_cloudflare = render.cert_env(with_desec, "cloudflare", "cf-token-12345")
+        with_cloudflare = render.cert_env(with_desec, "cloudflare", "test-cloudflare-token-not-real-0001")
         self.assertNotIn("DESEC_TOKEN", with_cloudflare)
-        self.assertIn("CLOUDFLARE_DNS_API_TOKEN=cf-token-12345\n", with_cloudflare)
+        self.assertIn("CLOUDFLARE_DNS_API_TOKEN=test-cloudflare-token-not-real-0001\n", with_cloudflare)
         self.assertIn("BOX_CERT_PROVIDER=cloudflare\n", with_cloudflare)
         manual = render.cert_env(with_cloudflare, "manual", None)
         self.assertEqual(BOX_ENV_SETUP + "BOX_CERT_PROVIDER=manual\n", manual)
         # The same text again changes nothing.
-        self.assertEqual(with_desec, render.cert_env(with_desec, "desec", "pQ7xJ3mK9vL2nR8tW4yB6cD1fG5h"))
+        self.assertEqual(with_desec, render.cert_env(with_desec, "desec", "test-desec-token-not-real-0001"))
 
     def test_mode_env(self):
         self.check("mode-operational.env", render.mode_env("operational", "gvf", "bcentral.dk"))
@@ -609,7 +609,7 @@ class Apply(unittest.TestCase):
         self.assertEqual(0o600, self.system.modes[f"{agent.NM_DIR}/box-uplink-wifi.nmconnection"])
         self.assertEqual(render.uplink_nft("wlan-up"), files[agent.UPLINK_NFT])
         self.assertEqual(render.hosts_name("gvf", "bcentral.dk"), files[agent.HOSTS_D_NAME])
-        self.assertIn("DESEC_TOKEN=pQ7xJ3mK9vL2nR8tW4yB6cD1fG5h\n", files[agent.BOX_ENV])
+        self.assertIn("DESEC_TOKEN=test-desec-token-not-real-0001\n", files[agent.BOX_ENV])
         self.assertEqual(0o600, self.system.modes[agent.BOX_ENV])
         self.assertEqual("127.0.1.1\tgvf\n", files[agent.ETC_HOSTS].splitlines(keepends=True)[-1])
         self.assertEqual(EXAMPLE, json.loads(files[agent.APPLIED_JSON]))
@@ -716,7 +716,7 @@ class Apply(unittest.TestCase):
     def test_the_certificate_for_the_box_name_switches_to_operational(self):
         self.agent.apply(json.loads(json.dumps(EXAMPLE)), "portal")
         self.system.files[agent.CERT_FULLCHAIN] = "-----BEGIN CERTIFICATE-----\n"
-        self.system.files[agent.CERT_PRIVKEY] = "-----BEGIN EC PRIVATE KEY-----\n"
+        self.system.files[agent.CERT_PRIVKEY] = "-----BEGIN EC PRIVATE KEY-----\nnot-real\n-----END EC PRIVATE KEY-----\n"
         self.system.respond(["openssl", "x509", "-in", agent.CERT_FULLCHAIN], OPENSSL_X509)
         self.system.commands.clear()
         result = self.agent.apply(json.loads(json.dumps(EXAMPLE)), "certificate")
@@ -731,9 +731,9 @@ class Apply(unittest.TestCase):
         self.assertEqual("setup", parse.parse_env(self.system.files[agent.MODE_ENV])["BOX_MODE"])
 
     def test_the_cloudflare_and_manual_providers(self):
-        doc = {**EXAMPLE, "certificate": {"provider": "cloudflare", "token": "cf-token-12345"}}
+        doc = {**EXAMPLE, "certificate": {"provider": "cloudflare", "token": "test-cloudflare-token-not-real-0001"}}
         self.agent.apply(doc, "portal")
-        self.assertIn("CLOUDFLARE_DNS_API_TOKEN=cf-token-12345\n", self.system.files[agent.BOX_ENV])
+        self.assertIn("CLOUDFLARE_DNS_API_TOKEN=test-cloudflare-token-not-real-0001\n", self.system.files[agent.BOX_ENV])
         self.agent.apply({**EXAMPLE, "certificate": {"provider": "manual"}}, "portal")
         self.assertNotIn("TOKEN", self.system.files[agent.BOX_ENV])
         self.assertIn("BOX_CERT_PROVIDER=manual\n", self.system.files[agent.BOX_ENV])
@@ -761,7 +761,7 @@ def box_with_everything(system: FakeSystem) -> None:
     """Every source of status.json present, so every block is written."""
     box_with_setup_files(system)
     # box.env as the agent left it after the wizard's apply (the provider line, P4-11).
-    system.files[agent.BOX_ENV] = render.cert_env(BOX_ENV_SETUP, "desec", "pQ7xJ3mK9vL2nR8tW4yB6cD1fG5h")
+    system.files[agent.BOX_ENV] = render.cert_env(BOX_ENV_SETUP, "desec", "test-desec-token-not-real-0001")
     system.files[agent.MODE_ENV] = render.mode_env("operational", "gvf", "bcentral.dk")
     system.files[agent.PRESENCE_FILE] = f"{int(NOW) - 100}\n"
     system.files[agent.UPLINK_FILE] = "wlan-up wifi up\n"
@@ -779,7 +779,7 @@ def box_with_everything(system: FakeSystem) -> None:
     system.files[agent.BACKUPS_DIR + "/bcentral-20251205-020000.sqlite"] = "x" * 4096
     system.mtimes[agent.BACKUPS_DIR + "/bcentral-20251205-020000.sqlite"] = NOW - 16000
     system.files[agent.CERT_FULLCHAIN] = "-----BEGIN CERTIFICATE-----\n"
-    system.files[agent.CERT_PRIVKEY] = "-----BEGIN EC PRIVATE KEY-----\n"
+    system.files[agent.CERT_PRIVKEY] = "-----BEGIN EC PRIVATE KEY-----\nnot-real\n-----END EC PRIVATE KEY-----\n"
     system.files[agent.CERT_RENEWAL] = json.dumps({"at": "2025-12-05T03:00:00Z", "result": "ok"})
     system.respond(["openssl", "x509", "-in", agent.CERT_FULLCHAIN], OPENSSL_X509)
     system.respond(["ip", "-j", "addr", "show"], IP_ADDR)
@@ -987,7 +987,7 @@ class Loop(unittest.TestCase):
         self.system.files[agent.APPLIED_JSON] = json.dumps(EXAMPLE)
         self.agent.start()
         self.system.files[agent.CERT_FULLCHAIN] = "-----BEGIN CERTIFICATE-----\n"
-        self.system.files[agent.CERT_PRIVKEY] = "-----BEGIN EC PRIVATE KEY-----\n"
+        self.system.files[agent.CERT_PRIVKEY] = "-----BEGIN EC PRIVATE KEY-----\nnot-real\n-----END EC PRIVATE KEY-----\n"
         self.system.mtimes[agent.CERT_FULLCHAIN] = NOW + 5
         self.system.respond(["openssl", "x509", "-in", agent.CERT_FULLCHAIN], OPENSSL_X509)
         self.system.commands.clear()
@@ -1020,7 +1020,7 @@ class Loop(unittest.TestCase):
         self.assertEqual(2, self.system.commands.count(start))
         # With a certificate for the box name in place, an uplink-up starts nothing (the timer renews).
         self.system.files[agent.CERT_FULLCHAIN] = "-----BEGIN CERTIFICATE-----\n"
-        self.system.files[agent.CERT_PRIVKEY] = "-----BEGIN EC PRIVATE KEY-----\n"
+        self.system.files[agent.CERT_PRIVKEY] = "-----BEGIN EC PRIVATE KEY-----\nnot-real\n-----END EC PRIVATE KEY-----\n"
         self.system.respond(["openssl", "x509", "-in", agent.CERT_FULLCHAIN], OPENSSL_X509)
         self.system.commands.clear()
         del self.system.files[agent.UPLINK_FILE]

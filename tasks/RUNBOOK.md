@@ -34,7 +34,9 @@ Claude Code session and the checklist for a human doing it by hand.
    a passed task into `main`; otherwise the reviewer does. Leave the working tree clean and
    no process of yours running (dev servers, preview servers, headless browsers, Docker
    containers you started): a lingering process can hold a file and make the run script's
-   `git checkout main` fail.
+   `git checkout main` fail. The pre-commit hook runs gitleaks on what you stage: a commit
+   refused for a secret-shaped value is a bug in your fixture, not in the hook — make the
+   value say `not-real` (`tasks/CONVENTIONS.md`, "Secrets"); never bypass the hook.
 
 ## Review (the reviewer, per task)
 

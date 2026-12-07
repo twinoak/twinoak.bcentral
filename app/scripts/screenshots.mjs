@@ -1228,7 +1228,7 @@ async function captureBox(browser, base, width, height) {
 
   // 5. Passwords, the pairing code left empty, the deSEC token.
   await page.locator('[data-wizard-step="passwords"]').waitFor();
-  await page.locator("#cert-token").fill("pQ7xJ3mK9vL2nR8tW4yB6cD1fG5h");
+  await page.locator("#cert-token").fill("test-desec-token-not-real-0001");
   await shot("wizard-passwords");
   if (width === 1280) {
     await shot("wizard-passwords-full", { fullPage: true });

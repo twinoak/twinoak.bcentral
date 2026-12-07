@@ -1,0 +1,22 @@
+# Historical gitleaks findings, by fingerprint (commit:file:rule:line). Every one of them is a
+# fixture value invented by a build session and renamed to a self-evidently fake `not-real`
+# value on 2026-12-07 (see docs/decisions.md); nothing real has ever been committed. New
+# entries are a code-review decision, never a way past the hook. One fingerprint per line,
+# nothing after it.
+7e3a707492e0f44aa480fac79f4ba2faf426f860:app/src/lib/boxConfig.test.ts:generic-api-key:35
+7e3a707492e0f44aa480fac79f4ba2faf426f860:app/src/lib/boxConfig.test.ts:generic-api-key:48
+7e3a707492e0f44aa480fac79f4ba2faf426f860:app/src/lib/wizard.test.ts:generic-api-key:165
+7e3a707492e0f44aa480fac79f4ba2faf426f860:app/src/lib/wizard.test.ts:generic-api-key:194
+7e3a707492e0f44aa480fac79f4ba2faf426f860:app/src/sync/box.test.ts:generic-api-key:17
+7e3a707492e0f44aa480fac79f4ba2faf426f860:app/src/sync/box.test.ts:generic-api-key:56
+7e3a707492e0f44aa480fac79f4ba2faf426f860:app/src/sync/box.test.ts:generic-api-key:64
+7e3a707492e0f44aa480fac79f4ba2faf426f860:app/src/sync/box.test.ts:generic-api-key:111
+16ba8184e0476b69d3186a7562c15ba506657709:app/src/test-support/companionFrames.ts:generic-api-key:75
+723119b1408810fc1d9bb89a349fd7c167f958d3:box/agent/golden/box.env:generic-api-key:5
+723119b1408810fc1d9bb89a349fd7c167f958d3:box/agent/test_box_agent.py:generic-api-key:34
+723119b1408810fc1d9bb89a349fd7c167f958d3:box/agent/test_box_agent.py:generic-api-key:276
+723119b1408810fc1d9bb89a349fd7c167f958d3:box/agent/test_box_agent.py:generic-api-key:499
+723119b1408810fc1d9bb89a349fd7c167f958d3:box/agent/test_box_agent.py:private-key:606
+3961e22c68dfee46700f9b308bb4a2245b66d94f:box/check/adversarial.py:generic-api-key:33
+3961e22c68dfee46700f9b308bb4a2245b66d94f:box/check/adversarial.py:generic-api-key:34
+79a92a0f1dada31fe19a24d6c6a9ccfc175df3d6:contract/sync-api.openapi.yaml:generic-api-key:2890

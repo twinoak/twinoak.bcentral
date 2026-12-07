@@ -235,6 +235,10 @@ try {
   $branch = git branch --show-current
   if ($branch -ne "main") { throw "Start from main (currently on '$branch')." }
   if (git status --porcelain) { throw "Working tree is not clean; commit or stash first." }
+  # Secrets never leave this machine unscanned (SECURITY.md): the hooks in .githooks run
+  # gitleaks on every commit and push, the sessions' included.
+  if (-not (Get-Command gitleaks -ErrorAction SilentlyContinue)) { throw "gitleaks is not on the PATH (winget install Gitleaks.Gitleaks); the pre-commit and pre-push hooks need it." }
+  git config core.hooksPath .githooks
 
   Write-RunLog "run started: phase $Phase, $($tasks.Count) task file(s), retries $Retries, $(if ($StopOnFailure) { 'stop on failure' } else { 'keep going' })"
   Commit-RunLog "run started"

@@ -177,7 +177,7 @@ describe("the setup wizard (P4-10, P4-18)", () => {
     expect(wizard.pairing.url).toBe("https://hub.bcentral.dk");
     // No token for deSEC is a fault; manual needs none; a bad pairing code is one.
     expect(wizard.faults()).toEqual({ certToken: "certToken" });
-    wizard.drafts.certToken = "pQ7xJ3mK9vL2nR8tW4yB6cD1fG5h";
+    wizard.drafts.certToken = "test-desec-token-not-real-0001";
     expect(wizard.faults()).toEqual({});
     wizard.pairing.code = "abc";
     expect(wizard.faults()).toEqual({ pairingCode: "pairingCode" });
@@ -203,7 +203,7 @@ describe("the setup wizard (P4-10, P4-18)", () => {
       association: { name: "Grundejerforeningen Vestre Fælled", boxName: "gvf" },
       wifi: { ssid: "BCentral-GVF", passphrase: wizard.drafts.passphrase },
       uplink: { kind: "wifi", wifi: { ssid: "Hjemmenet", passphrase: "sommerhus2026" } },
-      certificate: { provider: "desec", token: "pQ7xJ3mK9vL2nR8tW4yB6cD1fG5h" },
+      certificate: { provider: "desec", token: "test-desec-token-not-real-0001" },
       timezone: "Europe/Copenhagen",
       ssh: { enabled: false },
     });

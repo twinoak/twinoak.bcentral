@@ -1,0 +1,28 @@
+# gitleaks configuration for twinoak.bcentral (public repository). SECURITY.md says why.
+#
+# The default rules stay in force in full. The allowlist below is the only exception, and it
+# has no path entries: a real token in a fixture folder is still caught. gitleaks 8.24 reads
+# one global [allowlist]; the regexes run against the matched text (regexTarget = match).
+#
+#   1. A fake token, key or password in a test, fixture or example MUST contain "not-real"
+#      (test-desec-token-not-real-0001). Nothing else that looks like a secret passes.
+#   2. `dedupeKey` in the contract's examples is a SHA-256 of sender, time and text
+#      (contract/journal.schema.json), not a secret - allowed only under that exact field name.
+#   3. `key=0123456789ab` is the fake companion's placeholder radio key in P4-04's report.
+#
+# Historical findings (fixture values that were renamed on 2026-12-07) are listed by
+# fingerprint in .gitleaksignore; nothing real has ever been committed.
+
+title = "twinoak.bcentral"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Fake fixture secrets say so; two documented non-secrets"
+regexTarget = "match"
+regexes = [
+  '''not-real''',
+  '''dedupeKey": "[0-9a-f]{64}''',
+  '''key=0123456789ab''',
+]
