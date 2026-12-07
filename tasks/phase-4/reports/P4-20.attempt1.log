@@ -1,0 +1,32 @@
+﻿# P4-20 attempt 1 - exit 0 - 30 min - session 8838857f-fc52-4e44-aba6-b5a735e9059d - turns 154 - cost USD 14.453939250000003
+
+Done. P4-20 is built, verified and committed as `6c72b90` on `task/P4-20-ci-hardening-and-secret-hygiene`, with a clean tree, the report at `tasks/phase-4/reports/P4-20.md`, and nothing of mine left running (the five Edge processes are the user's Edge startup boost from 07:33, and the one container up is the user's `meshmaster-db-1`, brought up by Docker Desktop when I started it).
+
+**What was built**
+
+- **Hooks, tested not trusted.** `.github/scripts/test-hooks.sh` builds a fresh repository with the repository's hooks and `core.hooksPath .githooks`, then proves a token-shaped value is refused at commit and at push without being printed, a `not-real` value goes through, and a missing gitleaks means no commit. `hub.yml` runs it as a `hooks` job. `shellcheck -s sh` found two unused `read` variables in `pre-push`, now fixed.
+- **Verified gitleaks download.** `.github/scripts/install-gitleaks.sh` checks the tarball against the release's checksums file with `--ignore-missing` and against a digest pinned in the script, at 8.30.1 (the workstation's version). A wrong digest was shown to fail.
+- **Workflows.** Every `uses:` pinned to a commit with the tag beside it, on the current majors. `deploy.yml` is gone and `app.yml` runs check, lint, test, build and the screenshots as an artefact. `permissions:` was already least-privilege everywhere.
+- **Fixture rule as a hub test.** `FixtureSecretsTests` walks the five folders and fails on any `token`, `apiKey`, `secret`, `*_TOKEN` or `*_KEY` value without `not-real`. Two test constants ending in `_KEY` that were not secrets were renamed rather than exempted.
+- **Settings check.** `deploy/check-repo-settings.sh` reads the four GitHub settings with `gh api`. `box/check.sh` gained a "the repository" section that tests it against a fake `gh` and checks every pin, hook and workflow property.
+- **Docs.** README "Working on this repository", `docs/security.md` "The repository", a decisions row, threat-model rows, deploy and hub READMEs.
+
+**Verify results**
+
+| Command | Result |
+| --- | --- |
+| `shellcheck -s sh .githooks/*` (in container) | clean after the fix |
+| `dotnet format`, `build`, `test` | 0 warnings, 324/324 passed |
+| `box/check.sh` (pinned container) | all passed |
+| `npm run check && lint && test` | 0 errors, 750/750 passed |
+| actionlint over 4 workflows | 0 errors |
+| hooks job in debian:trixie-slim | every line ok |
+
+**Left for the reviewer**
+
+- The manual acceptance line: run `deploy/check-repo-settings.sh` under their own `gh` login and paste the output into the report. `gh` is on the workstation but outside the allowlist.
+- Set Pages Source to None and delete the `github-pages` environment in the repository settings.
+- The branch was not pushed and no PR opened, as the task says; the acceptance ran as local equivalents, stated in the report.
+- Follow-ups in the report include the 14 files that fail `npm run format:check` on `main` and the leftover Pages base in `vite.config.ts`.
+
+## stderr

@@ -36,3 +36,4 @@
 - 2026-12-07 01:30 P4-19 OK (merged task/P4-19-box-image-trixie, 64 min)
 - 2026-12-07 01:30 run finished: ok 9, failed 0 [], skipped 0 []
 - 2026-12-07 07:52 run started: phase 4, 1 task file(s), retries 1, keep going
+- 2026-12-07 08:21 P4-20 OK (merged task/P4-20-ci-hardening-and-secret-hygiene, 30 min)
