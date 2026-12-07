@@ -43,3 +43,4 @@
 - 2026-12-07 15:06 run finished: ok 1, failed 0 [], skipped 0 []
 - 2026-12-07 16:50 run started: phase 4, 1 task file(s), retries 1, keep going
 - 2026-12-07 16:50 P4-22 attempt 2 FAILED (session exited 1) after 0 min - log: C:\Users\Thomas\Documents\GitHub\twinoak.bcentral\tasks\phase-4\reports\P4-22.attempt2.log
+- 2026-12-07 16:50 P4-22 GIVEN UP after 2 attempt(s)
