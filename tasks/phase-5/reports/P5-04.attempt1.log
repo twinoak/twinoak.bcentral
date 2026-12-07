@@ -1,0 +1,31 @@
+﻿# P5-04 attempt 1 - exit 0 - 126 min - model default - session 16132684-2521-4828-9432-67caafeae9e9 - turns 441 - cost USD 34.063361599999986 - models used: claude-fable-5-2
+
+P5-04 is built and committed as `c238f1d` on `task/P5-04-hub-robustness`, not merged. The tree is clean and nothing of mine is left running; the `meshmaster-db-1` container is yours and I left it alone.
+
+**Verify, on the final code:**
+- `dotnet format --verify-no-changes`: exit 0.
+- `dotnet build -warnaserror`: 0 warnings, 0 errors.
+- `dotnet test`: 374 passed, and 20 runs in a row green locally (the task asks for ten).
+- The same build in a 2-CPU Linux container: 12 of 12 runs green.
+
+**One thing you should know:** the repeated runs found a real bug that could stop the radio's send queue for good. A send accepted in the first moments after the hub starts was queued twice by the start-up restore, the second attempt was refused, and that refusal ended the radio service before the queue had started. The start-up sweep this task adds had widened the window, but the race is older than this task. It is fixed (the restore now runs under the writer's lock and skips what the queue holds) and has a test.
+
+**All scope items are done, each with a test:**
+- **Blind radio:** a 3 s link check while blind; no answer ÔåÆ reason `silent`, logged, a `radio` event, port reopened.
+- **Interrupted transmission:** never left at `sent`; closed as `given_up` with "hub stopped", on a clean stop and on the next start.
+- **Peer rounds:** a refused-up-to mark per peer and device, so a refused tail is offered once; `DELETE /peers/{id}` sweeps the peer's `meta` rows.
+- **Limits:** 1200 requests a minute per device, then 429 with `Retry-After`; `GET /box/presence` with `max-age=2`; the `box` event without `power.history`.
+- **Events:** `BCENTRAL_EVENT_RING` (shorten only, named in `deploy/README.md`) and a `reset` test.
+- **One clock:** `IClock` is gone; the outbox uses the supervisor's companion reading; the internet hub's `clockTrust` follows its host's kernel clock state.
+- **Contacts:** `CMD_REMOVE_CONTACT` in the hub and the fake; a self-learned contact makes way for a register radio, a register contact never; an advert rereads the list; a new index for last-heard reads.
+
+**Decisions and follow-ups for you:**
+- I chose "give up" over "re-queue on start" for an interrupted message. After a restart no receipt can be matched, and a resend nobody asked for could be a duplicate; Retry stays with the operator.
+- `chronyc -c sources tracking` silently drops the second word; one call works only as `chronyc -c -m sources tracking`. That is noted for P5-05; nothing in the agent was changed.
+- The per-device number (1200 a minute) was already in `Limits.cs`; whether the contract should name it is an open question in the report.
+
+**Not run:** the e2e suite and the app's tests (no app or e2e file changed; the task's verify is the hub's), and the branch's CI. The kernel clock read ran for real only in a Linux container as root, so confirm on the real internet hub that its log says `host clock: synchronised`.
+
+The report is `tasks/phase-5/reports/P5-04.md`.
+
+## stderr

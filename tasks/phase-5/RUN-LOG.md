@@ -3,3 +3,4 @@
 - 2026-12-07 19:17 P5-01 OK (merged task/P5-01-sync-client-defects (default model), 21 min)
 - 2026-12-07 19:53 P5-02 OK (merged task/P5-02-contract-tightening-hub (default model), 36 min)
 - 2026-12-07 20:18 P5-03 OK (merged task/P5-03-app-polish-and-contract-client-side (claude-opus-5-5), 25 min)
+- 2026-12-07 22:24 P5-04 OK (merged task/P5-04-hub-robustness (default model), 126 min)
