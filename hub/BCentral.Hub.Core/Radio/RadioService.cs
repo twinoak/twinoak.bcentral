@@ -20,7 +20,8 @@ public sealed record SendAllRequest(string IncidentId, IReadOnlyList<string> Cou
 // operators' sends are accepted in the order they arrived and get consecutive deviceSeq values
 // (sync-protocol.md, "Two clients send to the same recipient at the same second"). The
 // background work — the contact sync on connect and on a register change, the drain on
-// PUSH_CODE_MSG_WAITING and after connect — runs in ExecuteAsync; the queue's loop is started
+// PUSH_CODE_MSG_WAITING and after connect, the contact list read again on PUSH_CODE_NEW_ADVERT —
+// runs in ExecuteAsync; on start a transmission the last run left at `sent` is closed (P5-04); the queue's loop is started
 // here and stopped with the service. Without a radio configured the service does nothing and
 // every operation says so (503 no_radio_here).
 public sealed class RadioService : BackgroundService
@@ -33,6 +34,7 @@ public sealed class RadioService : BackgroundService
     private readonly object gate = new();
     private bool syncRequested;
     private bool drainRequested;
+    private bool rereadRequested;
 
     public RadioService(RadioSupervisor supervisor, SqliteStore store, string associationId, RadioOptions options, TimeProvider time, HostClock hostClock, ILogger logger)
     {
@@ -41,7 +43,7 @@ public sealed class RadioService : BackgroundService
         this.logger = logger;
         Journal = new RadioJournal(store, associationId, time, hostClock);
         Contacts = new CompanionContacts(supervisor, Journal, options, logger);
-        Outbox = new Outbox(Journal, options, logger);
+        Outbox = new Outbox(Journal, options, supervisor.CompanionClockAsync, logger);
         Queue = new SendQueue(options, time, RadioReady, TransmitAsync, logger);
         Inbox = new Inbox(supervisor, Journal, logger);
         Journal.EntryWritten += entry => EntryWritten?.Invoke(entry);
@@ -81,27 +83,41 @@ public sealed class RadioService : BackgroundService
         }
         try
         {
-            RequeuePending();
+            await RestoreFromStoreAsync(stoppingToken);
             Queue.Start();
             while (!stoppingToken.IsCancellationRequested)
             {
                 await work.WaitAsync(stoppingToken);
                 bool sync;
                 bool drain;
+                bool reread;
                 lock (gate)
                 {
                     sync = syncRequested;
                     drain = drainRequested;
+                    reread = rereadRequested;
                     syncRequested = false;
                     drainRequested = false;
+                    rereadRequested = false;
                 }
-                if (sync)
+                // One piece of background work that fails must not end the service — the queue
+                // stops with it, and every later send would wait for ever behind a radio that
+                // reads `connected` (P5-04). It is logged and the loop goes on; the work is asked
+                // for again by the next connect, register change or push.
+                try
                 {
-                    await Contacts.SyncAsync(stoppingToken);
+                    if (sync || reread)
+                    {
+                        await Contacts.SyncAsync(stoppingToken, reread);
+                    }
+                    if (drain)
+                    {
+                        await Inbox.DrainAsync(stoppingToken);
+                    }
                 }
-                if (drain)
+                catch (Exception error) when (!stoppingToken.IsCancellationRequested)
                 {
-                    await Inbox.DrainAsync(stoppingToken);
+                    logger.LogError(error, "radio background work failed (contact sync {Sync}, reread {Reread}, drain {Drain}); the service goes on", sync, reread, drain);
                 }
             }
         }
@@ -115,11 +131,59 @@ public sealed class RadioService : BackgroundService
         }
     }
 
+    // What the service does first on start: closes what the last run left on the air and queues
+    // the pending messages again. Under the writer's lock, as every request that writes is — the
+    // server takes requests while this runs, and a send accepted in the first moments has already
+    // stored and queued its message: read outside the lock, that message was found pending in the
+    // store, queued a second time, refused (already_queued), and the refusal ended the service
+    // before the queue had started — every later send waited for ever behind a radio that read
+    // `connected` (P5-04, seen in one test run in fifteen). A send is now wholly before this
+    // (its message is held by the queue and skipped) or wholly after. A failure here is logged
+    // and the queue starts regardless: what was not restored is visible with Retry.
+    public async Task RestoreFromStoreAsync(CancellationToken cancellationToken)
+    {
+        await writer.WaitAsync(cancellationToken);
+        try
+        {
+            CloseInterrupted();
+            RequeuePending();
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            logger.LogError(error, "the radio's messages were not restored from the store; the queue starts without them");
+        }
+        finally
+        {
+            writer.Release();
+        }
+    }
+
+    // A message the last run left at `sent` with no end (P5-04). A clean stop closes its own
+    // transmission (Outbox); what is found here was cut by a power loss or a kill. The ack window
+    // is 20 s at most and no receipt can be matched after a restart — the expected ack code died
+    // with the process — so the window has closed for the hub whatever the clock says: the
+    // message is given up, by the hub, with the same words, and stays visible with Retry. It is
+    // not queued again by itself: the radio may well have delivered it, and a second transmission
+    // nobody asked for would be a duplicate on the recipient's screen.
+    private void CloseInterrupted()
+    {
+        var interrupted = Journal.InterruptedMeshMessages();
+        foreach (var message in interrupted)
+        {
+            Journal.RecordStatus(message, Statuses.GivenUp, Compose.HubOperator, Compose.Texts.HubStopped);
+        }
+        if (interrupted.Count > 0)
+        {
+            logger.LogWarning("{Count} message(s) were on the air when the hub last stopped: given up", interrupted.Count);
+        }
+    }
+
     // The pending mesh messages of the open incidents, queued again under their own batchId
     // (restored); their runs carry the operator `hub`, no request having caused them.
     private void RequeuePending()
     {
-        var pending = Journal.PendingMeshMessages();
+        // Not what the queue already holds: a send accepted before this ran.
+        var pending = Journal.PendingMeshMessages().Where(message => !Queue.Holds(message.Id)).ToList();
         if (pending.Count == 0)
         {
             return;
@@ -141,13 +205,22 @@ public sealed class RadioService : BackgroundService
 
     private void OnPush(byte[] frame)
     {
-        if (frame.Length == 0 || frame[0] != Push.MsgWaiting)
+        if (frame.Length == 0 || frame[0] is not (Push.MsgWaiting or Push.NewAdvert))
         {
             return;
         }
         lock (gate)
         {
-            drainRequested = true;
+            if (frame[0] == Push.MsgWaiting)
+            {
+                drainRequested = true;
+            }
+            else
+            {
+                // The companion heard an advert and its table may have changed under the hub
+                // (P5-04): the list is read again and the register's radios get their slots.
+                rereadRequested = true;
+            }
         }
         work.Release();
     }

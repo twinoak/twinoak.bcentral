@@ -1,8 +1,9 @@
 namespace BCentral.Hub.Core.Journal;
 
 // What the host's chrony reports as its time source (contract: BoxStatus.time.source), plus
-// Unknown for a hub that has no reading at all (the internet hub, a box whose agent has not
-// written status.json yet, or one whose reading has gone stale).
+// Unknown for a hub that has no reading at all (a box whose agent has not written status.json
+// yet or whose reading has gone stale, an internet hub whose host is not synchronised or cannot
+// say).
 public enum HostTimeSource
 {
     Unknown,
@@ -50,8 +51,9 @@ public sealed record HostTimeReading(HostTimeSource Source, int? Stratum, double
 // The hub's view of its host's clock, and with it the hub's own clockTrust (tasks/CONVENTIONS.md:
 // `ntp` when chrony reports sync, else `unknown`, never `manual`). On a box the HTTP layer
 // updates it from the agent's status.json every poll; a reading older than MaxAge is stale and
-// counts as no reading (the agent writes every 10 s). Nowhere else is anything read: a hub with
-// no agent — the internet hub — says `unknown` on every entry it writes.
+// counts as no reading (the agent writes every 10 s). The internet hub has no agent: there the
+// HTTP layer asks the kernel whether the host's clock is synchronised (KernelClock, P5-04) and
+// hands in a reading with the source `ntp` while it is — `unknown` otherwise, as before.
 public sealed class HostClock
 {
     public static readonly TimeSpan MaxAge = TimeSpan.FromSeconds(60);

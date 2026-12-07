@@ -237,7 +237,7 @@ public static class SyncRoutes
     // object fanned out as an event. A client's incidents and register entries are stored under
     // this hub's stamp (P5-02): the updatedAt it sent is not asked, and is logged at Debug. A
     // hub's push keeps its stamps — another hub set them — and the newest wins.
-    private static async Task<IResult> PushEntries(HttpContext context, SqliteStore store, EventBus events, Audit audit, RadioService radio, IClock clock, ILogger<SqliteStore> logger)
+    private static async Task<IResult> PushEntries(HttpContext context, SqliteStore store, EventBus events, Audit audit, RadioService radio, TimeProvider clock, ILogger<SqliteStore> logger)
     {
         var (session, error) = Guard.Device(context);
         if (error is not null)
@@ -258,7 +258,7 @@ public static class SyncRoutes
         PushResult result;
         try
         {
-            result = Union.Import(store, associationId, envelope, rule.Judge, session.IsHub ? null : clock.Now);
+            result = Union.Import(store, associationId, envelope, rule.Judge, session.IsHub ? null : clock.GetUtcNow());
         }
         catch (InvalidEnvelopeError invalid)
         {

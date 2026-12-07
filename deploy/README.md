@@ -74,6 +74,7 @@ publicKey}`) and is an admin; it mints invitation codes for the staff devices
 | `BCENTRAL_DATA` | `/data` in the image | the data directory: `bcentral.sqlite`, `backups/`, and on a box the files shared with the agent (`box.json`, `status.json`, the apply and reboot flags; hub/README.md) |
 | `BCENTRAL_APPLY_TIMEOUT_SECONDS` | `30` | how long `POST /box/apply` waits for the box agent's result before 504 `agent_timeout` (the contract says 30 s; the tests shorten it) |
 | `BCENTRAL_INVITATION_LIFETIME_SECONDS` | `300` | how long a staff invitation code lives; the contract's five minutes can be **shortened** here (1–300), never lengthened — the e2e harness sets 20 on its internet hub to prove a code dies when its time is up (P4-17). Leave it unset on a real hub |
+| `BCENTRAL_EVENT_RING` | `10000` | how many events the ring behind `GET /events` keeps; the contract's 10 000 can be **shortened** here (1–10000), never lengthened — a test knob (P5-04): the hub's tests set 5 to see the `reset` message of a stream that resumes from before the ring. Leave it unset on a real hub |
 | `BCENTRAL_CONTRACT` | `/contract` in the image | where `journal.schema.json` and `sync-api.openapi.yaml` are read from; never copied into the hub |
 | `BCENTRAL_APP` | `/app` in the image | the Vite build to serve; the checkout's `app/dist` when running from source |
 | `BCENTRAL_STAFF_PASSWORD_HASH` | — | the staff password's hash, **first-start bootstrap only**: after the first start the hashes live in the store, `POST /admin/password` changes them without a restart, and a box that pairs pushes the association's hashes (P4-11), so the passwords set in the wizard log in here too |
@@ -100,6 +101,12 @@ The box syncs with this hub by itself (P4-12, `hub/README.md` "Peer sync"): a ro
 while the box's agent reports the uplink up, at once when it comes up, never while it is down;
 the internet hub initiates nothing. Both hubs of an association must carry the same
 `BCENTRAL_ASSOCIATION_ID`, or the box's devices and entries are another tenant's to this hub.
+
+The internet hub's own `clockTrust` (`GET /auth/me`, and what the hub itself writes) follows its
+host's NTP state (P5-04, no variable): the hub reads the kernel's clock status — the fact
+`timedatectl show -p NTPSynchronized` prints on the host — and says `ntp` while the host's clock
+is synchronised, `unknown` otherwise. Keep the host's time service (systemd-timesyncd or chrony)
+running; the hub's log says `host clock: synchronised` or `not synchronised` when it changes.
 
 A box runs with the companion on USB: `-e BCENTRAL_RADIO=serial:/dev/ttyACM0 --device
 /dev/ttyACM0` (the compose file for the box is `box/compose/`). Without a radio, the fake

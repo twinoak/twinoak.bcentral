@@ -11,7 +11,8 @@ using BCentral.Hub.Http;
 namespace BCentral.Hub.Box;
 
 // On a box: reads the agent's status.json every 2 s and, when it changed, publishes the merged
-// status as the `box` event (the portal's status page is live on it, P4-10). Every poll also
+// status as the `box` event (the portal's status page is live on it, P4-10) — without
+// `power.history`, which only GET /box/status carries (P5-04). Every poll also
 // hands the file's `time` block to the HostClock (P4-15): the hub's own clockTrust follows what
 // chrony reports, and goes back to unknown when the agent stops writing. The agent's
 // low-battery warning (power.shutdown, written once before its clean power-off) becomes one note
@@ -26,11 +27,11 @@ public sealed class BoxStatusWatcher : BackgroundService
     private readonly SqliteStore store;
     private readonly EventBus events;
     private readonly HomeAssociation home;
-    private readonly IClock clock;
+    private readonly TimeProvider clock;
     private readonly HostClock hostClock;
     private readonly ILogger<BoxStatusWatcher> logger;
 
-    public BoxStatusWatcher(BoxFiles files, BoxStatusReader reader, HubOptions options, SqliteStore store, EventBus events, HomeAssociation home, IClock clock, HostClock hostClock, ILogger<BoxStatusWatcher> logger)
+    public BoxStatusWatcher(BoxFiles files, BoxStatusReader reader, HubOptions options, SqliteStore store, EventBus events, HomeAssociation home, TimeProvider clock, HostClock hostClock, ILogger<BoxStatusWatcher> logger)
     {
         this.files = files;
         this.reader = reader;
@@ -56,12 +57,12 @@ public sealed class BoxStatusWatcher : BackgroundService
             try
             {
                 var text = files.ReadText(files.Status);
-                hostClock.Update(text is null ? null : TimeReading(Fields.ParseObject(text)), clock.Now);
+                hostClock.Update(text is null ? null : TimeReading(Fields.ParseObject(text)), clock.GetUtcNow());
                 if (text is not null && text != last)
                 {
                     last = text;
                     var status = reader.Current();
-                    events.Publish(home.AssociationId, EventNames.Box, status);
+                    events.Publish(home.AssociationId, EventNames.Box, ForEvent(status));
                     NoticeShutdown(status);
                 }
             }
@@ -78,6 +79,20 @@ public sealed class BoxStatusWatcher : BackgroundService
                 return;
             }
         }
+    }
+
+    // The status as the `box` event carries it (P5-04): everything but `power.history` — a day of
+    // samples, one a minute, in every event to every stream and 10 000 times in the ring is
+    // weight nobody reads. GET /box/status carries the history; the event carries the reading
+    // (`power.percent`, `power.at`) the page adds to it.
+    public static JsonObject ForEvent(JsonObject status)
+    {
+        var copy = Fields.Clone(status);
+        if (copy["power"] is JsonObject power)
+        {
+            power.Remove("history");
+        }
+        return copy;
     }
 
     // The agent's `time` block as a reading: source, stratum, offset and the block's own `at`
@@ -118,7 +133,7 @@ public sealed class BoxStatusWatcher : BackgroundService
         var text = percent is null
             ? "The box's battery is low: the box agent is powering the box off cleanly."
             : $"The box's battery is at {percent} %: the box agent is powering the box off cleanly.";
-        var now = clock.Now;
+        var now = clock.GetUtcNow();
         var written = 0;
         foreach (var incident in store.AllIncidents(home.AssociationId))
         {

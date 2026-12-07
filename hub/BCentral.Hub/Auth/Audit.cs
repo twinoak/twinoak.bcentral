@@ -25,9 +25,9 @@ public static class AuditEvents
 public sealed class Audit
 {
     private readonly SqliteStore store;
-    private readonly IClock clock;
+    private readonly TimeProvider clock;
 
-    public Audit(SqliteStore store, IClock clock)
+    public Audit(SqliteStore store, TimeProvider clock)
     {
         this.store = store;
         this.clock = clock;
@@ -35,7 +35,7 @@ public sealed class Audit
 
     public void Write(HttpContext context, string associationId, string eventName, string? deviceId = null, string? voucherDeviceId = null, string? role = null, string? detail = null)
     {
-        store.AppendAudit(associationId, eventName, clock.Now, deviceId, voucherDeviceId, role, ClientIp(context), detail);
+        store.AppendAudit(associationId, eventName, clock.GetUtcNow(), deviceId, voucherDeviceId, role, ClientIp(context), detail);
     }
 
     public static string ClientIp(HttpContext context)

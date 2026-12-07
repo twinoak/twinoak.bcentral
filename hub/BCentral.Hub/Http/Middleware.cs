@@ -49,7 +49,7 @@ public static class RequestGuard
 {
     private static readonly string[] AuthPaths = ["/auth/challenge", "/auth/login", "/auth/enroll"];
 
-    public static void Use(WebApplication app, RateLimits limits, IClock clock)
+    public static void Use(WebApplication app, RateLimits limits, TimeProvider clock)
     {
         app.Use(async (context, next) =>
         {
@@ -63,7 +63,7 @@ public static class RequestGuard
             }
 
             var ip = Audit.ClientIp(context);
-            var now = clock.Now;
+            var now = clock.GetUtcNow();
             var isAuth = AuthPaths.Contains(path, StringComparer.Ordinal);
             var limit = isAuth ? Limits.AuthRequestsPerIp : Limits.RequestsPerIp;
             var key = (isAuth ? "auth-ip:" : "ip:") + ip;

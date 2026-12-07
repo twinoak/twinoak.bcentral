@@ -150,6 +150,14 @@ A box whose hub device the internet hub has revoked is refused from that moment 
 at the session and at the one new login), whatever its entries' timestamps: the unsynced tail of
 a lost box is lost by design.
 
+A tail the peer refuses for good — the entries of a device it has revoked (`device_revoked`), or
+`hub_only`, or `unknown_device` — is offered once (P5-04): the box keeps
+`peer.<peerId>.refused.<deviceId>` = `<deviceSeq>|<the peer's devicesUpdatedAt>` and starts that
+device's push above the mark while the peer's device table is unchanged; when it changes, the
+mark is void and the tail is offered once more. A refusal that may pass (a conflict, a signature)
+stops the mark short of its entry, which is offered again next round. `DELETE /peers/{id}` removes
+every `peer.<peerId>.*` row with the peer.
+
 Two hubs of one association must share `BCENTRAL_ASSOCIATION_ID` (deploy/README.md): a device row
 names its association, and a peer rejects another tenant's devices, so with different ids the
 box's entries would be `unknown_device` at the internet hub. A box without an agent — the dev
@@ -181,7 +189,11 @@ time over a transport and keeps the pushes (delivery receipts, "message waiting"
 it connects on start, reads the companion's identity, reads its clock (and sets it, under the rule
 below), reads the contact list, reconnects with the P1-07 backoff (2, 5, 10, 30 s, the last
 repeating) when the link is lost or an attempt fails, and reports `blind` when nothing has been
-heard for the configured time. Configuration (read by `RadioOptions.FromEnvironment` when the
+heard for the configured time. While blind it checks the link every tick (P5-04): a
+`CMD_GET_DEVICE_TIME` that is not answered within 3 s means the port is open and nobody is
+there — the state goes `disconnected` with the reason `silent`, the log says so, and the port is
+reopened with the same backoff; a companion that answers is simply connected again (a quiet mesh
+is not a dead link, and `blind` stays a state the operator sees). Configuration (read by `RadioOptions.FromEnvironment` when the
 server starts; `deploy/README.md` has the same table):
 
 | Variable | Default | Meaning |
@@ -215,7 +227,15 @@ agent's `status.json` `time` block says `chrony` has a synchronised source (`ntp
 the reference clock above), `unknown` for the RTC's orphan source, for "not synchronised", for
 no block, and for a block older than 60 s (`BoxStatusWatcher` reads it every 2 s). `GET /auth/me`
 announces it as `clockTrust`, and a client whose hub says `ntp` takes its clock from the hub
-(`contract/sync-protocol.md`, "Time"). The internet hub has no agent and says `unknown`.
+(`contract/sync-protocol.md`, "Time"). The internet hub has no agent; since P5-04 it asks its
+kernel instead (`KernelClock`: `adjtimex(2)` read-only, the fact `timedatectl show -p
+NTPSynchronized` prints — the container shares its host's kernel, so this is the host's chrony or
+timesyncd) every 2 s through `HostSyncWatcher`, and says `ntp` while the host's clock is
+synchronised, `unknown` when it is not or the host cannot say (not Linux, the call refused).
+
+There is one clock in the hub (P5-04): the `TimeProvider` handed to `HubHost.Build`. The routes,
+the sessions, the store's stamps, the radio and the peer rounds all read it (the HTTP layer's
+`IClock` is gone), and the tests' stepping clock moves all of them at once.
 
 ## The radio logic (P4-05)
 
@@ -236,11 +256,22 @@ goes out as a `radio` event on every change. The pieces, each the port of its fi
   send the recipient's key must be in the table; a radio that cannot be loaded fails with 409
   `contact_not_loadable` (or `given_up` with the reason when the queue reaches it). What the
   companion learned by itself is read for `/radio/contacts` and never trusted as the register.
+  When the table is full and the register needs a slot (P5-04), a contact the companion learned
+  by itself — the one with the oldest advert — is removed (`CMD_REMOVE_CONTACT`) and the removal
+  logged; a register contact is never removed to make room. A `PUSH_CODE_NEW_ADVERT` rereads the
+  companion's list, so `/radio/contacts` shows a node heard since the connect. The priority
+  order reads the register's keyed entries, the open points' assignments and the newest incoming
+  per radio by index (migration `0004`), not the whole journal.
 - `Outbox` — one transmission at a time: `CMD_SEND_TXT_MSG` with the companion-aligned
   timestamp (never backwards) → `RESP_CODE_SENT` → `sent`; the receipt → `delivered` with the
   round trip; no receipt within the window → the same payload with attempt + 1, up to the
   configured attempts, then `given_up`. A send that is preparing can be cancelled; one that is
-  transmitting cannot (409 `transmitting`).
+  transmitting cannot (409 `transmitting`). The sender timestamp is computed from the
+  supervisor's latest reading of the companion's clock (P5-04), not from a reading of the
+  outbox's own. A transmission the hub's stop interrupts is closed, never left at `sent`: on a
+  clean stop the outbox writes `given_up` with `hub stopped`; after a power loss the next start
+  does the same for every message of the hub's still at `sent`. Neither is sent again by itself
+  (the receipt may have been on its way; a retry is the operator's).
 - `Inbox` — on `PUSH_CODE_MSG_WAITING` and after every connect the companion's queue is
   drained; the sender's key prefix is resolved against the companion's contacts, then the
   register; an unknown sender gets a `private` register entry labelled `unknown <prefix>`; the
@@ -270,7 +301,9 @@ It answers like a companion (identity, clock, contacts, SENT and the receipt aft
 `resume` (the hub goes blind, then recovers), `drop` (the hub reconnects at once), `down` and `up`
 (the port closes with every connection and the hub's reconnects are refused until `up`), `msg
 <text>` (a message from the first contact, pushed as "message waiting" and handed over on the
-drain), `contacts`, `sends`, `quit`. With `--control-port <n>` the same commands (`quit` excepted)
+drain), `advert <n> <name>` (a node the companion hears by itself: a contact with the key byte
+`n` repeated, pushed as `PUSH_CODE_NEW_ADVERT`), `contacts`, `sends`, `quit`. The fake also
+answers `CMD_REMOVE_CONTACT` (OK, or ERR not found). With `--control-port <n>` the same commands (`quit` excepted)
 are taken over TCP, one per connection, answered with the command's output and a last line `ok` —
 how the e2e harness (`e2e/`, P4-07) drives the fake in its container, where stdin is one `docker
 attach` per run. In tests the same thing is `FakeCompanionServer` on a free port.
@@ -287,7 +320,7 @@ through files written whole and renamed into place:
 | `box.json` | the hub on `PUT /box/config`, after validating every field against the contract's `BoxConfig` (a failing pattern, length or enum is 400 `invalid_field` with the pointer; a wrong shape 400 `invalid_body`) and the agent's own rules (an SSID of at most 32 bytes; nothing a hostapd or NetworkManager file would need escaped: `" # \ ;`, a leading or trailing space). The passwords are hashed into the store as *pending* and never written; the certificate token is written for the agent and never read back | the agent, on apply |
 | `apply.flag` | `POST /box/apply`: a request id | the agent, which removes it |
 | `apply-result.json` | the agent: the contract's `ApplyResult` plus the request id | the hub, which waits up to 30 s (`BCENTRAL_APPLY_TIMEOUT_SECONDS`) for the result naming its request — else 504 `agent_timeout` and the flag is removed; a flag already there is 409 `apply_running`. The `passwords` item is the hub's own: pending hashes become the association's passwords (that role's sessions end) and the item reads `applied` |
-| `status.json` | the agent, every 10 s | `GET /box/status` (the agent's blocks with the hub's merged in: `radio.state`, `peers`), `Presence` (the button window for setup login and factory reset), and `BoxStatusWatcher`, which publishes the merged status as the `box` event whenever the file changes |
+| `status.json` | the agent, every 10 s | `GET /box/status` (the agent's blocks with the hub's merged in: `radio.state`, `peers`), `Presence` (the button window for setup login and factory reset), and `BoxStatusWatcher`, which publishes the merged status as the `box` event whenever the file changes — without `power.history` (P5-04), which only `GET /box/status` carries |
 | `reboot.flag`, `factory-reset.flag` | `POST /box/reboot` (admin) and `POST /box/factory-reset` (admin, the typed confirmation **and** the presence window, else 403 `presence_required`; an audit row) | the agent, which reboots or runs `box-factory-reset --yes` |
 | `cert-renew.flag`, `cert-renew-result.json` | `POST /box/certificate/renew` (P4-18; admin, operational mode, a saved configuration): a request id, answered 202 with the `cert` block as it stands once the agent's result names the request — 409 `renewal_running` while a flag is there, 504 `agent_timeout` after 30 s, the flag removed | the agent, which removes the flag, starts `box-cert-force.service` (`box-cert force`, P4-11) and writes the result; the outcome lands in `status.json`'s `cert` block when lego is done |
 
@@ -296,7 +329,8 @@ power-off) becomes one `note` entry under the hub's own device in every open inc
 journal says why the box went down. `GET /box/config` answers 404 `not_found` on a box that has
 nothing saved yet (declared in the contract since P4-18). `GET /box/presence` is the one box route
 without a session: a box in setup mode answers the presence window alone, so the wizard shows "the
-button was pressed" before the setup password is typed; everywhere else it is 404. In setup mode
+button was pressed" before the setup password is typed (`Cache-Control: max-age=2`, P5-04: the
+route reads a file on every call); everywhere else it is 404. In setup mode
 `Sessions.Resolve` reads the setup cookie when the `__Host-` cookie's session is gone (P4-18).
 
 ## The store

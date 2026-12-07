@@ -321,6 +321,9 @@ public sealed class BoxTests
         Assert.Equal(HttpStatusCode.OK, early.StatusCode);
         Assert.Equal(new JsonObject { ["open"] = false, ["until"] = null }.ToJsonString(), (await HubClient.Json(early)).ToJsonString());
         Assert.False(early.Headers.Contains("Set-Cookie"));
+        // P5-04: the route reads a file on every call, without a session; two seconds of cache
+        // (the agent's own rhythm) take a page polling it off the disk.
+        Assert.Equal("max-age=2", early.Headers.CacheControl?.ToString());
         WritePresence(box, open: true);
         var open = await HubClient.Json(await nobody.Get("/box/presence"));
         Assert.True(open["open"]!.GetValue<bool>());
@@ -337,6 +340,7 @@ public sealed class BoxTests
         var closedDoor = await operational.NewClient().Get("/box/presence");
         Assert.Equal(HttpStatusCode.NotFound, closedDoor.StatusCode);
         Assert.Equal(ErrorCodes.NotFound, await HubClient.Code(closedDoor));
+        Assert.NotEqual("max-age=2", closedDoor.Headers.CacheControl?.ToString());
         var admin = operational.NewClient();
         await admin.EnrollWithAdminPassword();
         Assert.Equal(HttpStatusCode.NotFound, (await admin.Get("/box/presence")).StatusCode);
@@ -540,11 +544,16 @@ public sealed class BoxTests
 
         var seen = new List<string>();
         JsonObject? note = null;
+        JsonObject? boxEvent = null;
         while (note is null || !seen.Contains(EventNames.Box))
         {
             var message = await events.Next();
             Assert.NotNull(message);
             seen.Add(message!.Event);
+            if (message.Event == EventNames.Box)
+            {
+                boxEvent = (JsonObject)message.Data;
+            }
             if (message.Event == EventNames.Entry && Fields.String((JsonObject)message.Data, "type") == EntryTypes.Note)
             {
                 note = (JsonObject)message.Data;
@@ -554,6 +563,21 @@ public sealed class BoxTests
         Assert.Equal(box.HubId, Fields.String(note, "deviceId"));
         Assert.Equal(Core.Radio.Compose.HubOperator, Fields.String(note, "operator"));
         Assert.Equal("The box's battery is at 9 %: the box agent is powering the box off cleanly.", Fields.String(note, "text"));
+
+        // P5-04: the event carries the status without `power.history` (the reading is there, the
+        // day of samples is not); GET /box/status carries the history, and the event is otherwise
+        // the same status.
+        var eventPower = (JsonObject)boxEvent!["power"]!;
+        Assert.False(eventPower.ContainsKey("history"));
+        Assert.Equal("mains", Fields.String(eventPower, "source"));
+        Assert.NotNull(eventPower["shutdown"]);
+        var fetched = await HubClient.Json(await admin.Get("/box/status"));
+        var history = ((JsonObject)fetched["power"]!)["history"]!.AsArray();
+        Assert.NotEmpty(history);
+        Assert.Equal(
+            fetched.Select(p => p.Key).Order(StringComparer.Ordinal),
+            boxEvent.Select(p => p.Key).Order(StringComparer.Ordinal));
+        Assert.Null(box.Services.GetRequiredService<OpenApiContract>().Check("BoxStatus", boxEvent));
 
         // The same warning again (the agent rewrites status.json every 10 s) is not a second note;
         // another block changing still is a box event.

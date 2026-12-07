@@ -114,7 +114,7 @@ public static class PeerRoutes
         EventBus events,
         Audit audit,
         IHttpClientFactory clients,
-        IClock clock,
+        TimeProvider clock,
         ILogger<PeerSyncService> logger)
     {
         var (session, error) = Guard.AdminOrSetup(context);
@@ -211,7 +211,7 @@ public static class PeerRoutes
             }
             var enrolled = Fields.ParseObject(text);
             var loginDeviceId = Fields.RequireString(enrolled, "deviceId");
-            var peer = Peering.NewPeer(url, peerHubId, Fields.RequireString(identity, "name"), Fields.RequireString(identity, "hubRole"), (JsonObject)identity["publicKey"]!, clock.Now);
+            var peer = Peering.NewPeer(url, peerHubId, Fields.RequireString(identity, "name"), Fields.RequireString(identity, "hubRole"), (JsonObject)identity["publicKey"]!, clock.GetUtcNow());
             store.UpsertPeer(associationId, peer);
             store.PutMeta(Peering.LoginDeviceKey(Fields.RequireString(peer, "id")), loginDeviceId);
             peers.Invalidate();
@@ -231,7 +231,7 @@ public static class PeerRoutes
                     var answer = await PeerClient.PostJson(client, url + "/sync/association", associationBody, cookie!, context.RequestAborted);
                     pushError = PeerClient.TakeAssociation(answer, store, contract, associationId, peerHubId, clock, logger);
                 }
-                var at = clock.Now;
+                var at = clock.GetUtcNow();
                 peer["lastAttempt"] = PeerClient.Outcome(at, 0, pushError is null ? 1 : 0, pushError);
                 if (pushError is null)
                 {
@@ -249,7 +249,11 @@ public static class PeerRoutes
         }
     }
 
-    private static IResult Remove(HttpContext context, string peerId, SqliteStore store, PeerDirectory peers, Audit audit)
+    // The row goes, and with it everything the hub kept about the peer in meta (P5-04): the
+    // login device, the pull and push watermarks, the refused-up-to marks — a peer paired again
+    // under a new id starts from nothing, and nothing of a removed one is left behind. The
+    // scheduler forgets its session; a round under way finds the row gone and sweeps again.
+    private static IResult Remove(HttpContext context, string peerId, SqliteStore store, PeerDirectory peers, PeerSyncService scheduler, Audit audit)
     {
         var (session, error) = Guard.Admin(context);
         if (error is not null)
@@ -261,6 +265,8 @@ public static class PeerRoutes
             return Errors.NotFound();
         }
         store.DeletePeer(session.AssociationId, peerId);
+        store.DeleteMetaUnder(PeerRound.MetaPrefix(peerId));
+        scheduler.Forget(peerId);
         peers.Invalidate();
         audit.Write(context, session.AssociationId, AuditEvents.PeerRemoved, session.DeviceId, detail: peerId);
         return Results.NoContent();

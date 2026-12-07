@@ -92,6 +92,10 @@ public sealed class RadioOptions
     // feeds chrony on the box).
     public static readonly TimeSpan DefaultClockSamplePeriod = TimeSpan.FromSeconds(60);
 
+    // The link check of a blind radio (P5-04, open-questions 3.4): how long CMD_GET_DEVICE_TIME may
+    // go unanswered before the port is reopened.
+    public static readonly TimeSpan DefaultLinkCheckTimeout = TimeSpan.FromSeconds(3);
+
     // The outbox's retry rule (P0-05): this many transmissions with the same timestamp, then
     // given_up. The app's setting defaulted to 3, 1–10.
     public const int DefaultMaxAttempts = 3;
@@ -122,6 +126,8 @@ public sealed class RadioOptions
     public TimeSpan CommandTimeout { get; init; } = Wire.DefaultTimeout;
 
     public TimeSpan ClockSamplePeriod { get; init; } = DefaultClockSamplePeriod;
+
+    public TimeSpan LinkCheckTimeout { get; init; } = DefaultLinkCheckTimeout;
 
     // What CMD_APP_START announces.
     public string AppName { get; init; } = "BCentral";

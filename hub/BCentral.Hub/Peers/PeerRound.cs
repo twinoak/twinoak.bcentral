@@ -55,7 +55,7 @@ public sealed class PeerRound
     private readonly EventBus events;
     private readonly RadioService radio;
     private readonly HubIdentityInfo hub;
-    private readonly IClock clock;
+    private readonly TimeProvider clock;
     private readonly ILogger logger;
     private readonly string associationId;
     private readonly string peerId;
@@ -68,7 +68,7 @@ public sealed class PeerRound
     private int pushed;
     private bool registerChanged;
 
-    public PeerRound(SqliteStore store, OpenApiContract contract, EventBus events, RadioService radio, HubIdentityInfo hub, IClock clock, ILogger logger, string associationId, JsonObject peer, PeerSession session, HttpClient client, CancellationToken cancel)
+    public PeerRound(SqliteStore store, OpenApiContract contract, EventBus events, RadioService radio, HubIdentityInfo hub, TimeProvider clock, ILogger logger, string associationId, JsonObject peer, PeerSession session, HttpClient client, CancellationToken cancel)
     {
         this.store = store;
         this.contract = contract;
@@ -89,9 +89,46 @@ public sealed class PeerRound
     // The meta keys of this peer's watermarks: since.<shape> (the newest updatedAt pulled),
     // seq.<deviceId> (the highest deviceSeq held from or confirmed at the peer), pushed.<shape>
     // (the newest updatedAt pushed).
+    // refused.<deviceId> (P5-04) is the push's own watermark: "<deviceSeq>|<the peer's
+    // devicesUpdatedAt when it refused>" — up to that deviceSeq the peer has said its last word
+    // on the device's entries (device_revoked, hub_only, unknown_device), so they are not offered
+    // again every minute. The word stands while the peer's device table stands: when the peer's
+    // devicesUpdatedAt moves (a device arrived there, a row changed), the mark is void and the
+    // tail is offered once more.
     public static string MetaKey(string peerId, string what)
     {
-        return "peer." + peerId + "." + what;
+        return MetaPrefix(peerId) + what;
+    }
+
+    // Everything the hub keeps about one peer in meta (the watermarks above and the login device,
+    // Peering.LoginDeviceKey) is under this prefix; DELETE /peers/{id} sweeps it.
+    public static string MetaPrefix(string peerId)
+    {
+        return "peer." + peerId + ".";
+    }
+
+    // The reasons a peer will give again whenever the same entry is offered: nothing the box
+    // sends changes them.
+    private static bool IsLastWord(string? reason)
+    {
+        return reason is RejectReasons.DeviceRevoked or RejectReasons.HubOnly or RejectReasons.UnknownDevice;
+    }
+
+    // The deviceSeq up to which the peer's refusals of this device stand; 0 when there is no
+    // mark or the peer's device table has changed since it was written.
+    private long RefusedUpTo(string key, string peerDevicesStamp)
+    {
+        var mark = store.GetMeta(key);
+        if (mark is null)
+        {
+            return 0;
+        }
+        var bar = mark.IndexOf('|', StringComparison.Ordinal);
+        if (bar <= 0 || mark[(bar + 1)..] != peerDevicesStamp || !long.TryParse(mark[..bar], NumberStyles.None, CultureInfo.InvariantCulture, out var seq))
+        {
+            return 0;
+        }
+        return seq;
     }
 
     public async Task<Result> Run()
@@ -155,7 +192,7 @@ public sealed class PeerRound
         }
         // The peer's entries pass the same rules as a push from a hub session: the device must be
         // known here (the devices were pulled first), its signature must verify (P4-16).
-        using var rule = new Ownership(new Session(associationId, peerHubId, Roles.Hub, peerName, "", clock.Now), store.AllDevices(associationId), store.Association(associationId)?.RequireSignatures ?? true);
+        using var rule = new Ownership(new Session(associationId, peerHubId, Roles.Hub, peerName, "", clock.GetUtcNow()), store.AllDevices(associationId), store.Association(associationId)?.RequireSignatures ?? true);
         foreach (var (deviceId, maxSeq) in peerDevices.OrderBy(d => d.Key, StringComparer.Ordinal))
         {
             if (deviceId == hub.HubId)
@@ -180,7 +217,7 @@ public sealed class PeerRound
         {
             return error;
         }
-        return await PushEntries(peerDevices);
+        return await PushEntries(peerDevices, Fields.String(peerSummary, "devicesUpdatedAt") ?? "");
     }
 
     // --- the session -----------------------------------------------------------------------
@@ -433,8 +470,11 @@ public sealed class PeerRound
     // envelope; the incidents and register entries newer than the push watermark ride in the
     // first envelope (one of their own when no entry is due). After an envelope with no refused
     // entry the watermark for (peer, device) is the box's own maxSeq: the peer now holds what
-    // the box holds, so nothing of it is pulled back.
-    private async Task<string?> PushEntries(IReadOnlyDictionary<string, long> peerDevices)
+    // the box holds, so nothing of it is pulled back. An envelope the peer refused entries of
+    // moves the refused-up-to mark instead (MetaKey): past a tail the peer will refuse again —
+    // device_revoked, hub_only, unknown_device — and up to, not past, an entry refused for a
+    // reason that may pass (a conflict, a signature), which is offered again next round.
+    private async Task<string?> PushEntries(IReadOnlyDictionary<string, long> peerDevices, string peerDevicesStamp)
     {
         var incidentsKey = MetaKey(peerId, "pushed.incidents");
         var registerKey = MetaKey(peerId, "pushed.register");
@@ -444,7 +484,8 @@ public sealed class PeerRound
 
         foreach (var local in store.Summary(associationId).Devices.OrderBy(d => d.DeviceId, StringComparer.Ordinal))
         {
-            var after = peerDevices.TryGetValue(local.DeviceId, out var peerMax) ? peerMax : 0;
+            var refusedKey = MetaKey(peerId, "refused." + local.DeviceId);
+            var after = Math.Max(peerDevices.TryGetValue(local.DeviceId, out var peerMax) ? peerMax : 0, RefusedUpTo(refusedKey, peerDevicesStamp));
             if (local.MaxSeq <= after)
             {
                 continue;
@@ -466,12 +507,43 @@ public sealed class PeerRound
                 }
                 var result = answer.Json();
                 pushed += (int)Fields.RequireInteger(result, "accepted");
-                var refusedEntries = LogRejections(result);
+                var refused = LogRejections(result);
                 var last = Fields.RequireInteger(page.Entries[^1], "deviceSeq");
-                if (!refusedEntries)
+                if (refused.Count == 0)
                 {
                     var held = long.Parse(store.GetMeta(key) ?? "0", CultureInfo.InvariantCulture);
                     store.PutMeta(key, Math.Max(held, last).ToString(CultureInfo.InvariantCulture));
+                }
+                else
+                {
+                    // In deviceSeq order: the mark stops short of the first entry whose refusal
+                    // may pass, and is written only when a last-word refusal lies below it.
+                    var upTo = last;
+                    var lastWord = false;
+                    foreach (var entry in page.Entries)
+                    {
+                        if (!refused.TryGetValue(Fields.RequireString(entry, "id"), out var reason))
+                        {
+                            continue;
+                        }
+                        if (!IsLastWord(reason))
+                        {
+                            upTo = Fields.RequireInteger(entry, "deviceSeq") - 1;
+                            break;
+                        }
+                        lastWord = true;
+                    }
+                    if (lastWord && upTo > after)
+                    {
+                        store.PutMeta(refusedKey, upTo.ToString(CultureInfo.InvariantCulture) + "|" + peerDevicesStamp);
+                        logger.LogInformation("peer {Peer}: its refusals of device {Device} stand up to deviceSeq {Seq}; not offered again while its device table is unchanged", peerName, local.DeviceId, upTo);
+                    }
+                    if (upTo < last)
+                    {
+                        // The rest of this device waits for the next round, from the entry that
+                        // may pass.
+                        break;
+                    }
                 }
                 if (page.NextSeq is null)
                 {
@@ -502,17 +574,20 @@ public sealed class PeerRound
         return null;
     }
 
-    // Logs every refused object of a PushResult; true when an entry was among them.
-    private bool LogRejections(JsonObject result)
+    // Logs every refused object of a PushResult; returns the refused entries, id → reason.
+    private Dictionary<string, string?> LogRejections(JsonObject result)
     {
-        var refusedEntry = false;
+        var refusedEntries = new Dictionary<string, string?>(StringComparer.Ordinal);
         foreach (var node in result["rejected"]!.AsArray())
         {
             var rejection = (JsonObject)node!;
             logger.LogWarning("peer {Peer} refused {Kind} {Id}: {Reason}", peerName, Fields.String(rejection, "kind"), Fields.String(rejection, "id"), Fields.String(rejection, "reason"));
-            refusedEntry |= Fields.String(rejection, "kind") == RejectKinds.Entry;
+            if (Fields.String(rejection, "kind") == RejectKinds.Entry && Fields.String(rejection, "id") is { } id)
+            {
+                refusedEntries[id] = Fields.String(rejection, "reason");
+            }
         }
-        return refusedEntry;
+        return refusedEntries;
     }
 
     private JsonObject Envelope(IEnumerable<JsonObject> entries, IReadOnlyList<JsonObject> incidents, IReadOnlyList<JsonObject> register)
@@ -522,7 +597,7 @@ public sealed class PeerRound
             ["format"] = Envelopes.Format,
             ["version"] = Envelopes.Version,
             ["deviceId"] = hub.HubId,
-            ["exportedAt"] = Timestamps.Wire(clock.Now),
+            ["exportedAt"] = Timestamps.Wire(clock.GetUtcNow()),
             ["incidents"] = new JsonArray(incidents.Select(Fields.Clone).ToArray<JsonNode>()),
             ["register"] = new JsonArray(register.Select(Fields.Clone).ToArray<JsonNode>()),
             ["entries"] = new JsonArray(entries.Select(Fields.Clone).ToArray<JsonNode>()),

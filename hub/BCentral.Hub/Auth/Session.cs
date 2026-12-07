@@ -43,13 +43,13 @@ public sealed class Sessions
     public const string SetupCookieName = "bcentral_setup";
 
     private readonly SqliteStore store;
-    private readonly IClock clock;
+    private readonly TimeProvider clock;
     private readonly HubOptions options;
     private readonly string homeAssociationId;
     private readonly Dictionary<string, DateTimeOffset> setupSessions = new(StringComparer.Ordinal);
     private readonly object gate = new();
 
-    public Sessions(SqliteStore store, IClock clock, HubOptions options, HomeAssociation home)
+    public Sessions(SqliteStore store, TimeProvider clock, HubOptions options, HomeAssociation home)
     {
         this.store = store;
         this.clock = clock;
@@ -60,7 +60,7 @@ public sealed class Sessions
     // Creates the row and sets the cookie; returns the session.
     public Session Create(HttpContext context, string associationId, JsonObject device)
     {
-        var now = clock.Now;
+        var now = clock.GetUtcNow();
         var token = Base64Url.Random(32);
         var id = HashToken(token);
         var expiresAt = now + Limits.SessionLifetime;
@@ -104,7 +104,7 @@ public sealed class Sessions
 
     public Session CreateSetup(HttpContext context)
     {
-        var now = clock.Now;
+        var now = clock.GetUtcNow();
         var token = Base64Url.Random(32);
         var expiresAt = now + Limits.SetupSessionLifetime;
         lock (gate)
@@ -140,7 +140,7 @@ public sealed class Sessions
     // apply's password change ends the device session; the live setup session must still count).
     private Resolution ResolveUncached(HttpContext context)
     {
-        var now = clock.Now;
+        var now = clock.GetUtcNow();
         Resolution? device = null;
         if (context.Request.Cookies.TryGetValue(CookieName, out var cookie) && !string.IsNullOrEmpty(cookie))
         {
@@ -265,7 +265,41 @@ public static class Guard
         {
             return (null, Errors.Unauthorized(ErrorCodes.SessionRequired, "A device session is required here."));
         }
+        if (OverDeviceRate(context, resolution.Session) is { } over)
+        {
+            return (null, over);
+        }
         return (resolution.Session, null);
+    }
+
+    private const string DeviceRateKey = "bcentral.deviceRate";
+
+    // The per-device request rate (P5-04; sync-protocol.md, "Errors and limits": 429 rate_limited
+    // with Retry-After, per device and per IP): Limits.RequestsPerDevice requests of one device
+    // session's device in Limits.RateWindow, whatever addresses they come from — the per-IP count
+    // (RequestGuard) does not see a device that moves between addresses. Counted once per
+    // request, however many guards a handler asks; a setup session is no device and is not
+    // counted. Null when the request is within the rate.
+    public static IResult? OverDeviceRate(HttpContext context, Session session)
+    {
+        if (session.IsSetup)
+        {
+            return null;
+        }
+        if (context.Items.TryGetValue(DeviceRateKey, out var counted))
+        {
+            return counted as IResult;
+        }
+        var limits = context.RequestServices.GetRequiredService<RateLimits>();
+        var now = context.RequestServices.GetRequiredService<TimeProvider>().GetUtcNow();
+        var key = "device:" + session.AssociationId + ":" + session.DeviceId;
+        IResult? over = null;
+        if (limits.Hit(key, Limits.RateWindow, now) > Limits.RequestsPerDevice)
+        {
+            over = Errors.TooMany(ErrorCodes.RateLimited, "Too many requests from this device.", limits.RetryAfterSeconds(key, Limits.RateWindow, now));
+        }
+        context.Items[DeviceRateKey] = over;
+        return over;
     }
 
     public static (Session? Session, IResult? Error) StaffOrAdmin(HttpContext context)
@@ -317,6 +351,10 @@ public static class Guard
         if (resolution.Session is null)
         {
             return (null, resolution.Unauthorized());
+        }
+        if (OverDeviceRate(context, resolution.Session) is { } over)
+        {
+            return (null, over);
         }
         if (resolution.Session.IsSetup || resolution.Session.IsAdmin)
         {

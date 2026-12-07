@@ -6,7 +6,7 @@ using Microsoft.Extensions.Logging;
 namespace BCentral.Hub.FakeCompanion;
 
 // The fake companion as a console app: listens on a port, prints every frame, and takes
-// commands on stdin (silent / resume / drop / down / up / msg / quit) so a hub against it can be
+// commands on stdin (silent / resume / drop / down / up / msg / advert / quit) so a hub against it can be
 // driven by hand — and, with --control-port, the same commands over TCP, one per connection,
 // so a script (P4-07's e2e harness) can drive it as often as it likes.
 internal static class Program
@@ -103,7 +103,7 @@ internal static class Program
         {
             control.Start(controlPort.Value, bind);
         }
-        Console.Out.WriteLine($"commands on stdin: silent | resume | drop | down | up | msg <text> | msg-from <n> <text> | contacts | sends | quit");
+        Console.Out.WriteLine($"commands on stdin: silent | resume | drop | down | up | msg <text> | msg-from <n> <text> | advert <n> <name> | contacts | sends | quit");
 
         for (; ; )
         {
@@ -205,6 +205,20 @@ internal static class Program
                     output.WriteLine($"queued from {list[index - 1].Name}: {rest[1]}");
                     return true;
                 }
+            case "advert":
+                {
+                    var rest = parts.Length > 1 ? parts[1].Split(' ', 2, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) : [];
+                    if (rest.Length < 2 || !int.TryParse(rest[0], CultureInfo.InvariantCulture, out var index) || index < 1 || index > 0xef)
+                    {
+                        output.WriteLine("advert <n> <name>, n from 1 to 239 (the key is the fixed key of contact n)");
+                        return true;
+                    }
+                    var key = ContactKey(index - 1);
+                    output.WriteLine(server.Advert(key, rest[1])
+                        ? $"advert heard from {rest[1]}  {key}"
+                        : $"advert from {rest[1]} not taken: the contact table is full");
+                    return true;
+                }
             case "contacts":
                 foreach (var contact in script.Contacts)
                 {
@@ -221,7 +235,7 @@ internal static class Program
             case "exit":
                 return false;
             default:
-                output.WriteLine("commands: silent | resume | drop | down | up | msg <text> | msg-from <n> <text> | contacts | sends | quit");
+                output.WriteLine("commands: silent | resume | drop | down | up | msg <text> | msg-from <n> <text> | advert <n> <name> | contacts | sends | quit");
                 return true;
         }
     }
@@ -273,6 +287,9 @@ internal static class Program
                                    reconnects are refused in between)
               msg <text>           a message from the first contact
               msg-from <n> <text>  a message from contact n
+              advert <n> <name>    the companion hears an advert from the node with contact n's fixed
+                                   key: it learns the node by itself (while its table has room)
+                                   and pushes NEW_ADVERT; the hub reads the contact list again
               contacts | sends     what the companion holds / what it was asked to send
               quit
 

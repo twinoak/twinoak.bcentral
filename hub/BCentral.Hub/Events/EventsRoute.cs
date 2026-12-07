@@ -20,7 +20,7 @@ public static class EventsRoute
             .Operation("streamEvents", [(200, "EventStreamMessage"), (401, "Error")], query: ["lastEventId"], headers: ["Last-Event-ID"]);
     }
 
-    private static async Task Stream(HttpContext context, SqliteStore store, EventBus bus, Sessions sessions, IClock clock)
+    private static async Task Stream(HttpContext context, SqliteStore store, EventBus bus, Sessions sessions, TimeProvider clock)
     {
         var (session, error) = Guard.Device(context);
         if (error is not null)
@@ -69,11 +69,11 @@ public static class EventsRoute
                 catch (OperationCanceledException) when (!aborted.IsCancellationRequested)
                 {
                     // The heartbeat: the stream's own check that the session still stands.
-                    if (!sessions.StillValid(session, clock.Now))
+                    if (!sessions.StillValid(session, clock.GetUtcNow()))
                     {
                         break;
                     }
-                    await Write(context, Math.Max(lastWritten, store.EventSeq()), EventNames.Heartbeat, Fields.Serialize(new JsonObject { ["at"] = Timestamps.Wire(clock.Now) }));
+                    await Write(context, Math.Max(lastWritten, store.EventSeq()), EventNames.Heartbeat, Fields.Serialize(new JsonObject { ["at"] = Timestamps.Wire(clock.GetUtcNow()) }));
                     continue;
                 }
                 if (!open)

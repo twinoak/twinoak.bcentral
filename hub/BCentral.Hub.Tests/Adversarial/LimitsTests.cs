@@ -265,6 +265,67 @@ public sealed class LimitsTests
         Assert.Equal(ErrorCodes.InvitationsPaused, await HubClient.Code(paused));
     }
 
+    // P5-04: Limits.RequestsPerDevice was a number nobody enforced. A device that spreads its
+    // requests over many addresses never meets the per-IP limit; the per-device one stops it, with
+    // the contract's 429 rate_limited and Retry-After, and stops nobody else.
+    [Fact]
+    public async Task A_device_over_its_request_rate_is_429_from_any_address_and_nobody_else_is()
+    {
+        var association = Ulids.New();
+        using var own = new HubFixture(HubOptions.RoleInternet, associationId: association, name: "rate");
+        var admin = own.NewClient();
+        await admin.EnrollWithAdminPassword();
+        var greedy = own.NewClient();
+        await greedy.EnrollWithCode(await admin.Invite(), "a greedy device");
+        var modest = own.NewClient();
+        await modest.EnrollWithCode(await admin.Invite(), "a modest device");
+        Assert.True(Limits.RequestsPerDevice > Limits.RequestsPerIp, "the per-device limit is the one a device alone on its address never meets");
+
+        // The whole allowance, from sixteen addresses (none of them near the per-IP limit).
+        for (var i = 0; i < Limits.RequestsPerDevice; i++)
+        {
+            greedy.Ip = "10.88.0." + ((i % 16) + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var within = await greedy.Get("/sync/summary");
+            Assert.True(within.StatusCode == HttpStatusCode.OK, $"request {i + 1} answered {(int)within.StatusCode}");
+        }
+
+        // The next one is refused, by name, with the wait — from a known address and a new one.
+        foreach (var ip in new[] { "10.88.0.1", "10.88.1.1" })
+        {
+            greedy.Ip = ip;
+            var over = await greedy.Get("/sync/summary");
+            Assert.Equal((HttpStatusCode)429, over.StatusCode);
+            var error = await HubClient.Json(over);
+            Assert.Equal(ErrorCodes.RateLimited, Fields.String(error, "code"));
+            var retry = int.Parse(Assert.Single(over.Headers.GetValues("Retry-After")), System.Globalization.CultureInfo.InvariantCulture);
+            Assert.InRange(retry, 1, (int)Limits.RateWindow.TotalSeconds);
+            Assert.Equal(retry, (int)Fields.Integer((JsonObject)error["details"]!, "retryAfterSeconds")!);
+        }
+        // Every route behind a device session, and before the body is looked at: nothing is stored.
+        var incidentId = Ulids.New();
+        var note = AdversarialRig.Note(greedy.DeviceId!, 1, incidentId, "over the rate");
+        note["signature"] = greedy.Sign(note);
+        var push = await greedy.Post("/sync/entries", Fixtures.Envelope(greedy.DeviceId!, [], [], [note]));
+        Assert.Equal((HttpStatusCode)429, push.StatusCode);
+        Assert.Equal(ErrorCodes.RateLimited, await HubClient.Code(push));
+        Assert.Empty(own.Store.AllEntries(association));
+        Assert.Equal((HttpStatusCode)429, (await greedy.Get("/events")).StatusCode);
+        Assert.Equal((HttpStatusCode)429, (await greedy.Post("/auth/invitations")).StatusCode);
+
+        // Nobody else is refused: the other device, the admin, a stranger at the door — and the
+        // greedy device can still ask who it is (GET /auth/me refuses nobody).
+        Assert.Equal(HttpStatusCode.OK, (await modest.Get("/sync/summary")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await admin.Get("/admin/devices")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await own.NewClient().Get("/auth/challenge")).StatusCode);
+        Assert.True((await HubClient.Json(await greedy.Get("/auth/me")))["authenticated"]!.GetValue<bool>());
+        await AdversarialRig.AssertHealthy(modest);
+
+        // The window passes and the device is served again.
+        own.Clock.Offset += Limits.RateWindow + TimeSpan.FromSeconds(1);
+        Assert.Equal(HttpStatusCode.OK, (await greedy.Get("/sync/summary")).StatusCode);
+        AdversarialRig.AssertNoSecretIn(own.Logs, [greedy.Cookie!, admin.Cookie!, HubFixture.AdminPassword]);
+    }
+
     [Fact]
     public async Task A_10000_character_text_is_text_too_long_on_the_radio_and_only_the_body_limit_elsewhere()
     {

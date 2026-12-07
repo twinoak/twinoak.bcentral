@@ -9,7 +9,8 @@ namespace BCentral.Hub.Core.Radio;
 // without the browser): connects the configured transport on start, reads the identity, reads
 // the companion's clock (and sets it, under the P4-15 rule), reads the contacts; reconnects with
 // the P1-07 backoff when the link is lost or an attempt fails; moves LastHeardAt on every frame
-// and reads `blind` off the clock; reads the companion's clock again every ClockSamplePeriod;
+// and reads `blind` off the clock, and checks the link when it is blind — a companion that does
+// not answer is reopened through the same loop (P5-04); reads the companion's clock again every ClockSamplePeriod;
 // hands every push to Pushed (the outbox and the inbox of P4-05 listen there) and a snapshot to
 // Changed on every change of state. With no radio configured it says so once and does nothing.
 public sealed class RadioSupervisor : BackgroundService
@@ -126,6 +127,15 @@ public sealed class RadioSupervisor : BackgroundService
                     {
                         await Task.Delay(options.Tick, lostSignal.Token);
                         Refresh();
+                        var silent = await CheckBlindLinkAsync(lostSignal.Token);
+                        if (silent is not null)
+                        {
+                            // Closing the port ends the silent link's read loop; only then is the
+                            // transport opened again, so no old reader sees the new stream.
+                            await transport.DisconnectAsync();
+                            await silent.Completion;
+                            break;
+                        }
                         await SampleClockWhenDueAsync(lostSignal.Token);
                     }
                 }
@@ -174,6 +184,37 @@ public sealed class RadioSupervisor : BackgroundService
             throw new CompanionClosedException();
         }
         return await RefreshContactsAsync(open, cancellationToken);
+    }
+
+    // The latest reading of the companion's clock; null while there is none (not connected, or
+    // the reading on connect failed).
+    public CompanionClockSample? CompanionClock
+    {
+        get
+        {
+            lock (gate)
+            {
+                return companionClock;
+            }
+        }
+    }
+
+    // The companion's clock for a sender timestamp (the outbox, P5-04): the reading the supervisor
+    // keeps fresh (on connect, then every ClockSamplePeriod), or one taken now when there is none.
+    public async Task<CompanionClockSample> CompanionClockAsync(CancellationToken cancellationToken)
+    {
+        CompanionLink? open;
+        CompanionClockSample? kept;
+        lock (gate)
+        {
+            open = link;
+            kept = companionClock;
+        }
+        if (open is null)
+        {
+            throw new CompanionClosedException();
+        }
+        return kept ?? await SampleClockAsync(open, cancellationToken);
     }
 
     // --- opening and closing a link --------------------------------------------------------
@@ -357,6 +398,58 @@ public sealed class RadioSupervisor : BackgroundService
         {
             logger.LogWarning("companion clock not read: {Error}", error.Message);
         }
+    }
+
+    // The link check of a blind radio (open-questions 3.4), from the tick loop: connected, nothing
+    // heard for BlindAfter — one CMD_GET_DEVICE_TIME with LinkCheckTimeout. An answer (any frame)
+    // is "heard" and the radio is connected again. No frame at all: the companion is silent behind
+    // an open port, which only reopening the port can mend — the link is given up with the reason
+    // `silent`, said in the log and in a published state (the `radio` event), and returned for the
+    // loop to close and reconnect with the backoff. Null when the link stays.
+    private async Task<CompanionLink?> CheckBlindLinkAsync(CancellationToken cancellationToken)
+    {
+        CompanionLink? open;
+        DateTimeOffset? heardBefore;
+        lock (gate)
+        {
+            open = link;
+            heardBefore = lastHeardAt;
+            if (open is null || Compute(time.GetUtcNow()) != RadioConnection.Blind)
+            {
+                return null;
+            }
+        }
+        logger.LogInformation("blind: nothing heard since {LastHeard}; checking the link", heardBefore is null ? "the connect" : Timestamps.Wire(heardBefore.Value));
+        try
+        {
+            await open.GetTimeAsync(options.LinkCheckTimeout, cancellationToken);
+            return null;
+        }
+        catch (CompanionTimeoutException)
+        {
+            // Judged below: silence, unless something else was heard meanwhile.
+        }
+        catch (Exception error) when (error is CompanionException or FrameException)
+        {
+            // An ERR or a garbled answer is an answer; a closed link is the read loop's to report.
+            logger.LogInformation("link check: {Error}", error.Message);
+            return null;
+        }
+        lock (gate)
+        {
+            if (link != open || lastHeardAt != heardBefore)
+            {
+                return null;
+            }
+            link = null;
+            connection = RadioConnection.Disconnected;
+            companionClock = null;
+            lastSampleAt = null;
+            reason = DisconnectReason.Silent;
+        }
+        logger.LogWarning("link check: no answer within {Seconds} s while blind; reopening {Transport}", options.LinkCheckTimeout.TotalSeconds, transport!.Description);
+        Publish();
+        return open;
     }
 
     private static string FixWord(bool? gnssFix)

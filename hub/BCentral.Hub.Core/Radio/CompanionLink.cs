@@ -474,6 +474,13 @@ public sealed class CompanionLink
         await CommandAsync(Payloads.AddContact(publicKey, name, type), [Resp.Ok], timeout, cancellationToken);
     }
 
+    // Takes a contact out of the companion's table (P5-04: a contact the companion learned by
+    // itself gives its slot to the register). ERR 2 (ErrCode.NotFound) is "no such key".
+    public async Task RemoveContactAsync(string publicKey, TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+    {
+        await CommandAsync(Payloads.RemoveContact(publicKey), [Resp.Ok], timeout, cancellationToken);
+    }
+
     private sealed class Releaser : IDisposable
     {
         private CompanionLink? link;

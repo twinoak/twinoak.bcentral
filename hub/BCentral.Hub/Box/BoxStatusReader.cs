@@ -18,9 +18,9 @@ public sealed class BoxStatusReader
     private readonly SqliteStore store;
     private readonly RadioSupervisor radio;
     private readonly HomeAssociation home;
-    private readonly IClock clock;
+    private readonly TimeProvider clock;
 
-    public BoxStatusReader(BoxFiles files, HubOptions options, SqliteStore store, RadioSupervisor radio, HomeAssociation home, IClock clock)
+    public BoxStatusReader(BoxFiles files, HubOptions options, SqliteStore store, RadioSupervisor radio, HomeAssociation home, TimeProvider clock)
     {
         this.files = files;
         this.options = options;
@@ -35,7 +35,7 @@ public sealed class BoxStatusReader
         var status = files.ReadJson(files.Status) ?? new JsonObject
         {
             ["mode"] = options.Mode,
-            ["at"] = Timestamps.Wire(clock.Now),
+            ["at"] = Timestamps.Wire(clock.GetUtcNow()),
             ["presence"] = new JsonObject { ["open"] = false, ["until"] = null },
         };
         if (status["at"] is null)

@@ -40,7 +40,7 @@ public sealed class SqlTests
     public void The_migrations_create_tenant_tables_that_the_store_s_own_list_names_exactly()
     {
         var (all, tenant) = TablesFromMigrations();
-        Assert.Equal(3, Migrator.All().Count);
+        Assert.Equal(4, Migrator.All().Count);
         Assert.NotEmpty(tenant);
         // meta and schema_migrations are the hub's own; everything else belongs to a tenant.
         Assert.Equal(new[] { "meta" }, all.Except(tenant).Except(["schema_migrations"]).OrderBy(n => n, StringComparer.Ordinal));
