@@ -1,0 +1,31 @@
+﻿# P5-02 attempt 1 - exit 0 - 36 min - model default - session 7a835a34-d890-455c-aa02-9a6fdb8dd972 - turns 383 - cost USD 25.88806520000002 - models used: claude-fable-5-2
+
+P5-02 is built and committed as `bcb6f58` on `task/P5-02-contract-tightening-hub`, not merged. The working tree is clean and nothing of ours is running (only your `meshmaster-db-1` container is up).
+
+Every verify command ran in the foreground and passed:
+
+| Command | Result |
+| --- | --- |
+| `cd contract && npx @redocly/cli lint sync-api.openapi.yaml` | exit 0, valid |
+| `cd hub && dotnet format --verify-no-changes` | exit 0 |
+| `cd hub && dotnet build -warnaserror` | exit 0, 0 warnings |
+| `cd hub && dotnet test` | exit 0, 344 passed (three runs) |
+| `cd app && npm run test -- src/store/schema` | exit 0, 11 passed |
+
+Both adversarial tests are turned around, and the OpenAPI equality test passes with no exemption left. I also ran the full app unit suite (759 passed) and the end-to-end suite (21 passed), which the task did not ask for.
+
+Things you should know before merging:
+
+- **One line outside the scope.** Listing `GET /openapi.json` in the contract made the e2e test U1 fail, because it expects 401 on every operation not in its public list. I added the route to that list in `e2e/uninvited.spec.ts`.
+- **A validator bug fixed on the way.** `SchemaValidator.Explain` treated `/properties/notes` as being under a `not`, so a bad `notes` value was refused with an empty pointer. It now matches whole path segments.
+- **The passwords route is renamed.** `POST /sync/passwords` is now `POST /sync/association`, carrying the two hashes and `requireSignatures`, and it answers with the receiver's version. A password changed on the internet hub now reaches the box, but two hubs on different versions cannot exchange passwords.
+- **`gnssFix` is `null` in the API**, while `companion-clock.json` still writes the word `unknown`, because the agent is out of scope until P5-05.
+- **Not done:** I did not run the hub tests in the CPU-limited container used for race hunting in P4-22. Three green local runs are weak evidence against a race in the new two-hub tests.
+
+The report is at `tasks/phase-5/reports/P5-02.md`, with the other decisions and the follow-ups for the app, the agent and the docs. It leaves three questions for you:
+
+1. Between two clients the last write to arrive at the hub now wins, so an offline edit pushed late replaces a newer one pushed earlier. Is that what you want for the register?
+2. Should a refused invitation (cap reached) be audited once per pause? Right now it writes no audit row.
+3. Is the rename acceptable, or should the old path stay as an alias for hubs of the previous version?
+
+## stderr
