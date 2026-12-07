@@ -1429,6 +1429,45 @@ class Loop(unittest.TestCase):
         self.assertIn("companion clock not fed to chrony: no gnss fix", self.logs)
         self.assertIs(False, json.loads(self.system.files[agent.STATUS_JSON])["time"]["gnssFix"])
 
+    def test_a_box_with_a_dead_rtc_battery_is_handed_the_companions_time_on_a_fix(self):
+        # P5-06. The box woke in 1970 with no uplink: chrony has no reference, the hub's stamp on
+        # the reading is the box's own wrong clock, and the companion — a fix reported by its
+        # firmware — is 56 years ahead of it. The sample goes out with the whole offset; chrony's
+        # `makestep 1 3` does the step.
+        import struct
+        self.system.respond(["chronyc", "-c", "tracking"], CHRONY_NONE)
+        offset_ms = 1765000000_500.0 - 100_000.0
+        self.system.files[agent.COMPANION_CLOCK_JSON] = json.dumps({"epochSeconds": 1765000000, "sampledAt": "1970-01-01T00:01:40.000Z", "offsetMs": offset_ms, "gnssFix": True})
+        self.agent.tick(NOW)
+        self.assertEqual(1, len(self.system.datagrams))
+        seconds, micros, offset, pulse, leap, _pad, magic = struct.unpack(parse.SOCK_SAMPLE_FORMAT, self.system.datagrams[0][1])
+        self.assertEqual((100, 0), (seconds, micros), "the box's clock at the reading, wrong as it is")
+        self.assertEqual(1764999900.5, offset, "the companion minus the box, in seconds")
+        self.assertEqual((0, 0, parse.SOCK_MAGIC), (pulse, leap, magic))
+        self.assertIn("companion clock fed to chrony as GNSS: gnss fix", self.logs)
+        # The same box while the hub has not yet seen the fix settle (not known), and with the
+        # firmware saying there is none: nothing is fed, the box stays where it is.
+        self.companion_clock("1970-01-01T00:02:40.000Z", offset_ms, fix=None)
+        self.agent.tick(NOW + 60)
+        self.companion_clock("1970-01-01T00:03:40.000Z", offset_ms, fix=False)
+        self.agent.tick(NOW + 120)
+        self.assertEqual(1, len(self.system.datagrams))
+        self.assertIn("companion clock not fed to chrony: fix unknown and the box's clock is not synchronised", self.logs)
+        self.assertIn("companion clock not fed to chrony: no gnss fix", self.logs)
+
+    def test_no_fix_is_not_fed_even_when_the_companion_agrees_with_a_synchronised_box(self):
+        # P5-06. A companion without a fix that is within 2 s of the box is the box's own time
+        # coming back (the hub set it from NTP at the connect): no reference, and the firmware
+        # says so. The 2 s rule is for a firmware that says nothing, not for one that says no.
+        self.system.respond(["chronyc", "-c", "tracking"], CHRONY_NTP)
+        self.companion_clock("2025-12-06T05:46:40.100Z", 400.0, fix=False)
+        self.agent.tick(NOW)
+        self.assertEqual([], self.system.datagrams)
+        self.assertIn("companion clock not fed to chrony: no gnss fix", self.logs)
+        status = json.loads(self.system.files[agent.STATUS_JSON])
+        self.assertIs(False, status["time"]["gnssFix"])
+        self.assertIsNone(status["time"]["gnssFedAt"])
+
     def test_an_unknown_fix_is_believed_only_within_2_s_of_a_synchronised_clock(self):
         # Indoors after a week without power: the companion's clock is nonsense, the RTC-backed box
         # clock is what chrony serves — nothing is fed, nothing is claimed.

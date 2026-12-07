@@ -158,6 +158,23 @@ The phone is paired with a second MeshCore radio. Use an operation that is **not
 - [ ] [P4-15] Indoors, no uplink; `sudo jq .time /data/status.json`.
       Record: minutes until `source` is `rtc`.
 - [ ] [P4-15] `ls -l /run/chrony.meshcore.sock`. Record: owner and mode.
+- [ ] [P5-06] The T096's firmware: `sudo docker logs bcentral-hub 2>&1 | grep -E "companion:|gnss:"`.
+      Record: firmware version and protocol (14 or more expected), every `gnss:` line with its time
+      (`fix, not yet settled`, then `fix; the companion's clock is GNSS time` a minute later, is
+      expected outdoors; `the firmware does not report a fix` means the build is too old or its
+      CLI has no `gps` commands — record the reason in the brackets).
+- [ ] [P5-06] `gps fix` sent to the companion's CLI (the firmware's `docs/companion_cli.md`: from
+      1.18, over the companion protocol or over the mesh — with whichever client the kit has)
+      outdoors, indoors, and with the GNSS switched off. Record: the three reply lines, character
+      for character, the position blanked (the hub's parser is written from the firmware source,
+      not from a capture; a line it does not know is logged as `gnss: answer to … dropped`).
+- [ ] [P5-06] `gps` on the same CLI. Record: the line (`> on, active, … continuous` expected; if
+      it says `> off`, send `gps on` once and note it on the kit's paper).
+- [ ] [P5-06] A box with no RTC battery (pull the ML2020), no uplink, cold boot outdoors:
+      `date -u` at once, then `chronyc tracking` and `sudo jq .time /data/status.json` every
+      minute. Record: the date the box woke with, minutes until `gnssFix` is `true`, minutes
+      until `source` is `gnss`, and the `System clock wrong by … seconds` line of
+      `journalctl -u chrony` (the step).
 
 ## 9. The laptop taken home
 

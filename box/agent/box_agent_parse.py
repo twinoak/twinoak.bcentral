@@ -267,7 +267,10 @@ def parse_iso(text: str) -> float | None:
 # (CMD_GET_DEVICE_TIME), the hub's time at the answer, companion minus hub in ms with the
 # companion's second taken at its middle, and whether the companion's GNSS has a fix: True,
 # False, or not known — the contract's null since P5-02, read here since P5-05, and still the
-# word "unknown", which the hub writes into this file until it drops it.
+# word "unknown", which the hub writes into this file until it drops it. Since P5-06 the fix is
+# what the companion's firmware answers to `gps fix` (hub: GnssFixReply, CompanionClockRules.FixOf):
+# True once it has reported a fix for ten seconds, False for no fix or no receiver, not known
+# for a firmware that does not answer.
 
 
 def companion_clock(text: str | None) -> dict | None:
@@ -296,10 +299,15 @@ def companion_clock(text: str | None) -> dict | None:
 
 
 def gnss_verdict(sample: dict, tracking: dict | None, agreement_seconds: float) -> tuple:
-    """Whether a reading goes to chrony, and why not: a fix is believed; no fix is not; an unknown fix
-    only when the box's clock was synchronised before (chrony has a reference: NTP, the GNSS clock,
-    or the RTC-backed orphan source — never "not synchronised") and the reading agrees with it
-    within `agreement_seconds`."""
+    """Whether a reading goes to chrony, and why not. The fix is the flag: chrony's SOCK sample has
+    no field for it (struct below), so a fix is said by sending the sample and no fix by sending
+    none — the reference clock then goes unreachable and chrony falls back by itself, as it does
+    for gpsd. A fix is believed whatever the box's clock says (a box whose RTC battery is dead has
+    no clock to compare with, and chrony's makestep takes it to the companion's time); no fix is
+    never fed; a fix that is not known (a firmware that does not report one) only when the box's
+    clock was synchronised before (chrony has a reference: NTP, the GNSS clock, or the RTC-backed
+    orphan source — never "not synchronised") and the reading agrees with it within
+    `agreement_seconds`."""
     fix = sample["gnssFix"]
     if fix is True:
         return True, "gnss fix"

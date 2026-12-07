@@ -487,10 +487,20 @@ that clock (`CMD_GET_DEVICE_TIME`, whole seconds). The chain from there:
   spells "not known" as the word `unknown` until the agent reads `null`, P5-05). The hub sets the companion's clock from
   the box only while the companion reports no GNSS fix **and** the box's own clock is
   NTP-synchronised; a companion with a fix is left alone.
+- **`gnssFix` is the firmware's word (P5-06).** Before each reading of the clock the hub asks
+  the companion `gps fix` — the firmware's CLI line, sent with `CMD_RUN_CLI_COMMAND` (66) and
+  answered with `RESP_CODE_CLI_REPLY` (29), companion protocol 14 and later. "Fix" now is
+  `true` once it has been reported for 10 s (the firmware writes GNSS time into its clock
+  three seconds after the fix; before that the clock that was read may not be GNSS time);
+  "no fix", "a fix earlier" and "no receiver" are `false`; a firmware that does not answer —
+  an older build, or one without the gps commands — leaves it `null`, and is not asked again
+  on that link.
 - The **box agent** hands every new reading to `chrony` through a `SOCK` reference clock
-  (`refid GNSS`) when `gnssFix` is `true`, or when it is not known and the reading agrees with
-  the box's clock within 2 s (the firmware the hub speaks today reports no fix, so this is the
-  path in use). `chrony` prefers an NTP server while the uplink is up and compares the two;
+  (`refid GNSS`) when `gnssFix` is `true` — whatever the box's own clock says, so a box whose
+  RTC battery is dead steps to the companion's time (`makestep`) — and never when it is
+  `false`. When it is `null` the reading is fed only if the box's clock has a reference and
+  the reading agrees with it within 2 s: the rule for a firmware that says nothing, and only
+  for that. `chrony` prefers an NTP server while the uplink is up and compares the two;
   without one it disciplines the box's clock from the GNSS reference; with neither it serves
   the RTC-backed clock as its orphan local source. `BoxStatus.time` reports the outcome.
 - The **hub's own `clockTrust`** is `ntp` while `chrony` reports a synchronised source (NTP or

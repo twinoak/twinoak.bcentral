@@ -10,7 +10,8 @@ namespace BCentral.Hub.Core.Radio;
 // the companion's clock (and sets it, under the P4-15 rule), reads the contacts; reconnects with
 // the P1-07 backoff when the link is lost or an attempt fails; moves LastHeardAt on every frame
 // and reads `blind` off the clock, and checks the link when it is blind — a companion that does
-// not answer is reopened through the same loop (P5-04); reads the companion's clock again every ClockSamplePeriod;
+// not answer is reopened through the same loop (P5-04); reads the companion's clock again every ClockSamplePeriod,
+// asking the firmware for its GNSS fix before each reading (P5-06);
 // hands every push to Pushed (the outbox and the inbox of P4-05 listen there) and a snapshot to
 // Changed on every change of state. With no radio configured it says so once and does nothing.
 public sealed class RadioSupervisor : BackgroundService
@@ -31,6 +32,12 @@ public sealed class RadioSupervisor : BackgroundService
     private DeviceInfo? deviceInfo;
     private CompanionClockSample? companionClock;
     private DateTimeOffset? lastSampleAt;
+    // The GNSS fix on the live link (P5-06): when the unbroken run of "fix now" answers began
+    // (the provider's monotonic timestamp, so a stepped system clock does not move it), whether
+    // this link's firmware has turned out not to report a fix, and what the log last said.
+    private long? fixSince;
+    private bool fixUnreported;
+    private string? fixSaid;
     private IReadOnlyList<Contact> contacts = [];
     private ReconnectStatus? reconnecting;
     private CompanionLink? link;
@@ -214,7 +221,7 @@ public sealed class RadioSupervisor : BackgroundService
         {
             throw new CompanionClosedException();
         }
-        return kept ?? await SampleClockAsync(open, cancellationToken);
+        return kept ?? (await SampleClockAsync(open, cancellationToken)).Sample;
     }
 
     // --- opening and closing a link --------------------------------------------------------
@@ -250,6 +257,9 @@ public sealed class RadioSupervisor : BackgroundService
         lock (gate)
         {
             link = opened;
+            fixSince = null;
+            fixUnreported = false;
+            fixSaid = null;
         }
         opened.Start();
         try
@@ -322,12 +332,16 @@ public sealed class RadioSupervisor : BackgroundService
     // no GNSS fix and the box itself is NTP-synchronised (CompanionClockRules) — the hub's time
     // is set into the companion and the clock read again, so the published reading is the clock
     // as it now stands. The firmware only moves its clock forward, so a companion that is ahead
-    // stays ahead; the journal is stamped by the hub either way.
+    // stays ahead; the journal is stamped by the hub either way. A fix the firmware reports now
+    // counts here whether it has settled or not: a clock about to be set from the satellites is
+    // left alone.
     private async Task SyncClockAsync(CompanionLink opened, CancellationToken cancellationToken)
     {
         try
         {
-            var before = await SampleClockAsync(opened, cancellationToken);
+            var reading = await SampleClockAsync(opened, cancellationToken);
+            var before = reading.Sample;
+            var fix = reading.FixNow ? true : before.GnssFix;
             var drift = before.DriftSeconds;
             if (Math.Abs(drift) > RadioOptions.ClockDriftLimit.TotalSeconds)
             {
@@ -335,15 +349,15 @@ public sealed class RadioSupervisor : BackgroundService
                     Math.Abs(drift), drift > 0 ? "ahead of" : "behind", RadioOptions.ClockDriftLimit.TotalSeconds);
             }
             var host = hostClock.Current;
-            if (!CompanionClockRules.ShouldSetCompanionClock(before.GnssFix, host))
+            if (!CompanionClockRules.ShouldSetCompanionClock(fix, host))
             {
                 logger.LogInformation("clock: companion has {Companion} (hub {Hub}); not set from the hub (companion GNSS fix {Fix}, host time source {Source})",
-                    Iso(before.EpochSeconds), Timestamps.Wire(before.SampledAt), FixWord(before.GnssFix), HostTimeReading.WordOf(host.Source));
+                    Iso(before.EpochSeconds), Timestamps.Wire(before.SampledAt), FixWord(fix), HostTimeReading.WordOf(host.Source));
                 return;
             }
             var requested = (uint)time.GetUtcNow().ToUnixTimeSeconds();
             await opened.CommandAsync(Payloads.SetTime(requested), [Resp.Ok], null, cancellationToken);
-            var after = await SampleClockAsync(opened, cancellationToken);
+            var after = (await SampleClockAsync(opened, cancellationToken)).Sample;
             var delta = (long)after.EpochSeconds - before.EpochSeconds;
             var verdict = delta == 0 ? "unchanged" : delta > 0 ? $"moved forward {delta} s" : $"moved back {-delta} s";
             logger.LogInformation("clock: companion had {Before}, hub sent {Requested}, companion now {After} ({Verdict}; host time source {Source})",
@@ -355,24 +369,110 @@ public sealed class RadioSupervisor : BackgroundService
         }
     }
 
-    // One CMD_GET_DEVICE_TIME against the hub's clock, kept as the latest reading and published
-    // (the box's file writer and /radio/state follow Changed). The firmware the hub speaks has no
-    // frame that reports the GNSS fix, so GnssFix is unknown (null) for now.
-    private async Task<CompanionClockSample> SampleClockAsync(CompanionLink opened, CancellationToken cancellationToken)
+    // A reading of the companion's clock and whether the firmware reported a fix at it, settled
+    // or not.
+    private readonly record struct ClockReading(CompanionClockSample Sample, bool FixNow);
+
+    // The firmware's word on its GNSS fix first (P5-06), then one CMD_GET_DEVICE_TIME against the
+    // hub's clock; kept as the latest reading and published (the box's file writer and
+    // /radio/state follow Changed). GnssFix is CompanionClockRules.FixOf of the answer.
+    private async Task<ClockReading> SampleClockAsync(CompanionLink opened, CancellationToken cancellationToken)
     {
+        var reply = await ReadGnssFixAsync(opened, cancellationToken);
         var seconds = await opened.GetTimeAsync(null, cancellationToken);
-        var sample = new CompanionClockSample(seconds, time.GetUtcNow(), Environment.TickCount64, null);
+        var fixNow = reply?.State == GnssFixState.Current;
+        CompanionClockSample sample;
+        string? say = null;
+        lock (gate)
+        {
+            var live = link == opened;
+            TimeSpan? currentFor = null;
+            if (live)
+            {
+                var now = time.GetTimestamp();
+                fixSince = fixNow ? fixSince ?? now : null;
+                currentFor = fixSince is null ? null : time.GetElapsedTime(fixSince.Value, now);
+            }
+            var fix = CompanionClockRules.FixOf(reply?.State, currentFor, options.GnssFixSettle);
+            sample = new CompanionClockSample(seconds, time.GetUtcNow(), Environment.TickCount64, fix);
+            if (live)
+            {
+                companionClock = sample;
+                lastSampleAt = sample.SampledAt;
+                var word = reply is null ? null : FixLine(reply, fix);
+                if (word is not null && word != fixSaid)
+                {
+                    fixSaid = word;
+                    say = word;
+                }
+            }
+        }
+        if (say is not null)
+        {
+            logger.LogInformation("gnss: {Fix}", say);
+        }
+        logger.LogDebug("companion clock {Companion}, offset {Offset} ms", Iso(seconds), sample.OffsetMs);
+        Publish();
+        return new ClockReading(sample, fixNow);
+    }
+
+    // Asks the firmware `gps fix` (GnssFixReply). Null when it says nothing: a firmware before the
+    // CLI is not asked; one that answers ERR, "Unknown command" or not at all is asked once per
+    // link and then left alone; an answer that does not parse is logged and dropped.
+    private async Task<GnssFixReply?> ReadGnssFixAsync(CompanionLink opened, CancellationToken cancellationToken)
+    {
+        lock (gate)
+        {
+            if (link != opened || fixUnreported || deviceInfo is null || deviceInfo.FirmwareVer < Wire.CliProtocolVersion)
+            {
+                return null;
+            }
+        }
+        string silence;
+        try
+        {
+            var reply = await opened.GetGnssFixAsync(null, cancellationToken);
+            if (reply.State != GnssFixState.NotReported)
+            {
+                return reply;
+            }
+            silence = "its CLI does not know the command";
+        }
+        catch (FrameException error)
+        {
+            logger.LogWarning("gnss: answer to `{Command}` dropped: {Error}", GnssFixReply.Command, error.Message);
+            return null;
+        }
+        catch (CompanionErrorException error)
+        {
+            silence = error.Message;
+        }
+        catch (CompanionTimeoutException error)
+        {
+            silence = error.Message;
+        }
         lock (gate)
         {
             if (link == opened)
             {
-                companionClock = sample;
-                lastSampleAt = sample.SampledAt;
+                fixUnreported = true;
             }
         }
-        logger.LogDebug("companion clock {Companion}, offset {Offset} ms", Iso(seconds), sample.OffsetMs);
-        Publish();
-        return sample;
+        logger.LogInformation("gnss: the firmware does not report a fix ({Reason}); `{Command}` is not asked again on this link", silence, GnssFixReply.Command);
+        return null;
+    }
+
+    // What the log says when the firmware's word changes; never the position.
+    private static string FixLine(GnssFixReply reply, bool? fix)
+    {
+        return reply.State switch
+        {
+            GnssFixState.Current when fix == true => "fix; the companion's clock is GNSS time",
+            GnssFixState.Current => "fix, not yet settled",
+            GnssFixState.Earlier => "no fix now (the firmware had one earlier)",
+            GnssFixState.Never => "no fix since the companion started",
+            _ => "no GNSS receiver in this firmware",
+        };
     }
 
     // Every ClockSamplePeriod on the hub's clock, from the tick loop; a failed reading is logged

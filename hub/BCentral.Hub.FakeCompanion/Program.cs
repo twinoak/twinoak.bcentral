@@ -6,7 +6,7 @@ using Microsoft.Extensions.Logging;
 namespace BCentral.Hub.FakeCompanion;
 
 // The fake companion as a console app: listens on a port, prints every frame, and takes
-// commands on stdin (silent / resume / drop / down / up / msg / advert / quit) so a hub against it can be
+// commands on stdin (silent / resume / drop / down / up / msg / advert / gnss / quit) so a hub against it can be
 // driven by hand — and, with --control-port, the same commands over TCP, one per connection,
 // so a script (P4-07's e2e harness) can drive it as often as it likes.
 internal static class Program
@@ -52,6 +52,15 @@ internal static class Program
                     case "--max-contacts":
                         script.MaxContacts = int.Parse(Next(args, ref i), CultureInfo.InvariantCulture);
                         break;
+                    case "--gnss":
+                        {
+                            var word = Next(args, ref i);
+                            if (!script.SetGnss(word))
+                            {
+                                throw new ArgumentException($"--gnss must be {GnssWords}, not '{word}'");
+                            }
+                            break;
+                        }
                     case "--silent":
                         silent = true;
                         break;
@@ -103,7 +112,7 @@ internal static class Program
         {
             control.Start(controlPort.Value, bind);
         }
-        Console.Out.WriteLine($"commands on stdin: silent | resume | drop | down | up | msg <text> | msg-from <n> <text> | advert <n> <name> | contacts | sends | quit");
+        Console.Out.WriteLine($"commands on stdin: silent | resume | drop | down | up | msg <text> | msg-from <n> <text> | advert <n> <name> | gnss <state> | contacts | sends | quit");
 
         for (; ; )
         {
@@ -219,6 +228,16 @@ internal static class Program
                         : $"advert from {rest[1]} not taken: the contact table is full");
                     return true;
                 }
+            case "gnss":
+                if (parts.Length < 2 || !script.SetGnss(parts[1]))
+                {
+                    output.WriteLine($"gnss <state>, one of {GnssWords}");
+                    return true;
+                }
+                output.WriteLine(script.GnssFixLine is null
+                    ? "gnss: the firmware reports nothing (protocol 7); the hub reads the protocol on its next connect"
+                    : $"gnss: `gps fix` answers \"{script.GnssFixLine}\" (protocol {script.ProtocolVersion}; the hub reads the protocol on its next connect)");
+                return true;
             case "contacts":
                 foreach (var contact in script.Contacts)
                 {
@@ -235,10 +254,12 @@ internal static class Program
             case "exit":
                 return false;
             default:
-                output.WriteLine("commands: silent | resume | drop | down | up | msg <text> | msg-from <n> <text> | advert <n> <name> | contacts | sends | quit");
+                output.WriteLine("commands: silent | resume | drop | down | up | msg <text> | msg-from <n> <text> | advert <n> <name> | gnss <state> | contacts | sends | quit");
                 return true;
         }
     }
+
+    private const string GnssWords = "fix | earlier | never | absent | unknown";
 
     // Fixed keys so a register can be bound to them in advance: 0x10 + n repeated 32 times.
     public static string ContactKey(int index)
@@ -278,6 +299,8 @@ internal static class Program
               --never-ack          no delivery receipts: every message is given up
               --time <epoch>       the companion's clock in epoch seconds (default: now)
               --max-contacts <n>   the contact table's capacity (default 200)
+              --gnss <state>       what the firmware says about its GNSS fix (default unknown; the
+                                   states are under gnss below)
               --silent             start silent (frames read, nothing answered)
 
             stdin (and the control port)
@@ -290,6 +313,9 @@ internal static class Program
               advert <n> <name>    the companion hears an advert from the node with contact n's fixed
                                    key: it learns the node by itself (while its table has room)
                                    and pushes NEW_ADVERT; the hub reads the contact list again
+              gnss <state>         the answer to the hub's `gps fix`: fix (a fix now) | earlier (one
+                                   before, none now) | never (none since start) | absent (no
+                                   receiver) | unknown (a firmware that reports nothing)
               contacts | sends     what the companion holds / what it was asked to send
               quit
 

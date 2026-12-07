@@ -143,19 +143,28 @@ public sealed class ListLogger : ILogger, ILoggerFactory
     }
 }
 
-// A clock the test moves by hand.
+// A clock the test moves by hand; its monotonic timestamp moves with it (ticks since the start).
 public sealed class ManualTime : TimeProvider
 {
+    private readonly DateTimeOffset start;
     private DateTimeOffset now;
 
     public ManualTime(DateTimeOffset start)
     {
+        this.start = start;
         now = start;
     }
+
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
 
     public override DateTimeOffset GetUtcNow()
     {
         return now;
+    }
+
+    public override long GetTimestamp()
+    {
+        return (now - start).Ticks;
     }
 
     public void Advance(TimeSpan by)

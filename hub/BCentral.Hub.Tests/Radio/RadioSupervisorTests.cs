@@ -211,6 +211,129 @@ public sealed class RadioSupervisorTests : IAsyncLifetime
         }
     }
 
+    // --- the GNSS fix, read from the firmware (P5-06) -----------------------------------------
+
+    private int FixQueries => server.Script.CliLines.Count(line => line == GnssFixReply.Command);
+
+    // One sample period on, and the reading taken at it.
+    private async Task<CompanionClockSample> NextReadingAsync()
+    {
+        time.Advance(clockSamplePeriod);
+        var at = time.GetUtcNow();
+        await Wait.Until(() => supervisor.State.CompanionClock?.SampledAt == at, "the reading at the next period");
+        return supervisor.State.CompanionClock!;
+    }
+
+    [Fact]
+    public async Task A_fix_is_asked_for_before_the_clock_leaves_the_clock_alone_and_counts_once_it_has_lasted()
+    {
+        server.Script.SetGnss("fix");
+        HostTimeIs(HostTimeSource.Ntp);
+        await StartConnectedAsync();
+
+        // The firmware says "fix" at the connect: the clock is not set from the hub although the
+        // host has NTP, and the fix is not yet called one — the firmware writes GNSS time into
+        // its clock a few seconds after the fix, and this reading may have come before that.
+        Assert.Equal(
+            [Cmd.DeviceQuery, Cmd.AppStart, Cmd.RunCliCommand, Cmd.GetDeviceTime, Cmd.GetContacts],
+            server.Script.Commands);
+        Assert.Equal(["gps fix"], server.Script.CliLines);
+        Assert.Null(supervisor.State.CompanionClock!.GnssFix);
+        Assert.Equal(Epoch - 3600, server.Script.Time);
+        Assert.True(logger.Any("not set from the hub (companion GNSS fix true, host time source ntp)"));
+        Assert.True(logger.Any("gnss: fix, not yet settled"));
+
+        // Still there a period later: now it is a fix, in the state and in the agent's file.
+        var settled = await NextReadingAsync();
+        Assert.True(settled.GnssFix);
+        Assert.True(settled.ToAgentFile()["gnssFix"]!.GetValue<bool>());
+        // The line follows the reading (it is written outside the supervisor's lock).
+        await Wait.Until(() => logger.Any("gnss: fix; the companion's clock is GNSS time"), "the settled fix in the log");
+        Assert.Equal(2, FixQueries);
+
+        // Lost (indoors): false at once. Back: the wait starts again.
+        server.Script.GnssFixLine = GnssFixEarlierSearching;
+        Assert.False((await NextReadingAsync()).GnssFix);
+        await Wait.Until(() => logger.Any("gnss: no fix now (the firmware had one earlier)"), "the lost fix in the log");
+        server.Script.GnssFixLine = GnssFixNow;
+        Assert.Null((await NextReadingAsync()).GnssFix);
+        Assert.True((await NextReadingAsync()).GnssFix);
+        // The position never reaches the log.
+        Assert.False(logger.Any("55.676098"));
+    }
+
+    [Theory]
+    [InlineData("never", "gnss: no fix since the companion started")]
+    [InlineData("earlier", "gnss: no fix now (the firmware had one earlier)")]
+    [InlineData("absent", "gnss: no GNSS receiver in this firmware")]
+    public async Task Without_a_fix_the_firmware_s_no_is_false_and_the_clock_is_set_from_a_host_with_NTP(string gnss, string said)
+    {
+        server.Script.SetGnss(gnss);
+        HostTimeIs(HostTimeSource.Ntp);
+        await StartConnectedAsync();
+        Assert.Equal(
+            [Cmd.DeviceQuery, Cmd.AppStart, Cmd.RunCliCommand, Cmd.GetDeviceTime, Cmd.SetDeviceTime, Cmd.RunCliCommand, Cmd.GetDeviceTime, Cmd.GetContacts],
+            server.Script.Commands);
+        Assert.False(supervisor.State.CompanionClock!.GnssFix);
+        Assert.False(supervisor.State.CompanionClock.ToAgentFile()["gnssFix"]!.GetValue<bool>());
+        Assert.Equal(Epoch, server.Script.Time);
+        Assert.True(logger.Any(said));
+        Assert.False((await NextReadingAsync()).GnssFix);
+    }
+
+    [Fact]
+    public async Task A_firmware_whose_CLI_does_not_know_the_command_is_asked_once_per_link_and_the_fix_stays_unknown()
+    {
+        // Protocol 14, so the CLI is there, but no gps commands in it: "Unknown command".
+        server.Script.ProtocolVersion = Wire.CliProtocolVersion;
+        await StartConnectedAsync();
+        Assert.Equal(1, FixQueries);
+        Assert.Null(supervisor.State.CompanionClock!.GnssFix);
+        Assert.Equal("unknown", supervisor.State.CompanionClock.ToAgentFile()["gnssFix"]!.GetValue<string>());
+        Assert.True(logger.Any("gnss: the firmware does not report a fix (its CLI does not know the command); `gps fix` is not asked again on this link"));
+        Assert.Null((await NextReadingAsync()).GnssFix);
+        Assert.Equal(1, FixQueries);
+
+        // A new link is a new question (the companion may have been reflashed in between).
+        server.Script.SetGnss("never");
+        server.DropConnections();
+        await Wait.Until(() => connectedEvents == 2, "the second connect");
+        Assert.Equal(2, FixQueries);
+        Assert.False(supervisor.State.CompanionClock!.GnssFix);
+    }
+
+    [Fact]
+    public async Task An_answer_that_is_not_the_documented_line_is_dropped_and_the_fix_unknown_until_one_parses()
+    {
+        server.Script.SetGnss("fix");
+        server.Script.GnssFixLine = "> Fix (7 sat)";
+        await StartConnectedAsync();
+        Assert.Null(supervisor.State.CompanionClock!.GnssFix);
+        Assert.True(logger.Any("gnss: answer to `gps fix` dropped: GnssFixReply: not a reply to `gps fix` (14 bytes)"));
+        server.Script.GnssFixLine = GnssNoFix;
+        Assert.False((await NextReadingAsync()).GnssFix);
+        Assert.Equal(2, FixQueries);
+    }
+
+    [Fact]
+    public void The_fix_is_the_firmware_s_word_and_true_only_once_it_has_lasted_the_settle_time()
+    {
+        var settle = RadioOptions.DefaultGnssFixSettle;
+        Assert.Equal(TimeSpan.FromSeconds(10), settle);
+        Assert.Null(CompanionClockRules.FixOf(null, null, settle));
+        Assert.Null(CompanionClockRules.FixOf(GnssFixState.NotReported, null, settle));
+        Assert.False(CompanionClockRules.FixOf(GnssFixState.Never, null, settle));
+        Assert.False(CompanionClockRules.FixOf(GnssFixState.Earlier, null, settle));
+        Assert.False(CompanionClockRules.FixOf(GnssFixState.NoReceiver, null, settle));
+        Assert.Null(CompanionClockRules.FixOf(GnssFixState.Current, null, settle));
+        Assert.Null(CompanionClockRules.FixOf(GnssFixState.Current, TimeSpan.Zero, settle));
+        Assert.Null(CompanionClockRules.FixOf(GnssFixState.Current, TimeSpan.FromSeconds(9.999), settle));
+        Assert.True(CompanionClockRules.FixOf(GnssFixState.Current, TimeSpan.FromSeconds(10), settle));
+        Assert.True(CompanionClockRules.FixOf(GnssFixState.Current, TimeSpan.FromHours(3), settle));
+        // A no is a no however long an earlier run lasted.
+        Assert.False(CompanionClockRules.FixOf(GnssFixState.Never, TimeSpan.FromHours(3), settle));
+    }
+
     [Fact]
     public void A_reading_is_the_companion_s_second_at_its_middle_against_the_hub_s_clock_and_the_contract_s_shape()
     {

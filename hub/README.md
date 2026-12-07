@@ -213,14 +213,40 @@ connect and every 60 s against the hub's own, keeps the latest reading as
 `RadioState.CompanionClock` (`/radio/state` → `companionClock`: `epochSeconds`, `sampledAt`,
 `offsetMs` with the companion's second taken at its middle, `gnssFix`), and on a box
 `CompanionClockWriter` writes every new reading to `companion-clock.json` under `/data` for the
-box agent, which hands it to `chrony` as the GNSS reference clock (`box/README.md`). The
-firmware the hub speaks has no frame that reports whether the GNSS has a fix, so `gnssFix` is
-`null` in the API for now (one shape since P5-02: `true`, `false` or `null`; the agent's file
-keeps the word `unknown` until the agent reads `null`, P5-05); `CompanionClockSample.GnssFix` is
-a `bool?` so a later read of it only adds the frame. The hub sets the companion's clock from the box only while the companion reports
-no fix **and** the host's time source is NTP (`CompanionClockRules.ShouldSetCompanionClock`): a
+box agent, which hands it to `chrony` as the GNSS reference clock (`box/README.md`).
+
+`gnssFix` is the firmware's own word (P5-06). Before each reading of the clock the supervisor
+asks the companion the CLI line `gps fix` — `CMD_RUN_CLI_COMMAND` (66) with the line as text,
+answered by `RESP_CODE_CLI_REPLY` (29) with the reply line; MeshCore
+`examples/companion_radio/MyMesh.cpp` and `src/helpers/CommonGpsPrefs.cpp`, companion protocol 14
+and later (`Wire.CliProtocolVersion`; an older firmware is not asked). `GnssFixReply` parses the
+five lines the firmware can print and nothing else, and `CompanionClockRules.FixOf` makes the
+value (one shape since P5-02: `true`, `false` or `null`; the agent's file keeps the word
+`unknown` until the agent reads `null`, P5-05):
+
+| the firmware says | `gnssFix` |
+| --- | --- |
+| `> Fix (7 sat): …` — a fix now, reported for 10 s or more (`RadioOptions.GnssFixSettle`) | `true` |
+| `> Fix (7 sat): …` — a fix now, first seen less than 10 s ago | `null` |
+| `> Fix 12m ago (6 sat)…`, `> No fix…`, `Error, gps provider not found` | `false` |
+| `Unknown command`, `ERR`, no answer, or a protocol below 14 (asked once per link at most) | `null` |
+
+The ten seconds are the firmware's: it writes GNSS time into its clock once the fix has been
+valid for three of its one-second ticks, so a fix seen for the first time may sit beside a clock
+that is not GNSS time yet, and `true` is what lets a box with no clock of its own step to the
+companion's. With a reading a minute it means "there at the reading before this one too". The
+position in the reply is not kept and not logged; the log says the fix in words when it changes
+(`gnss: fix; the companion's clock is GNSS time`).
+
+The hub sets the companion's clock from the box only while the firmware reports no fix (settled
+or not) **and** the host's time source is NTP (`CompanionClockRules.ShouldSetCompanionClock`): a
 clock that is not synchronised is never pushed into a companion, whose firmware only moves its
-clock forward.
+clock forward. The companion's GNSS must be switched on for any of this (`gps on`, kept in its
+preferences; the firmware's default is off) — `docs/box-hardware.md`.
+
+The fake companion answers the question from protocol 14: `--gnss fix | earlier | never | absent
+| unknown` at start, `gnss <state>` on stdin and the control port; its default is `unknown`
+(protocol 7), a firmware that reports nothing.
 
 The hub's own `clockTrust` on every entry it writes is `HostClock.ClockTrust`: `ntp` while the
 agent's `status.json` `time` block says `chrony` has a synchronised source (`ntp`, or `gnss` —

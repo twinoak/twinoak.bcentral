@@ -49,6 +49,19 @@ needs a decision, and clicking it shows one sentence and one button (confirm the
 now, reload). Then the screens, your name (click it for Settings and **Let someone in**) and the
 language.
 
+**The clock is the box's.** At the table the clock chip is green and says *Clock from the box*
+(da: *Ur fra boksen*). The box keeps the time — from the internet when it has an uplink, from the
+satellites through its radio when it has none — and your laptop takes its clock from the box, so
+every line is stamped with the same time on every laptop, whatever the laptop's own clock shows,
+and there is nothing for you to tick. When the chip is yellow and says *Clock not confirmed*, the
+box has no time it will vouch for: it was switched on with no uplink and its radio has not found
+the satellites yet (indoors, or in the first minutes after power-on), or the radio is unplugged.
+Then do as on a laptop on its own: open the chip, check the time it shows against a phone or a
+watch, and tick **The clock on this PC is correct** — your lines then say that an operator
+confirmed the time. Move the box, or its radio, to a window or outdoors when you can; once it has
+found the satellites, reload the app and the chip is green. Nothing you have written changes:
+every line keeps the word on the clock it was written with.
+
 **The journal is where you work.** One card on top with two tabs, one job each: *New record*
 (da: *Opret registrering*) for everything you write into the journal by hand — a note, an
 incoming message, an outgoing message, the two message kinds by phone, courier or verbal; an

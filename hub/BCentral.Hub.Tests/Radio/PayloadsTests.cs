@@ -25,6 +25,18 @@ public sealed class PayloadsTests
         Assert.Equal([Cmd.SyncNextMessage], Payloads.SyncNextMessage());
     }
 
+    // P5-06: CMD_RUN_CLI_COMMAND is the code and the command line, nothing after it.
+    [Fact]
+    public void CliCommand_is_code_66_and_the_line_as_ASCII()
+    {
+        Assert.Equal(66, Cmd.RunCliCommand);
+        Assert.Equal("gps fix", GnssFixReply.Command);
+        Assert.Equal([66, 0x67, 0x70, 0x73, 0x20, 0x66, 0x69, 0x78], Payloads.CliCommand(GnssFixReply.Command));
+        // The firmware takes the command only with two characters of text or more (len >= 3).
+        Assert.Throws<ArgumentException>(() => Payloads.CliCommand("x"));
+        Assert.Throws<ArgumentException>(() => Payloads.CliCommand(new string('a', 161)));
+    }
+
     [Fact]
     public void TextMessage_lays_out_type_attempt_timestamp_key_prefix_and_text()
     {
