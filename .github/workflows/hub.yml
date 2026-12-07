@@ -47,7 +47,9 @@ jobs:
         working-directory: hub
       - run: dotnet build -warnaserror
         working-directory: hub
-      - run: dotnet test --no-build
+      # The same settings as on a workstation; a test that hangs is named and ends the run after
+      # 10 minutes instead of at the job's own limit of six hours (P4-22).
+      - run: dotnet test --no-build --blame-hang-timeout 10m --blame-hang-dump-type none
         working-directory: hub
 
   # The box's certificate flow against Pebble (P4-11): hub/dev/docker-compose.pebble.yml runs

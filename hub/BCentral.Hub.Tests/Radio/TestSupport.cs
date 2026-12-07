@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Threading.Channels;
 using BCentral.Hub.Core.Radio;
 using Microsoft.Extensions.Logging;
@@ -165,15 +166,20 @@ public sealed class ManualTime : TimeProvider
 
 public static class Wait
 {
-    // Polls a condition that, once true, stays true (connected, closed, a count reached).
-    public static async Task Until(Func<bool> condition, string what, TimeSpan? timeout = null)
+    // How long a wait lasts before it fails the test: generous, because a wait that is right ends
+    // as soon as its condition holds and only a wait that fails takes this long (P4-22).
+    public static readonly TimeSpan Limit = TimeSpan.FromSeconds(60);
+
+    // Polls a condition that, once true, stays true (connected, closed, a count reached). `seen`
+    // describes what there was instead, for the message of a wait that failed.
+    public static async Task Until(Func<bool> condition, string what, Func<string>? seen = null)
     {
-        var deadline = DateTime.UtcNow + (timeout ?? TimeSpan.FromSeconds(10));
+        var started = Stopwatch.GetTimestamp();
         while (!condition())
         {
-            if (DateTime.UtcNow > deadline)
+            if (Stopwatch.GetElapsedTime(started) > Limit)
             {
-                Assert.Fail($"timed out waiting for: {what}");
+                Assert.Fail($"timed out after {Limit.TotalSeconds} s waiting for: {what}{(seen is null ? "" : $"; saw {seen()}")}");
             }
             await Task.Delay(10);
         }

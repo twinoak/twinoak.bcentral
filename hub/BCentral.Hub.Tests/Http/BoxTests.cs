@@ -60,7 +60,7 @@ public sealed class BoxTests
         var files = box.Services.GetRequiredService<BoxFiles>();
         return Task.Run(async () =>
         {
-            for (var i = 0; i < 200; i++)
+            for (var i = 0; i < 1200; i++)
             {
                 var request = files.ReadText(files.ApplyFlag);
                 if (request is not null)
@@ -376,7 +376,9 @@ public sealed class BoxTests
     [Fact]
     public async Task Renew_now_hands_a_flag_to_the_agent_and_answers_with_the_cert_block()
     {
-        using var box = new HubFixture(HubOptions.RoleBox, name: "gvf", extra: new Dictionary<string, string> { ["BCENTRAL_APPLY_TIMEOUT_SECONDS"] = "0.6" });
+        // The hub's own 30 s for the agent that answers; the one that never does has a box of its
+        // own below (P4-22: no short window around an answer that must arrive).
+        using var box = new HubFixture(HubOptions.RoleBox, name: "gvf");
         var files = box.Services.GetRequiredService<BoxFiles>();
         var admin = box.NewClient();
         await admin.EnrollWithAdminPassword();
@@ -395,7 +397,7 @@ public sealed class BoxTests
         File.Copy(AgentGolden, Path.Combine(box.DataDirectory, "status.json"), overwrite: true);
         var agent = Task.Run(async () =>
         {
-            for (var i = 0; i < 200; i++)
+            for (var i = 0; i < 3000; i++)
             {
                 var request = files.ReadText(files.CertRenewFlag);
                 if (request is not null)
@@ -416,22 +418,18 @@ public sealed class BoxTests
         Assert.Equal("ok", Fields.String(cert, "lastRenewalResult"));
         Assert.False(files.Exists(files.CertRenewFlag));
 
-        // A flag the agent has not taken: 409; an agent that never answers: 504 and the flag gone.
+        // A flag the agent has not taken: 409.
         files.WriteText(files.CertRenewFlag, Ulids.New() + "\n");
         var running = await admin.Post("/box/certificate/renew");
         Assert.Equal(HttpStatusCode.Conflict, running.StatusCode);
         Assert.Equal(ErrorCodes.RenewalRunning, await HubClient.Code(running));
         files.Delete(files.CertRenewFlag);
-        var silent = await admin.Post("/box/certificate/renew");
-        Assert.Equal(HttpStatusCode.GatewayTimeout, silent.StatusCode);
-        Assert.Equal(ErrorCodes.AgentTimeout, await HubClient.Code(silent));
-        Assert.False(files.Exists(files.CertRenewFlag));
 
         // Before the agent reports a cert block the answer names the box and nothing else.
         File.Delete(Path.Combine(box.DataDirectory, "status.json"));
         var bareAgent = Task.Run(async () =>
         {
-            for (var i = 0; i < 200; i++)
+            for (var i = 0; i < 3000; i++)
             {
                 var request = files.ReadText(files.CertRenewFlag);
                 if (request is not null)
@@ -446,6 +444,17 @@ public sealed class BoxTests
         var bare = await HubClient.Json(await admin.Post("/box/certificate/renew"));
         await bareAgent;
         Assert.Equal(new JsonObject { ["name"] = "gvf.box.bcentral.dk", ["daysLeft"] = null }.ToJsonString(), bare.ToJsonString());
+
+        // An agent that never answers: 504 and the flag gone.
+        using var silentBox = new HubFixture(HubOptions.RoleBox, name: "gvf", extra: new Dictionary<string, string> { ["BCENTRAL_APPLY_TIMEOUT_SECONDS"] = "0.6" });
+        var silentAdmin = silentBox.NewClient();
+        await silentAdmin.EnrollWithAdminPassword();
+        var silentFiles = silentBox.Services.GetRequiredService<BoxFiles>();
+        silentFiles.WriteJson(silentFiles.Config, WizardConfig());
+        var silent = await silentAdmin.Post("/box/certificate/renew");
+        Assert.Equal(HttpStatusCode.GatewayTimeout, silent.StatusCode);
+        Assert.Equal(ErrorCodes.AgentTimeout, await HubClient.Code(silent));
+        Assert.False(silentFiles.Exists(silentFiles.CertRenewFlag));
 
         // Setup mode: 503 setup_mode (the wizard's apply issues the first certificate).
         using var setup = new HubFixture(HubOptions.RoleBox, HubOptions.ModeSetup, name: "gvf");
@@ -525,7 +534,7 @@ public sealed class BoxTests
         JsonObject? note = null;
         while (note is null || !seen.Contains(EventNames.Box))
         {
-            var message = await events.Next(TimeSpan.FromSeconds(10));
+            var message = await events.Next();
             Assert.NotNull(message);
             seen.Add(message!.Event);
             if (message.Event == EventNames.Entry && Fields.String((JsonObject)message.Data, "type") == EntryTypes.Note)
@@ -542,7 +551,7 @@ public sealed class BoxTests
         // another block changing still is a box event.
         status["at"] = "2026-12-05T21:00:10Z";
         files.WriteJson(files.Status, status);
-        var next = await events.Next(TimeSpan.FromSeconds(10));
+        var next = await events.Next();
         Assert.Equal(EventNames.Box, next!.Event);
         Assert.Single(box.Store.AllEntries(box.HomeAssociationId), e => Fields.String(e, "type") == EntryTypes.Note);
     }
@@ -606,9 +615,8 @@ public sealed class BoxTests
         // A block the agent stopped refreshing is no reading: the hub does not claim ntp on the
         // strength of an old file.
         files.WriteJson(files.Status, Status("ntp", box.Clock.Now - HostClock.MaxAge - TimeSpan.FromSeconds(1)));
-        await Task.Delay(Limits.BoxStatusPoll * 2);
+        await Wait.Until(() => hostClock.Current.Source == HostTimeSource.Unknown, "the stale block to be dropped");
         Assert.Equal(ClockTrusts.Unknown, hostClock.ClockTrust);
-        Assert.Equal(HostTimeSource.Unknown, hostClock.Current.Source);
         files.WriteJson(files.Status, Status("ntp", box.Clock.Now));
         await Wait.Until(() => hostClock.ClockTrust == ClockTrusts.Ntp, "ntp again on a fresh block");
     }

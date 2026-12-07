@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Text.Json.Nodes;
 using BCentral.Hub.Auth;
@@ -5,6 +6,7 @@ using BCentral.Hub.Core.Journal;
 using BCentral.Hub.Events;
 using BCentral.Hub.Http;
 using BCentral.Hub.Peers;
+using BCentral.Hub.Tests.Radio;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
@@ -18,7 +20,6 @@ namespace BCentral.Hub.Tests.Http;
 public sealed class PeerSyncTests
 {
     private const string InternetUrl = "https://hub.bcentral.dk";
-    private static readonly TimeSpan Soon = TimeSpan.FromSeconds(10);
 
     // Two hubs of one association, the box's peer calls answered by the internet hub's TestServer.
     private sealed class Rig : IAsyncDisposable
@@ -74,24 +75,45 @@ public sealed class PeerSyncTests
             Internet.Clock.Offset += by;
         }
 
+        // A round after the one recorded at `previousAt` is on the peer row and over: the row is
+        // written a moment before the service lets go, and a sync-now in between is sync_running.
+        private bool RoundEndedAfter(string previousAt)
+        {
+            return Fields.String(LastAttempt()!, "at") != previousAt && !Box.Services.GetRequiredService<PeerSyncService>().IsRunning(PeerId);
+        }
+
+        public Task RoundAfter(string previousAt, string what)
+        {
+            return Wait.Until(() => RoundEndedAfter(previousAt), what, () => "lastAttempt " + Fields.Serialize(LastAttempt()!));
+        }
+
+        // The next scheduled round: the clocks move 61 s. The service sets the next due time just
+        // after a round has ended, off the same clock; a move that came before that is part of it
+        // and brings no round, so the clocks move again after 5 s without one.
+        public async Task ScheduledRoundAfter(string previousAt, string what)
+        {
+            MoveClocks(TimeSpan.FromSeconds(61));
+            var moved = Stopwatch.GetTimestamp();
+            await Wait.Until(() =>
+            {
+                if (RoundEndedAfter(previousAt))
+                {
+                    return true;
+                }
+                if (Stopwatch.GetElapsedTime(moved) > TimeSpan.FromSeconds(5))
+                {
+                    MoveClocks(TimeSpan.FromSeconds(61));
+                    moved = Stopwatch.GetTimestamp();
+                }
+                return false;
+            }, what, () => "lastAttempt " + Fields.Serialize(LastAttempt()!));
+        }
+
         public ValueTask DisposeAsync()
         {
             Box.Dispose();
             Internet.Dispose();
             return ValueTask.CompletedTask;
-        }
-    }
-
-    private static async Task WaitUntil(Func<bool> condition, string what, TimeSpan? timeout = null)
-    {
-        var deadline = DateTime.UtcNow + (timeout ?? Soon);
-        while (!condition())
-        {
-            if (DateTime.UtcNow > deadline)
-            {
-                Assert.Fail("timed out waiting for " + what);
-            }
-            await Task.Delay(50);
         }
     }
 
@@ -189,7 +211,7 @@ public sealed class PeerSyncTests
 
         // The uplink comes up: a round at once, both ways.
         rig.Box.SetUplink(true);
-        await WaitUntil(() => rig.LastAttempt() is { } a && Fields.String(a, "at") != pairingAttempt, "the first round");
+        await rig.RoundAfter(pairingAttempt, "the first round");
         var first = rig.LastAttempt()!;
         Assert.True(first["ok"]!.GetValue<bool>(), Fields.Serialize(first));
         Assert.NotNull(rig.PeerRow()["lastSuccessAt"]);
@@ -218,7 +240,7 @@ public sealed class PeerSyncTests
         var seen = new List<JsonObject>();
         while (!seen.Any(p => !p["syncing"]!.GetValue<bool>() && p["lastAttempt"] is JsonObject a && Fields.String(a, "at") != pairingAttempt))
         {
-            var message = await events.Next(TimeSpan.FromSeconds(10));
+            var message = await events.Next();
             Assert.NotNull(message);
             if (message!.Event == EventNames.Peer)
             {
@@ -233,8 +255,7 @@ public sealed class PeerSyncTests
         var firstAt = Fields.RequireString(first, "at");
         await Task.Delay(1500);
         Assert.Equal(firstAt, Fields.RequireString(rig.LastAttempt()!, "at"));
-        rig.MoveClocks(TimeSpan.FromSeconds(61));
-        await WaitUntil(() => Fields.RequireString(rig.LastAttempt()!, "at") != firstAt, "the scheduled round");
+        await rig.ScheduledRoundAfter(firstAt, "the scheduled round");
         var second = rig.LastAttempt()!;
         Assert.True(second["ok"]!.GetValue<bool>(), Fields.Serialize(second));
         Assert.Equal(0, second["pulled"]!.GetValue<int>());
@@ -246,7 +267,7 @@ public sealed class PeerSyncTests
         var now = await rig.BoxAdmin.Post($"/peers/{rig.PeerId}/sync-now");
         Assert.Equal(HttpStatusCode.Accepted, now.StatusCode);
         Assert.True((await HubClient.Json(now))["syncing"]!.GetValue<bool>());
-        await WaitUntil(() => Fields.RequireString(rig.LastAttempt()!, "at") != secondAt, "the requested round");
+        await rig.RoundAfter(secondAt, "the requested round");
         Assert.Equal(1, rig.LastAttempt()!["pulled"]!.GetValue<int>());
         Assert.Equal(6, Entries(rig.Box, rig.Association));
         Assert.False(rig.PeerRow()["syncing"]!.GetValue<bool>());
@@ -256,13 +277,13 @@ public sealed class PeerSyncTests
         rig.Box.PeerHook = request => request.RequestUri!.AbsolutePath == "/sync/summary" ? gate.Task : Task.CompletedTask;
         var held = await rig.BoxAdmin.Post($"/peers/{rig.PeerId}/sync-now");
         Assert.Equal(HttpStatusCode.Accepted, held.StatusCode);
-        await WaitUntil(() => rig.Box.Services.GetRequiredService<PeerSyncService>().IsRunning(rig.PeerId), "the round to start");
+        await Wait.Until(() => rig.Box.Services.GetRequiredService<PeerSyncService>().IsRunning(rig.PeerId), "the round to start");
         var running = await rig.BoxAdmin.Post($"/peers/{rig.PeerId}/sync-now");
         Assert.Equal(HttpStatusCode.Conflict, running.StatusCode);
         Assert.Equal(ErrorCodes.SyncRunning, await HubClient.Code(running));
         gate.SetResult();
         rig.Box.PeerHook = null;
-        await WaitUntil(() => !rig.PeerRow()["syncing"]!.GetValue<bool>(), "the held round to finish");
+        await Wait.Until(() => !rig.PeerRow()["syncing"]!.GetValue<bool>(), "the held round to finish");
 
         // The uplink goes: no call leaves the box, and sync-now says why.
         rig.Box.SetUplink(false);
@@ -305,7 +326,7 @@ public sealed class PeerSyncTests
         // The line dies at the push of the entries.
         rig.Box.PeerFault = request => request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath == "/sync/entries" ? new HttpRequestException("the uplink went") : null;
         rig.Box.SetUplink(true);
-        await WaitUntil(() => rig.LastAttempt() is { } a && Fields.String(a, "at") != pairingAttempt, "the interrupted round");
+        await rig.RoundAfter(pairingAttempt, "the interrupted round");
         var cut = rig.LastAttempt()!;
         Assert.False(cut["ok"]!.GetValue<bool>());
         Assert.Equal(ErrorCodes.PeerUnreachable, Fields.String(cut, "error"));
@@ -324,7 +345,7 @@ public sealed class PeerSyncTests
         rig.Box.PeerFault = null;
         var cutAt = Fields.RequireString(cut, "at");
         Assert.Equal(HttpStatusCode.Accepted, (await rig.BoxAdmin.Post($"/peers/{rig.PeerId}/sync-now")).StatusCode);
-        await WaitUntil(() => Fields.RequireString(rig.LastAttempt()!, "at") != cutAt, "the finishing round");
+        await rig.RoundAfter(cutAt, "the finishing round");
         var finished = rig.LastAttempt()!;
         Assert.True(finished["ok"]!.GetValue<bool>(), Fields.Serialize(finished));
         Assert.Equal(0, finished["pulled"]!.GetValue<int>());
@@ -337,7 +358,7 @@ public sealed class PeerSyncTests
         // A third round, with nothing new on either side, moves nothing: both stores are the same.
         var finishedAt = Fields.RequireString(finished, "at");
         Assert.Equal(HttpStatusCode.Accepted, (await rig.BoxAdmin.Post($"/peers/{rig.PeerId}/sync-now")).StatusCode);
-        await WaitUntil(() => Fields.RequireString(rig.LastAttempt()!, "at") != finishedAt, "the idle round");
+        await rig.RoundAfter(finishedAt, "the idle round");
         Assert.Equal(0, rig.LastAttempt()!["pulled"]!.GetValue<int>());
         Assert.Equal(0, rig.LastAttempt()!["pushed"]!.GetValue<int>());
         var boxIds = rig.Box.Store.AllEntries(rig.Association).Select(e => Fields.RequireString(e, "id")).OrderBy(id => id, StringComparer.Ordinal);
@@ -358,7 +379,8 @@ public sealed class PeerSyncTests
         await rig.Pair();
         var pairingAttempt = Fields.RequireString(rig.LastAttempt()!, "at");
         rig.Box.SetUplink(true);
-        await WaitUntil(() => rig.LastAttempt() is { } a && Fields.String(a, "at") != pairingAttempt && a["ok"]!.GetValue<bool>(), "the first round");
+        await rig.RoundAfter(pairingAttempt, "the first round");
+        Assert.True(rig.LastAttempt()!["ok"]!.GetValue<bool>(), Fields.Serialize(rig.LastAttempt()!));
         Assert.Equal(1, Entries(rig.Internet, rig.Association));
 
         // The box is lost: the internet hub revokes its hub device (DELETE /admin/devices/{id}).
@@ -368,7 +390,7 @@ public sealed class PeerSyncTests
         await rig.BoxAdmin.Push(Fixtures.Envelope(rig.BoxAdmin.DeviceId!, [], [], [Note(rig.BoxAdmin.DeviceId!, 2, tableIncident, "bord 2, efter tabet", "2026-12-06T10:00:30Z")]));
         var goodAt = Fields.RequireString(rig.LastAttempt()!, "at");
         Assert.Equal(HttpStatusCode.Accepted, (await rig.BoxAdmin.Post($"/peers/{rig.PeerId}/sync-now")).StatusCode);
-        await WaitUntil(() => Fields.RequireString(rig.LastAttempt()!, "at") != goodAt, "the refused round");
+        await rig.RoundAfter(goodAt, "the refused round");
         var refused = rig.LastAttempt()!;
         Assert.False(refused["ok"]!.GetValue<bool>());
         // The session answers 401 device_revoked, the one new login is refused the same way.
@@ -377,8 +399,7 @@ public sealed class PeerSyncTests
 
         // And it stays so on the next round: the unsynced tail of a lost box is lost by design.
         var refusedAt = Fields.RequireString(refused, "at");
-        rig.MoveClocks(TimeSpan.FromSeconds(61));
-        await WaitUntil(() => Fields.RequireString(rig.LastAttempt()!, "at") != refusedAt, "the next refused round");
+        await rig.ScheduledRoundAfter(refusedAt, "the next refused round");
         Assert.Equal(ErrorCodes.DeviceRevoked, Fields.String(rig.LastAttempt()!, "error"));
         Assert.Equal(1, Entries(rig.Internet, rig.Association));
         Assert.Equal(2, Entries(rig.Box, rig.Association));

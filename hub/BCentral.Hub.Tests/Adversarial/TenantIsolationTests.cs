@@ -145,7 +145,7 @@ public sealed class TenantIsolationTests
         var seen = new List<string>();
         while (true)
         {
-            var message = await replay.Next(TimeSpan.FromSeconds(2));
+            var message = await replay.Next();
             if (message is null || message.Event == EventNames.Heartbeat)
             {
                 break;

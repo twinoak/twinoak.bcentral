@@ -39,13 +39,22 @@ internal sealed class RadioRig : IAsyncDisposable
     public string Peter { get; } = Ulids.New();
     public string Grethe { get; } = Ulids.New();
 
+    // For the test whose subject is the window running out; the fake sends no receipt there.
+    public static readonly IReadOnlyDictionary<string, string> TightAckWindow = new Dictionary<string, string>
+    {
+        [RadioOptions.AckMinSecondsVariable] = "0.3",
+        [RadioOptions.AckMaxSecondsVariable] = "0.5",
+    };
+
     public RadioService Radio => Hub.Services.GetRequiredService<RadioService>();
     public RadioSupervisor Supervisor => Hub.Services.GetRequiredService<RadioSupervisor>();
     public string Tenant => Hub.HomeAssociationId;
 
     // `configure` shapes the fake before it listens; `settings` override the radio's settings
-    // (ack window 0.3–0.5 s, gap 0.1 s, 3 attempts by default); `seed` writes into the store
-    // before the hub starts (the restored-queue test).
+    // (ack window 60 s, gap 0.1 s, 3 attempts by default); `seed` writes into the store before the
+    // hub starts (the restored-queue test). The window is as wide as a wait (P4-22): whether a
+    // message is delivered is what the fake does, never how fast the runner is. Only a test of the
+    // window's expiry passes TightAckWindow, and such a test never turns the receipts on.
     public static async Task<RadioRig> StartAsync(Action<CompanionScript>? configure = null, IReadOnlyDictionary<string, string>? settings = null, bool register = true, bool waitForConnect = true, Action<SqliteStore, string>? seed = null)
     {
         var script = new CompanionScript { Name = "Fake", AckDelay = TimeSpan.FromMilliseconds(50), Time = (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds() };
@@ -57,8 +66,8 @@ internal sealed class RadioRig : IAsyncDisposable
         var extra = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             [RadioOptions.RadioVariable] = $"tcp:127.0.0.1:{fake.Port}",
-            [RadioOptions.AckMinSecondsVariable] = "0.3",
-            [RadioOptions.AckMaxSecondsVariable] = "0.5",
+            [RadioOptions.AckMinSecondsVariable] = "60",
+            [RadioOptions.AckMaxSecondsVariable] = "60",
             [RadioOptions.GapSecondsVariable] = "0.1",
         };
         foreach (var pair in settings ?? new Dictionary<string, string>())
@@ -90,7 +99,7 @@ internal sealed class RadioRig : IAsyncDisposable
 
     public async Task WaitForConnectAsync()
     {
-        await Wait.Until(() => Supervisor.State.IsConnected, "the radio to connect", TimeSpan.FromSeconds(15));
+        await Wait.Until(() => Supervisor.State.IsConnected, "the radio to connect", SeenRadio);
     }
 
     public JsonObject Incident(bool drill = false, string? id = null)
@@ -190,9 +199,40 @@ internal sealed class RadioRig : IAsyncDisposable
         return message is null ? null : StatusChain.StatusOf(Entry.From(Hub.Store.EntriesReferringTo(Tenant, messageId)), Entry.From(message));
     }
 
-    public Task WaitForStatus(string messageId, string status, TimeSpan? timeout = null)
+    // The message has reached `status` and the queue has let go of it: the status is written a
+    // moment before the transmission returns, and a retry in between would be already_queued.
+    public Task WaitForStatus(string messageId, string status)
     {
-        return Wait.Until(() => Status(messageId) == status, $"{messageId} to be {status}", timeout ?? TimeSpan.FromSeconds(15));
+        return Wait.Until(() => Status(messageId) == status && !Radio.Queue.Holds(messageId), $"{messageId} to be {status}", () => Seen(messageId));
+    }
+
+    // The receipt of the message on the air, sent by the test: with AckDelay null and the wide
+    // window a message stays on the air until this.
+    public async Task Acknowledge(string messageId)
+    {
+        await Wait.Until(() => Status(messageId) == Statuses.Sent, $"{messageId} to be sent", () => Seen(messageId));
+        Fake.PushFrame(AckFrame(FirstAck + (uint)(Script.Sends.Count - 1), Script.RoundTripMs));
+        await WaitForStatus(messageId, Statuses.Delivered);
+    }
+
+    // Nothing waiting, nothing on the air.
+    public Task WaitForIdle()
+    {
+        return Wait.Until(() => Radio.Queue.Snapshot.Phase == QueuePhase.Idle, "the queue to be idle", SeenRadio);
+    }
+
+    // What a failed wait reports: the message's status and chain, then the radio's.
+    private string Seen(string messageId)
+    {
+        var chain = Chain(messageId).Select(c => c.Text is null ? c.NewStatus : $"{c.NewStatus} ({c.Text})");
+        return $"status {Status(messageId) ?? "none"}, chain [{string.Join(", ", chain)}]; {SeenRadio()}";
+    }
+
+    private string SeenRadio()
+    {
+        var queue = Radio.Queue.Snapshot;
+        var errors = string.Join(", ", queue.Errors.Select(e => $"{e.Key}: {e.Value}"));
+        return $"radio {Supervisor.State.Connection}, queue {queue.Phase} with {queue.Waiting.Count} waiting, errors [{errors}], {Script.Sends.Count} send(s) at the fake";
     }
 
     public IReadOnlyList<Entry> HubEntries()
@@ -270,10 +310,12 @@ public sealed class RadioTests
     [Fact]
     public async Task No_receipt_three_times_is_given_up_with_one_timestamp_and_attempts_0_1_2()
     {
-        await using var rig = await RadioRig.StartAsync(script => script.AckDelay = null);
+        // The window is what is under test here: tight, and no receipt ever comes.
+        await using var rig = await RadioRig.StartAsync(script => script.AckDelay = null, RadioRig.TightAckWindow);
         var message = await rig.SendOrThrow(rig.Hans, "Meld status");
         var id = Fields.RequireString(message, "id");
         await rig.WaitForStatus(id, Statuses.GivenUp);
+        await rig.WaitForIdle();
 
         var chain = rig.Chain(id);
         Assert.Equal([Statuses.Sent, Statuses.Sent, Statuses.Sent, Statuses.GivenUp], chain.Select(c => c.NewStatus));
@@ -287,13 +329,40 @@ public sealed class RadioTests
         Assert.Equal("idle", Fields.String((JsonObject)state["queue"]!, "phase"));
         Assert.Null(state["queue"]!["active"]);
 
-        // Retry: the same message, a new run with a later timestamp, the receipts back on.
+        // Retry: the same message, a new run of three with a later timestamp.
+        var retry = await rig.Action("/radio/retry", id);
+        Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
+        await Wait.Until(() => rig.Chain(id).Count == 8, "the second run to be given up");
+        Assert.Equal([Statuses.Sent, Statuses.Sent, Statuses.Sent, Statuses.GivenUp], rig.Chain(id).Skip(4).Select(c => c.NewStatus));
+        var again = rig.Script.Sends.Skip(3).ToList();
+        Assert.Equal([0, 1, 2], again.Select(s => (int)s.Attempt));
+        Assert.True(Assert.Single(again.Select(s => s.Timestamp).Distinct()) > sends[0].Timestamp);
+    }
+
+    // The companion goes away with the message on the air: given up by name; the retry on the new
+    // link is delivered. (The retry's receipt needs the wide window, so it is not tested above.)
+    [Fact]
+    public async Task A_given_up_message_is_delivered_by_a_retry_with_a_later_timestamp()
+    {
+        await using var rig = await RadioRig.StartAsync(script => script.AckDelay = null);
+        var id = Fields.RequireString(await rig.SendOrThrow(rig.Hans, "Meld status"), "id");
+        await Wait.Until(() => rig.Status(id) == Statuses.Sent, "the message on the air");
+        rig.Fake.DropConnections();
+        await rig.WaitForStatus(id, Statuses.GivenUp);
+        Assert.StartsWith("send failed: ", rig.Chain(id)[^1].Text, StringComparison.Ordinal);
+
+        // A second connection accepted: the old link is gone from the supervisor's state too.
+        await Wait.Until(() => rig.Fake.Accepted == 2, "the reconnect");
+        await rig.WaitForConnectAsync();
         rig.Script.AckDelay = TimeSpan.FromMilliseconds(50);
         var retry = await rig.Action("/radio/retry", id);
         Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
         await rig.WaitForStatus(id, Statuses.Delivered);
-        Assert.Equal([Statuses.Sent, Statuses.Sent, Statuses.Sent, Statuses.GivenUp, Statuses.Sent, Statuses.Delivered], rig.Chain(id).Select(c => c.NewStatus));
-        Assert.True(rig.Script.Sends[3].Timestamp > sends[0].Timestamp);
+        Assert.Equal([Statuses.Sent, Statuses.GivenUp, Statuses.Sent, Statuses.Delivered], rig.Chain(id).Select(c => c.NewStatus));
+        var sends = rig.Script.Sends;
+        Assert.Equal(2, sends.Count);
+        Assert.Equal(0, sends[1].Attempt);
+        Assert.True(sends[1].Timestamp > sends[0].Timestamp);
     }
 
     [Fact]
@@ -536,7 +605,7 @@ public sealed class RadioTests
         Assert.False(batch["restored"]!.GetValue<bool>());
 
         var last = Fields.RequireString(messages[^1], "id");
-        await rig.WaitForStatus(last, Statuses.Delivered, TimeSpan.FromSeconds(30));
+        await rig.WaitForStatus(last, Statuses.Delivered);
         Assert.All(messages, m => Assert.Equal(Statuses.Delivered, rig.Status(Fields.RequireString(m, "id"))));
         Assert.Equal(25, rig.Script.Sends.Count);
         Assert.Equal(radios.Select(r => r.Key[..12]), rig.Script.Sends.Select(s => s.KeyPrefix));
@@ -549,13 +618,15 @@ public sealed class RadioTests
         {
             Assert.True(sentAt[i] - deliveredAt[i - 1] >= TimeSpan.FromMilliseconds(90), $"message {i} went out {(sentAt[i] - deliveredAt[i - 1]).TotalMilliseconds} ms after the previous one");
         }
+        await rig.WaitForIdle();
         Assert.Equal("idle", Fields.String((JsonObject)(await rig.State())["queue"]!, "phase"));
     }
 
     [Fact]
     public async Task Disconnect_mid_queue_pauses_and_reconnect_resumes()
     {
-        await using var rig = await RadioRig.StartAsync(settings: new Dictionary<string, string> { [RadioOptions.GapSecondsVariable] = "1.5" });
+        // The gap outlasts any runner; it ends when the test moves the hub's clock.
+        await using var rig = await RadioRig.StartAsync(settings: new Dictionary<string, string> { [RadioOptions.GapSecondsVariable] = "300" });
         var response = await rig.Admin.Post("/radio/send-all", new JsonObject
         {
             ["incidentId"] = rig.IncidentId,
@@ -565,11 +636,17 @@ public sealed class RadioTests
         });
         var messages = (await HubClient.Json(response))["messages"]!.AsArray().Select(m => Fields.RequireString((JsonObject)m!, "id")).ToList();
         await rig.WaitForStatus(messages[0], Statuses.Delivered);
-        // In the gap before the second: the companion goes away.
+        // In the gap before the second: the companion goes away, and is no companion until the
+        // test says so (the supervisor keeps trying).
+        await Wait.Until(() => rig.Radio.Queue.Snapshot.Phase == QueuePhase.Gap, "the gap");
         Assert.Equal("gap", Fields.String((JsonObject)(await rig.State())["queue"]!, "phase"));
+        rig.Script.Broken = true;
         rig.Fake.DropConnections();
         await Wait.Until(() => !rig.Supervisor.State.IsConnected, "the link to be lost");
-        await Wait.Until(() => rig.Radio.Queue.Snapshot.Phase == QueuePhase.Paused, "the queue to pause", TimeSpan.FromSeconds(5));
+        // The gap runs out: the clock moves, and the sleeping loop is woken to read it.
+        rig.Hub.Clock.Offset += TimeSpan.FromSeconds(301);
+        rig.Radio.Queue.Resume();
+        await Wait.Until(() => rig.Radio.Queue.Snapshot.Phase == QueuePhase.Paused, "the queue to pause");
         var paused = await rig.State();
         Assert.False(paused["connected"]!.GetValue<bool>());
         Assert.Equal("paused", Fields.String((JsonObject)paused["queue"]!, "phase"));
@@ -577,11 +654,12 @@ public sealed class RadioTests
         Assert.Equal(Statuses.Pending, rig.Status(messages[1]));
         Assert.Single(rig.Script.Sends);
 
-        // The supervisor reconnects (2 s backoff); the queue goes on.
+        // The supervisor reconnects (2 s backoff, 5 s after a refused attempt); the queue goes on.
+        rig.Script.Broken = false;
         await rig.WaitForConnectAsync();
         await rig.WaitForStatus(messages[1], Statuses.Delivered);
         Assert.Equal(2, rig.Script.Sends.Count);
-        Assert.Equal(2, rig.Fake.Accepted);
+        Assert.True(rig.Fake.Accepted >= 2);
     }
 
     [Fact]
@@ -605,6 +683,7 @@ public sealed class RadioTests
     [Fact]
     public async Task Cancel_works_while_waiting_and_is_refused_while_transmitting()
     {
+        // No receipt by itself and the wide window: A is on the air until the test acknowledges it.
         await using var rig = await RadioRig.StartAsync(script => script.AckDelay = null);
         var a = Fields.RequireString(await rig.SendOrThrow(rig.Hans, "A"), "id");
         var b = Fields.RequireString(await rig.SendOrThrow(rig.Peter, "B"), "id");
@@ -626,7 +705,8 @@ public sealed class RadioTests
         Assert.Equal(HttpStatusCode.Conflict, again.StatusCode);
         Assert.Equal(RadioErrorCodes.NotQueued, await HubClient.Code(again));
 
-        await rig.WaitForStatus(a, Statuses.GivenUp);
+        await rig.Acknowledge(a);
+        await rig.WaitForIdle();
         // B was never transmitted and nothing was written about it.
         Assert.Equal(Statuses.Pending, rig.Status(b));
         Assert.Empty(rig.Chain(b));
@@ -638,12 +718,13 @@ public sealed class RadioTests
         var twice = await rig.Action("/radio/retry", b);
         Assert.Equal(HttpStatusCode.Conflict, twice.StatusCode);
         Assert.Equal(RadioErrorCodes.AlreadyQueued, await HubClient.Code(twice));
-        await rig.WaitForStatus(b, Statuses.GivenUp);
+        await rig.Acknowledge(b);
     }
 
     [Fact]
     public async Task Give_up_by_hand_takes_the_message_out_of_the_queue_and_writes_the_reason()
     {
+        // No receipt by itself and the wide window: A is on the air until the test acknowledges it.
         await using var rig = await RadioRig.StartAsync(script => script.AckDelay = null);
         var a = Fields.RequireString(await rig.SendOrThrow(rig.Hans, "A"), "id");
         var b = Fields.RequireString(await rig.SendOrThrow(rig.Peter, "B"), "id");
@@ -666,13 +747,13 @@ public sealed class RadioTests
         Assert.Equal(rig.Hub.HubId, Fields.String(written, "deviceId"));
         Assert.False(rig.Radio.Queue.Holds(b));
 
-        await rig.WaitForStatus(a, Statuses.GivenUp);
-        await Task.Delay(300);
+        await rig.Acknowledge(a);
+        await rig.WaitForIdle();
         Assert.All(rig.Script.Sends, s => Assert.Equal("A", s.Text));
         Assert.Equal(Statuses.GivenUp, rig.Status(b));
 
         // A reason is required; delivered is final; a record by hand has no chain.
-        var noReason = await rig.Admin.Post("/radio/give-up", new JsonObject { ["messageId"] = a, ["operator"] = "Anne", ["text"] = "  " });
+        var noReason = await rig.Admin.Post("/radio/give-up", new JsonObject { ["messageId"] = b, ["operator"] = "Anne", ["text"] = "  " });
         Assert.Equal(HttpStatusCode.BadRequest, noReason.StatusCode);
         rig.Script.AckDelay = TimeSpan.FromMilliseconds(50);
         var c = Fields.RequireString(await rig.SendOrThrow(rig.Hans, "C"), "id");
@@ -714,7 +795,7 @@ public sealed class RadioTests
         await using var stream = await SseReader.Open(rig.Admin);
         await rig.Admin.Push(Fixtures.Envelope(rig.Admin.DeviceId!, [rig.Incident()], radios.Select(r => RadioRig.RegisterEntry(r.Id, $"Radio {r.Key[..2]}", r.Key)), []));
 
-        await Wait.Until(() => rig.Radio.Contacts.Loaded is { Known: 100, Registered: 120, Max: 100 }, "the table to be filled by the policy", TimeSpan.FromSeconds(30));
+        await Wait.Until(() => rig.Radio.Contacts.Loaded is { Known: 100, Registered: 120, Max: 100 }, "the table to be filled by the policy");
         var state = await rig.State();
         var contacts = (JsonObject)state["contacts"]!;
         Assert.Equal(100, contacts["known"]!.GetValue<int>());
@@ -947,6 +1028,8 @@ public sealed class RadioTests
     public async Task The_state_reads_as_the_contract_s_RadioState()
     {
         await using var rig = await RadioRig.StartAsync();
+        // Connected is published first; the clock reading and the contact sync follow.
+        await Wait.Until(() => rig.Supervisor.State.CompanionClock is not null && rig.Radio.Contacts.Loaded is { Known: 2, Registered: 2, Max: 200 }, "the clock and the contacts to be read");
         var state = await rig.State();
         Assert.True(state["connected"]!.GetValue<bool>());
         Assert.Equal("connected", Fields.String(state, "state"));
@@ -964,8 +1047,11 @@ public sealed class RadioTests
         var companionClock = (JsonObject)state["companionClock"]!;
         Assert.Equal(rig.Script.Time, companionClock["epochSeconds"]!.GetValue<uint>());
         Assert.Equal("unknown", Fields.String(companionClock, "gnssFix"));
-        Assert.True(Math.Abs(companionClock["offsetMs"]!.GetValue<double>()) < 5_000, "the fake's clock was set from the test's, a few seconds apart at most");
-        Assert.True(Timestamps.TryParse(Fields.RequireString(companionClock, "sampledAt"), out _));
+        // The offset is the companion's second at its middle against the moment of the reading,
+        // however long the hub took to start (sampledAt is cut to the millisecond).
+        Assert.True(Timestamps.TryParse(Fields.RequireString(companionClock, "sampledAt"), out var sampledAt));
+        var offset = (DateTimeOffset.FromUnixTimeSeconds(rig.Script.Time) - sampledAt).TotalMilliseconds + 500;
+        Assert.InRange(companionClock["offsetMs"]!.GetValue<double>(), offset - 2, offset + 2);
         var files = rig.Hub.Services.GetRequiredService<BoxFiles>();
         await Wait.Until(() => files.Exists(files.CompanionClock), "the companion clock file for the agent");
         Assert.Equal(companionClock.ToJsonString(), files.ReadJson(files.CompanionClock)!.ToJsonString());
