@@ -130,10 +130,32 @@ sent from the iPad arrives on a phone and shows `delivered` on all three screens
 note typed on one laptop is on the others; the uplink is plugged in and the internet hub shows
 the same journal; the box is power-cycled mid-drill and comes back with everything.
 
-## Phase 5 — more than one association
+## Phase 5a — the review of phase 4 (planned 2026-12-07)
 
-Accounts and data separation on the internet hub; a second box; Discord as the first
-internet-side bridge; the "prepare radio" page in meshguide.
+Every task comes from the 23 phase-4 reports' *Follow-ups* and *Open questions*, consolidated
+in the review of 2026-12-07; the assumptions behind them are `docs/open-questions.md` §3.
+Each task names its model (`tasks/RUNBOOK.md`, "Which model runs a task").
+
+| Task | Delivers | Depends on | Model |
+|---|---|---|---|
+| P5-00 | The ledger and the docs catch up: every "decisions.md rows for …" from the phase-4 reports written; `docs/manual-acceptance.md` collecting every manual check pending with what to record; wording fixes in docs, conventions and task files | — | Opus |
+| P5-01 | Sync client defects: sync resumes after an enrolment or a login (the e2e reloads go), radio actions flush the pending push, the switcher re-reads on revision, the register toast says the right thing, the board's clock from the heartbeat, `/sync/devices` shown under Settings | — | default |
+| P5-02 | Contract tightening, hub side: `updatedAt` stamped on ingest, invitation caps, control-character patterns, `pointIds` checked against the incident, association id checked at pairing, `requireSignatures` synced, `GET /openapi.json` listed, the small shapes (`gapSeconds`, 409 codes, `not_initiator`, `gnssFix`, 404s, `certificate.email`, `Device.sessions`) | P5-00 | default |
+| P5-03 | App side of P5-02 and the polish list: courier handoff leaves the lists, closing a point releases, factory reset wants an export, renew-now says the days, the board shows the open operation, renames and layout fixes, the driver column, the wizard's done screen | P5-02 | Opus |
+| P5-04 | Hub robustness: a blind radio reopens itself, an interrupted transmission closes on shutdown, refused entries stop being re-offered, per-device request limits, the events `reset` tested, one clock service, `CMD_REMOVE_CONTACT`, adverts refresh the contacts, the internet hub's own `clockTrust`, `presence` caching, `power.history` off the stream | P5-02 | default |
+| P5-05 | Box agent and image follow-through: periodic reconcile of the uplink profile, the LED from the agent's fields, scan only while a client is on the setup AP, `agent.env`, first-boot units masked under the overlay, package pins, the leftovers of Pi OS removed — and the "after the real box" list kept apart | P5-02 | default |
+| P5-06 | The GNSS fix read from the firmware: the companion command, its parser and fixture, `gnssFix` true/false, chrony's socket verified | P5-02 | default |
+| P5-07 | e2e harness growth and CI speed: a board context, the two-hub failover scenario, the reload workarounds removed, image caching in CI, task branches run CI, `e2e/` linted, one browser install, the screenshot folder moved | P5-01, P5-03 | Opus |
+| P5-08 | Danish review of every phase-4 string against the conventions, in one pass, with a table of what changed for the maintainer | P5-03 | Opus |
+| P5-09 | Release candidate: the first `v*` tag, both images on GHCR with digests into `deploy/`, cosign signatures, `verify-image.txt` into the record, the deployment README on Debian 13 | P5-05 | Opus |
+| P5-10 | Keys and the verifier: previous keys accepted for seven days after rotation, re-enrolment of a kept id needs the voucher to name the device, the verifier counts entries of since-revoked devices, `bcentral signatures on|off`, the scoped-export note | P5-02 | default |
+
+## Phase 5b — more than one association (after the hardware acceptance and the next drill)
+
+Accounts and data separation on the internet hub; a second box at one table (the single-writer
+rule becomes "the hub that owns the radio"); Discord as the first internet-side bridge; a remote
+radio relay for the laptop at home; the "prepare radio" page in meshguide. Written as tasks
+after the manual acceptance of phase 4 and the drill that follows it.
 
 ## Not planned
 

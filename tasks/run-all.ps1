@@ -64,6 +64,15 @@ function Get-TaskModel([string]$taskFile) {
   return $line.Matches[0].Groups[1].Value
 }
 
+# A task file may add directories to the session with "**Add-dir:** ../meshguide.dk" (one or
+# more, space-separated, relative to the repository), for a task that must read another
+# repository's sources; nothing else of the session changes.
+function Get-TaskAddDirs([string]$taskFile) {
+  $line = Select-String -Path $taskFile -Pattern '^\*\*Add-dir:\*\*\s*(.+)$' | Select-Object -First 1
+  if (-not $line) { return @() }
+  return ($line.Matches[0].Groups[1].Value -split '\s+') | Where-Object { $_ }
+}
+
 function Get-Dependencies([string]$taskFile) {
   $line = Select-String -Path $taskFile -Pattern '^\*\*Depends on:\*\*' | Select-Object -First 1
   if (-not $line) { return @() }
@@ -194,6 +203,11 @@ function Invoke-Task([System.IO.FileInfo]$task, [string]$id, [int]$attempt, [str
   $claudeArgs = @("-p", $prompt, "--permission-mode", "acceptEdits", "--output-format", "json", "--allowedTools") + $AllowedTools
   $taskModel = if ($Model) { $Model } else { Get-TaskModel $task.FullName }
   if ($taskModel) { $claudeArgs += @("--model", $taskModel) }
+  foreach ($dir in (Get-TaskAddDirs $task.FullName)) {
+    $full = Join-Path $repo $dir
+    if (-not (Test-Path $full)) { throw "run-all: $($task.Name) names Add-dir '$dir' but $full does not exist." }
+    $claudeArgs += @("--add-dir", $full)
+  }
   $started = Get-Date
 
   $prev = $ErrorActionPreference

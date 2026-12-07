@@ -94,6 +94,10 @@ A smaller model gets the same runbook, the same verify lines and the same review
 difference is cost, so a task that fails on a smaller model is retried by hand on the
 default one (`-Only <id> -Model <default>`), never by loosening its acceptance.
 
+A task file may also carry `**Add-dir:** ../meshguide.dk` (one or more directories, relative
+to the repository) when it must read another repository's sources; `run-all.ps1` passes them
+to the session with `--add-dir`. Reading is the point — nothing is written there.
+
 ## Report template
 
 ```markdown

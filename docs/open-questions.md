@@ -53,4 +53,34 @@ just sent, or what has gone unanswered longest?
 on top, like the "last heard from" panel). One line of code either way; the answer is about
 how the staff work.
 
-## 3. (next)
+## 3. Review of phase 4 (2026-12-07): the questions the reports raised
+
+Collected from the 23 phase-4 reports' *Open questions*. Each one names what is built, the
+options, and the **assumption the phase-5 tasks are written against** — change the
+assumption before the run and the task file with it, otherwise that is what gets built. The
+questions marked *staff* need the association, not the maintainer.
+
+| # | Question | Built today | Assumed for phase 5 |
+| --- | --- | --- | --- |
+| 3.1 (staff) | A given-up radio message that was then sent by courier: does it leave "Undelivered messages" and the handover's given-up list, or stay until retried? (P4-00) | Stays, with the reason "sent via Courier" | **Leaves both lists**: a given-up message whose reason is a courier handoff is the courier copy's business now (P5-03) |
+| 3.2 | Should `updatedAt` on incidents and register entries be stamped by the hub on ingest instead of by the client's clock? (P4-01) | The client's clock; a laptop hours off wins or loses edits it should not | **The hub stamps on ingest** — hubs have trusted time (GNSS, NTP), clients do not; the rule becomes "the hub that received it last wins" (P5-02) |
+| 3.3 | May an admin device log in with the staff password? (P4-03) | The device's role decides its password | **Kept**: the admin password is the portal's; an admin at the table enrols a staff device too |
+| 3.4 | A `blind` radio: reopen it by itself, or leave it as the operator's cue? (P4-04) | The operator's cue | **Reopen by itself** after a failed link check — a box in a cupboard has no operator (P5-04) |
+| 3.5 | The 160-byte text limit makes a 173-byte frame, one over `MaxFrameLength` 172 (P4-05) | A 160-byte message is given up | **The real radio decides** (manual acceptance: send 159 and 160 bytes); until then nothing changes |
+| 3.6 (staff) | Should closing a point release the contacts assigned to it? (P4-14) | No: a release is its own entry | **Yes, on close** — one release per contact written by `closePoint`; reopening does not re-assign (P5-03) |
+| 3.7 (staff) | One point per outgoing message, or several? (P4-14) | One | **One**, until a drill asks for two |
+| 3.8 | Should an entry signed with a *previous* key be accepted on ingest, or only verify in exports? (P4-16) | Accepted, indefinitely | **Accepted for 7 days after the rotation**, then refused with `key_rotated`: a browser that wrote offline before its key moved has a week to push; a stolen key does not write forever. The device row gets `validUntil` per previous key (P5-10) |
+| 3.9 | Does a re-enrolment that keeps an id need more than an invitation code? (P4-16) | The code alone | **The voucher must name the device** (pick it from the devices list when minting) — the code alone cannot take over an existing id (P5-10) |
+| 3.10 | Should a revoked device's old entries count as "ok" in the verifier's report? (P4-16) | Yes, with the device marked revoked | **Kept**, plus a separate count "signed by a since-revoked device" (P5-10) |
+| 3.11 | A cap on open invitation codes? (P4-17) | None: 200 a minute is possible | **3 open per device, 10 per association**; the eleventh is 429 `invitations_paused` (P5-02) |
+| 3.12 (staff) | Should a factory reset require a fresh export? (P4-10, P4-18) | Typed words + the button | **Yes**: an export downloaded within the last 10 minutes, or the admin types "uden eksport" (P5-03) |
+| 3.13 | "Renew now" ignores Let's Encrypt's five-duplicates-a-week limit (P4-18) | Plain button | **The card says the days left and refuses with more than 60 days left unless pressed twice** (P5-03) |
+| 3.14 | Should the board always show the open operation? (P4-13) | The browser's selection first | **The open operation, always** — P4-14 made one open at a time the rule (P5-03) |
+| 3.15 | Task branches triggering CI? (P4-20) | `main` and pull requests | **Yes for `task/**`**: check, lint, unit tests and hub tests on every push; e2e, Pebble and the image on `main` and PRs (P5-07) |
+| 3.16 (staff) | Who holds the private half of the internet hub's backup key, and where is it written? (P4-11) | "With the kit's paper" | The association decides; the drill checklist carries the line |
+| 3.17 | The setup passphrase `bcentral-setup` on every kit label? (P4-08) | A fixed word in three places | **Kept** — presence (the button) is the control, not the word |
+| 3.18 | Which companion command reports the GNSS fix? (P4-15) | Unknown: `gnssFix` is null, the 2-second rule stands in | **Looked up in the MeshCore firmware source** (P5-06 runs with `meshguide.dk` added to the session) |
+| 3.19 | The deSEC token never expires (P4-11) | No rotation | **A yearly line on the maintenance list** (`docs/drill-checklist.md`), not code |
+| 3.20 | AAAA records for boxes? (P4-11) | `A` only | **Kept**: the box's wifi is IPv4 only |
+
+

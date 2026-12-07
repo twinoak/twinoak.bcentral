@@ -2,6 +2,8 @@
 
 Findings from review, one line each. Severity: blocker / fix-next / note.
 
+- [x] 2026-12-07: the review of all 23 reports' *Follow-ups* and *Open questions* is `tasks/phase-5/` (P5-00 … P5-10) and `docs/open-questions.md` §3; nothing from the reports was dropped without a line there.
+
 - [x] blocker (2026-12-07 → written as P4-22, done 2026-12-07): `RadioTests.A_send_is_sent_then_delivered_and_every_fact_reaches_the_stream` is flaky on CI (one failure in three runs of the same `main`): the rig's ack window of 0.3–0.5 s races the fake's 50 ms ack on a loaded runner. The window under test must be explicit; the default must be wide.
 - [x] blocker (2026-12-07 → written as P4-21): GitHub secret scanning alert #1 — seven PBKDF2 hash literals of the e2e fixture passwords in `e2e/docker-compose.e2e.yml` (commit 5cb395e). Harmless (the passwords are fixtures), but a hash literal is a credential-shaped string the rule did not cover; the e2e stack hashes at start instead, and a gitleaks rule plus a test refuse the next one.
 - [x] fix-next (2026-12-06 → written as P4-20): `.github/workflows/deploy.yml` deploys the app to GitHub Pages on every push to `main`; once the app is a hub client (P4-06) a Pages deploy without a hub is meaningless and the public copy is stale anyway. Turn it into plain CI (check, lint, test, build, `box/check.sh`, hub tests) and drop the Pages deploy; `app/README.md`'s "deploy" section follows. A small task after the run, or folded into P4-17's CI work.
