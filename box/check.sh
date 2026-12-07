@@ -15,7 +15,7 @@ set -euo pipefail
 
 BOX="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$BOX/.." && pwd)"
-TOOLS=(shellcheck hostapd dnsmasq nft caddy chronyd systemd-analyze python3 docker openssl jq)
+TOOLS=(shellcheck hostapd dnsmasq nft caddy chronyd systemd-analyze python3 docker openssl jq nmcli)
 IMAGE=bcentral-box-check
 
 mode=auto
@@ -193,10 +193,62 @@ for range in '10\.0\.0\.0/8' '172\.16\.0\.0/12' '192\.168\.0\.0/16' '169\.254\.0
 	check "nftables: $range in the never-forward set" bash -c "sed -n '/^define never_forward/,/}/p' box/nftables/bcentral.nft | grep -q '$range'"
 done
 grep_check "nftables: the box's own outbound 53/123" 'oifname \$uplinks udp dport \{ 53, 123 \} accept' box/nftables/bcentral.nft
-grep_check "nftables: the box's own outbound 53/80/443" 'oifname \$uplinks tcp dport \{ 53, 80, 443 \} accept' box/nftables/bcentral.nft
+grep_check "nftables: the box's own outbound 53/443" 'oifname \$uplinks tcp dport \{ 53, 443 \} accept' box/nftables/bcentral.nft
+# P5-05: outbound port 80 (the plain-HTTP package mirrors) only while box-apt runs.
+absent_check "nftables: outbound port 80 is not open on the uplinks" 'oifname \$uplinks tcp dport (80|\{[^}]*[ ,]80[ ,][^}]*\}) accept' box/nftables/bcentral.nft
+grep_check "nftables: the apt chain, empty in the file" '^\s*chain apt \{$' box/nftables/bcentral.nft
+check "nftables: the apt chain holds no rule" bash -c "[ \"\$(sed -n '/^\tchain apt {\$/,/^\t}\$/p' box/nftables/bcentral.nft | grep -cvE '^\s*(#|chain apt \{\$|\}\$|\$)')\" = 0 ]"
+grep_check "nftables: output on the uplinks jumps to the apt chain" '^\s*oifname \$uplinks jump apt$' box/nftables/bcentral.nft
+grep_check "box-apt: opens port 80 in the apt chain" '^nft add rule inet bcentral apt tcp dport 80 accept$' box/bin/box-apt
+grep_check "box-apt: empties the chain however apt-get ends" "^trap 'nft flush chain inet bcentral apt; .*' EXIT\$" box/bin/box-apt
+grep_check "box-apt: one run at a time" '^flock 9$' box/bin/box-apt
+grep_check "box-apt: runs apt-get with its arguments" '^apt-get "\$@" \|\| code=\$\?$' box/bin/box-apt
+{
+	cat box/nftables/bcentral.nft
+	sed -n 's/^nft \(add rule inet bcentral apt .*\)$/\1/p' box/bin/box-apt
+	echo "flush chain inet bcentral apt"
+} > "$TMP/apt.nft"
+check "box-apt's rule and its flush apply to the ruleset (nft -c -f)" nft -c -f "$TMP/apt.nft"
+grep_check "provision: box-apt on the admin's PATH" 'for f in box-ssh box-overlay box-eeprom box-factory-reset box-apt; do' box/provision.sh
 grep_check "nftables: every uplink name" '"wlan-up", "eth0", "usb0", "wwan0"' box/nftables/bcentral.nft
 grep_check "nftables: SSH chain empty by default" '^\s*chain ssh \{$' box/nftables/bcentral.nft
 grep_check "nftables: masquerade from the AP network only, behind the active uplink" 'ip saddr \$ap_net oifname @uplink masquerade' box/nftables/bcentral.nft
+
+echo "NetworkManager keyfiles (P5-05: nmcli --offline reads each as NetworkManager would)"
+nm_keyfile_check() {
+	# nmcli --offline loads the keyfile from stdin through NetworkManager's own reader, checks the
+	# connection and prints it again; no daemon. It refuses a broken file and a property value
+	# NetworkManager does not know, but drops a key it does not know without a word — so every
+	# line of the file must also come out again, bar the one our files spell out although it is
+	# NetworkManager's default (autoconnect=true; a default is not written back). The
+	# modification is the id set to itself: nmcli wants one.
+	local file=$1 id out line
+	id=$(sed -n 's/^id=//p' "$file")
+	[ -n "$id" ] || {
+		echo "no id= in $file"
+		return 1
+	}
+	out=$(nmcli --offline connection modify connection.id "$id" < "$file") || return 1
+	while IFS= read -r line; do
+		case "$line" in '' | '#'* | 'autoconnect=true') continue ;; esac
+		# A list comes back with its closing semicolon (interface-name=usb*;eth1;enx*;).
+		printf '%s\n' "$out" | grep -qxF -e "$line" -e "$line;" || {
+			echo "NetworkManager did not keep: $line"
+			return 1
+		}
+	done < "$file"
+}
+for f in box/agent/golden/box-uplink-wifi.nmconnection box/agent/golden/box-uplink-tether.nmconnection box/agent/golden/box-uplink-lte.nmconnection box/networkmanager/system-connections/box-eth0.nmconnection; do
+	check "$f (nmcli --offline, every line kept)" nm_keyfile_check "$f"
+done
+# The validator bites: a value NetworkManager does not know, a misspelt key, a file that is no keyfile.
+sed 's/^method=auto$/method=bogus/' box/agent/golden/box-uplink-wifi.nmconnection > "$TMP/bad-value.nmconnection"
+sed 's/^key-mgmt=/key-mgnt=/' box/agent/golden/box-uplink-wifi.nmconnection > "$TMP/bad-key.nmconnection"
+sed 's/^\[wifi-security\]$/wifi-security/' box/agent/golden/box-uplink-wifi.nmconnection > "$TMP/bad-file.nmconnection"
+nm_keyfile_refused() { ! nm_keyfile_check "$1" > /dev/null 2>&1; }
+for bad in bad-value bad-key bad-file; do
+	check "keyfile validator refuses $bad" nm_keyfile_refused "$TMP/$bad.nmconnection"
+done
 
 echo "caddy"
 check "box/caddy/Caddyfile.setup (caddy validate)" env BOX_NAME=box BOX_DOMAIN=bcentral.dk caddy validate --config box/caddy/Caddyfile.setup --adapter caddyfile
@@ -345,7 +397,7 @@ absent_check "udev: no serial match for the companion" 'ATTRS\{serial\}' box/ude
 grep_check "udev: ModemManager ignores the companion's USB device" 'ENV\{DEVTYPE\}=="usb_device".*ENV\{ID_MM_DEVICE_IGNORE\}="1"' box/udev/71-bcentral-meshcore.rules
 grep_check "NetworkManager: wlan-ap unmanaged" 'unmanaged-devices=interface-name:wlan-ap' box/networkmanager/conf.d/bcentral.conf
 grep_check "NetworkManager: never writes resolv.conf" '^dns=none$' box/networkmanager/conf.d/bcentral.conf
-grep_check "NetworkManager: eth0 falls back to link-local" '^link-local=fallback$' box/networkmanager/system-connections/box-eth0.nmconnection
+grep_check "NetworkManager: eth0 falls back to link-local (4 is the keyfile's spelling of fallback)" '^link-local=4$' box/networkmanager/system-connections/box-eth0.nmconnection
 grep_check "box-hostapd: rfkill unblocked" 'rfkill unblock wifi' box/bin/box-hostapd
 grep_check "box-hostapd: regulatory domain set" 'iw reg set DK' box/bin/box-hostapd
 grep_check "sshd: no passwords" '^PasswordAuthentication no$' box/ssh/sshd_config.d/bcentral.conf
@@ -382,7 +434,7 @@ grep_check "provision: Docker's repository by the root's codename" 'https://down
 absent_check "provision: no bookworm left" 'bookworm' box/provision.sh
 grep_check "provision: trixie's first-boot root resize word removed" "sed -i -E '1 s/ resize\( \|\\$\)/\\\\1/' \"\\\$BOOT/cmdline\.txt\"" box/provision.sh
 grep_check "provision: rpi-resize disabled (the box grows its data partition, not the root)" '^\s*for u in ssh rpi-resize ' box/provision.sh
-grep_check "provision: Raspberry Pi Connect and cloud-init purged on a live install" 'for p in rpi-connect-lite rpi-connect cloud-init rpi-cloud-init-mods; do' box/provision.sh
+grep_check "provision: Raspberry Pi Connect, cloud-init, net-mods and the USB gadget removed (P5-05)" 'for p in rpi-connect-lite rpi-connect cloud-init rpi-cloud-init-mods raspberrypi-net-mods rpi-usb-gadget; do' box/provision.sh
 absent_check "provision: netplan is never purged (Pi's network-manager depends on it)" 'apt-get purge.*netplan|netplan\.io; do' box/provision.sh
 grep_check "provision: no netplan YAML describes an interface" '^\s*rm -f /etc/netplan/\*\.yaml$' box/provision.sh
 grep_check "provision: no swap (rpi-swap drop-in installed)" 'install_file "\$SRC/rpi/swap\.conf\.d/bcentral\.conf" /etc/rpi/swap\.conf\.d/bcentral\.conf 644' box/provision.sh
@@ -394,6 +446,79 @@ grep_check "verify-image: trixie" '^EXPECTED_CODENAME=trixie$' box/verify-image.
 grep_check "verify-image: kernel 6.18" "^EXPECTED_KERNEL='6\\\\\.18\\\\\.'$" box/verify-image.sh
 grep_check "verify-image: both wifi drivers' modules" '^for module in rtw88_8821au mt76x0u; do$' box/verify-image.sh
 grep_check "verify-image: both firmware files" '^for fw in rtw88/rtw8821a_fw\.bin mediatek/mt7610u\.bin; do$' box/verify-image.sh
+
+echo "the image under the overlay, and its pins (P5-05)"
+# Every boot of the overlay root is a first boot to systemd: no unit may run because of it, and no
+# preset pass may enable one.
+grep_check "provision: first-boot units are found by their condition" "grep -qE '\^ConditionFirstBoot=\(yes\|true\|on\|1\)\\$' \"\\\$f\"" box/provision.sh
+grep_check "provision: each of them is masked" '^\s*done < <\(first_boot_units\)$' box/provision.sh
+grep_check "provision: the preset file is installed" 'install_file "\$SRC/systemd/system-preset/00-bcentral\.preset" /etc/systemd/system-preset/00-bcentral\.preset 644' box/provision.sh
+check "preset: disable * and nothing else" bash -c "[ \"\$(grep -vE '^\s*(#|\$)' box/systemd/system-preset/00-bcentral.preset)\" = 'disable *' ]"
+grep_check "verify-image: finds the first-boot units in the image" "ConditionFirstBoot=" box/verify-image.sh
+grep_check "verify-image: a first boot's preset pass on a copy adds nothing" 'systemctl --root="\$SIM" preset-all --preset-mode=enable-only' box/verify-image.sh
+grep_check "verify-image: no swap in fstab" "absent_check \"fstab: no swap line\"" box/verify-image.sh
+grep_check "verify-image: the two removed packages" '^ABSENT=\(.*raspberrypi-net-mods rpi-usb-gadget\)$' box/verify-image.sh
+grep_check "agent: swap as a number in the status (swapon --show as a check)" '^SWAPS_FILE = "/proc/swaps"$' box/agent/box_agent.py
+grep_check "agent golden: no swap" '"swapBytes": 0,' box/agent/golden/status-full.json
+# The pins: Docker's two packages by full version, the kernel package by full version, compose's
+# floor; the same strings in box/build.md.
+grep_check "provision: docker-ce pinned" '^DOCKER_CE_VERSION=\$\{DOCKER_CE_VERSION-5:29\.10\.1-1~debian\.13~trixie\}$' box/provision.sh
+grep_check "provision: docker-compose-plugin pinned" '^DOCKER_COMPOSE_PLUGIN_VERSION=\$\{DOCKER_COMPOSE_PLUGIN_VERSION-5\.8\.1-1~debian\.13~trixie\}$' box/provision.sh
+grep_check "provision: the kernel package version pinned" '^KERNEL_PACKAGE_VERSION=\$\{KERNEL_PACKAGE_VERSION-1:6\.18\.[0-9]+-[0-9]+\+rpt[0-9]+\}$' box/provision.sh
+grep_check "provision: compose 2.24 or newer is asserted" '^COMPOSE_MIN_VERSION=2\.24$' box/provision.sh
+grep_check "provision: the assertion compares the installed version" 'dpkg --compare-versions "\$\{v:-0\}" ge "\$COMPOSE_MIN_VERSION"' box/provision.sh
+pins_agree() {
+	# Each pin of provision.sh is in build.md, verbatim; the compose pin is at or over the floor.
+	local name value floor
+	for name in DOCKER_CE_VERSION DOCKER_COMPOSE_PLUGIN_VERSION KERNEL_PACKAGE_VERSION; do
+		value=$(sed -n "s/^$name=\${$name-\(.*\)}\$/\1/p" box/provision.sh)
+		[ -n "$value" ] || {
+			echo "$name has no default in box/provision.sh"
+			return 1
+		}
+		grep -qF -- "$value" box/build.md || {
+			echo "$name=$value is not in box/build.md"
+			return 1
+		}
+	done
+	floor=$(sed -n 's/^COMPOSE_MIN_VERSION=//p' box/provision.sh)
+	value=$(sed -n 's/^DOCKER_COMPOSE_PLUGIN_VERSION=${DOCKER_COMPOSE_PLUGIN_VERSION-\(.*\)}$/\1/p' box/provision.sh)
+	dpkg --compare-versions "$value" ge "$floor" || {
+		echo "the compose pin $value is under $floor"
+		return 1
+	}
+}
+check "pins: provision.sh and build.md agree; the compose pin is 2.24 or newer" pins_agree
+grep_check "verify-image: the pins are read from provision.sh and compared with the image" '^pin\(\) \{$' box/verify-image.sh
+grep_check "compose: the feature the floor is for (env_file required: false)" 'required: false' box/compose/docker-compose.yml
+
+echo "the agent's loop, the LED and the settings file (P5-05)"
+grep_check "agent: the uplink reconciled every 60 s" '^RECONCILE_SECONDS = 60$' box/agent/box_agent.py
+grep_check "agent: the reconcile never waits on nmcli" '^RECONCILE_UP_WAIT_SECONDS = 0$' box/agent/box_agent.py
+grep_check "agent: nmcli up only on a profile that is not active" '^\s*if chosen is not None and chosen not in active:$' box/agent/box_agent.py
+grep_check "agent golden: the reconcile counter with its reason" '"reconcileCount": 1,' box/agent/golden/status-full.json
+grep_check "agent: the settings file" '^AGENT_ENV = DATA \+ "/box/agent\.env"$' box/agent/box_agent.py
+grep_check "box-data: agent.env written once with the default" '^\s*echo "BOX_POWER_OFF_PERCENT=10"$' box/bin/box-data
+absent_check "agent golden: box.env holds no setting of the agent" 'BOX_POWER_OFF_PERCENT' box/agent/golden/box.env.golden
+grep_check "agent: BOX_ACME_EMAIL is the certificate's" '"BOX_ACME_EMAIL"' box/agent/box_agent_render.py
+grep_check "agent: the scan only with a client on the AP" 'ap\.get\("clients"\)|\["clients"\]' box/agent/box_agent.py
+grep_check "box-led: reads the agent's word" "jq -r '\.led // \"setup\"' \"\\\$STATUS\"" box/bin/box-led
+check "box-led: reads no other field of the status" bash -c "[ \"\$(grep -c 'jq ' box/bin/box-led)\" = 1 ] && ! grep -nE '\.(mode|presence|power|cert|uplink)\b' box/bin/box-led | grep -v '^[0-9]*:#' | grep -q ."
+led_words() {
+	# The agent's tuple, the contract's enum and box-led's patterns: the same eight words.
+	local a c l
+	a=$(sed -n 's/^LED_STATES = (\(.*\))$/\1/p' box/agent/box_agent.py | tr -d '" ' | tr ',' '\n' | sort)
+	c=$(sed -n '/^        led:$/,/^          description:/s/^          enum: \[\(.*\)\]$/\1/p' contract/sync-api.openapi.yaml | tr -d ' ' | tr ',' '\n' | sort)
+	l=$(sed -n 's/^\t\([a-z_]*\)) echo "[01]*" ;;$/\1/p' box/bin/box-led | sort)
+	if [ -z "$a" ] || [ "$a" != "$c" ] || [ "$a" != "$l" ] || [ "$(printf '%s\n' "$a" | wc -l)" != 8 ]; then
+		printf 'agent:\n%s\ncontract:\n%s\nbox-led:\n%s\n' "$a" "$c" "$l"
+		return 1
+	fi
+}
+check "LED: the agent, the contract and box-led name the same eight words" led_words
+grep_check "contract: BoxStatus.uplink.reconcileCount" '^            reconcileCount:$' contract/sync-api.openapi.yaml
+grep_check "contract: BoxStatus.system.swapBytes" '^            swapBytes:$' contract/sync-api.openapi.yaml
+check "box_presence.py: no shebang (run by python3 from its unit, mode 644 like the agent's modules)" bash -c "! head -1 box/agent/box_presence.py | grep -q '^#!'"
 
 echo "supported adapters (docs/box-hardware.md: AWUS036ACS 0bda:0811, AWUS036ACHM 0e8d:7610)"
 grep_check "hardware: AWUS036ACS, RTL8811AU, USB id 0bda:0811" 'AWUS036ACS.*0bda:0811|0bda:0811.*AWUS036ACS' docs/box-hardware.md

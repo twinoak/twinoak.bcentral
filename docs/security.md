@@ -97,7 +97,8 @@ root only; the hub container runs read-only, without capabilities, as a non-root
 default (a portal toggle; key-only, on the AP and Ethernet interfaces only, never an uplink);
 the portal and the hub are the only listening services on the AP network; `nftables` drops
 everything else inbound on `wlan-ap`, drops everything inbound on an uplink but established
-traffic, limits the box's own outbound to DNS, NTP and HTTPS, and never forwards between the
+traffic, limits the box's own outbound to DNS, NTP and HTTPS (plain HTTP for the package
+mirrors only while an admin's `box-apt` runs, P5-05), and never forwards between the
 AP network and the uplink's private ranges. The certificate's private key is generated on the
 box and never leaves it (`lego` on the box, DNS-01 with a token that can write exactly one
 TXT record). The hub image is the one baked into the box image, referenced by digest; updates

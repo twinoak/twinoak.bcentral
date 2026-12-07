@@ -1,0 +1,14 @@
+# The box enables its units itself (box/provision.sh) and nothing else may (P5-05).
+#
+# pi-gen's trixie export leaves "uninitialized" in /etc/machine-id and the root is a read-only
+# overlay, so systemd sees a first boot at every boot — and on a first boot PID 1 applies the
+# presets ("enable-only"): every unit with an [Install] section that no preset file disables is
+# enabled. On Debian that is nearly all of them, because the policy without a match is "enable".
+# On the P4-19 image that brought back, at every boot, what provision.sh had disabled: ssh.service
+# and ssh.socket, avahi-daemon, bluetooth, the apt timers, rpi-resize, systemd-networkd beside
+# NetworkManager and its wait-online unit (box/verify-image.sh runs the same preset pass on a copy
+# of the image's unit directories and fails on any link it would add).
+#
+# This file sorts first and the first match wins: nothing is enabled by a preset pass. The pass
+# never disables anything, so what provision.sh enabled stays enabled.
+disable *

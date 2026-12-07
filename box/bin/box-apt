@@ -1,0 +1,43 @@
+#!/bin/bash
+# box-apt <apt-get arguments>: apt-get with the firewall open for it (P5-05). The OS package mirrors
+# (deb.debian.org, archive.raspberrypi.com) are plain HTTP and nft cannot match names, so the box's
+# own outbound port 80 is closed (box/nftables/bcentral.nft) except while this script runs: it puts
+# one rule into the chain `apt` of table inet bcentral, runs apt-get with its arguments, and empties
+# the chain when apt-get ends, however it ends. One run at a time (flock), so one run's end never
+# closes the port under another.
+#
+#   sudo box-apt update
+#   sudo box-apt install --no-install-recommends <package>
+#
+# The root is an overlay: what apt installs is gone at the next boot unless the overlay is off
+# (box-overlay disable, box/build.md "Maintenance").
+set -euo pipefail
+
+LOCK=/run/bcentral/box-apt.lock
+
+log() { echo "box-apt: $*" >&2; }
+
+if [ $# -eq 0 ]; then
+	echo "usage: box-apt <apt-get arguments>    (opens outbound port 80 only while apt-get runs)" >&2
+	exit 2
+fi
+if [ "$(id -u)" != 0 ]; then
+	echo "box-apt: run as root (sudo box-apt $*)" >&2
+	exit 1
+fi
+
+install -d -m 755 "$(dirname "$LOCK")"
+exec 9> "$LOCK"
+flock 9
+
+trap 'nft flush chain inet bcentral apt; log "outbound port 80 closed"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+nft flush chain inet bcentral apt
+nft add rule inet bcentral apt tcp dport 80 accept
+log "outbound port 80 open on the uplinks while apt-get runs"
+
+code=0
+apt-get "$@" || code=$?
+exit "$code"

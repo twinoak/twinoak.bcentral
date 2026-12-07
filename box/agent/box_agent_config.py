@@ -17,22 +17,26 @@ import re
 
 PATTERNS = {
     "BoxName": r"^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$",
-    "Ssid": r"^[^\x00-\x1F\x7F]{1,32}$",
-    "Passphrase": r"^[\x20-\x7E]{8,63}$",
+    "Ssid": r'^[^\x00-\x20\x7F"#\\;]([^\x00-\x1F\x7F"#\\;]{0,30}[^\x00-\x20\x7F"#\\;])?(?![\s\S])',
+    "Passphrase": r"^[\x21-\x3A\x3C-\x5B\x5D-\x7E][\x20-\x3A\x3C-\x5B\x5D-\x7E]{6,61}[\x21-\x3A\x3C-\x5B\x5D-\x7E](?![\s\S])",
     "Apn": r"^[A-Za-z0-9.-]{1,63}$",
     "Timezone": r"^[A-Za-z_]+(/[A-Za-z0-9_+-]+)+$",
     "association.name": r"^[^\x00-\x1F\x7F]{1,64}$",
     "certificate.token": r"^[A-Za-z0-9._-]{8,256}$",
+    "certificate.email": r"^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?![\s\S])",
     "ssh.authorizedKey": r"^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/]+={0,3}( [^\x00-\x1F\x7F ]{1,64})?$",
 }
 UPLINK_KINDS = ("none", "wifi", "ethernet", "tether", "lte")
 CERT_PROVIDERS = ("desec", "cloudflare", "manual")
 SSID_MAX_BYTES = 32
+EMAIL_MAX_LENGTH = 254
 # The apply items of the contract's ApplyItem, in its order.
 ITEMS = ("association", "wifi", "uplink", "passwords", "certificate", "timezone", "ssh", "mode")
 
 # What the renderers would have to escape, and therefore refuse (the contract: "a value that
-# would need escaping is a value that fails validation"). A `\` is GLib's escape character in a
+# would need escaping is a value that fails validation"). Since P5-02 the contract's Ssid and
+# Passphrase patterns spell the same rule, so these sets are the agent's second look at it; the
+# 32 bytes of an SSID are what no pattern can count. A `\` is GLib's escape character in a
 # NetworkManager keyfile and `;` its list separator; `"` and `#` in an SSID would need quoting in
 # hostapd's and NetworkManager's files; a leading or trailing space is stripped by a keyfile
 # reader and would make the box join another network than the one typed.
@@ -137,11 +141,16 @@ def validate(config) -> dict:
         _require_pattern(uplink["lte"]["apn"], "/uplink/lte/apn", PATTERNS["Apn"], "an APN")
 
     certificate = config["certificate"]
-    _require_object(certificate, "/certificate", ("provider", "token"), ("provider",))
+    _require_object(certificate, "/certificate", ("provider", "token", "email"), ("provider",))
     if certificate["provider"] not in CERT_PROVIDERS:
         raise _fail("/certificate/provider", "must be one of " + ", ".join(CERT_PROVIDERS))
     if "token" in certificate:
         _require_pattern(certificate["token"], "/certificate/token", PATTERNS["certificate.token"], "a DNS token")
+    if "email" in certificate:
+        # The ACME account's contact address (P5-02): rendered into /data/box.env as BOX_ACME_EMAIL.
+        email = _require_pattern(certificate["email"], "/certificate/email", PATTERNS["certificate.email"], "an e-mail address")
+        if len(email) > EMAIL_MAX_LENGTH:
+            raise _fail("/certificate/email", f"is more than {EMAIL_MAX_LENGTH} characters")
 
     _require_pattern(config["timezone"], "/timezone", PATTERNS["Timezone"], "an IANA time zone")
 

@@ -45,8 +45,8 @@ if [ ! -f "$DATA/box.env" ]; then
 	{
 		echo "# Created by box-data on first boot ($(date -u +%Y-%m-%dT%H:%M:%SZ)). Mode 600, root only."
 		echo "# The certificate's DNS token (DESEC_TOKEN) is added by the agent (box/agent) from the"
-		echo "# wizard; the staff and admin passwords live in the hub's store, never here."
-		echo "# BOX_POWER_OFF_PERCENT=10 is the battery level at which the agent powers the box off."
+		echo "# wizard; the staff and admin passwords live in the hub's store, never here. Settings"
+		echo "# that are no secret live in $DATA/box/agent.env."
 		echo "BOX_SETUP_PASSPHRASE=$SETUP_PASSPHRASE"
 		echo "BOX_DOMAIN=$BOX_DOMAIN"
 	} > "$DATA/box.env.tmp"
@@ -55,6 +55,19 @@ if [ ! -f "$DATA/box.env" ]; then
 	log "wrote $DATA/box.env"
 fi
 chmod 600 "$DATA/box.env"
+
+# The agent's settings (P5-05): what an admin may tune and nobody needs to hide. box.env stays the
+# secrets file; the directory is root's, the file is plain.
+if [ ! -f "$DATA/box/agent.env" ]; then
+	{
+		echo "# The box agent's settings (box/agent). Read at every use: an edit needs no restart."
+		echo "# The battery level, in percent, at which the agent powers the box off cleanly (1-99)."
+		echo "BOX_POWER_OFF_PERCENT=10"
+	} > "$DATA/box/agent.env.tmp"
+	mv "$DATA/box/agent.env.tmp" "$DATA/box/agent.env"
+	log "wrote $DATA/box/agent.env"
+fi
+chmod 644 "$DATA/box/agent.env"
 
 if [ ! -f "$DATA/box/mode.env" ]; then
 	{

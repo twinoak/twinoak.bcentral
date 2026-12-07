@@ -10,10 +10,19 @@
 #     regulatory domain, no first-boot root resize) and config.txt's include;
 #   - the box's packages present with their versions, and what Pi OS Lite ships that the box must
 #     not run absent (cloud-init, Raspberry Pi Connect; netplan present but with no YAML);
-#   - the box's units enabled, trixie's first-boot root growth not, the hub archive baked in.
-# Needs root (mount, losetup), xz, util-linux, e2fsprogs. Exits 1 on the first failure; the image
-# is never written to.
+#   - the box's units enabled, trixie's first-boot root growth not, the hub archive baked in;
+#   - the pins of box/provision.sh (P5-05): Docker's two packages and the kernel at exactly the
+#     pinned versions, a compose that reads `env_file: required: false`;
+#   - under the overlay every boot is a first boot to systemd (P5-05): every unit that carries
+#     ConditionFirstBoot is found and must be masked, and a preset pass — what PID 1 runs on a
+#     first boot — over a copy of the image's unit directories must not enable a single unit;
+#   - nothing that could turn swap on (`swapon --show` on the box itself is the agent's
+#     `system.swapBytes`).
+# Needs root (mount, losetup), xz, util-linux, e2fsprogs, dpkg and systemctl (the preset pass runs
+# on a copy, with --root). Exits 1 when a check failed; the image is never written to.
 set -euo pipefail
+
+BOX="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 IMG=${1:-}
 if [ -z "$IMG" ] || [ ! -f "$IMG" ]; then
@@ -30,7 +39,19 @@ EXPECTED_KERNEL='6\.18\.'
 # `uname -r` on a Pi 5 and on the Pi 4 line: Raspberry Pi's two arm64 kernel packages.
 EXPECTED_FLAVOURS=(rpi-2712 rpi-v8)
 PRESENT=(docker-ce docker-ce-cli containerd.io docker-compose-plugin hostapd dnsmasq nftables iptables caddy chrony network-manager modemmanager lego overlayroot firmware-realtek firmware-mediatek iw wireless-regdb raspi-config raspi-firmware rpi-eeprom python3 openssl nvme-cli)
-ABSENT=(cloud-init rpi-cloud-init-mods rpi-connect-lite rpi-connect dphys-swapfile)
+ABSENT=(cloud-init rpi-cloud-init-mods rpi-connect-lite rpi-connect dphys-swapfile raspberrypi-net-mods rpi-usb-gadget)
+# The pins, read from the script that applies them (one place to move a pin).
+pin() {
+	sed -n "s/^$1=\${$1-\(.*\)}$/\1/p" "$BOX/provision.sh"
+}
+PIN_DOCKER_CE=$(pin DOCKER_CE_VERSION)
+PIN_COMPOSE=$(pin DOCKER_COMPOSE_PLUGIN_VERSION)
+PIN_KERNEL=$(pin KERNEL_PACKAGE_VERSION)
+COMPOSE_MIN=$(sed -n 's/^COMPOSE_MIN_VERSION=//p' "$BOX/provision.sh")
+if [ -z "$PIN_DOCKER_CE" ] || [ -z "$PIN_COMPOSE" ] || [ -z "$PIN_KERNEL" ] || [ -z "$COMPOSE_MIN" ]; then
+	echo "verify-image: could not read the pins from $BOX/provision.sh" >&2
+	exit 1
+fi
 ENABLED=(box-data box-firstboot box-hub-image box-hub box-hostapd box-uplink box-docker-forward box-led box-presence box-agent nftables dnsmasq caddy docker chrony NetworkManager ModemManager)
 
 failed=0
@@ -148,6 +169,21 @@ if compgen -G "$MNT/etc/netplan/*.yaml" > /dev/null; then fail "a netplan YAML i
 kernel_pkg=$(pkg_version linux-image-rpi-2712)
 echo "       linux-image-rpi-2712 ${kernel_pkg:-?}, raspi-firmware $(pkg_version raspi-firmware), rpi-eeprom $(pkg_version rpi-eeprom), raspi-config $(pkg_version raspi-config)"
 
+echo "pins (box/provision.sh)"
+pin_check() {
+	# pin_check <package> <pinned version>
+	local v
+	v=$(pkg_version "$1")
+	if [ "$v" = "$2" ]; then pass "$1 is the pinned $2"; else fail "$1 is '${v:-not installed}', pinned to $2"; fi
+}
+pin_check docker-ce "$PIN_DOCKER_CE"
+pin_check docker-ce-cli "$PIN_DOCKER_CE"
+pin_check docker-compose-plugin "$PIN_COMPOSE"
+pin_check linux-image-rpi-2712 "$PIN_KERNEL"
+pin_check linux-image-rpi-v8 "$PIN_KERNEL"
+compose_v=$(pkg_version docker-compose-plugin)
+if dpkg --compare-versions "${compose_v:-0}" ge "$COMPOSE_MIN"; then pass "docker-compose-plugin ${compose_v} >= $COMPOSE_MIN (env_file: required: false)"; else fail "docker-compose-plugin '${compose_v}' is older than $COMPOSE_MIN"; fi
+
 echo "the box's files and units"
 for f in /etc/bcentral/image.env /var/lib/bcentral/hub-image.tar /etc/nftables.conf /etc/dnsmasq.conf /etc/bcentral/hostapd/hostapd-setup.conf /etc/rpi/swap.conf.d/bcentral.conf /etc/udev/rules.d/70-bcentral-wifi.rules /usr/lib/bcentral/agent/box-agent; do
 	if [ -e "$MNT$f" ]; then pass "$f"; else fail "$f missing"; fi
@@ -162,6 +198,66 @@ if compgen -G "$MNT/etc/systemd/system/*.wants/box-cert.timer" > /dev/null; then
 for u in hostapd sshswitch userconfig; do
 	if [ -L "$MNT/etc/systemd/system/$u.service" ] && [ "$(readlink "$MNT/etc/systemd/system/$u.service")" = /dev/null ]; then pass "$u.service masked"; else fail "$u.service not masked"; fi
 done
+for f in /usr/lib/bcentral/box-apt /usr/local/sbin/box-apt; do
+	if [ -e "$MNT$f" ] || [ -L "$MNT$f" ]; then pass "$f"; else fail "$f missing"; fi
+done
+# The two patterns quote the literal $ of an nft define.
+# shellcheck disable=SC2016
+grep_check "nftables: no plain HTTP out except through the chain box-apt fills" 'oifname \$uplinks jump apt' "$MNT/etc/nftables.conf"
+# shellcheck disable=SC2016
+absent_check "nftables: port 80 is not open on the uplinks" 'oifname \$uplinks tcp dport \{[^}]*\b80\b' "$MNT/etc/nftables.conf"
+
+echo "every boot is a first boot (machine-id '$(tr -d '\n' < "$MNT/etc/machine-id" 2> /dev/null)', overlay root)"
+masked() {
+	[ -L "$MNT/etc/systemd/system/$1" ] && [ "$(readlink "$MNT/etc/systemd/system/$1")" = /dev/null ]
+}
+first_boot_units=()
+for f in "$MNT"/usr/lib/systemd/system/*; do
+	if [ -f "$f" ] && grep -qE '^ConditionFirstBoot=(yes|true|on|1)$' "$f"; then
+		first_boot_units+=("$(basename "$f")")
+	fi
+done
+echo "       units with ConditionFirstBoot: ${first_boot_units[*]:-none}"
+for u in "${first_boot_units[@]}"; do
+	if masked "$u"; then pass "$u masked"; else fail "$u carries ConditionFirstBoot and is not masked (it would run at every boot)"; fi
+done
+case " ${first_boot_units[*]} " in
+*" systemd-firstboot.service "*) pass "the scan found systemd-firstboot.service (it sees the base's units)" ;;
+*) fail "the scan did not find systemd-firstboot.service; is /usr/lib/systemd/system where the units are?" ;;
+esac
+grep_check "preset: the box's file disables everything" '^disable \*$' "$MNT/etc/systemd/system-preset/00-bcentral.preset"
+# What PID 1 does on a first boot, on a copy: `preset-all` in enable-only mode. It may add nothing.
+SIM="$TMP/preset"
+mkdir -p "$SIM/etc/systemd" "$SIM/usr/lib/systemd"
+cp -a "$MNT/etc/systemd/system" "$SIM/etc/systemd/"
+cp -a "$MNT/etc/systemd/system-preset" "$SIM/etc/systemd/" 2> /dev/null || true
+cp -a "$MNT/usr/lib/systemd/system" "$MNT/usr/lib/systemd/system-preset" "$SIM/usr/lib/systemd/"
+ln -s usr/lib "$SIM/lib"
+(cd "$SIM" && find etc/systemd/system -type l | sort) > "$TMP/links-before.txt"
+if systemctl --root="$SIM" preset-all --preset-mode=enable-only > "$TMP/preset.log" 2>&1; then
+	(cd "$SIM" && find etc/systemd/system -type l | sort) > "$TMP/links-after.txt"
+	added=$(comm -13 "$TMP/links-before.txt" "$TMP/links-after.txt")
+	if [ -z "$added" ]; then
+		pass "a first-boot preset pass enables nothing ($(wc -l < "$TMP/links-before.txt") links before and after)"
+	else
+		fail "a first-boot preset pass would enable: $(echo "$added" | sed 's|.*/||' | tr '\n' ' ')"
+	fi
+else
+	fail "systemctl --root preset-all did not run: $(tail -1 "$TMP/preset.log")"
+fi
+
+echo "swap"
+absent_check "fstab: no swap line" '^[^#]*[[:space:]]swap[[:space:]]' "$MNT/etc/fstab"
+if compgen -G "$MNT/etc/systemd/system/*.swap" > /dev/null || compgen -G "$MNT/etc/systemd/system/*.wants/*.swap" > /dev/null; then fail "a swap unit is in /etc/systemd/system"; else pass "no swap unit in /etc/systemd/system"; fi
+if [ -e "$MNT/usr/lib/systemd/system-generators/zram-generator" ]; then
+	# rpi-swap depends on systemd-zram-generator; its own drop-in keeps zram0 off unless rpi-swap
+	# asks for it, and Mechanism=none (above) never does.
+	grep_check "zram: rpi-swap's drop-in keeps zram0 off (host-memory-limit=0)" '^host-memory-limit=0$' "$MNT/usr/lib/systemd/zram-generator.conf.d/20-rpi-swap-zram0-ctrl.conf"
+	if [ -e "$MNT/etc/systemd/zram-generator.conf" ] || compgen -G "$MNT/etc/systemd/zram-generator.conf.d/*" > /dev/null; then fail "a zram-generator configuration under /etc (it would override the drop-in)"; else pass "zram: no configuration under /etc"; fi
+else
+	pass "zram: no zram-generator in the image"
+fi
+
 if [ -L "$MNT/var/log/journal" ]; then pass "/var/log/journal → $(readlink "$MNT/var/log/journal")"; else fail "/var/log/journal is not a link to /data"; fi
 if [ ! -e "$MNT/home/pi" ] && ! grep -q '^pi:' "$MNT/etc/passwd"; then pass "no pi user"; else fail "a pi user exists"; fi
 if grep -qE '^box:\*:' "$MNT/etc/shadow"; then pass "the box user has no password"; else fail "the box user has a password"; fi

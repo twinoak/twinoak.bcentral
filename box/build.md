@@ -58,7 +58,9 @@ What the trixie base changes under the box, and what `provision.sh` does about i
 
 | On Pi OS Lite trixie | The box |
 | --- | --- |
-| `resize` on the kernel command line and `rpi-resize.service` grow the root partition to the disk at first boot | the word is removed and the unit disabled: the root is never grown, the `data` partition behind it is (`box-firstboot`) |
+| `resize` on the kernel command line and `rpi-resize.service` grow the root partition to the disk at first boot | the word is removed and the unit disabled and masked: the root is never grown, the `data` partition behind it is (`box-firstboot`). **Pending the real box:** which program reads the `resize` word (`rpi-resize.service`, the initramfs, or both) is not written here until a box has answered — `cat /proc/cmdline` and `journalctl -b -g resize` on the first boot of a flashed NVMe (P5-05) |
+| pi-gen's export leaves `/etc/machine-id` at `uninitialized`, and the box's root is an overlay that forgets: **every boot is a first boot to systemd**. Units with `ConditionFirstBoot=yes` run each time, and PID 1 runs a preset pass that enables every unit Debian's default preset (`enable *`) names — `ssh`, `avahi-daemon`, `bluetooth`, the apt timers, `rpi-resize`, `systemd-networkd` | P5-05: `provision.sh` finds the units that carry the condition and masks each (on this image `first-boot-complete.target`, `regenerate_ssh_host_keys.service`, `rpi-resize.service`, `sshd-keygen.service`, `systemd-firstboot.service`), and installs `/etc/systemd/system-preset/00-bcentral.preset` — `disable *` — so the pass enables nothing: what runs on a box is what `provision.sh` enabled. `box-firstboot` still pins the machine id on the command line, so the journal keeps one id |
+| `raspberrypi-net-mods` (Raspberry Pi's own network adjustments; depends on `network-manager` and `raspi-config`) and `rpi-usb-gadget` (the Pi as a USB network gadget, with a unit of its own) are installed | both removed (P5-05); nothing depends on either, and the box takes no network configuration from its boot partition |
 | `rpi-swap` (a systemd generator reading `/etc/rpi/swap.conf`) replaces `dphys-swapfile` | `/etc/rpi/swap.conf.d/bcentral.conf` sets `Mechanism=none` |
 | `rpi-connect-lite` (Raspberry Pi Connect) is installed; `cloud-init` writes a netplan file at first boot | both purged (the build never installs cloud-init). netplan itself stays — Raspberry Pi's `network-manager` package depends on `netplan.io` — and is inert: it ships no NetworkManager configuration and `provision.sh` removes any `/etc/netplan/*.yaml`, so the agent's NetworkManager files are the only network configuration |
 | `mt7610u.bin` moved from `firmware-misc-nonfree` to `firmware-mediatek`; `rtw88/rtw8821a_fw.bin` is in `firmware-realtek` | both named in `packages.txt` (Pi OS Lite's own stage installs them too) |
@@ -74,11 +76,24 @@ not rebuilt, only what changed runs again (pi-gen's `CONTINUE=1`), which turns a
 stage from an hour into minutes. An `--apt-proxy http://host:3142` speeds up repeated builds
 through an apt cache.
 
-Pinned by the build: the pi-gen commit, the hub image digest, the check toolchain's base images.
-Not pinned yet: the Debian packages (trixie's own at build time, listed in the deploy `.info`
-file and in `verify-image.txt`) and Docker's packages from Docker's repository (`DOCKER_CE_VERSION`
-and `DOCKER_COMPOSE_PLUGIN_VERSION` in `provision.sh` take exact versions once the first image
-build has recorded them).
+Pinned by the build: the pi-gen commit, the hub image digest, the check toolchain's base images,
+and since P5-05 the versions P4-19's image shipped with, as variables at the top of
+`provision.sh`:
+
+| Variable | Version | What it does |
+| --- | --- | --- |
+| `DOCKER_CE_VERSION` | `5:29.10.1-1~debian.13~trixie` | `docker-ce` and `docker-ce-cli` are installed at exactly this version from Docker's repository |
+| `DOCKER_COMPOSE_PLUGIN_VERSION` | `5.8.1-1~debian.13~trixie` | `docker-compose-plugin` likewise; `provision.sh` then asserts the installed plugin is **2.24 or newer** (`COMPOSE_MIN_VERSION`), the first that reads `env_file: required: false` of `box/compose/docker-compose.yml` |
+| `KERNEL_PACKAGE_VERSION` | `1:6.18.65-1+rpt1` | a check, not an install: `linux-image-rpi-2712` and `linux-image-rpi-v8` come with pi-gen's stages, and `provision.sh` stops when either is at another version — a kernel that moved under the two wifi drivers is a decision, not a side effect of a rebuild |
+
+Raspberry Pi's and Docker's repositories keep only recent versions: when a pinned one is gone the
+build stops at that line. Take the new version from the repository (`apt-cache madison docker-ce`
+in a trixie root; the build log names the kernel it found), change the variable **and this
+table** (`box/check.sh` compares the two), build, and let `verify-image.sh` confirm the image
+carries what the table says. An empty value (`DOCKER_CE_VERSION= box/provision.sh --image`) takes
+the repository's current version for a trial build. Not pinned: the other Debian packages
+(trixie's own at build time, listed in the deploy `.info` file and in `verify-image.txt`) and
+`containerd.io` (Docker's dependency resolves it).
 
 ## Verify a built image
 
@@ -92,11 +107,20 @@ entry — what `uname -r` will say — is a 6.18 kernel, one `rpi-2712` (Pi 5) a
 `rtw88_8821au` and `mt76x0u` are built for them and their firmware files are there; three
 partitions with the third labelled `data`; the command line carries the overlay root and the
 regulatory domain and no `resize`; `config.txt` includes `bcentral.txt`; the box's packages are
-installed with their versions printed and cloud-init, Raspberry Pi Connect, netplan and
-dphys-swapfile are not; the box's units are enabled and `rpi-resize` is not; the hub archive and
-`image.env` are in place; no `pi` user, no password, no SSH host key. The Box workflow runs it
-after every build and uploads `verify-image.txt` with the image. On a workstation without root,
-run it in a privileged Debian container with the repository mounted.
+installed with their versions printed and cloud-init, Raspberry Pi Connect, netplan,
+dphys-swapfile, `raspberrypi-net-mods` and `rpi-usb-gadget` are not; the box's units are enabled
+and `rpi-resize` is not; the hub archive and `image.env` are in place; no `pi` user, no password,
+no SSH host key. Since P5-05 also: Docker's two packages and both kernel packages are at the
+versions `provision.sh` pins (read from the script beside it) and the compose plugin is at or over
+the floor; every unit in the image with `ConditionFirstBoot=yes` is masked, the preset file says
+`disable *`, and a first boot's preset pass run on a copy of `/etc/systemd`
+(`systemctl --root … preset-all --preset-mode=enable-only`) adds not one link; `fstab` has no swap
+line, no swap unit is enabled and rpi-swap's zram drop-in keeps `zram0` off; port 80 is not open
+outbound in the installed ruleset and `box-apt` is in place. The script needs `systemctl` and
+`dpkg` beside the mount tools. The Box workflow runs it after every build and uploads
+`verify-image.txt` with the image. On a workstation without root, run it in a privileged Debian
+container with the repository mounted (`apt-get install xz-utils fdisk util-linux mount e2fsprogs
+udev systemd` first).
 
 ## Write the image to the NVMe
 
@@ -163,6 +187,18 @@ sudo reboot
   portal wires it to a button in P4-09/P4-10 (presence window required). Holding a GPIO pin at boot
   as an alternative trigger is possible with a `gpio-keys` overlay and a unit that calls the same
   script; it is not wired in P4-08.
+- **apt** goes through `sudo box-apt …` (`box-apt update`, `box-apt install <package>`): the OS
+  mirrors are plain HTTP and the box's own outbound port 80 is closed, so `apt-get` by itself
+  times out. `box-apt` puts one rule into the firewall's `apt` chain, runs `apt-get` with its
+  arguments and empties the chain when it ends, however it ends; `sudo nft list chain inet
+  bcentral apt` shows an empty chain at any other time. What apt installs is gone at the next
+  boot unless the overlay is off (above).
+- **No swap**: `swapon --show` prints nothing on a box; the agent reports the same fact as
+  `system.swapBytes` (0) in `status.json` and says one line in its log when it is not.
+- **The agent's settings** are in `/data/box/agent.env` (`BOX_POWER_OFF_PERCENT=10`, written once
+  by `box-data`; edit and `sudo systemctl restart box-agent`). `/data/box.env` holds what is
+  secret or the certificate's — the setup passphrase, the DNS token, `BOX_ACME_EMAIL` — and is the
+  agent's to write.
 - **Re-provision**: the sources are on the box under `/usr/lib/bcentral/src`;
   `sudo box-overlay disable`, reboot, `sudo /usr/lib/bcentral/src/provision.sh`, re-enable, reboot
   — or flash a new image, which is the intended path.
@@ -170,7 +206,10 @@ sudo reboot
 ## Run the checks
 
 `box/check.sh` runs every check that needs no Pi: shellcheck on every script, `hostapd` on both AP
-configurations and the agent's goldens, `dnsmasq --test`, `nft -c -f`, `caddy validate` on both
+configurations and the agent's goldens, `dnsmasq --test`, `nft -c -f`, `nmcli --offline` on every
+NetworkManager keyfile (each line must come out again, and three broken files must be refused),
+the pins against this file, the first-boot rules, the LED's eight words in the agent, the contract
+and `box-led`, `caddy validate` on both
 Caddyfiles (the operational one with a throwaway certificate), `docker compose config` with the
 hardening asserted on the rendered file, `chronyd -p`, `systemd-analyze verify`, the Python unit
 tests, one `grep` per hardware setting from `docs/box-hardware.md`, the trixie base (the pi-gen

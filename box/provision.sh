@@ -39,10 +39,20 @@ LIB=/usr/lib/bcentral
 ETC=/etc/bcentral
 BOOT=/boot/firmware
 DOCKER_KEY_FINGERPRINT=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
-# Pin Docker's packages here once the first image build has recorded the versions (box/build.md);
-# empty = the repository's current version.
-DOCKER_CE_VERSION=${DOCKER_CE_VERSION:-}
-DOCKER_COMPOSE_PLUGIN_VERSION=${DOCKER_COMPOSE_PLUGIN_VERSION:-}
+# Docker's packages, pinned to what the P4-19 image build recorded (P5-05; box/build.md has the
+# table). Moving a pin is a deliberate change here; an empty value from the environment
+# (DOCKER_CE_VERSION= provision.sh) takes the repository's current version for a trial build.
+DOCKER_CE_VERSION=${DOCKER_CE_VERSION-5:29.10.1-1~debian.13~trixie}
+DOCKER_COMPOSE_PLUGIN_VERSION=${DOCKER_COMPOSE_PLUGIN_VERSION-5.8.1-1~debian.13~trixie}
+# box/compose/docker-compose.yml uses `env_file: … required: false`, which compose reads from 2.24.
+COMPOSE_MIN_VERSION=2.24
+# The kernel the image shipped with (linux-image-rpi-2712 and linux-image-rpi-v8, installed by
+# pi-gen's stage0 from Raspberry Pi's archive, which keeps only its current version: the pin
+# cannot be asked for, only checked). A root with another kernel is refused, so a kernel that
+# moved under the box is a failed build and a deliberate change of this line, never a surprise
+# on a box. Empty from the environment = no check.
+KERNEL_PACKAGE_VERSION=${KERNEL_PACKAGE_VERSION-1:6.18.65-1+rpt1}
+KERNEL_PACKAGES=(linux-image-rpi-2712 linux-image-rpi-v8)
 # The Debian release the box is built on (P4-19: trixie). Docker's repository is picked by the
 # root's own codename, so the script says so when run on the wrong release instead of mixing them.
 EXPECTED_CODENAME=trixie
@@ -60,6 +70,49 @@ codename() {
 	(. /etc/os-release && echo "${VERSION_CODENAME:-}")
 }
 
+installed_version() {
+	# The version of an installed package; nothing when it is not installed. The ${…} are
+	# dpkg-query's own fields.
+	# shellcheck disable=SC2016
+	dpkg-query -W -f '${db:Status-Status} ${Version}\n' "$1" 2> /dev/null | sed -n 's/^installed //p'
+}
+
+# On a box that is already provisioned the firewall lets no plain HTTP out (the chain `apt` of
+# box/nftables/bcentral.nft is empty outside box-apt); a re-provision on a live box opens it for
+# its own apt runs and empties it again. In the build chroot there is no nft table to ask.
+apt_port() {
+	[ "$MODE" = live ] || return 0
+	nft list chain inet bcentral apt > /dev/null 2>&1 || return 0
+	nft flush chain inet bcentral apt
+	if [ "$1" = open ]; then
+		nft add rule inet bcentral apt tcp dport 80 accept
+	fi
+}
+
+# The pins hold: the kernel the image is built on and a compose that reads the compose file.
+check_pins() {
+	local p v seen=0
+	for p in "${KERNEL_PACKAGES[@]}"; do
+		v=$(installed_version "$p")
+		[ -n "$v" ] || continue
+		seen=1
+		if [ -n "$KERNEL_PACKAGE_VERSION" ] && [ "$v" != "$KERNEL_PACKAGE_VERSION" ]; then
+			echo "provision: $p is $v, the box is pinned to $KERNEL_PACKAGE_VERSION (KERNEL_PACKAGE_VERSION in box/provision.sh, box/build.md)" >&2
+			exit 1
+		fi
+		log "kernel $p $v"
+	done
+	if [ "$seen" = 0 ]; then
+		log "no Raspberry Pi kernel package here; the kernel pin is not checked (not a Pi root?)"
+	fi
+	v=$(installed_version docker-compose-plugin)
+	if ! dpkg --compare-versions "${v:-0}" ge "$COMPOSE_MIN_VERSION"; then
+		echo "provision: docker-compose-plugin is '${v:-not installed}'; the compose file needs $COMPOSE_MIN_VERSION or newer (env_file: required: false)" >&2
+		exit 1
+	fi
+	log "docker-ce $(installed_version docker-ce), docker-compose-plugin $v (>= $COMPOSE_MIN_VERSION)"
+}
+
 # ---- packages ----------------------------------------------------------------------------------
 packages() {
 	local arch list release
@@ -69,6 +122,8 @@ packages() {
 		echo "provision: this root is Debian '$release', the box is built on $EXPECTED_CODENAME (box/build.md)" >&2
 		exit 1
 	fi
+	trap 'apt_port close' EXIT
+	apt_port open
 	apt-get update -q
 
 	# The packages of box/packages.txt (trixie's own).
@@ -100,8 +155,11 @@ packages() {
 	# stays: Raspberry Pi's network-manager package depends on netplan.io (1.52.1-1+rpt4), it ships
 	# no NetworkManager configuration of its own, and with no YAML under /etc/netplan its generator
 	# renders nothing — the only netplan file Pi OS writes comes from cloud-init.
+	# Two more that serve no box (P5-05): raspberrypi-net-mods (a login-shell hint about the wifi
+	# country and a NetworkManager setting the box's own conf.d repeats) and rpi-usb-gadget (the Pi
+	# as a USB network gadget, with a unit a preset pass would enable). Nothing depends on either.
 	local unwanted=()
-	for p in rpi-connect-lite rpi-connect cloud-init rpi-cloud-init-mods; do
+	for p in rpi-connect-lite rpi-connect cloud-init rpi-cloud-init-mods raspberrypi-net-mods rpi-usb-gadget; do
 		if dpkg -s "$p" > /dev/null 2>&1; then
 			unwanted+=("$p")
 		fi
@@ -115,6 +173,9 @@ packages() {
 	# only network configuration on the box (a live install may carry cloud-init's leftover file).
 	rm -f /etc/netplan/*.yaml
 	apt-get clean
+	apt_port close
+	trap - EXIT
+	check_pins
 }
 
 # ---- files -------------------------------------------------------------------------------------
@@ -130,7 +191,7 @@ files() {
 	done
 	install_file "$SRC/agent/box-agent" "$LIB/agent/box-agent" 755
 	# Admin commands on the PATH.
-	for f in box-ssh box-overlay box-eeprom box-factory-reset; do
+	for f in box-ssh box-overlay box-eeprom box-factory-reset box-apt; do
 		ln -sfn "$LIB/$f" "/usr/local/sbin/$f"
 	done
 
@@ -170,6 +231,8 @@ files() {
 	install_file "$SRC/systemd/caddy.service.d/bcentral.conf" /etc/systemd/system/caddy.service.d/bcentral.conf 644
 	install_file "$SRC/systemd/dnsmasq.service.d/bcentral.conf" /etc/systemd/system/dnsmasq.service.d/bcentral.conf 644
 	install_file "$SRC/systemd/docker.service.d/bcentral.conf" /etc/systemd/system/docker.service.d/bcentral.conf 644
+	# Every boot of the overlay root is a first boot to systemd; no preset pass may enable a unit.
+	install_file "$SRC/systemd/system-preset/00-bcentral.preset" /etc/systemd/system-preset/00-bcentral.preset 644
 
 	# The box resolves through its own dnsmasq. box-data writes /etc/resolv.conf from the copy under
 	# /etc/bcentral at every boot (the root is an overlay, and pi-gen's export step ships its own
@@ -288,9 +351,30 @@ services() {
 	for u in hostapd sshswitch userconfig; do
 		systemctl mask "$u.service" > /dev/null 2>&1 || true
 	done
+	# The first-boot-only units (P5-05). pi-gen's trixie export leaves /etc/machine-id
+	# "uninitialized" and the root is an overlay, so ConditionFirstBoot holds at every boot of a
+	# box: every unit that carries it would run every time. They are found, not listed, so a unit
+	# the base gains is masked too; box/verify-image.sh finds them the same way in the built image
+	# and fails on one that is not masked. On the P4-19 image: first-boot-complete.target,
+	# regenerate_ssh_host_keys.service, rpi-resize.service, sshd-keygen.service,
+	# systemd-firstboot.service. What a first boot must do on a box is box-firstboot's.
+	while read -r u; do
+		systemctl mask "$u" > /dev/null
+		log "masked $u (ConditionFirstBoot)"
+	done < <(first_boot_units)
 	if [ "$MODE" = live ]; then
 		systemctl daemon-reload
 	fi
+}
+
+# The unit files under /usr/lib/systemd/system that carry ConditionFirstBoot=yes, by name.
+first_boot_units() {
+	local f
+	for f in /usr/lib/systemd/system/*; do
+		if [ -f "$f" ] && grep -qE '^ConditionFirstBoot=(yes|true|on|1)$' "$f"; then
+			basename "$f"
+		fi
+	done
 }
 
 hostnamectl_or_file() {

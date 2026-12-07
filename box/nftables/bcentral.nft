@@ -18,9 +18,9 @@
 #     /data/box.json with the one interface of the configured kind; empty until then), never into
 #     RFC 1918 / link-local / multicast ranges behind it; the hub container → the active uplink on
 #     443 only, same exclusion; no forwarding into the AP network or between containers and the AP;
-#   - the box's own outbound: DNS, NTP and HTTPS, plus HTTP for the OS package mirrors
-#     (deb.debian.org, archive.raspberrypi.com, download.docker.com — apt runs only when an admin
-#     runs it; nft cannot match names, so port 80 is open on uplinks and nothing else is);
+#   - the box's own outbound: DNS, NTP and HTTPS. HTTP — the OS package mirrors (deb.debian.org,
+#     archive.raspberrypi.com) are plain HTTP and nft cannot match names — is open only while an
+#     admin runs apt through box-apt, which fills the chain `apt` and empties it again (P5-05);
 #   - IPv6 is off on the box (box/sysctl/90-bcentral.conf); what little reaches these chains is
 #     dropped by the policies.
 # box/check.sh runs `nft -c -f` on this file and greps the invariants below.
@@ -49,6 +49,11 @@ table inet bcentral {
 	# Filled at runtime by box-fallback when no AP adapter is present: the portal on the Ethernet
 	# port, link-local peers only.
 	chain portal_eth {
+	}
+
+	# Filled by box-apt for as long as apt-get runs (tcp dport 80 accept) and emptied when it
+	# ends; empty = the box speaks no plain HTTP to an uplink.
+	chain apt {
 	}
 
 	# The active uplink: the one interface the AP network and the hub container are forwarded to
@@ -113,10 +118,11 @@ table inet bcentral {
 		oifname $ap accept
 		oifname $containers accept
 
-		# The box's own traffic on an uplink: DNS, NTP, HTTPS; HTTP for the package mirrors
-		# named at the top; its DHCP client; ping for diagnostics.
+		# The box's own traffic on an uplink: DNS, NTP, HTTPS; its DHCP client; ping for
+		# diagnostics; HTTP for the package mirrors only while box-apt holds the chain open.
 		oifname $uplinks udp dport { 53, 123 } accept
-		oifname $uplinks tcp dport { 53, 80, 443 } accept
+		oifname $uplinks tcp dport { 53, 443 } accept
+		oifname $uplinks jump apt
 		oifname $uplinks udp sport 68 udp dport 67 accept
 		oifname $uplinks icmp type echo-request accept
 

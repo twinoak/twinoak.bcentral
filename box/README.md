@@ -28,13 +28,13 @@ the settings that follow from them), `docs/security.md` ("On the box"),
 | `hostapd/` | the setup AP (`BCentral-setup`, 2.4 GHz channel 6) and the operational AP as a complete sample (5 GHz channel 36, 20 MHz) — byte for byte what the agent renders for the contract's example (`agent/golden/hostapd-5ghz.conf`); one configuration for both supported drivers (`rtw88_8821au`, `mt76x0u`), nothing driver-specific |
 | `dnsmasq/` | DHCP on the AP network, local name answers from `/run/bcentral/hosts.d`, rebind protection, upstream only while the uplink is up |
 | `captive/` | the connectivity-probe hosts answered locally while the uplink is down, and the body each OS expects |
-| `nftables/` | the whole firewall as one `inet` table (AP in, uplinks hostile, the box's own outbound limited, no forwarding into private ranges); the set `uplink` holds the one interface the AP network is forwarded to and masqueraded behind, filled by the agent |
+| `nftables/` | the whole firewall as one `inet` table (AP in, uplinks hostile, the box's own outbound limited to DNS, NTP and HTTPS, no forwarding into private ranges); the set `uplink` holds the one interface the AP network is forwarded to and masqueraded behind, filled by the agent; the chain `apt` is empty except while `box-apt` runs (outbound port 80 for the package mirrors, P5-05) |
 | `caddy/` | `Caddyfile.setup` (HTTP, any host, proxy to the hub), `Caddyfile.operational` (HTTPS for the box name with the certificate under `/data/cert`), the shared captive-probe sites |
 | `compose/` | the hub container, hardened (read-only, no capabilities, non-root, `/data/hub` its only writable mount, the companion device by its stable name), the image never pulled |
-| `systemd/` | the units and drop-ins: first boot, data, hub image, hub, hostapd, uplink, LED, presence, the agent, the certificate service and its daily timer, the Docker forward hook, watchdog, journald, logind |
+| `systemd/` | the units and drop-ins: first boot, data, hub image, hub, hostapd, uplink, LED, presence, the agent, the certificate service and its daily timer, the Docker forward hook, watchdog, journald, logind; `system-preset/00-bcentral.preset` (`disable *`: every boot of the overlay root is a first boot to systemd, and its preset pass must enable nothing — `build.md`) |
 | `networkmanager/` | `wlan-ap` unmanaged, the uplink dispatcher (DNS upstream, captive answers), the Ethernet profile with link-local fallback; the agent adds the wifi, tethering or LTE uplink profile it renders |
 | `agent/` | `box-agent` (below) and `box-presence` (the power button) in Python, standard library only, with unit tests; `golden/` holds one expected output per rendered file and the full `status.json` the hub's tests validate against the contract |
-| `bin/` | the scripts installed under `/usr/lib/bcentral/`: `box-firstboot`, `box-data`, `box-hub-image`, `box-hub`, `box-hostapd`, `box-fallback`, `box-uplink`, `box-caddy-config`, `box-led`, `box-ssh`, `box-overlay`, `box-eeprom`, `box-factory-reset`, `box-docker-forward`, and the certificate's `box-cert`, `box-cert-hook`, `box-cert-manual` |
+| `bin/` | the scripts installed under `/usr/lib/bcentral/`: `box-firstboot`, `box-data`, `box-hub-image`, `box-hub`, `box-hostapd`, `box-fallback`, `box-uplink`, `box-caddy-config`, `box-led`, `box-ssh`, `box-overlay`, `box-eeprom`, `box-factory-reset`, `box-apt` (apt-get with outbound port 80 open for as long as it runs), `box-docker-forward`, and the certificate's `box-cert`, `box-cert-hook`, `box-cert-manual` |
 | `ssh/`, `sudoers/`, `sysctl/`, `tmpfiles/`, `docker/`, `chrony/`, `resolv.conf`, `fstab` | the rest of the configuration, one file per target |
 
 ## What a box does on its own
@@ -60,7 +60,7 @@ refuse the whole file on the first failing field, and otherwise apply item by it
 | `wifi` | renders `/data/box/hostapd.conf` — 5 GHz channel 36 when the AP adapter's phy lists it, else 2.4 GHz channel 6 — and restarts `box-hostapd` only when the file changed |
 | `uplink` | renders the NetworkManager profile of the chosen kind (`wifi` on the wifi interface that is not the AP, `tether` on `usb*`/`eth1`/`enx*`, `lte` with the APN through ModemManager; `ethernet` is P4-08's `box-eth0`), removes the others, keeps exactly one active, and fills the firewall's `uplink` set with the active interface (`/run/bcentral/uplink.nft`) — none: an empty set, no forwarding, no NAT. dnsmasq's upstream stays `box-uplink`'s, written from the default route on every interface event |
 | `passwords` | nothing: the hashes are the hub's (the item is the hub's own outcome) |
-| `certificate` | the provider and lego's token variable into `/data/box.env` (`DESEC_TOKEN`, `CLOUDFLARE_DNS_API_TOKEN`; `manual` keeps none); with the uplink up, `box-cert.service` is started (the first issuance, or the 30-day renewal check). The portal's "renew now" is not an apply: the hub writes `/data/hub/cert-renew.flag` (`POST /box/certificate/renew`, P4-18), the agent starts `box-cert-force.service` (`box-cert force`) and answers with `cert-renew-result.json` naming the request |
+| `certificate` | the provider, lego's token variable (`DESEC_TOKEN`, `CLOUDFLARE_DNS_API_TOKEN`; `manual` keeps none) and, when the configuration names one, the ACME account's address (`BOX_ACME_EMAIL` from `certificate.email`, P5-05; without it `box-cert` registers as `box@<domain>`) into `/data/box.env`; with the uplink up, `box-cert.service` is started (the first issuance, or the 30-day renewal check). The portal's "renew now" is not an apply: the hub writes `/data/hub/cert-renew.flag` (`POST /box/certificate/renew`, P4-18), the agent starts `box-cert-force.service` (`box-cert force`) and answers with `cert-renew-result.json` naming the request |
 | `timezone` | `timedatectl set-timezone` |
 | `ssh` | `/data/ssh/authorized_keys` and `box-ssh enable` (`--eth0` whenever the Ethernet port is not the uplink) or `box-ssh disable` |
 | `mode` | `operational` when `/data/cert` holds a certificate whose name is `<boxName>.box.<domain>`, else `setup`; a change rewrites `/data/box/mode.env`, reloads Caddy and restarts the hub |
@@ -71,24 +71,47 @@ boot (the root is an overlay, so `/etc` is fresh each time); a saved but unappli
 for the portal's apply. A changed certificate reloads Caddy and re-decides the mode. The reboot and
 factory-reset flags are honoured within 2 s (`box-factory-reset --yes`).
 
+**The uplink is reconciled every 60 s** (P5-05). The agent holds the applied configuration against
+what NetworkManager has — the keyfile of the chosen kind and no other, the Ethernet port's
+autoconnect, no second profile active, the chosen one active, the firewall's `uplink` set — and
+puts back what is not so: a keyfile somebody deleted, a profile NetworkManager dropped and did not
+bring back by itself. Every step is checked against the state first: `nmcli connection up` is
+never run on a profile that is active (it would drop the link to raise it again), and it is run
+with `--wait 0`, so the 2 s loop does not stand still for a network that is not there. The measure
+is `/data/box/applied.json`, not a saved `box.json` nobody applied; an apply starts the minute
+again. The firewall set is left alone until NetworkManager names the profile's device (a tethered
+phone that is not plugged in). A round that had to do something is counted — `uplink.
+reconcileCount`, with `reconciledAt` and `reconcileReason`, in `status.json`, since the agent
+started — and the log says a line when the outcome changes, not every minute.
+
+**The agent's settings** are in `/data/box/agent.env` (P5-05; written once by `box-data`, mode
+644): `BOX_POWER_OFF_PERCENT=10` today, whatever follows tomorrow. `/data/box.env` (600) is the
+secrets' file — the setup passphrase, the DNS token — plus the certificate's own three values
+(`BOX_DOMAIN`, `BOX_CERT_PROVIDER`, `BOX_ACME_EMAIL`), which `box-cert` and Caddy read from it; a
+setting written there is not read.
+
 **status.json** (`/data/hub/status.json`, every 10 s, each block with the time it was read, a block
-omitted when its source is not there): `mode`, `presence`, `interfaces[]` (name, role, MAC, IPv4,
+omitted when its source is not there): `mode`, `presence`, `led` (the word `box-led` shows,
+below), `interfaces[]` (name, role, MAC, IPv4,
 state, and the kernel driver behind it — `rtw88_8821au` for an AWUS036ACS, `mt76x0u` for an
 AWUS036ACHM, read off `/sys/class/net/<name>/device/driver`, P4-19), `ap` (SSID, channel, band,
 clients from `hostapd_cli all_sta` and the dnsmasq leases),
-`uplink` (kind, up, interface, IP, SSID and signal, gateway, DNS, since; in setup mode also `scan`,
+`uplink` (kind, up, interface, IP, SSID and signal, gateway, DNS, since, the reconcile's counter
+with its time and reason; in setup mode, and only while a client is on the box's wifi (`ap.clients`
+not empty, P5-05 — a box nobody is setting up does not scan), also `scan`,
 the networks the uplink adapter sees from `iw dev wlan-up scan` at most every 30 s — strongest
 first, one per name, hidden ones left out — for the wizard's uplink step, P4-18), `power` (the DFRobot UPS
 HAT's MAX17043 fuel gauge on I2C 0x36: voltage, percent, `source` by the discharge rule — the state
 of charge lower than a minute ago means battery — `minutesLeft` from the last hour of the 24-hour
 ring buffer `/data/power.log`, and `history`, that buffer as `[{at, percent}]` one sample a minute
-for the status page's sparkline, P4-18; at `BOX_POWER_OFF_PERCENT` from `/data/box.env`, default 10, on battery
+for the status page's sparkline, P4-18; at `BOX_POWER_OFF_PERCENT` from `/data/box/agent.env`, default 10, on battery
 the agent writes `power.shutdown`, waits 20 s for the hub to journal the warning, and runs a clean
 `systemctl poweroff`), `time` (`chronyc tracking`: gnss / ntp / rtc / none, stratum, offset; the
 companion's reading, when it was last fed to chrony and the GNSS reference's offset from `chronyc
 sources`, P4-15 below), `disk`
 (`/data` used and free, the NVMe's temperature and SMART health, the newest backup), `system` (image
-and hub version, uptime, SoC temperature, throttling flags, load, memory, overlay root, watchdog),
+and hub version, uptime, SoC temperature, throttling flags, load, memory, `swapBytes` — what
+`swapon --show` would list, 0 on a box, P5-05 — overlay root, watchdog),
 `radio` (`/dev/meshcore` present), `cert` (name, issuer, days left, the provider, the last renewal
 from `/data/cert/renewal.json`, and for the manual provider the TXT record waiting to be published,
 from `/data/cert/pending-challenge.json`), `lastApply`. The hub merges its own facts in for
@@ -133,10 +156,25 @@ the file, a forced renewal with the reload, the manual provider, a failed run, t
 **No AP adapter**: when `wlan-ap` has not appeared within 30 s, `box-fallback` opens the portal on
 the Ethernet port (link-local address, `http://169.254.x.y`) and the LED shows the error pattern.
 
-**The LED** (`box-led`, the Pi 5's `ACT` LED), in priority order: presence window open → fast
-blink; error (no AP adapter) → three fast blinks then a pause; setup mode → slow blink;
-operational with the certificate under 14 days → double blink; operational with the uplink down →
-off; operational → steady on.
+**The LED** (`box-led`, the Pi 5's `ACT` LED) shows one word, and the agent decides it (P5-05):
+`status.json`'s `led` is worked out from the same facts the status carries, and `box-led` reads
+that field once a second and nothing else — it knows eight patterns and no rule. The first that
+holds, in this order:
+
+| `led` | When | Pattern |
+| --- | --- | --- |
+| `powering_off` | the battery reached the power-off charge; the box halts in 20 s | one short flash a second |
+| `presence` | the presence window is open | fast blink |
+| `error` | no AP adapter; the portal is on the Ethernet port | three fast blinks, then a pause |
+| `setup` | setup mode | slow blink, 1 s on, 1 s off |
+| `on_battery` | running on the UPS | on, with a short wink every two seconds |
+| `cert_soon` | the certificate has under 14 days left | double blink every two seconds |
+| `no_uplink` | an uplink is configured and it is down | off |
+| `operational` | none of the above | steady on |
+
+A missing `status.json`, one without the field (an older agent) and a word `box-led` does not know
+all show as `setup`. The LED follows the agent's write: up to 10 s behind a change, 2 s for an
+apply.
 
 **Presence** (`box-presence`): a short press on the Pi 5's power button (or the J2 button) writes
 the time to `/data/presence`; the agent mirrors it into `status.json` as a 10-minute window; the

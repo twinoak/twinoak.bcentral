@@ -2944,7 +2944,8 @@ components:
         agent adds is added here in the same commit (the hub's tests read the agent's golden
         `status-full.json` through this shape). `power.source` is `battery` while the charge
         has fallen over the agent's last samples and `mains` otherwise (the HAT reports no
-        charger state; P4-09's discharge rule).
+        charger state; P4-09's discharge rule). P5-05 added `led`, the uplink's three
+        `reconcile…` fields and `system.swapBytes`.
       properties:
         mode:
           $ref: "#/components/schemas/HubMode"
@@ -2953,6 +2954,19 @@ components:
           format: date-time
         presence:
           $ref: "#/components/schemas/Presence"
+        led:
+          type: string
+          enum: [powering_off, presence, error, setup, on_battery, cert_soon, no_uplink, operational]
+          description: |
+            What the box's status LED shows, as the agent works it out from this document's
+            own facts (P5-05; `box-led` reads this one field and blinks, and knows no rule of
+            its own). The first that holds, in the order listed: `powering_off` (the clean
+            power-off has been decided, `power.shutdown`), `presence` (the window is open),
+            `error` (the box cannot serve its wifi: no AP adapter, the portal is on the
+            Ethernet port), `setup` (setup mode), `on_battery` (`power.source`),
+            `cert_soon` (`cert.daysLeft` under 14), `no_uplink` (an uplink is configured and
+            it is down), `operational`. Absent in a status written by an agent older than
+            P5-05.
         interfaces:
           type: array
           description: Every network interface of the box, by name, with the role the box gave it.
@@ -3010,6 +3024,24 @@ components:
             since:
               type: ["string", "null"]
               format: date-time
+            reconcileCount:
+              type: integer
+              minimum: 0
+              description: |
+                How many of the agent's once-a-minute looks at the uplink had to put something
+                back since the agent started (P5-05): a deleted keyfile, a changed autoconnect,
+                a profile NetworkManager dropped and did not bring back. 0 on a box whose
+                uplink stayed as applied; a number that keeps growing is an uplink that keeps
+                falling.
+            reconciledAt:
+              type: ["string", "null"]
+              format: date-time
+              description: When the reconcile last had to do something; null while `reconcileCount` is 0.
+            reconcileReason:
+              type: ["string", "null"]
+              description: |
+                What it did that time, in the agent's words (`box-uplink-wifi: was not active,
+                brought up`); null while `reconcileCount` is 0.
             at:
               type: string
               format: date-time
@@ -3018,8 +3050,10 @@ components:
               description: |
                 The networks the uplink adapter can see (`iw dev wlan-up scan`, P4-18),
                 strongest first, one entry per name, hidden networks left out; written in
-                setup mode only (a scan interrupts a connected uplink), for the wizard's
-                uplink step. Absent in operational mode and when the adapter is not there.
+                setup mode only (a scan interrupts a connected uplink) and, since P5-05, only
+                while a client is on the box's wifi (`ap.clients` is not empty): the list is
+                for the wizard's uplink step, and a box nobody is setting up does not scan.
+                Absent otherwise, and when the adapter is not there.
               items:
                 type: object
                 properties:
@@ -3109,7 +3143,9 @@ components:
               type: ["integer", "null"]
             powerOffPercent:
               type: integer
-              description: The charge at which the agent powers the box off cleanly (`BOX_POWER_OFF_PERCENT`, default 10).
+              description: |
+                The charge at which the agent powers the box off cleanly (`BOX_POWER_OFF_PERCENT`
+                in `/data/box/agent.env` since P5-05, default 10).
             shutdown:
               type: object
               description: Present once the agent has decided to power off; the hub writes a journal note from it.
@@ -3229,6 +3265,14 @@ components:
               type: integer
             memTotalBytes:
               type: ["integer", "null"]
+            swapBytes:
+              type: integer
+              minimum: 0
+              description: |
+                The size of the swap areas the kernel has switched on (`/proc/swaps`, what
+                `swapon --show` prints; P5-05). The box runs without swap (its root is an
+                overlay in memory), so anything but 0 is an image that came out wrong.
+                Absent when the file could not be read.
             overlayRoot:
               type: boolean
               description: Whether the root file system is the read-only overlay.

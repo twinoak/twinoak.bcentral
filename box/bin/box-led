@@ -1,17 +1,21 @@
 #!/bin/bash
-# box-led: the Pi 5's activity LED as the box's display. Reads /data/status.json (the agent's) once
-# a second and plays one of six patterns, in this priority order (box/README.md):
-#   presence window open      fast blink (0.1 s on, 0.1 s off)
-#   error (no AP adapter)     three fast blinks, then a pause
-#   setup mode                slow blink (1 s on, 1 s off)
-#   cert under 14 days        double blink every two seconds
-#   uplink down               off
-#   operational               steady on
-# A missing or unreadable status.json reads as setup. Patterns are strings of 0/1 at 100 ms a step.
+# box-led: the Pi 5's activity LED as the box's display. Once a second it reads one field of
+# /data/status.json — `led`, the word the agent decides from everything it knows (box/agent,
+# P5-05; the contract's BoxStatus.led) — and plays that word's pattern. It reads nothing else and
+# decides nothing: the priority order is the agent's (LED_STATES in box_agent.py).
+#   powering_off   one short flash a second (the battery is empty; the box halts in 20 s)
+#   presence       fast blink, 0.1 s on, 0.1 s off (the button was pressed; 10 minutes)
+#   error          three fast blinks, then a pause (no AP adapter; the portal is on Ethernet)
+#   setup          slow blink, 1 s on, 1 s off
+#   on_battery     on, with a short wink every two seconds (running on the UPS)
+#   cert_soon      double blink every two seconds (the certificate has under 14 days left)
+#   no_uplink      off (operational, the configured uplink is down)
+#   operational    steady on
+# A missing or unreadable status.json, a file without the field and a word this script does not
+# know all read as setup. Patterns are strings of 0/1 at 100 ms a step.
 set -uo pipefail
 
 STATUS=/data/status.json
-FALLBACK_FLAG=/run/bcentral/fallback
 LED=""
 for candidate in /sys/class/leds/ACT /sys/class/leds/led0; do
 	if [ -d "$candidate" ]; then
@@ -32,44 +36,26 @@ trap restore EXIT INT TERM
 
 echo none > "$LED/trigger"
 
-pattern_for() {
-	# Prints the pattern name for the current state.
-	local mode open days up
-	if [ -e "$FALLBACK_FLAG" ]; then
-		echo error
-		return
-	fi
-	mode=setup
-	open=false
-	days=999
-	up=true
+led_word() {
+	# Prints the agent's word, or setup when there is none to read.
+	local word=""
 	if [ -r "$STATUS" ]; then
-		local line
-		if line=$(jq -r '[(.mode // "setup"), ((.presence.open // false) | tostring), ((.cert.daysLeft // 999) | tostring), ((.uplink.up // true) | tostring)] | join(" ")' "$STATUS" 2> /dev/null); then
-			read -r mode open days up <<< "$line"
-		fi
+		word=$(jq -r '.led // "setup"' "$STATUS" 2> /dev/null) || word=""
 	fi
-	if [ "$open" = "true" ]; then
-		echo presence
-	elif [ "$mode" = "setup" ]; then
-		echo setup
-	elif [ "$days" -lt 14 ] 2> /dev/null; then
-		echo cert
-	elif [ "$up" = "false" ]; then
-		echo off
-	else
-		echo on
-	fi
+	echo "${word:-setup}"
 }
 
 steps_for() {
 	case "$1" in
+	powering_off) echo "1000000000" ;;
 	presence) echo "10" ;;
 	error) echo "10101000000000000000" ;;
 	setup) echo "11111111110000000000" ;;
-	cert) echo "10100000000000000000" ;;
-	off) echo "0" ;;
-	*) echo "1" ;;
+	on_battery) echo "11111111111111111100" ;;
+	cert_soon) echo "10100000000000000000" ;;
+	no_uplink) echo "0" ;;
+	operational) echo "1" ;;
+	*) steps_for setup ;;
 	esac
 }
 
@@ -79,7 +65,7 @@ i=0
 tick=0
 while true; do
 	if [ $((tick % 10)) -eq 0 ]; then
-		wanted=$(pattern_for)
+		wanted=$(led_word)
 		if [ "$wanted" != "$current" ]; then
 			current=$wanted
 			steps=$(steps_for "$current")
