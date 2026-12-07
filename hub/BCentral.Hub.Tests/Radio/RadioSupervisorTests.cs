@@ -144,8 +144,9 @@ public sealed class RadioSupervisorTests : IAsyncLifetime
         Assert.False(logger.Any("moved forward"));
 
         // The same with the RTC-backed orphan source: not synchronised, not set.
-        server.DropConnections();
+        // Set before the drop: the reconnect that reads it is 100 ms away.
         HostTimeIs(HostTimeSource.Rtc);
+        server.DropConnections();
         await Wait.Until(() => connectedEvents == 2, "the second connect");
         Assert.DoesNotContain(Cmd.SetDeviceTime, server.Script.Commands);
         Assert.True(logger.Any("host time source rtc)"));
@@ -167,7 +168,7 @@ public sealed class RadioSupervisorTests : IAsyncLifetime
         server.Script.Time = Epoch + 62;
         time.Advance(TimeSpan.FromSeconds(1));
         await Wait.Until(() => server.Script.Commands.Count(code => code == Cmd.GetDeviceTime) == reads + 1, "the reading at the period");
-        await Wait.Until(() => supervisor.State.CompanionClock?.EpochSeconds == Epoch + 62, "the reading to be published");
+        await Wait.Until(() => States[^1].CompanionClock?.EpochSeconds == Epoch + 62, "the reading to be published");
         var sample = supervisor.State.CompanionClock!;
         Assert.Equal(Start + TimeSpan.FromSeconds(60), sample.SampledAt);
         Assert.Equal(2, sample.DriftSeconds);
@@ -245,6 +246,7 @@ public sealed class RadioSupervisorTests : IAsyncLifetime
         supervisor.Pushed += frame => pushes.Add(frame);
         server.PushFrame(MsgWaitingFrame());
         await Wait.Until(() => supervisor.State.Connection == RadioConnection.Connected, "connected again after the push");
+        await Wait.Until(() => pushes.Count == 1, "the push to be handed on");
         Assert.Equal(time.GetUtcNow(), supervisor.State.LastHeardAt);
         Assert.Equal([MsgWaitingFrame()], pushes);
         Assert.Equal(RadioConnection.Connected, States[^1].Connection);
@@ -283,11 +285,11 @@ public sealed class RadioSupervisorTests : IAsyncLifetime
         var port = FreePort();
         supervisor = Build(port);
         await supervisor.StartAsync(CancellationToken.None);
-        await Wait.Until(() => States.Any(s => s.Reconnecting?.Attempt == 3), "the third attempt to be scheduled");
+        await Wait.Until(() => logger.Any("attempt 3 in 200 ms"), "the third attempt to be scheduled");
         Assert.True(logger.Any("attempt 2 in 100 ms"));
-        Assert.True(logger.Any("attempt 3 in 200 ms"));
         Assert.True(logger.Any("attempt 1 failed"));
-        Assert.Equal(RadioConnection.Disconnected, supervisor.State.Connection);
+        // Off the snapshot of that moment: 200 ms later the state is Connecting.
+        Assert.Equal(RadioConnection.Disconnected, States.First(s => s.Reconnecting?.Attempt == 3).Connection);
 
         server.Start(port);
         await Wait.Until(() => connectedEvents == 1, "the connect once the fake listens");

@@ -646,10 +646,10 @@ public sealed class SseReader : IAsyncDisposable
 
     public sealed record Message(long Id, string Event, JsonNode Data);
 
-    // The next message, or null when the stream ended; waits at most `timeout`.
+    // The next message, or null when the stream ended; waits at most `timeout` (Wait.Limit).
     public async Task<Message?> Next(TimeSpan? timeout = null)
     {
-        using var cts = new CancellationTokenSource(timeout ?? TimeSpan.FromSeconds(10));
+        using var cts = new CancellationTokenSource(timeout ?? Radio.Wait.Limit);
         long? id = null;
         string? eventName = null;
         string? data = null;
