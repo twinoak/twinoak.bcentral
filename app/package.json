@@ -35,7 +35,7 @@
     "eslint": "^10.16.0",
     "eslint-config-prettier": "^10.1.9",
     "eslint-plugin-svelte": "^3.24.1",
-    "fake-indexeddb": "^6.0.0",
+    "fake-indexeddb": "^6.2.8",
     "globals": "^16.0.0",
     "playwright-core": "^1.65.2",
     "prettier": "^3.0.0",
