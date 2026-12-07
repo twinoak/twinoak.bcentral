@@ -54,11 +54,16 @@ export const auth = createAuth({
   now: () => Date.now(),
   readHubs: () => readStorage(HUBS_KEY),
   writeHubs: (json) => writeStorage(HUBS_KEY, json),
+  // Let in by a card (P5-01) — a code, the admin password, a re-enrolment, the staff password:
+  // a round now, on the client that waited at "not logged in". The one path for all four.
+  onLoggedIn: () => void sync.syncNow(),
 });
 
 export const hubRadio = createHubRadio({
   client: () => sync.activeClient(),
   store: journalStore,
+  // A radio action waits for the pending push (P5-01): the hub knows what the action names.
+  flush: () => sync.flush(),
   operator: () => settings.operatorName.trim(),
   now: () => Date.now(),
   log: (line) => console.log(line),
@@ -78,9 +83,18 @@ export const boxPortal = createBoxPortal({
   log: (line) => console.log(line),
 });
 
-// The box's time for the board's clock (P4-13): the offset off the Date header of /auth/me on
-// the active hub; the board calibrates it while its stream is live.
+// The hub's time for the board's clock (P4-13): since P5-01 the offset comes off the stream's
+// heartbeat (the sync client's onHeartbeat below), every 15 s on whichever hub the stream is on;
+// nothing is fetched for it.
 export const hubTime = createHubTime({
+  fetch: (input, init) => fetch(input, init),
+  now: () => Date.now(),
+  log: (line) => console.log(line),
+});
+
+// The journal's clock keeps the contract's source (sync-protocol.md "Time"): the Date header of
+// /auth/me, measured on an instance of its own so the two clocks never write each other's offset.
+const journalHubTime = createHubTime({
   fetch: (input, init) => fetch(input, init),
   now: () => Date.now(),
   log: (line) => console.log(line),
@@ -89,7 +103,7 @@ export const hubTime = createHubTime({
 // The journal's clock from the hub (P4-15): when the active hub's /auth/me says its clockTrust is
 // ntp, this browser's entries are stamped ntp with the hub's time, nothing asked of the operator.
 export const clockSync = createClockSync({
-  hubTime,
+  hubTime: journalHubTime,
   me: (origin) => auth.me(origin),
   markSynced: markClockSynced,
   now: () => Date.now(),
@@ -133,6 +147,10 @@ export const sync = createSyncClient({
     }
   },
   onDevice: () => boxPortal.noteListChange(),
+  // The board's clock (P5-01): the heartbeat of the stream, on whichever hub it is open.
+  onHeartbeat: (hub, at, receivedAt) => {
+    hubTime.heartbeat(hub.origin, at, receivedAt);
+  },
   // A peer row as the box's round leaves it (P4-12): the sync chip's peer line follows it.
   onPeer: (hub, peer) => {
     if (hub.origin === sync.activeHub()?.origin && isPeer(peer)) {
@@ -241,6 +259,8 @@ export function radioErrorText(
   const known = t(key, {
     bytes: typeof details["bytes"] === "number" ? details["bytes"] : 0,
     max: typeof details["max"] === "number" ? details["max"] : 160,
+    // incident_not_found (P5-01): the operation the box does not hold, by name.
+    name: typeof details["incidentName"] === "string" ? details["incidentName"] : "",
   });
   if (known !== key) {
     return known;

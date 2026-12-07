@@ -561,6 +561,65 @@ describe("signed entries (P4-16)", () => {
     store.close();
   });
 
+  it("a register entry written here is flagged until a hub's version replaces it (P5-01); a copy a hub sent never is", async () => {
+    const store = await openTestStore({ deviceId: "01JB8ZK3QX9V2M4N6P8R0T2W4Y" });
+    const later = (iso: string, ms: number) => new Date(Date.parse(iso) + ms).toISOString();
+    // Created here, singly and in a batch: both flagged.
+    const hans = await store.createRegisterEntry({ label: "Hans" });
+    const [peter] = await store.createRegisterEntries([{ label: "Peter" }]);
+    const first = await store.mergeRegisterEntry({
+      ...hans,
+      label: "Hans Jensen",
+      updatedAt: later(hans.updatedAt, 60_000),
+    });
+    expect(first).toMatchObject({ outcome: "accepted", writtenHere: true });
+    expect(first.replaced?.label).toBe("Hans");
+    const batch = await store.mergeRegisterEntry({
+      ...peter!,
+      label: "Peter P.",
+      updatedAt: later(peter!.updatedAt, 60_000),
+    });
+    expect(batch.writtenHere).toBe(true);
+    // The replacement cleared the flag: the next version replaces a hub's copy.
+    const second = await store.mergeRegisterEntry({
+      ...hans,
+      label: "Hans J.",
+      updatedAt: later(hans.updatedAt, 120_000),
+    });
+    expect(second).toMatchObject({ outcome: "accepted", writtenHere: false });
+    expect(second.replaced?.label).toBe("Hans Jensen");
+    // An edit here flags it again; a version that is not newer changes nothing and clears nothing.
+    const edited = await store.putRegisterEntry({ ...hans, label: "Hans (rettet her)" });
+    const stale = await store.mergeRegisterEntry({ ...hans, label: "gammel" });
+    expect(stale).toEqual({ outcome: "known", replaced: null, writtenHere: false });
+    const third = await store.mergeRegisterEntry({
+      ...edited,
+      label: "Hans (rettet der)",
+      updatedAt: later(edited.updatedAt, 60_000),
+    });
+    expect(third.writtenHere).toBe(true);
+    // A contact that came from a hub and was never touched here: no flag.
+    const anne = {
+      id: "01JB8ZK3QX9V2M4N6P8R0T2W52",
+      label: "Anne",
+      createdAt: hans.createdAt,
+      createdOnDevice: "01JEJ00000000000000000B0X1",
+      updatedAt: hans.updatedAt,
+    };
+    expect(await store.mergeRegisterEntry(anne)).toEqual({
+      outcome: "accepted",
+      replaced: null,
+      writtenHere: false,
+    });
+    const newer = await store.mergeRegisterEntry({
+      ...anne,
+      label: "Anne A.",
+      updatedAt: later(anne.updatedAt, 60_000),
+    });
+    expect(newer).toMatchObject({ outcome: "accepted", writtenHere: false });
+    store.close();
+  });
+
   it("the export carries the devices the hub listed, in the contract's shape, and validates", async () => {
     const walkthrough = loadWalkthrough();
     const store = await openTestStore({ deviceId: walkthrough.deviceId });

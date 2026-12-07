@@ -1,9 +1,18 @@
-// The box's time as this browser reads it (P4-13): the projector PC's clock is not trusted, so
-// the board's clock is this PC's clock plus the offset read off the `Date` header of the hub's
-// answer to `GET /auth/me` (lib/board.ts offsetFromDateHeader). Calibrated when the board opens
-// and the stream is live, again every CLOCK_RECALIBRATE_MS and on every reconnect; until the
-// first answer the clock is the PC's and the board says so. Rune state, so the clock re-renders
-// on a calibration; a factory over an injected fetch and clock, so the tests run without a hub.
+// A hub's time as this browser reads it: this PC's clock plus an offset, from one of two sources.
+//
+// The board's clock (P4-13; this source since P5-01) is the stream's heartbeat: every 15 s the
+// hub says its time (`{"at": …}`, to the millisecond), on whichever hub the stream is on — the
+// box or, after a failover, the internet hub — and heartbeat() takes the offset between that and
+// this PC's clock at arrival. Nothing is asked for: no request, no re-read timer. The heartbeat
+// goes one way, so the offset is late by the time the line took to arrive (milliseconds at the
+// table). Until the first heartbeat the clock is the PC's and the board says so.
+//
+// The journal's clock (P4-15, sync/clockSync.svelte.ts) keeps the contract's rule
+// (sync-protocol.md "Time"): the offset off the `Date` header of the hub's answer to
+// `GET /auth/me`, by calibrate() (lib/board.ts offsetFromDateHeader), on an instance of its own.
+//
+// Rune state, so a clock re-renders on a new offset; a factory over an injected fetch and clock,
+// so the tests run without a hub.
 
 import { offsetFromDateHeader } from "../lib/board.ts";
 import type { FetchLike } from "./hubClient.ts";
@@ -25,6 +34,9 @@ export interface HubTime {
   now(nowMs: number): number;
   // GET /auth/me on `origin` for its Date header; true when the offset was read.
   calibrate(origin: string): Promise<boolean>;
+  // A heartbeat of the stream on `origin`: the hub's `at` and this PC's clock when it arrived;
+  // true when the offset was taken (an `at` that is no time is logged and dropped).
+  heartbeat(origin: string, at: string, receivedAt: number): boolean;
   reset(): void;
 }
 
@@ -60,12 +72,25 @@ export function createHubTime(deps: HubTimeDeps): HubTime {
     return true;
   }
 
+  function heartbeat(hubOrigin: string, at: string, receivedAt: number): boolean {
+    const hubMs = Date.parse(at);
+    if (!Number.isFinite(hubMs)) {
+      deps.log?.(`hub time: ${hubOrigin} sent a heartbeat without a time`);
+      return false;
+    }
+    offsetMs = hubMs - receivedAt;
+    origin = hubOrigin;
+    calibratedAt = receivedAt;
+    return true;
+  }
+
   return {
     offsetMs: () => offsetMs,
     origin: () => origin,
     calibratedAt: () => calibratedAt,
     now: (nowMs) => nowMs + (offsetMs ?? 0),
     calibrate,
+    heartbeat,
     reset: () => {
       offsetMs = null;
       origin = null;

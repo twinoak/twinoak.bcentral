@@ -70,6 +70,10 @@
   let incidents: Incident[] = $state([]);
   let register: RegisterEntry[] = $state([]);
   let entries: JournalEntry[] = $state([]);
+  // The incident whose entries `entries` holds, or null before the first read (P5-01): until
+  // the current incident's own entries are in, open or closed is not known and neither the
+  // compose card nor the closed notice is shown — a loading line is.
+  let entriesFor: string | null = $state(null);
   let heard: Map<string, string> = $state(new Map());
   let loadError: string | null = $state(null);
   let actionError: string | null = $state(null);
@@ -88,9 +92,11 @@
   // A drill incident (P1-05): the compose forms show the ØVELSE prefix.
   const drill = $derived(isDrill(current));
   // A closed operation is shown for reading (P4-14: one is open at a time, and a closed one
-  // is reopened from the switcher — when none other is open).
+  // is reopened from the switcher — when none other is open). The state is derived from the
+  // entries, so it is unknown (`loading`) until this incident's entries have been read.
+  const loading = $derived(current !== null && entriesFor !== current.id);
   const incidentOpen = $derived(
-    current !== null && incidentStateOf(entries, current.id) === "open",
+    current !== null && !loading && incidentStateOf(entries, current.id) === "open",
   );
   const sortedRegister = $derived(sortedByLabel(register, language()));
   const registerById = $derived(new Map(register.map((entry) => [entry.id, entry])));
@@ -152,10 +158,12 @@
       heard = await lastHeardByCounterparty();
       if (id === null) {
         entries = [];
+        entriesFor = null;
       } else {
         const loaded = await entriesForIncident(id);
         if (currentIncidentId() === id) {
           entries = loaded;
+          entriesFor = id;
         }
       }
       loadError = null;
@@ -342,6 +350,10 @@
         <p class="msg msg-warn" role="status" data-read-only>
           <Icon name="warning" />{t("journal.readOnly")}
         </p>
+      {:else if loading}
+        <!-- The entries are not in yet (P5-01): neither the compose card nor "closed" is true
+             until they are. -->
+        <p class="msg" role="status" data-journal-loading>{t("journal.loading")}</p>
       {:else if !incidentOpen}
         <!-- A closed operation (P4-14): shown for reading; the switcher reopens it. -->
         <p class="msg msg-warn" role="status" data-incident-closed>

@@ -12,6 +12,7 @@ import {
   META_DEVICE_SEQ,
   META_DEVICES,
   META_LAST_PRINT_AT,
+  META_REGISTER_WRITTEN_HERE,
   openDatabase,
   type JournalDatabase,
   type JournalDb,
@@ -135,6 +136,29 @@ type RegisterWriteStore = IDBPObjectStore<
   "register",
   "readwrite"
 >;
+
+type MetaWriteStore = IDBPObjectStore<JournalDb, ("register" | "meta")[], "meta", "readwrite">;
+
+// The "written here" flags (P5-01, db.ts META_REGISTER_WRITTEN_HERE), read and written inside
+// the register's own transaction so the flag and the row never disagree.
+async function readOwnEdits(meta: MetaWriteStore): Promise<Set<string>> {
+  const stored = await meta.get(META_REGISTER_WRITTEN_HERE);
+  if (typeof stored !== "string") {
+    return new Set();
+  }
+  try {
+    const parsed: unknown = JSON.parse(stored);
+    return new Set(
+      Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [],
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+async function saveOwnEdits(meta: MetaWriteStore, ids: ReadonlySet<string>): Promise<void> {
+  await meta.put(JSON.stringify([...ids].sort()), META_REGISTER_WRITTEN_HERE);
+}
 
 // Inside the write transaction, so a concurrent write cannot slip in between check and put.
 // Only among the entries that have a key: a contact without a radio is not in the index.
@@ -540,15 +564,22 @@ export class JournalStore {
   // The single write path for register entries: validate (the schema refuses a key without
   // an origin and an origin without a key, P3-06), check that no other entry holds the
   // public key, then put (insert or replace by id). Register entries are mutable; the
-  // journal note about an edit is the caller's business (register.ts).
+  // journal note about an edit is the caller's business (register.ts). The row is flagged
+  // "written here" (P5-01) until a hub's version replaces it.
   private async writeRegisterEntry(entry: RegisterEntry): Promise<RegisterEntry> {
     const value = withoutUndefined(entry);
     assertValid(validateRegisterEntry, value, "registerEntry");
-    const tx = this.db.transaction(["register"], "readwrite");
+    const tx = this.db.transaction(["register", "meta"], "readwrite");
     try {
       const register = tx.objectStore("register");
+      const meta = tx.objectStore("meta");
       await assertPublicKeyFree(register, value);
       await register.put(value);
+      const flagged = await readOwnEdits(meta);
+      if (!flagged.has(value.id)) {
+        flagged.add(value.id);
+        await saveOwnEdits(meta, flagged);
+      }
       await tx.done;
     } catch (error) {
       await abortQuietly(tx);
@@ -561,34 +592,45 @@ export class JournalStore {
   // A register entry from a hub (P4-06): the newest-wins rule, as for an incident. A key
   // already held by another entry is still refused (one radio is one entry): the hub holds
   // the same rule, so the case is a forked register and is reported, never silently taken.
-  // Returns the outcome and the version it replaced, so the caller can tell the operator that
-  // their copy lost ("updated on another device").
+  // Returns the outcome, the version it replaced and whether this device had written that
+  // version (P5-01: the "written here" flag, cleared by the replacement), so the caller can
+  // tell the operator that their copy lost ("updated on another device") — and say nothing
+  // when the copy that lost was merely an older one a hub had sent.
   async mergeRegisterEntry(
     entry: RegisterEntry,
-  ): Promise<{ outcome: MergeOutcome; replaced: RegisterEntry | null }> {
+  ): Promise<{ outcome: MergeOutcome; replaced: RegisterEntry | null; writtenHere: boolean }> {
     const value = withoutUndefined(entry);
     assertValid(validateRegisterEntry, value, "registerEntry");
-    const tx = this.db.transaction(["register"], "readwrite");
+    const tx = this.db.transaction(["register", "meta"], "readwrite");
     let replaced: RegisterEntry | null = null;
+    let writtenHere = false;
     try {
       const register = tx.objectStore("register");
       const existing = await register.get(value.id);
       if (existing !== undefined) {
         if (!newerWins(value, existing)) {
           await tx.done;
-          return { outcome: "known", replaced: null };
+          return { outcome: "known", replaced: null, writtenHere: false };
         }
         replaced = existing;
       }
       await assertPublicKeyFree(register, value);
       await register.put(value);
+      if (replaced !== null) {
+        const meta = tx.objectStore("meta");
+        const flagged = await readOwnEdits(meta);
+        writtenHere = flagged.delete(value.id);
+        if (writtenHere) {
+          await saveOwnEdits(meta, flagged);
+        }
+      }
       await tx.done;
     } catch (error) {
       await abortQuietly(tx);
       throw error;
     }
     this.changed("register", true);
-    return { outcome: "accepted", replaced };
+    return { outcome: "accepted", replaced, writtenHere };
   }
 
   // The register entries written after `since` (updatedAt strictly later), for a push.
@@ -630,14 +672,22 @@ export class JournalStore {
       values.push(value);
     }
 
-    const tx = this.db.transaction(["register"], "readwrite");
+    const tx = this.db.transaction(["register", "meta"], "readwrite");
     try {
       const register = tx.objectStore("register");
+      const meta = tx.objectStore("meta");
       for (const value of values) {
         // Earlier adds in this transaction are visible here, so a key repeated within the
         // batch is caught by the same check as one already in the store.
         await assertPublicKeyFree(register, value);
         await register.add(value);
+      }
+      if (values.length > 0) {
+        const flagged = await readOwnEdits(meta);
+        for (const value of values) {
+          flagged.add(value.id);
+        }
+        await saveOwnEdits(meta, flagged);
       }
       await tx.done;
     } catch (error) {

@@ -218,8 +218,6 @@ test("U2. a device revoked from the portal loses its SSE within 5 s and its next
   await expectSyncLive(host);
   const code = await mintInvitation(host);
   await enrolWithCode(victim, code, "E2E mistet laptop");
-  // The P4-07 follow-up: a code enrolment does not restart the sync client; the reload stands in.
-  await victim.reload();
   await expectSyncLive(victim);
   const victimId = await deviceIdOf(victim);
   // The victim writes nothing yet opens a second, raw event stream from the test, so the hub's

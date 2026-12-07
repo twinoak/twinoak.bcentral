@@ -121,8 +121,14 @@ public static class HubHost
             StaticApp.UseFiles(app, options, appDirectory);
         }
         app.UseRouting();
+        // The allowed origins are the paired hubs' and this hub's own (P5-01): a browser sends
+        // `Origin` on every same-origin POST, and an origin the policy does not know is logged as
+        // "CORS policy execution failed" — once per request, for the app's own calls. Admitting
+        // the hub's own public origin (the one its devices sign at login) says nothing to anyone
+        // else: the allowance names that origin only.
+        var ownOrigin = options.PublicUrl.TrimEnd('/');
         app.UseCors(policy => policy
-            .SetIsOriginAllowed(peers.IsAllowedOrigin)
+            .SetIsOriginAllowed(origin => peers.IsAllowedOrigin(origin) || (ownOrigin.Length > 0 && string.Equals(origin.TrimEnd('/'), ownOrigin, StringComparison.Ordinal)))
             .AllowCredentials()
             .AllowAnyMethod()
             .WithHeaders("Content-Type", ContractRouteExtensions.CsrfHeader, "Last-Event-ID")

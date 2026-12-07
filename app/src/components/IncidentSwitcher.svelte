@@ -34,6 +34,7 @@
     reopenIncident,
   } from "../store/index.ts";
   import type { Incident } from "../store/types.ts";
+  import { sync } from "../sync/index.ts";
   import Icon from "./Icon.svelte";
   import Popover from "./Popover.svelte";
 
@@ -95,8 +96,12 @@
     }
   }
 
+  // The list and the state are read again on every change the sync brings in (P5-01): an
+  // incident created on another device is offered, and one closed elsewhere reads closed,
+  // without a page load.
   $effect(() => {
     void incidentId;
+    sync.revision();
     void reload();
   });
 

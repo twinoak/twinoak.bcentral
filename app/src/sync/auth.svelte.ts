@@ -75,6 +75,10 @@ export interface AuthDeps {
   // origin is not). Plain strings in, plain strings out.
   readHubs: () => string | null;
   writeHubs: (json: string) => void;
+  // Called when one of the cards let this browser in on `origin` (P5-01): an enrolment with a
+  // code, with the admin password, a re-enrolment under a kept id, a login with the password.
+  // The app runs a sync round here, so the journal is live without a page load.
+  onLoggedIn?: (origin: string) => void;
   subtle?: SubtleCrypto;
 }
 
@@ -183,6 +187,15 @@ export function createAuth(deps: AuthDeps): Auth {
       hubs = me.hubs;
       deps.writeHubs(JSON.stringify(me.hubs));
     }
+  }
+
+  // The one way out of a card (P5-01): the gate opens and the app is told, once, whichever
+  // card it was — the code, the admin password, a re-enrolment under a kept id, the staff
+  // password. ensureSession's own "logged in" is not this: the sync client asked for it and is
+  // already in its round.
+  function entered(origin: string) {
+    show("loggedIn", origin, null);
+    deps.onLoggedIn?.(origin);
   }
 
   function forget(origin: string) {
@@ -375,7 +388,7 @@ export function createAuth(deps: AuthDeps): Auth {
       if (isMe(me) && me.authenticated) {
         remember(origin, me);
       }
-      show("loggedIn", origin, null);
+      entered(origin);
       return true;
     } catch (error) {
       if (error instanceof HubUnreachableError) {
@@ -431,7 +444,7 @@ export function createAuth(deps: AuthDeps): Auth {
       }
       return false;
     }
-    show("loggedIn", origin, null);
+    entered(origin);
     return true;
   }
 

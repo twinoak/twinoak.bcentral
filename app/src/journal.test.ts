@@ -806,6 +806,23 @@ describe("the journal screen", () => {
     // Since P4-14 a closed operation is read-only too.
     expect(journal).toContain("readOnly={readOnly || !incidentOpen}");
     expect(read("components/Timeline.svelte")).toContain("readOnly = false,");
+    // P5-01: neither the compose card nor "closed" before the incident's entries are in; the
+    // switcher re-reads on every synced change; the cards call no sync themselves (the one
+    // path is auth's onLoggedIn); the radio actions flush; Settings lists the devices.
+    expect(journal).toContain("{:else if loading}");
+    expect(journal).toContain("data-journal-loading");
+    expect(journal).toContain("entriesFor !== current.id");
+    expect(read("components/IncidentSwitcher.svelte")).toMatch(
+      /\$effect\(\(\) => \{\s*void incidentId;\s*sync\.revision\(\);\s*void reload\(\);\s*\}\);/,
+    );
+    expect(read("components/EnrolCard.svelte")).not.toContain("syncNow");
+    expect(read("components/LoginCard.svelte")).not.toContain("syncNow");
+    const services = read("sync/index.ts");
+    expect(services).toMatch(/onLoggedIn: \(\) => void sync\.syncNow\(\),/);
+    expect(services.match(/sync\.syncNow\(\)/g)).toHaveLength(3);
+    expect(services).toMatch(/flush: \(\) => sync\.flush\(\),/);
+    expect(read("pages/SettingsPage.svelte")).toContain("data-settings-devices");
+    expect(read("pages/SettingsPage.svelte")).toContain("sync.devices()");
     // The device key is touched in one place, and the store merges, never overwrites.
     for (const file of sourceFiles(srcDir)) {
       if (
