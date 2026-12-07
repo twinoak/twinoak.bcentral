@@ -449,8 +449,8 @@ const pageErrors = [];
 const written = [];
 
 async function run() {
-  // The build, as `npm run build` does it (the icons first), then dist/ served at the Pages
-  // base the way `npm run preview` serves it.
+  // The build, as `npm run build` does it (the icons first), then dist/ served at "/" the way
+  // the hub and `npm run preview` serve it.
   execFileSync(process.execPath, [join(appDir, "scripts", "make-icon.mjs")], { stdio: "inherit" });
   await build({ root: appDir, configFile: join(appDir, "vite.config.ts"), logLevel: "warn" });
   const server = await preview({
@@ -1034,6 +1034,7 @@ function mockBoxHub(page, origin, state) {
             revoked: false,
             updatedAt: "2026-10-28T18:00:00Z",
             lastSeenAt: NOW,
+            sessions: 2,
           },
           {
             deviceId: "01JB8ZK3QX9V2M4N6P8R0T2W4Z",
@@ -1047,6 +1048,7 @@ function mockBoxHub(page, origin, state) {
             revoked: false,
             updatedAt: "2026-10-28T18:30:00Z",
             lastSeenAt: "2026-10-28T19:40:00Z",
+            sessions: 1,
           },
         ]);
       }
@@ -1341,7 +1343,7 @@ async function captureBox(browser, base, width, height) {
 //
 // The projector view at 1920 × 1080, at both sizes (`?size=l`, the default, and `?size=xl`),
 // against the mocked box hub in operational mode — so the stream is live, the radio connected,
-// the uplink chip there and the clock the box's off the mock's Date header — and the seeded
+// the uplink chip there and the clock the box's off the stream's heartbeat (P5-01) — and the seeded
 // journal of captureSize: its open point and the two closed ones (closed over ten minutes
 // before the fixed clock, so gone from the board), the undelivered messages with the half-drained
 // send-to-all as one row, the latest twelve lines, the quiet radios.
@@ -1389,6 +1391,15 @@ async function captureBoard(browser, base, data) {
       localStorage.setItem("bcentral.language", "da");
       localStorage.setItem("bcentral.currentIncidentId", incidentId);
       Object.defineProperty(navigator.storage, "persist", { value: async () => true });
+      // The mocked stream stays open and silent (a fulfilled one would end): the heartbeat the
+      // board's clock is read from is dispatched here.
+      window.EventSource = class extends EventSource {
+        constructor(url, options) {
+          super(url, options);
+          const data = JSON.stringify({ at: new Date().toISOString() });
+          setTimeout(() => this.dispatchEvent(new MessageEvent("heartbeat", { data })), 0);
+        }
+      };
     },
     { deviceId: data.envelope.deviceId, incidentId: data.realId },
   );

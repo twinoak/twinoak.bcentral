@@ -1,21 +1,24 @@
 // The desired configuration's rules (P4-10), from the contract and nowhere else: every string
 // of BoxConfig has a pattern in contract/sync-api.openapi.yaml (BoxName, Ssid, Passphrase,
-// Apn, Timezone, the SSH key, the association's name), and the hub refuses at PUT what the
-// agent could not render (P4-09: `" # \ ;` and edge spaces in an SSID, `\ ;` and edge spaces in
-// a passphrase). The portal checks the same rules as the operator types, so the 400 never
-// comes as a surprise; the hub stays the judge. Every failure is an i18n key under
-// box.invalid.*.
+// Apn, Timezone, the SSH key, the association's name, the certificate's e-mail). Since P5-02 the
+// contract's SSID and passphrase patterns carry what the agent cannot render (`" # \ ;` and edge
+// spaces in an SSID, `\ ;` and edge spaces in a passphrase). The portal checks the same rules as
+// the operator types, so the 400 never comes as a surprise; the hub stays the judge. Every
+// failure is an i18n key under box.invalid.*.
 
 import type { BoxConfig, CertificateProvider, UplinkKind } from "../sync/boxTypes.ts";
 
-// The contract's patterns, verbatim. Three of them exclude the control characters by code
-// point, which is what the contract says and what ESLint's no-control-regex warns about.
+// The contract's patterns, verbatim (the test reads them out of the contract and compares). Some
+// exclude the control characters by code point, which is what the contract says and what
+// ESLint's no-control-regex warns about.
 export const BOX_NAME_PATTERN = /^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/;
 // eslint-disable-next-line no-control-regex -- the contract's pattern
 export const ASSOCIATION_NAME_PATTERN = /^[^\x00-\x1F\x7F]{1,64}$/;
-// eslint-disable-next-line no-control-regex -- the contract's pattern
-export const SSID_PATTERN = /^[^\x00-\x1F\x7F]{1,32}$/;
-export const PASSPHRASE_PATTERN = /^[\x20-\x7E]{8,63}$/;
+export const SSID_PATTERN =
+  // eslint-disable-next-line no-control-regex -- the contract's pattern
+  /^[^\x00-\x20\x7F"#\\;]([^\x00-\x1F\x7F"#\\;]{0,30}[^\x00-\x20\x7F"#\\;])?(?![\s\S])/;
+export const PASSPHRASE_PATTERN =
+  /^[\x21-\x3A\x3C-\x5B\x5D-\x7E][\x20-\x3A\x3C-\x5B\x5D-\x7E]{6,61}[\x21-\x3A\x3C-\x5B\x5D-\x7E](?![\s\S])/;
 export const APN_PATTERN = /^[A-Za-z0-9.-]{1,63}$/;
 export const TIMEZONE_PATTERN = /^[A-Za-z_]+(\/[A-Za-z0-9_+-]+)+$/;
 export const SSH_KEY_PATTERN =
@@ -24,6 +27,9 @@ export const SSH_KEY_PATTERN =
 export const PAIRING_CODE_PATTERN = /^[A-Z2-7]{16}$/;
 export const PAIRING_URL_PATTERN = /^https:\/\/[A-Za-z0-9.-]+(:[0-9]{2,5})?$/;
 export const CERT_TOKEN_PATTERN = /^[A-Za-z0-9._-]{8,256}$/;
+export const CERT_EMAIL_PATTERN =
+  /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?![\s\S])/;
+export const CERT_EMAIL_MAX = 254;
 export const PASSWORD_MIN = 12;
 export const PASSWORD_MAX = 128;
 export const SSID_MAX_BYTES = 32;
@@ -33,9 +39,11 @@ export const CERT_PROVIDERS: readonly CertificateProvider[] = ["desec", "cloudfl
 export const DEFAULT_TIMEZONE = "Europe/Copenhagen";
 export const DEFAULT_DOMAIN = "bcentral.dk";
 
-// What the agent cannot render (P4-09): a value that would need escaping fails.
-const SSID_UNSAFE = /["#\\;]/;
-const PASSPHRASE_UNSAFE = /[\\;]/;
+// The length and the alphabet alone, so the sentence under the field says which half of the
+// contract's pattern the value misses.
+// eslint-disable-next-line no-control-regex -- the contract's control characters
+const SSID_SHAPE = /^[^\x00-\x1F\x7F]{1,32}$/;
+const PASSPHRASE_SHAPE = /^[\x20-\x7E]{8,63}$/;
 
 function utf8Bytes(text: string): number {
   return new TextEncoder().encode(text).length;
@@ -50,23 +58,17 @@ export function checkAssociationName(value: string): string | null {
 }
 
 export function checkSsid(value: string): string | null {
-  if (!SSID_PATTERN.test(value) || utf8Bytes(value) > SSID_MAX_BYTES) {
+  if (!SSID_SHAPE.test(value) || utf8Bytes(value) > SSID_MAX_BYTES) {
     return "ssid";
   }
-  if (SSID_UNSAFE.test(value) || value !== value.trim()) {
-    return "ssidUnsafe";
-  }
-  return null;
+  return SSID_PATTERN.test(value) ? null : "ssidUnsafe";
 }
 
 export function checkPassphrase(value: string): string | null {
-  if (!PASSPHRASE_PATTERN.test(value)) {
+  if (!PASSPHRASE_SHAPE.test(value)) {
     return "passphrase";
   }
-  if (PASSPHRASE_UNSAFE.test(value) || value !== value.trim()) {
-    return "passphraseUnsafe";
-  }
-  return null;
+  return PASSPHRASE_PATTERN.test(value) ? null : "passphraseUnsafe";
 }
 
 export function checkPassword(value: string): string | null {
@@ -95,6 +97,10 @@ export function checkPairingUrl(value: string): string | null {
 
 export function checkCertToken(value: string): string | null {
   return CERT_TOKEN_PATTERN.test(value) ? null : "certToken";
+}
+
+export function checkCertEmail(value: string): string | null {
+  return value.length <= CERT_EMAIL_MAX && CERT_EMAIL_PATTERN.test(value) ? null : "certEmail";
 }
 
 // The default staff SSID (the contract's example: "Grundejerforeningen Vestre Fælled", box
@@ -157,6 +163,8 @@ export interface ConfigDrafts {
   adminPassword: string;
   certProvider: CertificateProvider;
   certToken: string;
+  // Optional (P5-02): the contact address on the box's Let's Encrypt account; empty: none.
+  certEmail: string;
   timezone: string;
   sshEnabled: boolean;
   sshKey: string;
@@ -176,6 +184,7 @@ export function emptyDrafts(timezone = DEFAULT_TIMEZONE): ConfigDrafts {
     adminPassword: "",
     certProvider: "desec",
     certToken: "",
+    certEmail: "",
     timezone,
     sshEnabled: false,
     sshKey: "",
@@ -197,6 +206,7 @@ export function draftsFrom(config: BoxConfig): ConfigDrafts {
     adminPassword: "",
     certProvider: config.certificate.provider,
     certToken: "",
+    certEmail: config.certificate.email ?? "",
     timezone: config.timezone,
     sshEnabled: config.ssh?.enabled ?? false,
     sshKey: config.ssh?.authorizedKey ?? "",
@@ -269,9 +279,14 @@ export function checkPasswords(drafts: ConfigDrafts, required: boolean): Faults 
   return faults;
 }
 
-// The token is required for a provider that uses one when none is stored yet.
+// The token is required for a provider that uses one when none is stored yet; the e-mail is
+// optional with every provider.
 export function checkCertificate(drafts: ConfigDrafts, tokenStored: boolean): Faults {
   const faults: Faults = {};
+  const email = drafts.certEmail === "" ? null : checkCertEmail(drafts.certEmail);
+  if (email !== null) {
+    faults.certEmail = email;
+  }
   if (drafts.certProvider === "manual") {
     return faults;
   }
@@ -343,6 +358,9 @@ export function toBoxConfig(drafts: ConfigDrafts): BoxConfig {
   }
   if (drafts.certProvider !== "manual" && drafts.certToken !== "") {
     config.certificate.token = drafts.certToken;
+  }
+  if (drafts.certEmail !== "") {
+    config.certificate.email = drafts.certEmail;
   }
   if (drafts.sshEnabled && drafts.sshKey !== "") {
     config.ssh = { enabled: true, authorizedKey: drafts.sshKey };

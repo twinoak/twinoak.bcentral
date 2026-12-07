@@ -15,7 +15,8 @@ import {
   unansweredIncoming,
   undeliveredOrders,
 } from "./handoverView.ts";
-import { buildTimeline, lastHeardFrom, type MessageView } from "./journalView.ts";
+import { handoffReason } from "./handoff.ts";
+import { buildTimeline, lastHeardFrom, undeliveredItems, type MessageView } from "./journalView.ts";
 import type { JournalEntry, RegisterEntry } from "./types.ts";
 
 const walkthrough = loadWalkthrough();
@@ -320,21 +321,55 @@ describe("the handover lists over the walkthrough plus extras", () => {
       toHans3.id,
     ]);
 
-    // "Send by courier" writes the reason on the original (store/handover.ts): the message
-    // stays in the given-up list, its history says what was done.
-    const byCourier = statusChange({
+    const byOperator = statusChange({
       refersTo: toPeter1.id,
       to: "given_up",
       at: "2026-10-28T20:00:00Z",
-      text: "sent via Courier",
+      text: "Peter står her",
     });
-    const afterCourier = buildHandover([...entries, byCourier]);
-    expect(afterCourier.givenUp.map((view) => view.entry.id)).toEqual([toPeter1.id]);
-    expect(afterCourier.givenUp[0]?.history.at(-1)?.entry.text).toBe("sent via Courier");
-    expect(afterCourier.undelivered.map((view) => view.entry.id)).toEqual([
-      toPeter2.id,
-      toHans3.id,
-    ]);
+    const afterReason = buildHandover([...entries, byOperator]);
+    expect(afterReason.givenUp.map((view) => view.entry.id)).toEqual([toPeter1.id]);
+    expect(afterReason.givenUp[0]?.history.at(-1)?.entry.text).toBe("Peter står her");
+  });
+
+  it("a message handed over to a courier leaves the given-up list and the undelivered card; a retry brings it back (P5-03)", () => {
+    expect(handoffReason("mesh")).toBeNull();
+    for (const transport of ["courier", "phone", "verbal"] as const) {
+      const handed = statusChange({
+        refersTo: toPeter1.id,
+        to: "given_up",
+        at: "2026-10-28T20:00:00Z",
+        text: handoffReason(transport) ?? "",
+      });
+      const after = [...entries, handed];
+      expect(buildHandover(after).givenUp).toEqual([]);
+      expect(buildHandover(after).undelivered.map((view) => view.entry.id)).toEqual([
+        toPeter2.id,
+        toHans3.id,
+      ]);
+      const listed = (list: JournalEntry[]) =>
+        (undeliveredItems(list).get(PETER) ?? []).map((item) => item.message.id);
+      expect(listed(entries)).toContain(toPeter1.id);
+      expect(listed(after)).not.toContain(toPeter1.id);
+      // The journal's row is still a given-up message.
+      const view = messageViews(buildTimeline(after)).find((v) => v.entry.id === toPeter1.id);
+      expect(view?.status).toBe("given_up");
+      const retried = statusChange({
+        refersTo: toPeter1.id,
+        to: "sent",
+        at: "2026-10-28T20:05:00Z",
+      });
+      const failed = statusChange({
+        refersTo: toPeter1.id,
+        to: "given_up",
+        at: "2026-10-28T20:06:00Z",
+        text: "no ack after 3 attempts",
+      });
+      expect(listed([...after, retried])).toContain(toPeter1.id);
+      expect(buildHandover([...after, retried, failed]).givenUp.map((v) => v.entry.id)).toEqual([
+        toPeter1.id,
+      ]);
+    }
   });
 
   it("a batch is opened up: one item per recipient, each with its own status", () => {

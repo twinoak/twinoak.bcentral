@@ -972,7 +972,7 @@
           <p class="msg">{t("handover.unanswered.empty")}</p>
         {:else}
           <div class="rows-box list-box">
-            <ol class="rows">
+            <ol class="rows rows-in">
               {#each lists.unanswered as entry (entry.id)}
                 <Row
                   id={entry.id}

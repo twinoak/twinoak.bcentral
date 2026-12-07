@@ -10,16 +10,19 @@
   // the progress line — the counts as counter chips (lib/queueRows.ts), the phase (the next
   // transmission's countdown, who is being sent to, the paused chip while the hub's companion
   // is away) and the time to drain — and Retry all; every given-up row has its own Retry,
-  // which posts `/radio/retry`. Once a batch is queued the compose card closes and the queue
+  // which posts `/radio/retry`; a waiting row has "Take out" (`/radio/cancel`, P5-03), and a row
+  // taken out has Retry, which puts it back. Once a batch is queued the compose card closes and the queue
   // takes the screen; "New message to many" in the queue's title opens it again.
   import { t, language } from "../i18n/index.svelte.ts";
   import { currentIncidentId } from "../lib/currentIncident.svelte.ts";
   import { formatElapsed } from "../lib/elapsed.ts";
   import { chipClass, counterChips } from "../lib/journalRows.ts";
   import { openPopover } from "../lib/popover.svelte.ts";
+  import { drainMs, earliestMs } from "../lib/queueEstimate.ts";
   import { queueCounters, queueRowChip, queueRowShape } from "../lib/queueRows.ts";
   import { isDrill } from "../store/incidents.ts";
   import { journalStore, listIncidents, listRegister } from "../store/index.ts";
+  import { pointsFor } from "../store/journalView.ts";
   import { sortedByLabel } from "../store/register.ts";
   import { statusOf } from "../store/status.ts";
   import type { Incident, JournalEntry, RegisterEntry, Status } from "../store/types.ts";
@@ -31,7 +34,8 @@
 
   let incidents: Incident[] = $state([]);
   let register: RegisterEntry[] = $state([]);
-  // Every message the queue names, by id, and the entries of the incidents they belong to.
+  // Every message the queue names, by id, and the entries of the incidents they belong to and of
+  // the current one (its open points, for the compose card).
   let messages: Map<string, JournalEntry> = $state.raw(new Map());
   let entries: Map<string, JournalEntry[]> = $state.raw(new Map());
   let loadError: string | null = $state(null);
@@ -44,6 +48,7 @@
 
   const incidentId = $derived(currentIncidentId());
   const current = $derived(incidents.find((incident) => incident.id === incidentId) ?? null);
+  const points = $derived(pointsFor(entries.get(incidentId ?? "") ?? []));
   const sortedRegister = $derived(sortedByLabel(register, language()));
   const labels = $derived(new Map(register.map((entry) => [entry.id, entry.label])));
   const queue = $derived(hubRadio.queue());
@@ -63,8 +68,6 @@
     const at = queue?.nextTransmissionAt ?? null;
     return at === null ? null : Math.max(0, Date.parse(at) - nowMs);
   });
-  // The time to drain, counting the gaps alone.
-  const drainMs = $derived(queue === null ? null : waiting.length * queue.gapSeconds * 1000);
 
   // The queue holds radio messages only, so every status is one of the chain's; a message
   // the sync has not brought in yet reads as pending, which is what the hub took it as.
@@ -99,7 +102,7 @@
     return waiting.includes(messageId) || sending === messageId || active?.messageId === messageId;
   }
 
-  async function reload(ids: readonly string[]) {
+  async function reload(ids: readonly string[], currentId: string | null) {
     try {
       incidents = await listIncidents();
       register = await listRegister();
@@ -113,6 +116,9 @@
       }
       messages = found;
       const incidentIds = new Set<string>([...found.values()].map((entry) => entry.incidentId));
+      if (currentId !== null) {
+        incidentIds.add(currentId);
+      }
       const loaded = new Map<string, JournalEntry[]>();
       for (const id of incidentIds) {
         loaded.set(id, await store.entriesForIncident(id));
@@ -128,7 +134,7 @@
     sync.revision();
     hubRadio.revision();
     void ownRevision;
-    void reload(messageIds);
+    void reload(messageIds, incidentId);
   });
 
   $effect(() => {
@@ -157,6 +163,23 @@
       actionError = t("send.failed", { error: radioErrorText(failure) });
     }
     ownRevision += 1;
+  }
+
+  // A waiting message leaves the queue; the hub writes nothing.
+  async function takeOut(id: string) {
+    actionError = null;
+    try {
+      await hubRadio.cancel(id);
+    } catch (failure) {
+      actionError = t("queue.item.cancelFailed", { error: radioErrorText(failure) });
+    }
+    ownRevision += 1;
+  }
+
+  // Retry is for a given-up message and for one that was taken out before it went (the hub
+  // takes both); not for one the sync has not brought in yet.
+  function canRetry(id: string, status: Status | null): boolean {
+    return status === "given_up" || (status === "pending" && messages.has(id));
   }
 
   // What the state chip says for a row: the outbox's progress while the hub holds the
@@ -188,15 +211,10 @@
     return "";
   }
 
-  // The earliest the message can go out, counting the gaps alone; nothing once it has gone.
+  // The earliest the message can go out (lib/queueEstimate.ts); nothing once it has gone.
   function earliestText(id: string): string {
-    void nowMs;
-    const index = waiting.indexOf(id);
-    if (index === -1 || queue === null) {
-      return "";
-    }
-    const ms = (countdownMs ?? 0) + index * queue.gapSeconds * 1000;
-    return t("queue.item.earliest", { time: formatElapsed(ms) });
+    const ms = queue === null ? null : earliestMs(queue, id, nowMs);
+    return ms === null ? "" : t("queue.item.earliest", { time: formatElapsed(ms) });
   }
 
   function formatTime(iso: string): string {
@@ -244,6 +262,7 @@
             incidentId={current.id}
             drill={isDrill(current)}
             register={sortedRegister}
+            {points}
             {onstored}
           />
         {/key}
@@ -277,9 +296,12 @@
             {:else if messageIds.length > 0}
               <span>{t("queue.idle")}</span>
             {/if}
-            {#if waiting.length > 0 && drainMs !== null}
+            {#if queue !== null && waiting.length > 0}
               <span
-                >{t("queue.drain", { count: waiting.length, time: formatElapsed(drainMs) })}</span
+                >{t("queue.drain", {
+                  count: waiting.length,
+                  time: formatElapsed(drainMs(queue)),
+                })}</span
               >
             {/if}
           </span>
@@ -353,7 +375,17 @@
                     <td class="num">{attemptText(id)}</td>
                     <td class="num">{earliestText(id)}</td>
                     <td class="actions">
-                      {#if row.status === "given_up"}
+                      {#if waiting.includes(id)}
+                        <button
+                          type="button"
+                          class="btn btn-quiet btn-compact"
+                          title={t("queue.item.cancelHelp")}
+                          onclick={() => takeOut(id)}
+                          data-queue-cancel
+                        >
+                          <Icon name="close" />{t("queue.item.cancel")}
+                        </button>
+                      {:else if canRetry(id, row.status)}
                         <button
                           type="button"
                           class="btn btn-quiet btn-compact"

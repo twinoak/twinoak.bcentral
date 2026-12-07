@@ -235,6 +235,47 @@ describe("the setup wizard (P4-10, P4-18)", () => {
     await rig.until(() => wizard.modeSwitched());
     expect(wizard.certState()).toBe("issued");
     expect(WIZARD_STEPS).toHaveLength(5);
+    // Switched: nothing is polled any more, not even when the page comes back (P5-03).
+    const asked = box.requestsTo("/box/status").length;
+    await wizard.start();
+    await rig.settle();
+    expect(box.requestsTo("/box/status")).toHaveLength(asked);
+  });
+
+  it("the switch is seen without a session too: the presence route is gone, or a box with its certificate stops answering; a box that is merely away has not switched (P5-03)", async () => {
+    rig = await boxRig();
+    const first = rig;
+    await fillToPasswords(first, "none");
+    first.wizard.drafts.certProvider = "manual";
+    await first.wizard.apply();
+    // Away, with no certificate seen: the wizard goes on asking.
+    first.box.reachable = false;
+    const away = first.box.requestsTo("/box/presence").length;
+    await first.settle();
+    expect(first.wizard.modeSwitched()).toBe(false);
+    // Back, its setup session gone but still in setup mode: not switched either.
+    first.box.setupSessions.clear();
+    first.box.reachable = true;
+    await first.until(() => first.box.requestsTo("/box/presence").length > away);
+    expect(first.wizard.modeSwitched()).toBe(false);
+    first.box.mode = "operational";
+    await first.until(() => first.wizard.modeSwitched());
+    expect(first.wizard.certState()).toBe("issued");
+
+    rig.wizard.stop();
+    rig = await boxRig();
+    const second = rig;
+    await fillToPasswords(second, "none");
+    second.wizard.drafts.certProvider = "manual";
+    await second.wizard.apply();
+    second.box.boxStatus = {
+      ...second.box.boxStatus,
+      cert: { name: "gvf.box.bcentral.dk", daysLeft: 89 },
+    };
+    await second.until(() => second.wizard.certState() === "issued");
+    expect(second.wizard.modeSwitched()).toBe(false);
+    second.box.reachable = false;
+    await second.until(() => second.wizard.modeSwitched());
   });
 
   it("with a pairing code the apply waits for the uplink, then pairs; a refused code can be retried", async () => {

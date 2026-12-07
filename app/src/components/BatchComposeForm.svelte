@@ -7,12 +7,17 @@
   // sending: Send posts `/radio/send-all` (sync/radio.svelte.ts) and the hub writes one
   // message_out per recipient under one batchId and queues them with its gap; the whole batch
   // is refused when the text is too long or a recipient has no radio. The messages come back
-  // in the answer and land in the local store at once. Ctrl+Enter sends from anywhere in the
+  // in the answer and land in the local store at once. The Point select (P5-03) is the one of
+  // ComposeForm: none, or one of the open points, which every message of the batch is tagged
+  // with. Ctrl+Enter sends from anywhere in the
   // form, as in the journal's compose form. The look is components.css's `.field` / `.table`
   // / `.btn` / `.msg`; this file lays out the two columns and nothing else.
   import { t, language } from "../i18n/index.svelte.ts";
+  import { lastUsedPointId, noteUsedPoint } from "../lib/pointFilter.svelte.ts";
   import { groupByStreet, groupChoice } from "../lib/recipientGroups.ts";
   import { hasOperatorName } from "../lib/settings.svelte.ts";
+  import { chosenTags } from "../store/assignments.ts";
+  import { openPoints, type PointView } from "../store/journalView.ts";
   import { MAX_MESSAGE_BYTES, previewText } from "../store/outgoing.ts";
   import { radioContacts } from "../store/register.ts";
   import type { JournalEntry, RadioContact, RegisterEntry } from "../store/types.ts";
@@ -27,10 +32,17 @@
     // The register, sorted as the parent wants it shown; the form takes the contacts with a
     // radio.
     register: readonly RegisterEntry[];
+    // The incident's points: the Point select offers the open ones.
+    points?: readonly PointView[];
     // Called with the messages the hub wrote, in transmission order; the parent reloads.
     onstored: (messages: JournalEntry[]) => void;
   }
-  let { incidentId, drill = false, register, onstored }: Props = $props();
+  let { incidentId, drill = false, register, points = [], onstored }: Props = $props();
+
+  const open = $derived(openPoints(points));
+  const openIds = $derived(new Set(open.map((view) => view.point.id)));
+  // The point every message of the batch is tagged with, "" for none.
+  let pointId = $state("");
 
   // The recipients: every contact with a radio, in the register's order.
   const recipients = $derived(radioContacts(register));
@@ -67,6 +79,17 @@
       !busy,
   );
 
+  // As in ComposeForm: the select follows the point last used in this session, and choosing in
+  // it is a use.
+  $effect(() => {
+    const last = lastUsedPointId();
+    pointId = last !== null && openIds.has(last) ? last : "";
+  });
+
+  function choosePoint(event: Event) {
+    noteUsedPoint((event.currentTarget as HTMLSelectElement).value);
+  }
+
   function isChosen(id: string): boolean {
     return chosen[id] === true;
   }
@@ -101,12 +124,15 @@
     busy = true;
     error = null;
     try {
+      const tags = chosenTags(pointId);
       const result = await hubRadio.sendAll({
         incidentId,
         counterpartyIds: chosenIds,
         text: body.trim(),
+        ...(tags === undefined ? {} : { pointIds: tags }),
       });
       body = "";
+      noteUsedPoint(pointId);
       onstored(result.messages);
     } catch (failure) {
       error = t("send.composeFailed", { error: radioErrorText(failure) });
@@ -207,8 +233,23 @@
       {/if}
     </div>
 
-    <!-- The text, its meta line and Send. -->
+    <!-- The point, the text, its meta line and Send. -->
     <div class="message">
+      <div class="field">
+        <label for="batch-point">{t("journal.point.select")}</label>
+        <select
+          id="batch-point"
+          bind:value={pointId}
+          onchange={choosePoint}
+          disabled={disabledReason !== null}
+          data-point-select
+        >
+          <option value="">{t("journal.point.none")}</option>
+          {#each open as view (view.point.id)}
+            <option value={view.point.id}>{view.title}</option>
+          {/each}
+        </select>
+      </div>
       <div class="field field-grow">
         <label for="batch-text">{t("send.text")}</label>
         <textarea

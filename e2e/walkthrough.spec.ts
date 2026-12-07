@@ -61,6 +61,7 @@ const NOTE_B = "Bo noterer: pumpen er på vej";
 const NOTE_OFFLINE = "Bo noterer offline: boksen er væk";
 const TO_ALL = "Meld status for jeres vej inden 21:00";
 const DRILL_ORDER = "Meld status";
+const BY_COURIER = "Sluk hovedhanen i nr 12";
 const NOTE_TO_INTERNET = "Anne noterer: skal også nå internet-hubben";
 const NOTE_FROM_INTERNET = "Carl noterer hjemmefra: set på internet-hubben";
 
@@ -276,6 +277,56 @@ test("7. the fake drops the companion link: both chips disconnected; it returns:
   );
 });
 
+// The rules of P5-03: a given-up radio message that went by courier instead is no longer
+// undelivered anywhere, and closing a point releases the contact on it.
+test("7b. a message given up while the radio is away goes by courier: off both lists; closing its point releases Peter", async () => {
+  await fake("down");
+  await expectRadio(a, "disconnected", 30_000);
+  await sendMeshCore(a, "Peter", BY_COURIER);
+  const card = a.locator("[data-undelivered]");
+  await expect(card).toContainText(BY_COURIER);
+  // Give up by hand, with the reason, on the message's row.
+  const row = timelineRow(a, BY_COURIER);
+  await row.locator(".row-line").click();
+  await row.getByRole("button", { name: da["send.manual.given_up"]!, exact: true }).click();
+  await row.getByLabel(da["journal.manual.reason"]!).fill("Radioen er væk");
+  await row.getByRole("button", { name: da["send.manual.given_up"]!, exact: true }).click();
+  // Given up (before it was sent, so the cross is in Sent) is still undelivered: the card keeps
+  // it, and the handover lists it.
+  await expect(slot(row, "sent")).toHaveAttribute("data-shape", "cross");
+  await expect(card).toContainText(BY_COURIER);
+  await a.goto("/#/handover");
+  const givenUp = a.locator('[data-list="givenUp"]');
+  await givenUp.locator(".rows > li", { hasText: BY_COURIER }).locator(".row-line").click();
+  await givenUp.getByRole("button", { name: da["handover.givenUp.courier"]!, exact: true }).click();
+  await expect(a.locator("#manual-text")).toHaveValue(BY_COURIER);
+  await a.locator("#manual-text").press("Control+Enter");
+  await expect(givenUp).not.toContainText(BY_COURIER);
+  await a.goto("/#/journal");
+  await expect(timelineRow(a, BY_COURIER)).toBeVisible();
+  for (const page of [a, b]) {
+    await expect(page.locator("[data-undelivered]")).toBeVisible();
+    await expect(page.locator("[data-undelivered]")).not.toContainText(BY_COURIER);
+  }
+  // The courier copy opened a point: Peter is assigned to it, and its close releases him.
+  const point = a.locator('[data-points] li[data-state="open"]', { hasText: BY_COURIER });
+  await point.locator("[data-assign]").click();
+  await point.locator("[data-assign-form] select").selectOption({ label: "Peter" });
+  await point.locator("[data-assign-form] button[type=submit]").click();
+  await expect(point.locator("[data-assigned]")).toHaveCount(1);
+  await point.getByRole("button", { name: da["journal.points.close"]!, exact: true }).click();
+  await point.getByLabel(da["journal.manual.reason"]!).fill("Buddet er tilbage");
+  await point.getByRole("button", { name: da["journal.points.close"]!, exact: true }).click();
+  await expect(point).toHaveCount(0);
+  await a.getByRole("button", { name: da["journal.points.showClosed"]!, exact: true }).click();
+  const closed = a.locator("[data-closed-points] > li", { hasText: BY_COURIER });
+  await expect(closed).toBeVisible();
+  await expect(closed.locator("[data-assigned]")).toHaveCount(0);
+  await fake("up");
+  await expectRadio(a, "connected", 90_000);
+  await expectRadio(b, "connected", 90_000);
+});
+
 test("8. a drill incident: the fake receives the text with the ØVELSE prefix", async () => {
   await changeIncidentState(a, "Pause for a drill");
   await expect(a.locator('[data-incident-state="closed"]')).toBeVisible();
@@ -448,7 +499,7 @@ test("12b. every entry verifies on both hubs and in the export; a tampered expor
         incidents: { id: string; name: string }[];
       };
       const incidentId = incidents.incidents.find((i) => i.name === incidentName)!.id;
-      const open = indexedDB.open("bcentral", 2);
+      const open = indexedDB.open("bcentral", 3);
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
         open.onsuccess = () => resolve(open.result);
         open.onerror = () => reject(open.error);

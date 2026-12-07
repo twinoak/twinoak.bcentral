@@ -9,7 +9,13 @@
 // `Date` header of `/auth/me`.
 
 import type { MessageView, PointView, TimelineRow } from "../store/journalView.ts";
-import { closedPoints, compareEntries, currentText, openPoints } from "../store/journalView.ts";
+import {
+  closedPoints,
+  compareEntries,
+  currentText,
+  isHandedOver,
+  openPoints,
+} from "../store/journalView.ts";
 import { isHandoverNote } from "../store/handover.ts";
 import type { Incident, JournalEntry } from "../store/types.ts";
 import type { SyncPhase } from "../sync/syncClient.svelte.ts";
@@ -40,18 +46,13 @@ export function boardSizeFrom(hash: string, search: string): BoardSize {
 
 // --- the incident ---------------------------------------------------------------------------
 
-// Which incident the board shows: the one this browser has selected when it exists (the
-// projector's browser is a client like any other), else the newest open one — one incident is
-// open per hub at a time (journal.schema.json), so that is the operation — else none.
+// Which incident the board shows: the open operation, whatever this browser has selected
+// (P5-03: nobody switches incidents on a wall). One incident is open per hub at a time
+// (journal.schema.json); should two be open while hubs catch up, the newest; none when none is.
 export function pickBoardIncident(
   incidents: readonly Incident[],
   openIds: ReadonlySet<string>,
-  currentId: string | null,
 ): Incident | null {
-  const current = incidents.find((incident) => incident.id === currentId);
-  if (current !== undefined) {
-    return current;
-  }
   const open = incidents
     .filter((incident) => openIds.has(incident.id))
     .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
@@ -119,14 +120,15 @@ function waitingAttempt(view: MessageView): string | null {
 // UNDELIVERED_STATUSES: pending, sent with the receipt still out, given up), oldest first. A
 // send-to-all with any message still undelivered is one row with its progress: waiting while
 // any recipient is still pending or sent, given up once nothing waits and some gave up; a batch
-// every recipient of which is delivered is gone like a delivered message. A message by phone,
-// courier or verbal has no status and is never here (P3-07).
+// every recipient of which is delivered is gone like a delivered message. A message handed over
+// to a courier is gone too, and counts as neither waiting nor given up in its batch (P5-03). A
+// message by phone, courier or verbal has no status and is never here (P3-07).
 export function boardUndelivered(rows: readonly TimelineRow[]): BoardUndelivered[] {
   const items: BoardUndelivered[] = [];
   for (const row of rows) {
     if (row.kind === "message") {
       const view = row.message;
-      if (view.status === null || view.status === "delivered") {
+      if (view.status === null || view.status === "delivered" || isHandedOver(view.strip)) {
         continue;
       }
       items.push({
@@ -142,7 +144,8 @@ export function boardUndelivered(rows: readonly TimelineRow[]): BoardUndelivered
       });
     } else if (row.kind === "batch") {
       const { counters } = row;
-      if (counters.delivered >= counters.total) {
+      const handedOver = row.messages.filter((view) => isHandedOver(view.strip)).length;
+      if (counters.delivered + handedOver >= counters.total) {
         continue;
       }
       const waiting = counters.total - counters.delivered - counters.givenUp;
@@ -158,7 +161,7 @@ export function boardUndelivered(rows: readonly TimelineRow[]): BoardUndelivered
         progress: {
           delivered: counters.delivered,
           total: counters.total,
-          givenUp: counters.givenUp,
+          givenUp: counters.givenUp - handedOver,
         },
       });
     }
@@ -205,10 +208,12 @@ export const BOARD_STALE_AFTER_MS = 30_000;
 
 //   live        the stream is open and spoke within BOARD_STALE_AFTER_MS
 //   connecting  nothing heard yet: the first round is under way
-//   silent      the stream has been silent longer, or the client lost it and is retrying
+//   silent      the stream is open and has been silent longer
+//   lost        the client lost the stream and is retrying (P5-03: a sentence of its own, not a
+//               count from zero); after BOARD_STALE_AFTER_MS without a word it is silent too
 //   offline     no hub answers (the sync client's unreachable)
 //   loggedOut   the hub wants a login or is in setup mode: the gate shows its card
-export type BoardFreshness = "live" | "connecting" | "silent" | "offline" | "loggedOut";
+export type BoardFreshness = "live" | "connecting" | "silent" | "lost" | "offline" | "loggedOut";
 
 export function boardFreshness(
   phase: SyncPhase,
@@ -222,7 +227,7 @@ export function boardFreshness(
     case "setup":
       return "loggedOut";
     case "stale":
-      return "silent";
+      return lastHeardAt !== null && nowMs - lastHeardAt > BOARD_STALE_AFTER_MS ? "silent" : "lost";
     case "live":
       return lastHeardAt !== null && nowMs - lastHeardAt > BOARD_STALE_AFTER_MS ? "silent" : "live";
     case "idle":

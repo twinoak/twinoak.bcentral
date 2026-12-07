@@ -69,6 +69,7 @@ describe("the status blocks", () => {
     expect(tables[0]?.rows[1]).toEqual([
       "wlan-ap",
       "staff wifi",
+      "rtw88_8821au",
       "00:c0:ca:11:22:33",
       "192.168.4.1",
       "up",
@@ -182,7 +183,7 @@ describe("the status blocks", () => {
     expect(text.split("\n")[0]).toBe("Network");
     expect(text).toContain("Staff wifi: BCentral-GVF");
     expect(text).toContain("Interfaces");
-    expect(text).toContain("wlan-up | uplink | 00:c0:ca:44:55:66 | 10.0.0.17 | up");
+    expect(text).toContain("wlan-up | uplink | mt76x0u | 00:c0:ca:44:55:66 | 10.0.0.17 | up");
     expect(text).toContain("Wifi clients");
     expect(text).toMatch(/^measured \d/m);
   });

@@ -186,8 +186,9 @@ export async function assignContact(
   });
 }
 
-// Releases a contact from a point: appends `assignment` false. Allowed on a closed point too
-// (a radio that moves on after the point was closed is released, not left hanging); refused
+// Releases a contact from a point: appends `assignment` false. Allowed on a closed point too:
+// closePoint releases everybody after the close (points.ts, P5-03), and a contact another device
+// assigned while the close was on its way is released by hand. Refused
 // when the contact is not assigned to the point now.
 export async function releaseContact(
   store: JournalStore,

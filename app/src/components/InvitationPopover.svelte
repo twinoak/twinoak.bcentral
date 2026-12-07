@@ -3,9 +3,10 @@
   // logged-in staff device can mint a 6-digit invitation code, shown large with a 5-minute
   // countdown and "new code"; the newcomer types it into their enrol card. The code is also
   // readable on the board (P4-13) when an operator turns it on there. The hub records this
-  // device as the voucher.
+  // device as the voucher. At the hub's cap on open codes (P5-02) the refusal is a sentence with
+  // the minutes to wait.
   import { t } from "../i18n/index.svelte.ts";
-  import { countdown, spacedCode } from "../lib/invitation.ts";
+  import { countdown, pausedMinutes, spacedCode } from "../lib/invitation.ts";
   import { auth, ownOrigin, sync } from "../sync/index.ts";
   import type { Invitation } from "../sync/auth.svelte.ts";
   import Icon from "./Icon.svelte";
@@ -30,9 +31,13 @@
     try {
       invitation = await auth.createInvitation(sync.activeHub()?.origin ?? ownOrigin);
     } catch (failure) {
-      error = t("invite.failed", {
-        error: failure instanceof Error ? failure.message : String(failure),
-      });
+      const minutes = pausedMinutes(failure);
+      error =
+        minutes === null
+          ? t("invite.failed", {
+              error: failure instanceof Error ? failure.message : String(failure),
+            })
+          : t("invite.paused", { minutes });
     } finally {
       busy = false;
     }

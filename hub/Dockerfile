@@ -8,7 +8,7 @@
 # Base images are pinned by digest (docs/security.md); the tag each digest was taken from is
 # in the comment next to it, and Dependabot proposes the moves (.github/dependabot.yml).
 
-# ---- the app: Vite build at base "/" (the hub serves it at the root, not at the Pages path) ----
+# ---- the app: Vite build at base "/", where the hub serves it ----
 # node:22-bookworm-slim
 FROM --platform=$BUILDPLATFORM node:26-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS app
 WORKDIR /src/app
@@ -19,7 +19,7 @@ COPY app/ ./
 ARG VERSION=0.0.0-dev
 ARG GIT_SHA=unknown
 ENV GITHUB_SHA=$GIT_SHA
-RUN npm run build -- --base=/ \
+RUN npm run build \
  && printf '%s' "$VERSION" > dist/version.txt
 
 # ---- the hub: the SDK restores and publishes for the target architecture ----------------------

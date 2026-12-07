@@ -21,7 +21,7 @@ import {
 import type { JournalStore } from "./journalStore.ts";
 import { entriesForPoint } from "./journalView.ts";
 import { appendNote } from "./manual.ts";
-import { closePoint, openPoint } from "./points.ts";
+import { closePoint, openPoint, reopenPoint } from "./points.ts";
 import { recordByHand } from "./record.ts";
 import { validateJournalEntry } from "./schema.ts";
 import type { JournalEntry } from "./types.ts";
@@ -167,7 +167,43 @@ describe("assign and release", () => {
     await expect(
       assignContact(store, point, { operator: "Bo", registerEntryId: HANS }),
     ).rejects.toBeInstanceOf(AssignmentError);
-    // A release is allowed on a closed point: Grethe moves on.
+    store.close();
+  });
+
+  it("closing a point releases everybody on it, one entry each; reopening assigns nobody (P5-03)", async () => {
+    const { store, grethe, point } = await rig();
+    await assignContact(store, point, { operator: "Bo", registerEntryId: grethe });
+    await assignContact(store, point, { operator: "Bo", registerEntryId: HANS });
+    const closed = await closePoint(store, point, { operator: "Carl", reason: "Træet er væk" });
+    expect(closed).toMatchObject({ type: "status_change", newStatus: "closed" });
+    const releases = (await store.entriesReferringTo(point.id)).filter(
+      (entry) => entry.type === "assignment" && entry.assigned === false,
+    );
+    expect(releases.map((entry) => entry.counterpartyId).sort()).toEqual([grethe, HANS].sort());
+    expect(releases.every((entry) => entry.operator === "Carl")).toBe(true);
+    const entries = await store.entriesForIncident(INCIDENT);
+    expect(assignedContacts(entries, point.id)).toEqual([]);
+    // The other point Hans is on is untouched.
+    expect(currentAssignments(entries, HANS)).toEqual([W.courier2Point]);
+    const before = await store.lastDeviceSeq();
+    await reopenPoint(store, point, { operator: "Carl" });
+    expect(await store.lastDeviceSeq()).toBe(before + 1);
+    expect(assignedContacts(await store.entriesForIncident(INCIDENT), point.id)).toEqual([]);
+    store.close();
+  });
+
+  it("a release is allowed on a closed point: an assignment that arrived after the close", async () => {
+    const { store, grethe, point } = await rig();
+    await closePoint(store, point, { operator: "Bo", reason: "Træet er væk" });
+    // As another device's entry, merged after the close: assignContact refuses it here.
+    await store.appendEntry({
+      incidentId: INCIDENT,
+      operator: "Anne",
+      type: "assignment",
+      refersTo: point.id,
+      counterpartyId: grethe,
+      assigned: true,
+    });
     const released = await releaseContact(store, point, {
       operator: "Bo",
       registerEntryId: grethe,

@@ -73,6 +73,9 @@ describe("the board (P4-13)", () => {
     expect(page).toContain("quietRadios(register, heard, {");
     expect(page).toContain("operatorOnDuty(entries, current)");
     expect(page).toContain("sync.revision();");
+    // The open operation, not this browser's selection (P5-03).
+    expect(page).toContain("pickBoardIncident(incidents, openIds)");
+    expect(page).not.toContain("currentIncidentId");
     expect(page).toContain("hubRadio.revision();");
     expect(page).toContain("radioChip({");
     expect(page).toContain("uplinkChipModel({");
@@ -104,7 +107,8 @@ describe("the board (P4-13)", () => {
 
   it("says when the stream has been silent for 30 s with the one band of the design", () => {
     expect(read("lib/board.ts")).toContain("export const BOARD_STALE_AFTER_MS = 30_000;");
-    expect(page).toContain('{#if freshness === "silent" || freshness === "offline"}');
+    expect(page).toContain("{#if bandText() !== null}");
+    expect(page).toContain('t("board.lostBand")');
     expect(page).toContain('class="board-band"');
     expect(page).toContain("data-board-band={freshness}");
     const css = read("styles/components.css");
@@ -152,6 +156,8 @@ describe("the board (P4-13)", () => {
       "board.operator",
       "board.live",
       "board.silentBand",
+      "board.lost",
+      "board.lostBand",
       "board.offlineBand",
       "board.clockLocal",
       "board.undelivered.progress",

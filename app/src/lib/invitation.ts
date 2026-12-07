@@ -1,6 +1,8 @@
 // The invitation popover's countdown (P4-06, "Let someone in"): a code is valid five minutes
 // from minting (contract: Invitation.expiresAt); the popover shows what is left and says when
-// it is gone. Pure.
+// it is gone; and the minutes to wait when the hub makes no code (P5-03). Pure.
+
+import { HubRequestError } from "../sync/hubClient.ts";
 
 export const INVITATION_MINUTES = 5;
 
@@ -21,6 +23,17 @@ export function countdown(expiresAt: string, nowMs: number): Countdown {
     text: `${minutes}:${String(seconds).padStart(2, "0")}`,
     expired: left === 0,
   };
+}
+
+// The whole minutes until the hub makes a code again, when it refused with 429
+// `invitations_paused` — the cap on open codes, or the pause after wrong guesses: the code is the
+// same for both — and null for any other failure.
+export function pausedMinutes(failure: unknown): number | null {
+  if (!(failure instanceof HubRequestError) || failure.code !== "invitations_paused") {
+    return null;
+  }
+  const seconds = failure.details["retryAfterSeconds"];
+  return Math.max(1, Math.ceil((typeof seconds === "number" ? seconds : 60) / 60));
 }
 
 // The code as it is read across the table: "483 920".

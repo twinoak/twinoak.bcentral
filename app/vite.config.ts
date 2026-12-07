@@ -4,11 +4,6 @@ import { defineConfig } from "vitest/config";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { VitePWA } from "vite-plugin-pwa";
 
-// The app is deployed to GitHub Pages as a project site, so the production build lives under
-// the repository's path. The dev server stays at "/". With a custom domain this becomes "/"
-// (deploy/README.md).
-const PAGES_BASE = "/twinoak.bcentral/";
-
 // Version shown in the UI (lib/version.ts): package.json version, the short commit hash and
 // the build time, fixed when the build runs.
 function appVersion(): string {
@@ -58,11 +53,10 @@ function hubProxy(
   );
 }
 
-export default defineConfig(({ command, isPreview }) => ({
-  // The built files reference PAGES_BASE, so `vite preview` must serve them there too;
-  // only the dev server runs at "/". Open http://localhost:4173/twinoak.bcentral/ after
-  // `npm run preview`.
-  base: command === "build" || isPreview ? PAGES_BASE : "/",
+export default defineConfig({
+  // The hub serves the app at its root (P5-03; the Pages path of phases 0-3 is gone), so the
+  // build, the preview and the dev server all live at "/".
+  base: "/",
   define: {
     __APP_VERSION__: JSON.stringify(appVersion()),
     __APP_COMMIT__: JSON.stringify(appCommit()),
@@ -114,4 +108,4 @@ export default defineConfig(({ command, isPreview }) => ({
     include: ["src/**/*.test.ts"],
     environment: "node",
   },
-}));
+});

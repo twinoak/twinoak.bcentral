@@ -142,6 +142,11 @@ describe("the other screens (P2-04)", () => {
     expect(page).toContain('<th scope="rowgroup" colspan="6">');
     expect(page.match(/t\("send\.retry"\)/g)).toHaveLength(1);
     expect(page).toContain('t("queue.retryAll"');
+    // P5-03: a waiting row can be taken out, the estimate is lib/queueEstimate.ts's, and the
+    // compose card has the journal's Point select.
+    expect(page).toContain("await hubRadio.cancel(id)");
+    expect(page).toContain("earliestMs(queue, id, nowMs)");
+    expect(read("components/BatchComposeForm.svelte")).toContain("data-point-select");
     expect(page).toContain('t("queue.pausedShort")');
     expect(page).toContain("composeOpen = false");
     const form = read("components/BatchComposeForm.svelte");

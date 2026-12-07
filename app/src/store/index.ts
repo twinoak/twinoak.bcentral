@@ -3,6 +3,7 @@
 // openJournalStore() with a fake IndexedDB.
 
 import { settings, updateSettings } from "../lib/settings.svelte.ts";
+import { noteExport } from "../lib/boxGuards.svelte.ts";
 import { now } from "../lib/clock.svelte.ts";
 import { currentIncidentId, onCurrentIncidentChange } from "../lib/currentIncident.svelte.ts";
 import { loadDeviceKey } from "../lib/deviceKey.ts";
@@ -80,11 +81,14 @@ export const drillMode: DrillMode = createDrillMode({
 // Builds, validates and downloads the export file; returns its name. With `scope`, the file
 // holds the drills only or the real incidents only (P1-05: the incident switcher passes the
 // current incident's kind, so a drill's export never carries the real journal and the real
-// journal's export never carries a drill); without it, everything.
+// journal's export never carries a drill); without it, everything. The download is noted for
+// the factory reset, which wants a fresh one (P5-03, lib/boxGuards.svelte.ts).
 export async function exportJournal(scope?: { drill: boolean }): Promise<string> {
   const store = await journalStore();
   const envelope = await store.exportEnvelope(scope);
-  return downloadEnvelope(envelope);
+  const filename = downloadEnvelope(envelope);
+  noteExport(scope, Date.now());
+  return filename;
 }
 
 // --- print (P1-04) ----------------------------------------------------------------------
@@ -229,7 +233,8 @@ export async function openPoint(origin: JournalEntry, title: string): Promise<Jo
   return await openPointWithStore(store, origin, { operator: settings.operatorName.trim(), title });
 }
 
-// Closed with a reason (required); the point stays in the journal, closed.
+// Closed with a reason (required); the point stays in the journal, closed, and everybody on it
+// is released (P5-03).
 export async function closePoint(point: JournalEntry, reason: string): Promise<JournalEntry> {
   const store = await journalStore();
   return await closePointWithStore(store, point, {

@@ -418,6 +418,16 @@ from the text above, and why; the reports under `tasks/phase-2/reports/` have th
   wizard itself enrols nobody. The certificate card has **Renew now**: a toast, then "renewal
   started at …" under the rows, which follow the box's status when the renewal is done. In the
   devices table the box's own row reads "the box itself".
+- The polish list (P5-03, 2026-12-07): the board at `xl` between 1600 and 2199 px puts the latest
+  lines under the other two columns, across the width, with the header's chips on a line of their
+  own and the quiet strip at one line; everywhere else the strip wraps to a second line. A stream
+  that drops says so in the band ("The connection to the box was lost — trying again").
+  The handover's unanswered list is `.rows-in` — time, who, text — with no empty status column.
+  The queue's rows have **Take out**, and Retry puts the message back; "Send to all" has the Point
+  select. **Renew now** has the days left and Let's Encrypt's limit beside it and, above 60 days,
+  asks for a second press; the factory reset says whether the journal was exported and otherwise
+  takes the phrase "uden eksport". The wizard's done screen stops asking once the box has switched
+  and gives the new address.
 - The other screens: table rows are `--s-1` tall in padding (32 px) so fifteen register and
   twelve queue rows fit a 720 px screen; the send-to-all compose card folds once a batch is
   queued and reopens from the queue's title; the handover's row actions were always shown

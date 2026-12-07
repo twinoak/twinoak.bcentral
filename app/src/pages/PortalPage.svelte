@@ -499,6 +499,21 @@
             {/if}
           </div>
         {/if}
+        <div class="field">
+          <label for="cert-email">{t("box.wizard.certificate.email")}</label>
+          <input
+            id="cert-email"
+            type="email"
+            autocomplete="off"
+            maxlength="254"
+            bind:value={drafts.certEmail}
+            aria-invalid={faultText("certEmail") !== null}
+          />
+          <span class="field-help">{t("box.wizard.certificate.emailHelp")}</span>
+          {#if faultText("certEmail") !== null}
+            <span class="field-error"><Icon name="warning" />{faultText("certEmail")}</span>
+          {/if}
+        </div>
         {@render actions(false, true)}
       </form>
     {:else}
@@ -554,10 +569,9 @@
         {#if step === "done"}
           <h3>{t("box.wizard.done.title")}</h3>
           <p class="msg msg-ok" data-wizard-done>
-            <Icon name="check" />{t("box.wizard.done.switching", {
-              ssid: drafts.ssid,
-              url: wizard.boxUrl(),
-            })}
+            <Icon name="check" />{wizard.modeSwitched()
+              ? t("box.wizard.done.switched", { url: wizard.boxUrl() })
+              : t("box.wizard.done.switching", { ssid: drafts.ssid, url: wizard.boxUrl() })}
           </p>
           <dl class="dl">
             <dt>{t("box.wizard.done.uplink")}</dt>

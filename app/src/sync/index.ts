@@ -10,6 +10,7 @@ import { t } from "../i18n/index.svelte.ts";
 import { isEnrolled, setEnrolled, settings } from "../lib/settings.svelte.ts";
 import { readStorage, writeStorage } from "../lib/storage.ts";
 import { journalStore } from "../store/index.ts";
+import { handoffReason } from "../store/handoff.ts";
 import { resendByHand as resendWithStore, type CourierHandoff } from "../store/handover.ts";
 import type { JournalEntry, Transport } from "../store/types.ts";
 import { createAuth } from "./auth.svelte.ts";
@@ -218,7 +219,7 @@ export function boxErrorText(error: unknown): string {
 // The courier copy of a given-up radio message (P3-01, P3-07; the reason on the original is the
 // hub's to write since P4-06): the copy and its point are this device's records and are written
 // first; then the hub is asked to record the reason as a give-up. With no hub the copy stands
-// and the reason is not written — the toast says so.
+// and the reason is not written — the toast says so, and the message stays among the undelivered.
 export interface CourierResult extends CourierHandoff {
   givenUp: JournalEntry | null;
   // Why the hub did not write the reason, or null.
@@ -236,9 +237,8 @@ export async function resendByHand(
     body: input.body,
     pointId: input.pointId,
   });
-  const reason = t("handover.givenUp.resentReason", {
-    via: t(`send.transport.${input.transport}`),
-  });
+  // The fixed words the lists read back (store/handoff.ts); the radio was refused above.
+  const reason = handoffReason(input.transport) ?? "";
   try {
     const givenUp = await hubRadio.giveUp(original.id, reason);
     return { ...handoff, givenUp, hubError: null };

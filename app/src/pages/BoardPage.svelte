@@ -38,7 +38,7 @@
     type BoardUndelivered,
   } from "../lib/board.ts";
   import { certChip, uplinkChip } from "../lib/boxStatus.ts";
-  import { currentIncidentId, incidentRevision } from "../lib/currentIncident.svelte.ts";
+  import { incidentRevision } from "../lib/currentIncident.svelte.ts";
   import { formatElapsed } from "../lib/elapsed.ts";
   import { chipClass, DIRECTION_GLYPH, POINT_GLYPH, type ChipTint } from "../lib/journalRows.ts";
   import { batchText, formatDateTime, formatShortTime } from "../lib/journalText.ts";
@@ -79,7 +79,7 @@
   let idle = $state(false);
   let fullscreen = $state(false);
 
-  const current = $derived(pickBoardIncident(incidents, openIds, currentIncidentId()));
+  const current = $derived(pickBoardIncident(incidents, openIds));
   const drill = $derived(isDrill(current));
   const labels = $derived(new Map(register.map((entry) => [entry.id, entry.label])));
   const rows = $derived(buildTimeline(entries));
@@ -142,7 +142,7 @@
   const liveTint = $derived<ChipTint>(
     freshness === "offline"
       ? "danger"
-      : freshness === "silent" || freshness === "loggedOut"
+      : freshness === "silent" || freshness === "lost" || freshness === "loggedOut"
         ? "warn"
         : "neutral",
   );
@@ -157,7 +157,7 @@
     return failure instanceof Error ? failure.message : String(failure);
   }
 
-  async function reload(selectedId: string | null) {
+  async function reload() {
     try {
       const list = await listIncidents();
       const open = new Set<string>();
@@ -168,13 +168,27 @@
       }
       register = await listRegister();
       heard = await lastHeardByCounterparty();
-      const picked = pickBoardIncident(list, open, selectedId);
+      const picked = pickBoardIncident(list, open);
       entries = picked === null ? [] : await entriesForIncident(picked.id);
       incidents = list;
       openIds = open;
       loadError = null;
     } catch (failure) {
       loadError = t("journal.loadFailed", { error: describe(failure) });
+    }
+  }
+
+  // The band's sentence, or null while there is nothing to say.
+  function bandText(): string | null {
+    switch (freshness) {
+      case "silent":
+        return t("board.silentBand", { elapsed: silentFor });
+      case "lost":
+        return t("board.lostBand");
+      case "offline":
+        return t("board.offlineBand");
+      default:
+        return null;
     }
   }
 
@@ -185,7 +199,7 @@
     sync.revision();
     hubRadio.revision();
     incidentRevision();
-    void reload(currentIncidentId());
+    void reload();
   });
 
   $effect(() => {
@@ -339,6 +353,8 @@
         return t("board.connecting");
       case "silent":
         return t("board.silent", { elapsed: silentFor });
+      case "lost":
+        return t("board.lost");
       case "offline":
         return t("sync.offline");
       default:
@@ -449,17 +465,15 @@
   </header>
 
   <!-- The staleness band (docs/design.md "As built", P4-13): warn after 30 s without a word
-       from the stream, danger when no hub answers. -->
-  {#if freshness === "silent" || freshness === "offline"}
+       from the stream and at once when the stream is lost, danger when no hub answers. -->
+  {#if bandText() !== null}
     <p
       class="board-band"
       data-board-band={freshness}
       data-tint={freshness === "offline" ? "danger" : "warn"}
       role="status"
     >
-      <Icon name="warning" />{freshness === "offline"
-        ? t("board.offlineBand")
-        : t("board.silentBand", { elapsed: silentFor })}
+      <Icon name="warning" />{bandText()}
     </p>
   {/if}
 

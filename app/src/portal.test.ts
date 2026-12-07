@@ -154,7 +154,14 @@ describe("the box portal's screens (P4-10)", () => {
     expect(page).toContain("boxPortal.syncPeerNow(peer.id)");
     expect(page).toContain("boxPortal.reboot()");
     expect(page).toContain("boxPortal.factoryReset(resetConfirm)");
-    expect(page).toContain('resetConfirm !== "factory reset" || !presenceOpen');
+    // The reset's guard and the second press on "Renew now" (P5-03, lib/boxGuards.svelte.ts).
+    expect(page).toContain("if (!canReset(Date.now()))");
+    expect(page).toContain("disabled={busy || !canReset(nowMs)}");
+    expect(page).toContain("await exportJournal()");
+    expect(page).toContain("if (!renewalAllowed(daysLeft, renewAskedAt, pressedAt))");
+    expect(page).toContain("bind:value={drafts.certEmail}");
+    expect(read("pages/PortalPage.svelte")).toContain("bind:value={drafts.certEmail}");
+    expect(read("components/DevicesCard.svelte")).toContain("device.sessions ??");
     expect(page).toContain('<input id="box-box-name" type="text" readonly');
     expect(page).toContain('hashFor("boxStatus")');
     const devices = read("components/DevicesCard.svelte");

@@ -82,6 +82,9 @@ export interface BoxPortal {
   // GET /box/presence (P4-18): the window without a session, on a box in setup mode; null when
   // the hub answers 404 (any other state) or cannot be asked.
   presence(): Promise<Presence | null>;
+  // Whether the box has left setup mode (P5-03), asked without a session: GET /box/presence is
+  // 404 in every other state. Null when the box cannot be asked.
+  leftSetup(): Promise<boolean | null>;
   // POST /box/certificate/renew (P4-18): the agent starts `box-cert force`; the cert block as
   // it stands (the outcome lands in the status later).
   renewCertificate(): Promise<CertBlock>;
@@ -225,6 +228,15 @@ export function createBoxPortal(deps: BoxPortalDeps): BoxPortal {
     }
   }
 
+  async function leftSetup(): Promise<boolean | null> {
+    try {
+      await require().get("/box/presence");
+      return false;
+    } catch (error) {
+      return translateBoxError(error).status === 404 ? true : null;
+    }
+  }
+
   function startPolling(intervalMs = STATUS_POLL_MS): () => void {
     let stopped = false;
     const timer = setInterval(() => {
@@ -264,6 +276,7 @@ export function createBoxPortal(deps: BoxPortalDeps): BoxPortal {
     applyPeer,
     refreshStatus,
     presence,
+    leftSetup,
     renewCertificate: () => call<CertBlock>((client) => client.post("/box/certificate/renew")),
     applyStatus: set,
     startPolling,

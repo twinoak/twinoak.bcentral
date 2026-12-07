@@ -6,8 +6,10 @@
   // the portal: the status page first, the versions and Download status, the certificate's
   // facts, the devices with the password changes (components/DevicesCard.svelte), the peers with
   // pairing and Sync now, SSH with a pasted public key, reboot, and the factory reset with the
-  // typed confirmation and the presence window (contract: 403 presence_required without the
-  // button). The rules are lib/boxConfig.ts's; the refusals read through boxErrorText.
+  // typed confirmation, the presence window (contract: 403 presence_required without the
+  // button) and a fresh export or the typed "uden eksport" (P5-03, lib/boxGuards.svelte.ts, as
+  // is "Renew now" asking twice with many days left). The rules are lib/boxConfig.ts's; the
+  // refusals read through boxErrorText.
   import { untrack } from "svelte";
   import { t, language } from "../i18n/index.svelte.ts";
   import {
@@ -30,12 +32,22 @@
     type ConfigDrafts,
     type Faults,
   } from "../lib/boxConfig.ts";
+  import {
+    RENEW_AGAIN_MS,
+    RESET_PHRASE,
+    WITHOUT_EXPORT_PHRASE,
+    exportIsFresh,
+    lastExportAt,
+    renewalAllowed,
+    resetAllowed,
+  } from "../lib/boxGuards.svelte.ts";
   import { certChip, formatAt, peerOutcomeText } from "../lib/boxStatus.ts";
   import { generateSecret } from "../lib/generate.ts";
   import { setKitLabel } from "../lib/kitLabel.svelte.ts";
   import { hashFor } from "../lib/router.svelte.ts";
   import { showToast } from "../lib/toast.svelte.ts";
   import type { ApplyPhase } from "../lib/wizard.svelte.ts";
+  import { exportJournal } from "../store/index.ts";
   import type { ApplyResult, HubVersion, Peer } from "../sync/boxTypes.ts";
   import { boxErrorText, boxPortal, isAdmin, onBox, sync } from "../sync/index.ts";
   import ApplyProgress from "../components/ApplyProgress.svelte";
@@ -65,16 +77,25 @@
   let actionError: string | null = $state(null);
   let rebootAsked = $state(false);
   let resetConfirm = $state("");
+  let resetWithoutExport = $state("");
   let resetDone = $state(false);
+  let exportError: string | null = $state(null);
   // "Renew now" (P4-18): the refusal's sentence, and the time the box took the request.
   let renewError: string | null = $state(null);
   let renewStartedAt: string | null = $state(null);
+  // The first press with more than sixty days left (ms); a second within a minute goes through.
+  let renewAskedAt: number | null = $state(null);
+  // Ticks once a second: the export and the first press expire on screen.
+  let nowMs = $state(Date.now());
 
   const status = $derived(boxPortal.status());
   const admin = $derived(isAdmin());
   const here = $derived(onBox());
   const cert = $derived(status === null ? null : certChip(status.cert));
   const presenceOpen = $derived(status?.presence.open ?? false);
+  const daysLeft = $derived(status?.cert?.daysLeft ?? null);
+  const renewAsked = $derived(renewAskedAt !== null && nowMs - renewAskedAt <= RENEW_AGAIN_MS);
+  const exportFresh = $derived(exportIsFresh(lastExportAt(), nowMs));
   const faults = $derived({
     association: checkAssociation(drafts),
     wifi: checkWifi(drafts),
@@ -168,6 +189,13 @@
     }
   });
 
+  $effect(() => {
+    const timer = setInterval(() => {
+      nowMs = Date.now();
+    }, 1000);
+    return () => clearInterval(timer);
+  });
+
   // One card's Apply: the whole configuration with this card's fields as typed, then the agent.
   async function applyCard(card: CardName) {
     if (hasFaults(faults[card]) || busy) {
@@ -226,8 +254,23 @@
     }
   }
 
+  // The line beside "Renew now": the days left, and Let's Encrypt's limit.
+  function renewText(): string {
+    const limit = t("box.cert.renewLimit");
+    return daysLeft === null || daysLeft < 0
+      ? limit
+      : `${t("box.cert.renewDays", { n: daysLeft })} ${limit}`;
+  }
+
   // POST /box/certificate/renew: the agent runs lego now; the card's rows move when it is done.
+  // With more than sixty days left the first press only asks.
   async function renewNow() {
+    const pressedAt = Date.now();
+    if (!renewalAllowed(daysLeft, renewAskedAt, pressedAt)) {
+      renewAskedAt = pressedAt;
+      return;
+    }
+    renewAskedAt = null;
     busy = true;
     renewError = null;
     try {
@@ -269,9 +312,36 @@
     }
   }
 
+  function canReset(atMs: number): boolean {
+    return resetAllowed({
+      confirm: resetConfirm,
+      presenceOpen,
+      exportedAt: lastExportAt(),
+      withoutExport: resetWithoutExport,
+      nowMs: atMs,
+    });
+  }
+
+  // Everything this browser holds, real operations and drills: the box is about to lose it.
+  async function exportAll() {
+    busy = true;
+    exportError = null;
+    try {
+      const filename = await exportJournal();
+      nowMs = Date.now();
+      showToast(t("journal.exported", { filename }));
+    } catch (failure) {
+      exportError = t("journal.exportFailed", {
+        error: failure instanceof Error ? failure.message : String(failure),
+      });
+    } finally {
+      busy = false;
+    }
+  }
+
   async function factoryReset(event: SubmitEvent) {
     event.preventDefault();
-    if (resetConfirm !== "factory reset" || !presenceOpen) {
+    if (!canReset(Date.now())) {
       return;
     }
     busy = true;
@@ -575,6 +645,12 @@
               <Icon name="retry" />{t("box.cert.renewNow")}
             </button>
           </div>
+          <p class="msg" data-cert-renew-limit>{renewText()}</p>
+          {#if renewAsked}
+            <p class="msg msg-warn" role="status" data-cert-renew-again>
+              <Icon name="warning" />{t("box.cert.renewAgain", { n: daysLeft ?? 0 })}
+            </p>
+          {/if}
           {#if renewError !== null}
             <p class="msg msg-danger" role="alert" data-cert-renew-error>
               <Icon name="warning" />{renewError}
@@ -644,6 +720,23 @@
             {/if}
           </div>
         {/if}
+        <div class="field">
+          <label for="box-cert-email">{t("box.wizard.certificate.email")}</label>
+          <input
+            id="box-cert-email"
+            type="email"
+            autocomplete="off"
+            maxlength="254"
+            bind:value={drafts.certEmail}
+            aria-invalid={faultText(faults.certificate, "certEmail") !== null}
+          />
+          <span class="field-help">{t("box.wizard.certificate.emailHelp")}</span>
+          {#if faultText(faults.certificate, "certEmail") !== null}
+            <span class="field-error"
+              ><Icon name="warning" />{faultText(faults.certificate, "certEmail")}</span
+            >
+          {/if}
+        </div>
         {@render applyActions("certificate")}
       </form>
 
@@ -855,6 +948,45 @@
               presenceOpen ? "box.reset.presenceOpen" : "box.reset.presenceClosed",
             )}
           </p>
+          <!-- The journal goes with the box: a fresh export, or the phrase that says no (P5-03). -->
+          <p
+            class="msg"
+            class:msg-ok={exportFresh}
+            class:msg-warn={!exportFresh}
+            role="status"
+            data-reset-export={exportFresh ? "fresh" : "missing"}
+          >
+            <Icon name={exportFresh ? "check" : "warning"} />{t(
+              exportFresh ? "box.reset.exportFresh" : "box.reset.exportMissing",
+            )}
+          </p>
+          {#if exportError !== null}
+            <p class="msg msg-danger" role="alert"><Icon name="warning" />{exportError}</p>
+          {/if}
+          <div class="form-actions">
+            <button
+              type="button"
+              class="btn"
+              disabled={busy}
+              onclick={exportAll}
+              data-reset-export-now
+            >
+              <Icon name="export" />{t("journal.export")}
+            </button>
+          </div>
+          {#if !exportFresh}
+            <div class="field">
+              <label for="box-reset-without-export">{t("box.reset.withoutExportLabel")}</label>
+              <input
+                id="box-reset-without-export"
+                type="text"
+                autocomplete="off"
+                bind:value={resetWithoutExport}
+                placeholder={WITHOUT_EXPORT_PHRASE}
+              />
+              <span class="field-help">{t("box.reset.withoutExportHelp")}</span>
+            </div>
+          {/if}
           <div class="field">
             <label for="box-reset-confirm">{t("box.reset.confirmLabel")}</label>
             <input
@@ -862,7 +994,7 @@
               type="text"
               autocomplete="off"
               bind:value={resetConfirm}
-              placeholder="factory reset"
+              placeholder={RESET_PHRASE}
             />
             <span class="field-help">{t("box.reset.confirmHelp")}</span>
           </div>
@@ -870,7 +1002,7 @@
             <button
               type="submit"
               class="btn btn-danger"
-              disabled={busy || resetConfirm !== "factory reset" || !presenceOpen}
+              disabled={busy || !canReset(nowMs)}
               data-factory-reset
             >
               {t("box.reset.action")}

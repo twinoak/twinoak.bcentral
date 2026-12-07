@@ -28,6 +28,7 @@
 // assignment per pair (store/assignments.ts) and shown as chips on the point. Selecting a
 // point is a filter over the list (entriesForPoint, at the end of this file).
 
+import { isHandoffReason } from "./handoff.ts";
 import { DRILL_PREFIX } from "./outgoing.ts";
 import { hasStatusChain, isLater, latestStatusChange, statusOf } from "./status.ts";
 import type { JournalEntry, RegisterEntry, Status } from "./types.ts";
@@ -178,6 +179,14 @@ export function statusStrip(changes: readonly JournalEntry[]): StripItem[] {
     items.push({ kind: "waiting", at: null, attempt, text: null });
   }
   return items;
+}
+
+// Whether a message was handed over (P5-03, handoff.ts): its latest transition is a give-up whose
+// reason is the courier handoff's. A retry afterwards starts a new run and it is an ordinary
+// message again.
+export function isHandedOver(strip: readonly StripItem[]): boolean {
+  const last = strip[strip.length - 1];
+  return last?.kind === "given_up" && isHandoffReason(last.text);
 }
 
 // --- rows ----------------------------------------------------------------------------------
@@ -472,7 +481,8 @@ export function countNewRows(rows: readonly TimelineRow[], seen: ReadonlySet<str
 // --- undelivered messages --------------------------------------------------------------------
 
 // A radio message_out that is not at the recipient's radio yet (text-protocol.md v2): pending
-// or sent (the receipt still out), or given up, which the card flags rather than hides.
+// or sent (the receipt still out), or given up, which the card flags rather than hides — unless
+// it was handed over to a courier (isHandedOver, P5-03): the copy's point is the follow-up then.
 // Delivered is the end of the chain and takes the message out of the list; whether it was
 // acted on is a point's business. A message by phone, courier or verbal has no status and
 // is never an item (P3-07): what it needs followed up is a point.
@@ -526,13 +536,17 @@ export function undeliveredItems(entries: readonly JournalEntry[]): Map<string, 
     if (status === null || !UNDELIVERED_STATUSES.includes(status)) {
       continue;
     }
+    const strip = statusStrip(transitions.get(entry.id) ?? []);
+    if (isHandedOver(strip)) {
+      continue;
+    }
     const items = groups.get(entry.counterpartyId) ?? [];
     items.push({
       message: entry,
       text: currentText(entry, corrections.get(entry.id) ?? []),
       status,
       givenUp: status === "given_up",
-      strip: statusStrip(transitions.get(entry.id) ?? []),
+      strip,
     });
     groups.set(entry.counterpartyId, items);
   }
