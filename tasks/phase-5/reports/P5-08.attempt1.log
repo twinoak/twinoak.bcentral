@@ -1,0 +1,21 @@
+﻿# P5-08 attempt 1 - exit 0 - 6 min - model claude-opus-5-5 - session 9dcd81e2-dcf6-46fa-9bff-9f5b8f0102e2 - turns 55 - cost USD 3.2892697999999996 - models used: claude-opus-5-5
+
+P5-08 is done. I read all 691 Danish strings added or changed since P4-00, rewrote 144 and left 547 alone. It's committed as `96236b8` on `task/P5-08-danish-review`; the tree is clean and nothing is left running.
+
+`npm run check`, `test` (773 passed), `lint` and `format:check` all pass. `npm run screenshots` rebuilt the 94 captures without page errors. I didn't run the e2e suite, since the task's verify list doesn't include it; it reads its button names from `da.json`.
+
+The before/after table, sorted by screen, is in `tasks/phase-5/reports/P5-08.md`. The staff will notice these most:
+- **Revoking a device:** the button now says "Sp├ªr" instead of "Tilbagekald".
+- **Letting someone in:** "Lad nogen komme ind" is now "Luk nogen ind".
+- **Kit label:** the box must be online "mindst hver 60. dag", because "inden for 60 dage" could be read as just once.
+- **Journal entries:** an entry is now a "post" in all the phase-4 strings, and a DNS record is a "record".
+
+`tasks/CONVENTIONS.md` had no glossary to extend, so I added a "Danish words" section. The staff guide is in English, and the Danish words it quotes still match the screens, so I left it unchanged.
+
+The report also lists English strings that are unclear themselves, and that the app has no singular forms ("1 dage tilbage").
+
+Questions for you:
+- Should the projector board still be called "Tavlen"? In a room with a whiteboard, that means the whiteboard; "Storsk├ªrmen" would avoid the mix-up. I left it as it is.
+- Should releasing a contact from a point still be "L├©sn"? "L├©sn Peter" sounds like untying him, and "Frig├©r" is the alternative. I kept it because the task files chose it and a test checks for it.
+
+## stderr
