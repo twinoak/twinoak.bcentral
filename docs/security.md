@@ -46,6 +46,11 @@ box itself as a device on a network.
   "Enrol this device" with the admin password — and the way back in when every enrolled
   device is gone, so the chain can always be restarted from the kit label.
 
+Both passwords work on every hub of the association because their hashes, never the passwords,
+travel between the hubs: the box pushes them with `POST /sync/passwords` (hub role only, the
+newest change wins) when it pairs and in every sync round, and a changed password logs that role
+out on the receiving hub too.
+
 Per-person accounts are not needed for a staff of ten at a table; the operator name on each
 entry is who typed it, the enrolled device is where. If an association later wants
 individual logins, the device model stays and accounts come in front of it (phase 5).

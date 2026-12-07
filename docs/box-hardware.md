@@ -54,8 +54,10 @@ reason for the 6.18 kernel requirement above.
   which only happens when a USB 3 device is active — both adapters are USB 2.0 devices, so
   nothing in this box signals SuperSpeed. The rule that follows: **never plug a USB 3 device
   (stick, SSD) into the box while it is operating.** The udev port paths for `wlan-ap` /
-  `wlan-up` are the two blue ports; `/dev/meshcore` is matched by the T096's USB vendor id, not
-  its port.
+  `wlan-up` are the two blue ports (**to be confirmed on the real box**: the two `ID_PATH`
+  values in `box/udev/70-bcentral-wifi.rules` are reasoned, not read — `docs/manual-acceptance.md`
+  §13); `/dev/meshcore` is matched by the T096's USB vendor id alone (`239a`), not its port,
+  product id or serial number, so any T096 works.
 - AP on **5 GHz, channel 36** (non-DFS), **20 MHz**, `country_code=DK`, WPA2-PSK, `ieee80211ac=1`;
   2.4 GHz channel 6 as the fallback when the adapter's phy lists no channel 36. One hostapd
   configuration for both drivers: `nl80211`, nothing driver-specific, no 80 MHz, no `vht_capab`

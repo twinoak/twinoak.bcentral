@@ -16,7 +16,7 @@ The text is sent as typed, with one exception: in a drill incident it is prefixe
 (the on-air word is the same in both UI languages). No numbering, no markers.
 
 Length: a MeshCore text message is at most 160 bytes of UTF-8. Danish letters cost two bytes
-each; the drill prefix costs seven. The hub counts bytes and refuses over the limit.
+each; the drill prefix costs eight. The hub counts bytes and refuses over the limit.
 
 ## Incoming: field → staff
 

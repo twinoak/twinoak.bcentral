@@ -1,0 +1,235 @@
+# Manual acceptance of phase 4
+
+Written 2026-12-07 (P5-00) from the "manual check pending" lines of the phase-4 reports, in the
+order the maintainer meets them. Each line has a command to run or a field to write down
+(`Record:`). The id in brackets is the report the line closes: copy the result into the *Verify*
+section of `tasks/phase-4/reports/<id>.md`. Nothing here has been run on hardware yet.
+
+Never record a token, a pairing code, a password or a passphrase. The examples use the box name
+`test` and the domain `bcentral.dk`. "On the box" means over SSH (`ssh box@192.168.4.1`), which is
+off until it is turned on under Settings → Box; "on the workstation" is the admin's own machine.
+
+## 1. Before the box
+
+- [ ] [P4-07] On the workstation: `gh run list --workflow e2e.yml --branch main --limit 3`.
+      Record: green or red, minutes of the first cold run.
+- [ ] [P4-22] `gh run list --workflow hub.yml --branch main --limit 3`.
+      Record: green or red on the GitHub runner.
+- [ ] [P4-08, P4-19] Build the box image: `gh workflow run box.yml -f hub_version=<tag> -f version=<version>`
+      (the hub image must be on GHCR first, P5-09; the local build is in `box/build.md`).
+      Record: run URL, build minutes, image size, the result lines of `verify-image.txt`.
+- [ ] [P4-11] The internet hub from an empty host: `deploy/README.md`, steps 1–6, with a clock.
+      Record: minutes, host OS version, any step that did not work as written.
+- [ ] [P4-11] The restore drill: `deploy/README.md`, step 7.
+      Record: the two `identity` outputs (they must be equal).
+- [ ] [P4-11] Delegate `box.bcentral.dk` to deSEC (`deploy/README.md`, step 8), then
+      `dig +short NS box.bcentral.dk`. Record: the two nameservers, the date.
+- [ ] [P4-11] `export DESEC_MANAGE_TOKEN=…`, then `deploy/box-add.sh test`; keep the DNS token for
+      the wizard. Record: the date, and any step that failed.
+- [ ] [P4-11] `dig +short A test.box.bcentral.dk`. Record: the address (expected `192.168.4.1`).
+
+## 2. Flash and first boot
+
+- [ ] [P4-08] `sha256sum -c <image>.img.xz.sha256`, then write the image to the NVMe with Raspberry
+      Pi Imager, no customisation. Record: image version, imager version.
+- [ ] [P4-08] Boot with no SD card. Record: seconds from power to `BCentral-setup` on the air
+      (about two minutes expected), the LED's pattern (slow blink expected).
+- [ ] [P4-08] From a laptop on `BCentral-setup`: `curl -s http://192.168.4.1/healthz`.
+      Record: the answer, and whether `http://192.168.4.1` shows the wizard.
+
+## 3. Wizard and first device, from an iPad
+
+The wizard is run **without a pairing code**; section 4 says why.
+
+- [ ] [P4-10] The whole path with a clock: join `BCentral-setup`, wizard, apply, join the staff
+      wifi, print the label. Record: minutes (ten is the goal), iPad model, iPadOS version.
+- [ ] [P4-18] Press the box's button while the welcome step is open. Record: seconds until the step
+      says the button was pressed, and whether the password field was disabled until then.
+- [ ] [P4-10] Safari on plain `http://192.168.4.1`. Record: anything it blocked or warned about.
+- [ ] [P4-10] The move from `BCentral-setup` to the staff SSID. Record: whether the iPad needed
+      help to switch, and what the wizard said meanwhile.
+- [ ] [P4-10] Print the kit label from the iPad. Record: printer, readable or not.
+- [ ] [P4-18] Open `https://test.box.bcentral.dk` and use "Enrol this device" with the admin
+      password. Record: minutes from apply until the certificate was there, the result.
+- [ ] [P4-18] Let a laptop in with a code from the first device. Record: the result.
+
+## 4. Pairing: the same association id on both hubs
+
+The box's compose file passes no `BCENTRAL_ASSOCIATION_ID` and the wizard has no field for it, so
+the box mints its own id on first start. An internet hub with another id refuses the box's devices
+and entries. Until that is fixed, the internet hub takes the box's id. These steps come from
+reading the code and have not been run.
+
+- [ ] [P4-11] Turn SSH on under Settings → Box (paste a public key), then on the box:
+      `sudo docker logs bcentral-hub 2>&1 | grep 'for association'`.
+      Record: the association id (it is not a secret).
+- [ ] [P4-11] On the internet hub host: `sudo bcentral box list`. Record: the output. **Go on only
+      if no box is paired and the hub holds no journal**; the next step deletes its store.
+- [ ] [P4-11] `cd /opt/bcentral && sudo docker compose down && sudo docker volume rm bcentral_hub-data`,
+      put `BCENTRAL_ASSOCIATION_ID=<the box's id>` in `hub.env`, then `sudo docker compose up -d`
+      and `sudo docker compose logs hub | grep 'for association'`.
+      Record: the id in the log (the same as the box's).
+- [ ] [P4-11] On the workstation: `ssh hub.bcentral.dk sudo bcentral box add test`, and type the
+      fresh code under Settings → Box. Record: seconds until it was paired.
+- [ ] [P4-12] Write a note on the box, then `ssh hub.bcentral.dk sudo bcentral box list` and log in
+      on `https://hub.bcentral.dk` with the association's staff password.
+      Record: seconds until the note was there, the chip's text.
+
+## 5. The box from the inside
+
+- [ ] [P4-19] `lsusb`. Record: the two wifi ids (`0bda:0811` or `0e8d:7610`), the T096's vendor and
+      product id (vendor `239a` expected).
+- [ ] [P4-19] `sudo dmesg | grep -E 'rtw88|mt76'` and `lsmod | grep -E '8821au|8812au|88XXau'`.
+      Record: the drivers that bound; any out-of-tree module (`rtw88_8821au` is the in-tree one).
+- [ ] [P4-19] `sudo jq '.interfaces[] | {name, driver}' /data/status.json`. Record: the output.
+- [ ] [P4-19] `sudo jq .ap /data/status.json` and `iw dev wlan-ap info`.
+      Record: band and channel (5 GHz, 36 expected), width.
+- [ ] [P4-08] `ls -l /dev/meshcore` and `journalctl -b -u ModemManager`.
+      Record: the target device, whether ModemManager touched it.
+- [ ] [P4-08] `findmnt /`, `findmnt /data`, `cat /proc/cmdline`. Record: root type and options.
+- [ ] [P4-08] `sudo touch /x`, `sudo touch /data/x`, reboot, `ls -l /x /data/x`. The report expects
+      the write to `/` to fail; on a tmpfs overlay it may succeed and be gone after the reboot.
+      Record: what happened to each file.
+- [ ] [P4-08] `df -h /data` and `swapon --show`. Record: size of `/data` (the rest of the disk),
+      swap (none).
+- [ ] [P4-08] Pull the power while a note is being written, boot, then `journalctl -b | grep -i fsck`.
+      Record: the fsck lines, whether every acknowledged entry was there.
+- [ ] [P4-08] `sudo box-eeprom check`, `sudo box-eeprom apply`, reboot.
+      Record: EEPROM version before and after.
+- [ ] [P4-09] Choose an existing WLAN as uplink in the portal and apply; from a laptop on the box's
+      wifi: `curl -sI https://example.org`. Record: seconds until the uplink was up, the status line.
+- [ ] [P4-09] Unplug the uplink adapter; `sudo jq .uplink /data/status.json` on the box and
+      `dig +short @192.168.4.1 test.box.bcentral.dk` on the laptop. Record: seconds until
+      `up: false` (the report says 2; the agent writes every 10), the address.
+- [ ] [P4-09] `vcgencmd get_throttled`, `sudo nvme smart-log /dev/nvme0n1`,
+      `sudo hostapd_cli -i wlan-ap all_sta`. Record: each output beside what the status page shows.
+- [ ] [P4-09] Plug in a phone with USB tethering; `nmcli device status`.
+      Record: phone, interface name, whether the tethering profile matched.
+
+## 6. Certificate and domain
+
+- [ ] [P4-11] On the box's wifi:
+      `openssl s_client -connect test.box.bcentral.dk:443 -servername test.box.bcentral.dk </dev/null | openssl x509 -noout -serial -enddate -issuer`.
+      Record: serial, end date, issuer.
+- [ ] [P4-11] Remove the uplink and open `https://test.box.bcentral.dk` on a laptop and an iPad.
+      Record: certificate accepted or not on each, the days left on the status page.
+- [ ] [P4-11] `sudo ls -lR /data/lego` on the box and `sudo ls -la /opt/bcentral /etc/bcentral` on
+      the internet hub. Record: owner and mode of the key on the box; that the hub has no DNS
+      credential and no box key.
+- [ ] [P4-18] Press **Renew now** with the uplink in. Record: seconds until the rows changed, the
+      new end date.
+
+## 7. Radio on USB, with a phone
+
+The phone is paired with a second MeshCore radio. Use an operation that is **not** a drill.
+
+- [ ] [P4-04] `sudo docker logs bcentral-hub 2>&1 | grep -E 'companion:|contacts:|clock'`.
+      Record: board, firmware, port, protocol version, clock difference.
+- [ ] [P4-05] The radio page's contact line. Record: known, registered, max; whether a contact added
+      in the register is on the radio with the right name.
+- [ ] [P4-05] Send a message from the iPad. Record: seconds to `delivered`, whether the text arrived
+      exactly as typed.
+- [ ] [P4-07] The same message on the other screens. Record: seconds from the phone receiving it to
+      `delivered` on all three (the harness allows 2 s; is that right on the Pi?).
+- [ ] [P4-00] Reply "R1" from the phone. Record: seconds until it shows, and that it is an ordinary
+      incoming row that changes no status.
+- [ ] [P4-00] Turn the field radio off and send. Record: minutes until given up, the actions offered
+      (Retry and Correct; Give up while pending or sent), its place on the handover.
+- [ ] [P4-05] `python3 -c "print('a'*159)"`, send the text. Record: delivered or the failure's text.
+- [ ] [P4-05] `python3 -c "print('a'*160)"`, send the text. Record: delivered or the failure's text
+      (today `send failed: payload is 173 bytes, max 172` is expected).
+- [ ] [P4-04] Unplug the companion, wait, plug it in. Record: the chip's reason (`unplugged` or
+      `lost`), seconds until connected again, whether the hub container restarted
+      (`sudo docker ps --filter name=bcentral-hub`).
+- [ ] [P4-14] Assign the field radio to a point and send from the phone;
+      `sudo docker logs bcentral-hub 2>&1 | grep message_in | tail -3`.
+      Record: the `[points …]` part, seconds until the laptop's point filter shows the line.
+
+## 8. Time under the sky
+
+- [ ] [P4-15] Outdoors, no uplink, after a cold boot: `chronyc tracking` and `chronyc sources`.
+      Record: board, firmware, minutes from boot until `GNSS` is the reference (5 at most expected).
+- [ ] [P4-15] `sudo jq .time /data/status.json`. Record: `source` (`gnss`), `gnssOffsetMs` at boot
+      and once every ten minutes for an hour.
+- [ ] [P4-15] Write a note, export the journal, find the note in the file.
+      Record: its `clockTrust` (`ntp` expected), the clock chip's colour.
+- [ ] [P4-15] Plug the uplink in; `chronyc sources`. Record: minutes until NTP is preferred,
+      `gnssOffsetMs` (within a second).
+- [ ] [P4-15] Indoors, no uplink; `sudo jq .time /data/status.json`.
+      Record: minutes until `source` is `rtc`.
+- [ ] [P4-15] `ls -l /run/chrony.meshcore.sock`. Record: owner and mode.
+
+## 9. The laptop taken home
+
+- [ ] [P4-06] Enrol an iPad with a code read aloud across the table and send a radio message from
+      it. Record: the result.
+- [ ] [P4-06] Take an enrolled laptop off the box's wifi and onto the internet.
+      Record: seconds until it says "via internet hub", and that it asked only for the staff password.
+- [ ] [P4-06] Write a note at home. Record: seconds until it is on the box.
+
+## 10. The projector
+
+- [ ] [P4-13] `https://test.box.bcentral.dk/#/board`, then "Open the board, extra large", read from
+      6 m. Record: projector resolution, the size chosen, readable or not, rows shown.
+- [ ] [P4-13] `curl -s -D - -o /dev/null https://test.box.bcentral.dk/auth/me | grep -i '^date'`
+      beside the board's clock. Record: the difference in seconds.
+
+## 11. The deployed hub, the headers and the ports
+
+- [ ] [P4-17] `deploy/check-headers.sh https://hub.bcentral.dk`. Record: the output.
+- [ ] [P4-17] On the box's wifi: `deploy/check-headers.sh https://test.box.bcentral.dk --code <6 digits>`,
+      then revoke the throwaway device in the portal. Record: the output without the code.
+- [ ] [P4-17] SSH turned off, on the box's wifi: `sudo nmap -sS -sU --top-ports 100 192.168.4.1`.
+      Record: the open ports. Expected: TCP 53, 80, 443; UDP 53, 67 and 123 (the box is the table's
+      time server). A dropped UDP port reads `open|filtered`.
+- [ ] [P4-17] From the uplink's network: `sudo nmap -Pn -sS -sU --top-ports 100 <the box's uplink address>`.
+      Record: the open ports (none expected).
+
+## 12. The repository
+
+- [ ] [P4-20] `deploy/check-repo-settings.sh`. Record: the four lines.
+- [ ] [P4-20] Settings → Pages → Source: None; delete the `github-pages` environment; then
+      `gh api repos/twinoak/twinoak.bcentral/environments --jq '.environments[].name'`.
+      Record: the output (no `github-pages`).
+- [ ] [P4-21] Close secret-scanning alert 1, the hashes of two fixture passwords that guard nothing
+      outside the e2e stack:
+      `gh api -X PATCH repos/twinoak/twinoak.bcentral/secret-scanning/alerts/1 -f state=resolved -f resolution=used_in_tests`.
+      Record: the date.
+
+## 13. Questions the hardware answers
+
+The numbers are `docs/open-questions.md` §3.
+
+- [ ] [P4-05, 3.5] From section 7's two sends. Record: the longest text that got through, and so
+      whether the limit or the hub's `MaxFrameLength` changes.
+- [ ] [P4-15, 3.18] From section 8. Record: whether the T096 sets its clock from the fix, whether it
+      also sets it backwards, and the command that reports the fix (P5-06 looks it up).
+- [ ] [P4-09] UPS fuel gauge: `sudo i2cdetect -y 1`, `sudo i2cget -y 1 0x36 0x08 w`.
+      Record: address (`0x36`), version (not zero).
+- [ ] [P4-09] `sudo jq .power /data/status.json` on mains at 100 %, then one and five minutes after
+      mains is pulled. Record: charge and `source` each time, any charger state the HAT reports.
+- [ ] [P4-08] The HAT under load: `vcgencmd get_throttled` with both adapters and the radio active.
+      Record: the value, the HAT's measured continuous output (5 V/5 A needed).
+- [ ] [P4-09] `sudo poweroff` on battery. Record: whether the HAT cuts or keeps the 5 V with
+      `POWER_OFF_ON_HALT`, and how the box starts again.
+- [ ] [P4-08] The power button while running. Record: what one press, a second press and a long
+      press each do (the wizard's text follows from it).
+- [ ] [P4-19] Netplan: after an uplink apply, `ls -l /etc/netplan/` and `nmcli connection show`;
+      again after a reboot and after a second apply. Record: files written, whether the uplink
+      survived both.
+- [ ] [P4-08] udev paths: `for i in /sys/class/net/wl*; do udevadm info -q property "$i" | grep -E '^(ID_PATH|INTERFACE)='; done`,
+      then swap the two plugs, reboot and run it again. Record: the two `ID_PATH` values for
+      `box/udev/70-bcentral-wifi.rules`, and whether the names followed the ports.
+- [ ] [P4-19] `systemd-analyze blame | head -20` on a second boot. Record: first-boot units that run
+      again under the overlay.
+- [ ] [P4-19] `lsinitramfs /boot/firmware/initramfs_2712 | grep -i resize`. Record: what would read
+      the `resize` word.
+- [ ] [P4-08] Firefox on the setup wifi. Record: version, and whether it accepts the probe body
+      `success` without a newline.
+
+## 14. Last of all: the lost box
+
+- [ ] [P4-11] On the workstation, with `lego` installed: `deploy/box-remove.sh test`.
+      Record: the output, the exit code, whether the CA revoked the certificate.
+- [ ] [P4-11] `ssh hub.bcentral.dk sudo bcentral box list` and `dig +short A test.box.bcentral.dk`.
+      Record: the box is revoked, the name is gone.

@@ -97,7 +97,11 @@ hands do more than they should. Tasks are added as the findings come in.
 Decided 2026-12-05 after the first drill (`docs/architecture-v2.md`): a Raspberry Pi in the
 kit is the staff wifi, the journal of record and **the owner of the companion radio**; every
 browser — iPads included — is a client of it. The same hub container runs on the internet as
-a peer. Tasks are written as the design settles; the first ones:
+a peer.
+
+**Every task in the table is done** and merged (2026-12-07). The walkthrough below on real hardware
+is pending: `docs/manual-acceptance.md`. What the reports left over is
+[phase 5a](#phase-5a--the-review-of-phase-4-planned-2026-12-07).
 
 | Task | Delivers | Depends on |
 | --- | --- | --- |

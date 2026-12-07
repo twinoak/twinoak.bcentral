@@ -409,6 +409,15 @@ from the text above, and why; the reports under `tasks/phase-2/reports/` have th
   (the rule tags it). The switcher lists the open operation and then the closed ones under
   "Closed — reading only", and while one is open the create form and Reopen give way to one
   sentence naming it.
+- The portal's first ten minutes (P4-18, 2026-12-07): the wizard's welcome step has three states —
+  waiting for the box, press the button, the button was pressed — read live from the box before
+  any login, and the setup password's field is disabled until the third, with its help line
+  saying what opens it. The pairing wait counts in words ("… 12 s of at most 90 s"), and its
+  timeout says how long it waited. The done screen ends with "The first device" as three numbered
+  steps (open the box's address, "Enrol this device" with the admin password, then codes); the
+  wizard itself enrols nobody. The certificate card has **Renew now**: a toast, then "renewal
+  started at …" under the rows, which follow the box's status when the renewal is done. In the
+  devices table the box's own row reads "the box itself".
 - The other screens: table rows are `--s-1` tall in padding (32 px) so fifteen register and
   twelve queue rows fit a 720 px screen; the send-to-all compose card folds once a batch is
   queued and reopens from the queue's title; the handover's row actions were always shown

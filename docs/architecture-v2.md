@@ -72,6 +72,10 @@ learned on its own.
 - `GET /sync/since?device=<id>&seq=<n>` per known device, and a summary endpoint listing the
   peer's devices with their highest `deviceSeq`, so a sync is "give me everything I have not
   seen", deterministic and resumable.
+- `GET /sync/register`, `/sync/devices` and `/sync/incidents`: what can change is pulled by
+  `updatedAt`, page by page, before the entries; the summary names the newest `updatedAt` of
+  each. Enrolled devices are the association's data like the register, so a device let in at the
+  table is known on the internet hub; only a hub pushes them (`POST /sync/devices`).
 - `POST /sync/entries` with an envelope (the export format); the peer unions, validates
   every entry against the schema, and answers with what it already had.
 - `GET /events` (SSE): new entries as they land, so every screen at the table shows the same
