@@ -1,0 +1,21 @@
+﻿# P5-07 attempt 1 - exit 0 - 27 min - model claude-opus-5-5 - session d162b858-04fe-4f40-b85c-9220e5791cca - turns 149 - cost USD 5.580886200000001 - models used: claude-opus-5-5
+
+P5-07 is built and committed on `task/P5-07-e2e-growth-and-ci-speed`, but one acceptance line is still open: the link to this branch's own CI run.
+
+I did not push the branch. Local `main` was 22 commits ahead of `origin/main` at the start, so a push would have published those commits to the public repository. To close the line, run `git push origin task/P5-07-e2e-growth-and-ci-speed` and add the App and Hub run links to the report. Until then the "after" CI times are unmeasured, and the new browser-install action has never run on a GitHub runner.
+
+**Verified locally**
+- **e2e:** `npm run e2e` gives 24 passed in 2.6 minutes, both with the default build and with prebuilt images.
+- **App and hub:** the app's `check`, `lint`, `format:check` and `test` all exit 0, and `dotnet test` gives 399 passed.
+- **Image builds:** with unchanged sources and a local cache standing in for GitHub's, the hub image drops from 45 s to 20 s and the fake companion from 20 s to 8 s.
+
+**What changed**
+- **Walkthrough:** it now includes the projector board and a failover between the two hubs. In the failover, B was live on the internet hub 1.1 s after the box stopped, and everyone was back on the box 3.2 s after it started.
+- **e2e addresses:** both hubs in the failover now run over HTTPS under `*.bcentral.localhost`, because the session cookie only works across hubs on the same site. No hub code changed.
+- **CI:** in the last E2E run on `main`, installing the browser took 561 of 763 seconds, so that install is now cached along with the images. Task branches run the checks, lint, unit tests and hub tests.
+
+**Fix next:** a client that is already live when the box is paired does not learn about the internet hub until its next sync round. A laptop that only reads, or the board, therefore has no failover until then. The e2e test gets around this by pressing "Sync now" on B first.
+
+No containers, builders or `.env` files from this work are left. The report is `tasks/phase-5/reports/P5-07.md`.
+
+## stderr
