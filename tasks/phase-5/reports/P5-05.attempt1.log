@@ -1,0 +1,24 @@
+﻿# P5-05 attempt 1 - exit 0 - 34 min - model default - session 369dff4d-216e-4751-8c46-de969c1e0d15 - turns 284 - cost USD 18.547579799999994 - models used: claude-fable-5-2
+
+P5-05 is built and committed as `f192e65` on `task/P5-05-box-agent-and-image-follow-through`, not merged. The tree is clean and nothing of this run is left running (the build container is removed).
+
+**Verify:** `box/check.sh` passes (431 checks), and the agent's 78 tests, the contract lint, the hub tests (374) and the app tests (773) are green. A local image build passed `box/verify-image.sh`: the full build took 1025 s and gave 768 MB. The image actually verified is a `--continue` rebuild of the box's stage from the final tree (342 s, 772 MB), not a second from-scratch build.
+
+Three things you should know before merging:
+
+1. **Every boot of a box was a first boot to systemd.** pi-gen leaves the machine id uninitialised and the overlay root forgets it, so PID 1's preset pass re-enabled `ssh`, avahi, bluetooth and the apt timers at each start. Masking the `ConditionFirstBoot` units, as the task asked, was not enough, so I also added a preset file that says `disable *`. `verify-image.sh` now runs the pass on a copy of the image and fails if it adds a link. What this meant on a running box needs the Pi ÔÇö it is the first manual check in the report.
+2. **The Ethernet fallback's link-local setting was never in force.** The new keyfile validator showed NetworkManager silently drops `link-local=fallback` from `box-eth0.nmconnection`; the keyfile wants `4`. Fixed. Whether the address then survives the 20 s DHCP timeout is a real-box question I did not guess at.
+3. **`box/check.sh` was red on `main`** before this task: P5-02 changed the contract's SSID and passphrase patterns and the agent's copies had not followed. They have now.
+
+Where I departed from the task's wording:
+
+- **Reconcile measure:** the agent compares against the applied configuration (`/data/box/applied.json`), not a saved `box.json` nobody applied.
+- **LED words:** `led` has eight words rather than six ÔÇö `presence` and `error` added so `box-led` reads one field only. `presence` now outranks `error`, following the README rather than the old script.
+- **Kernel pin:** it is a check that stops the build, not an install.
+- **Contract:** it gains `led`, three reconcile fields and `system.swapBytes`, all optional. The hub's code is untouched.
+- **Hostname:** P4-09 already set it from `/data` at boot; I added a test and changed no code.
+- **Unrequested additions:** three rows in `docs/decisions.md`, and a line in `docs/security.md` about port 80.
+
+The report is `tasks/phase-5/reports/P5-05.md`. It lists the follow-ups (the app does not show the new fields; `box-led`'s `error` pattern is now up to 10 s behind), the manual checks pending, and the "after the real box" list untouched.
+
+## stderr
