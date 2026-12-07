@@ -130,11 +130,6 @@ test("1. two contexts log in: A as the first device, B with A's invitation code"
   await expectRadio(a, "connected");
   const code = await mintInvitation(a);
   await enrolWithCode(b, code, "E2E B");
-  // Found by this harness (P4-07 report, follow-ups): after a code enrolment nothing restarts
-  // the sync client, so the chip reads "Not logged in" until the page is reloaded or the tab
-  // changes visibility. The reload stands in for the fix; remove it when sync/index.ts runs a
-  // round after auth.enrol() and auth.loginWithPassword() succeed.
-  await b.reload();
   await expectSyncLive(b);
   await expectRadio(b, "connected");
 });

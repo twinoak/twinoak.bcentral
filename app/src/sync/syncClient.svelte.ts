@@ -19,6 +19,13 @@
 // logged. The state is visible: phase, the active hub, when the last round finished, when the
 // next attempt is, how many of this device's entries still wait to be pushed.
 //
+// Since P5-01: the client stays alive at `loggedOut` — a login or an enrolment (sync/auth's
+// onLoggedIn) calls syncNow() and the round runs at once, no page load; flush() runs the pending
+// push now and waits for it, so a radio action never names an incident or a contact the hub has
+// not been told about; a heartbeat's `at` goes to onHeartbeat (the board's clock); the device
+// rows of /sync/devices are kept in memory for Settings → Hub; and a replaced register entry is
+// told to the operator only when this device had written it.
+//
 // A factory over injected clients, an EventSource factory and a clock, so the tests run against
 // hubs in memory with fake timers; sync/index.ts builds the app's.
 
@@ -93,6 +100,8 @@ export interface SyncDeps {
   onBox?: (hub: KnownHub, status: unknown) => void;
   onDevice?: (hub: KnownHub, device: unknown) => void;
   onPeer?: (hub: KnownHub, peer: unknown) => void;
+  // A heartbeat of the stream (P5-01): the hub's `at` and this PC's clock when it arrived.
+  onHeartbeat?: (hub: KnownHub, at: string, receivedAt: number) => void;
   onNotice?: (notice: SyncNotice) => void;
   log?: (line: string) => void;
 }
@@ -116,6 +125,13 @@ export interface SyncClient {
   syncNow(): Promise<void>;
   // A local write: the push runs shortly (coalesced).
   localWrite(): void;
+  // The pending push now (P5-01): when a local write has not been pushed yet, a round is run
+  // (or the one under way is followed by another) and waited for; with nothing pending it
+  // returns at once. A radio action calls it first, so the hub knows what the action names.
+  flush(): Promise<void>;
+  // The association's devices as the hub lists them at /sync/devices (P5-01: Settings → Hub),
+  // by name; empty until the first round of this page load.
+  devices(): Device[];
   // The active hub's client, or null while none is reachable.
   activeClient(): HubClient | null;
 }
@@ -183,13 +199,23 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
     replaced: 0,
   });
   let revision = $state(0);
+  // The hub's device rows, whole (the store keeps the export's smaller shape): read in the
+  // first round of a page load whatever the watermark says, then kept by the pulls and the
+  // `device` events.
+  let deviceRows: Device[] = $state.raw([]);
+  let devicesRead = false;
 
   const failures = new Map<string, number[]>();
   // The hubs declared unreachable and not heard from since.
   const down = new Set<string>();
   let started = false;
-  let running = false;
+  // The loop under way, or null: a second caller asks for one more attempt and waits for it.
+  let loop: Promise<void> | null = null;
   let wanted = false;
+  // Local writes counted, and how many of them a finished push had read: while the two differ
+  // something written here has not reached the hub (flush() runs a round then).
+  let writes = 0;
+  let pushedWrites = 0;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let writeTimer: ReturnType<typeof setTimeout> | null = null;
   let probeTimer: ReturnType<typeof setInterval> | null = null;
@@ -202,6 +228,13 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
 
   function bump(patch: Partial<SyncStats>) {
     stats = { ...stats, ...patch };
+  }
+
+  function noteDevice(device: Device) {
+    const others = deviceRows.filter((row) => row.deviceId !== device.deviceId);
+    deviceRows = [...others, device].sort((a, b) =>
+      a.name === b.name ? (a.deviceId < b.deviceId ? -1 : 1) : a.name < b.name ? -1 : 1,
+    );
   }
 
   // --- the stream ------------------------------------------------------------------------
@@ -257,7 +290,8 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
   }
 
   async function applyEvent(hub: KnownHub, type: string, event: MessageEvent<string>) {
-    lastHeardAt = deps.now();
+    const heardAt = deps.now();
+    lastHeardAt = heardAt;
     armWatchdog();
     const id = Number(event.lastEventId);
     let data: unknown;
@@ -286,7 +320,8 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
           const result = await store.mergeRegisterEntry(data as RegisterEntry);
           if (result.outcome === "accepted") {
             revision += 1;
-            if (result.replaced !== null) {
+            // Told only when this device had written the copy that lost (P5-01).
+            if (result.replaced !== null && result.writtenHere) {
               deps.onNotice?.({ kind: "registerReplaced", count: 1 });
             }
           }
@@ -304,6 +339,7 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
           // a pulled one — and to the portal's list.
           if (isDeviceRow(data)) {
             await store.mergeDevices([exportDevice(data)]);
+            noteDevice(data);
           }
           deps.onDevice?.(hub, data);
           break;
@@ -315,7 +351,13 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
           closeStream();
           void syncNow();
           return;
-        case "heartbeat":
+        case "heartbeat": {
+          const beat = data as { at?: unknown } | null;
+          if (beat !== null && typeof beat === "object" && typeof beat.at === "string") {
+            deps.onHeartbeat?.(hub, beat.at, heardAt);
+          }
+          break;
+        }
         default:
           break;
       }
@@ -463,7 +505,9 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
           marks.registerSince,
           async (entry) => {
             const result = await store.mergeRegisterEntry(entry);
-            if (result.replaced !== null) {
+            // Counted only when this device had written the copy that lost (P5-01): the first
+            // pull of a newer version of a copy that came from a hub is no news.
+            if (result.replaced !== null && result.writtenHere) {
               replaced += 1;
             }
             return result.outcome === "accepted";
@@ -483,18 +527,26 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
         );
       }
       // The devices too (P4-16): their keys go into the export, so a reader can verify it.
-      // Kept in the store's meta in the export's shape; nothing on a screen reads them.
-      if (summary.devicesUpdatedAt !== null && summary.devicesUpdatedAt !== marks.devicesSince) {
+      // Kept in the store's meta in the export's shape, and whole in memory for Settings → Hub
+      // (P5-01): the first round of a page load reads them all, whatever the watermark says.
+      if (
+        summary.devicesUpdatedAt !== null &&
+        (!devicesRead || summary.devicesUpdatedAt !== marks.devicesSince)
+      ) {
         marks.devicesSince = await pullMutable<Device>(
           client,
           "/sync/devices",
           "devices",
-          marks.devicesSince,
+          devicesRead ? marks.devicesSince : null,
           async (device) => {
             await store.mergeDevices([exportDevice(device)]);
+            if (isDeviceRow(device)) {
+              noteDevice(device);
+            }
             return false;
           },
         );
+        devicesRead = true;
       }
 
       // Then every other device's entries above this client's watermark for (hub, device).
@@ -523,6 +575,8 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
       // The push: this device's entries the hub lacks, and the mutable shapes written since
       // the last push.
       const hubHas = summary.devices.find((device) => device.deviceId === mine)?.maxSeq ?? 0;
+      // What is written from here on is the next round's (flush() asks for one).
+      const writesRead = writes;
       const entries = mine === "" ? [] : await store.entriesOfDeviceAbove(mine, hubHas);
       const incidents = await store.incidentsUpdatedAfter(marks.pushedSince);
       const register = await store.registerUpdatedAfter(marks.pushedSince);
@@ -557,6 +611,7 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
         // not a watermark here, says what it holds of this device.
       }
       await saveWatermarks(store, hub.origin, marks);
+      pushedWrites = writesRead;
 
       bump({
         pulled: stats.pulled + pulled,
@@ -622,6 +677,19 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
         movedFrom = active;
       }
       active = hub;
+    } else if (hub !== null && (hub.role !== active?.role || hub.name !== active?.name)) {
+      // The same hub, better known (P5-01): before the login the list holds this origin with no
+      // role; after it the hub has announced itself. The stream stays as it is.
+      active = hub;
+    }
+  }
+
+  // The list is read before the round, and a round's own login is what fills it in: the active
+  // hub takes its row as the list has it once the round has ended.
+  function refreshActive() {
+    const row = deps.hubs().find((h) => h.origin === active?.origin);
+    if (row !== undefined) {
+      switchTo(row);
     }
   }
 
@@ -640,6 +708,7 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
         return;
       }
       if (outcome === "ok") {
+        refreshActive();
         failures.delete(hub.origin);
         down.delete(hub.origin);
         attempt = 0;
@@ -695,29 +764,56 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
     scheduleRetry();
   }
 
+  async function attempts(): Promise<void> {
+    do {
+      wanted = false;
+      await attemptOnce();
+    } while (wanted && started);
+  }
+
+  // One loop at a time: a caller that finds one under way asks it for one more attempt and
+  // waits for the loop, so `await syncNow()` always means "a round that started after I asked
+  // has ended".
   async function syncNow(): Promise<void> {
     if (!started) {
       return;
     }
-    if (running) {
+    if (loop !== null) {
       wanted = true;
+      await loop;
       return;
     }
-    running = true;
+    const mine = attempts();
+    loop = mine;
     try {
-      do {
-        wanted = false;
-        await attemptOnce();
-      } while (wanted && started);
+      await mine;
     } finally {
-      running = false;
+      loop = null;
+    }
+  }
+
+  async function flush(): Promise<void> {
+    if (!started) {
+      return;
+    }
+    if (writes !== pushedWrites) {
+      if (writeTimer !== null) {
+        clearTimeout(writeTimer);
+        writeTimer = null;
+      }
+      await syncNow();
+      return;
+    }
+    // Nothing unread by a push; a round under way may still be sending what it read.
+    if (loop !== null) {
+      await loop;
     }
   }
 
   // While on a fallback hub: the higher hubs, every 30 s; the first that answers is returned to.
   async function probe(): Promise<void> {
     const current = active;
-    if (current === null || running) {
+    if (current === null || loop !== null) {
       return;
     }
     const better = higherHubs(deps.hubs(), current.origin);
@@ -761,6 +857,7 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
   }
 
   function localWrite() {
+    writes += 1;
     bump({ pendingPush: stats.pendingPush + 1 });
     if (writeTimer !== null) {
       return;
@@ -792,6 +889,8 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
     stop,
     syncNow,
     localWrite,
+    flush,
+    devices: () => deviceRows,
     activeClient: () =>
       active === null || phase === "unreachable" || phase === "idle"
         ? null

@@ -57,4 +57,36 @@ describe("the hub's time", () => {
     expect(dateless.offsetMs()).toBeNull();
     expect(lines).toHaveLength(2);
   });
+
+  it("takes the offset off a heartbeat's `at` against this PC's clock at arrival (P5-01), with no request", () => {
+    const requests: string[] = [];
+    const lines: string[] = [];
+    const time = createHubTime({
+      now: () => 0,
+      fetch: async (input) => {
+        requests.push(input);
+        return answer({});
+      },
+      log: (line) => lines.push(line),
+    });
+    // The hub is 90 s ahead of this PC; the heartbeat arrives when the PC reads 19:00:00.250.
+    const arrived = Date.parse("2026-10-28T19:00:00.250Z");
+    expect(time.heartbeat("https://hub.bcentral.dk", "2026-10-28T19:01:30.250Z", arrived)).toBe(
+      true,
+    );
+    expect(time.offsetMs()).toBe(90_000);
+    expect(time.origin()).toBe("https://hub.bcentral.dk");
+    expect(time.calibratedAt()).toBe(arrived);
+    expect(time.now(arrived + 1_000)).toBe(arrived + 91_000);
+    // The next heartbeat replaces it (the PC's clock was set meanwhile: 2 s behind now).
+    expect(
+      time.heartbeat("https://hub.bcentral.dk", "2026-10-28T19:01:45.000Z", arrived + 12_750),
+    ).toBe(true);
+    expect(time.offsetMs()).toBe(92_000);
+    // An `at` that is no time is dropped and the last offset stands.
+    expect(time.heartbeat("https://hub.bcentral.dk", "soon", arrived + 30_000)).toBe(false);
+    expect(time.offsetMs()).toBe(92_000);
+    expect(lines).toHaveLength(1);
+    expect(requests).toEqual([]);
+  });
 });

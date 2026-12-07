@@ -135,6 +135,26 @@ public sealed class SecurityTests : IClassFixture<HubFixture>
         Assert.Contains("connect-src 'self' " + peerOrigin, csp, StringComparison.Ordinal);
     }
 
+    // P5-01: the app's own POSTs carry `Origin` (a browser sends it on every same-origin POST);
+    // the policy admits the hub's own public origin, so the CORS middleware no longer logs a
+    // failed policy for each of them — and still admits nobody else.
+    [Fact]
+    public async Task CORS_admits_the_hubs_own_origin_and_logs_no_failed_policy_for_it()
+    {
+        var client = hub.NewClient();
+        await client.EnrollWithAdminPassword();
+        var before = hub.Logs.Lines.Count;
+        var own = await client.Send(HttpMethod.Post, "/auth/invitations", null, request => request.Headers.Add("Origin", HubFixture.PublicUrl));
+        Assert.Equal(HttpStatusCode.Created, own.StatusCode);
+        Assert.Equal(HubFixture.PublicUrl, own.Headers.GetValues("Access-Control-Allow-Origin").Single());
+        Assert.DoesNotContain(hub.Logs.Lines.Skip(before), line => line.Contains("CORS policy execution failed", StringComparison.Ordinal));
+
+        // The line this test looks for is the one the middleware writes for an origin it refuses.
+        var foreign = await client.Send(HttpMethod.Get, "/healthz", null, request => request.Headers.Add("Origin", "https://evil.example"));
+        Assert.False(foreign.Headers.Contains("Access-Control-Allow-Origin"));
+        Assert.Contains(hub.Logs.Lines.Skip(before), line => line.Contains("CORS policy execution failed", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task No_secret_reaches_the_logs()
     {

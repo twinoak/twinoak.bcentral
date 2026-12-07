@@ -30,6 +30,10 @@ export interface SyncRig {
   additionalHubs: string[];
   radioStates: { hub: KnownHub; state: RadioState }[];
   notices: SyncNotice[];
+  // Every heartbeat the sync client handed on (P5-01: the board's clock).
+  heartbeats: { hub: KnownHub; at: string; receivedAt: number }[];
+  // The origins a card let this browser in on, in order (P5-01: auth's onLoggedIn).
+  loggedIn: string[];
   log: string[];
   client: (origin: string) => HubClient;
   // Enrols the browser on the box with the invitation code: the test's "a device at the table".
@@ -71,6 +75,11 @@ export async function syncRig(options: { now?: () => number } = {}): Promise<Syn
     return held;
   };
   let hubsJson: string | null = null;
+  // The app's wiring (sync/index.ts, P5-01): a card that lets the browser in runs a round, and
+  // the heartbeats go where a test can read them.
+  const rounds: { sync: SyncClient | null } = { sync: null };
+  const heartbeats: { hub: KnownHub; at: string; receivedAt: number }[] = [];
+  const loggedIn: string[] = [];
   const auth = createAuth({
     origin: BOX,
     client,
@@ -83,6 +92,10 @@ export async function syncRig(options: { now?: () => number } = {}): Promise<Syn
     readHubs: () => hubsJson,
     writeHubs: (json) => {
       hubsJson = json;
+    },
+    onLoggedIn: (origin) => {
+      loggedIn.push(origin);
+      void rounds.sync?.syncNow();
     },
     subtle: crypto.subtle,
   });
@@ -100,8 +113,10 @@ export async function syncRig(options: { now?: () => number } = {}): Promise<Syn
     now,
     onRadio: (hub, state) => radioStates.push({ hub, state }),
     onNotice: (notice) => notices.push(notice),
+    onHeartbeat: (hub, at, receivedAt) => heartbeats.push({ hub, at, receivedAt }),
     log: (line) => log.push(line),
   });
+  rounds.sync = sync;
   // The store's work runs on setImmediate (not faked), the signature on a worker thread: a
   // few event-loop turns and a little real time (node:timers is not the faked global).
   const settle = async (turns = 40) => {
@@ -123,6 +138,8 @@ export async function syncRig(options: { now?: () => number } = {}): Promise<Syn
     additionalHubs,
     radioStates,
     notices,
+    heartbeats,
+    loggedIn,
     log,
     client,
     enrol: async () => {

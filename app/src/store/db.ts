@@ -27,6 +27,10 @@ export const META_SYNC_PREFIX = "sync.";
 // to the export's device shape (types.ts ExportDevice), so an export carries the keys a reader
 // verifies its signatures with.
 export const META_DEVICES = "devices";
+// The ids of the register entries this device has written and no hub's version has replaced
+// since (P5-01), as a JSON array: the "written here" flag of the local register row. The row
+// itself is the contract's shape and carries nothing of its own, so the flag lives beside it.
+export const META_REGISTER_WRITTEN_HERE = "registerWrittenHere";
 
 // The device key as `meta` holds it: the pair, and the device id the hub minted at enrolment.
 export interface StoredDeviceKey {

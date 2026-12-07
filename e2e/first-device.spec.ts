@@ -152,8 +152,6 @@ test("F2. on the operational box a fresh browser enrols as the first device with
   await first.locator("#enrol-admin-password").fill(ADMIN_PASSWORD);
   await first.locator("[data-enrol-admin-submit]").click();
   await expect(first.locator("[data-enrol-card]")).toBeHidden();
-  // The P4-07 follow-up stands for this enrolment too: the reload stands in for the sync restart.
-  await first.reload();
   await expectSyncLive(first);
   timings.push(`F2: the first device was enrolled and live ${Date.now() - started} ms after Enrol`);
   const firstId = await deviceIdOf(first);
@@ -185,7 +183,6 @@ test("F2. on the operational box a fresh browser enrols as the first device with
   await expectSyncLive(first);
   const code = await mintInvitation(first);
   await enrolWithCode(second, code, "E2E anden enhed");
-  await second.reload();
   await expectSyncLive(second);
   await expect(chip(second, "sync")).toBeVisible();
   await first.goto("/#/box");

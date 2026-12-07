@@ -79,21 +79,27 @@ describe("the board (P4-13)", () => {
     expect(page).toContain("<StatusColumnHead />");
     expect(page).toContain("<StatusSlots strip={view.strip} inflightText={inflight(entry.id)} />");
     expect(page).toContain("<StatusSlots counters={row.counters} />");
-    // No polling: the only timers are the two ticks, the clock's recalibration and the cursor.
-    expect(page.match(/setInterval\(/g)).toHaveLength(3);
+    // No polling: the only timers are the two ticks and the cursor (the clock's re-read went
+    // with P5-01: the heartbeat brings the hub's time).
+    expect(page.match(/setInterval\(/g)).toHaveLength(2);
     expect(page).not.toContain("refreshStatus");
     expect(page).not.toContain("syncNow");
   });
 
-  it("the clock is the box's off the Date header of /auth/me, and says when it is the PC's", () => {
-    const time = read("sync/hubTime.svelte.ts");
-    expect(time).toContain('response.headers.get("Date")');
-    expect(time).toContain("/auth/me");
-    expect(time).toContain('cache: "no-store"');
-    expect(page).toContain("hubTime.calibrate(hub.origin)");
+  it("the clock is the hub's off the stream's heartbeat, and says when it is the PC's (P5-01)", () => {
+    const index = read("sync/index.ts");
+    expect(index).toContain("export const hubTime = createHubTime({");
+    expect(index).toContain("hubTime.heartbeat(hub.origin, at, receivedAt);");
+    expect(read("sync/syncClient.svelte.ts")).toContain(
+      "deps.onHeartbeat?.(hub, beat.at, heardAt);",
+    );
+    // The page asks for nothing: no Date-header read, no request of its own.
+    expect(page).not.toContain("calibrate");
+    expect(page).not.toContain("CLOCK_RECALIBRATE_MS");
     expect(page).toContain("hubTime.now(clockMs)");
     expect(page).toContain('data-board-clock-source="local"');
-    expect(read("sync/index.ts")).toContain("export const hubTime = createHubTime({");
+    // The journal's clock keeps the contract's Date header, on an instance of its own.
+    expect(index).toContain("hubTime: journalHubTime,");
   });
 
   it("says when the stream has been silent for 30 s with the one band of the design", () => {

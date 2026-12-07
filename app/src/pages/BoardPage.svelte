@@ -9,9 +9,10 @@
   // revision this page reloads on; a reconnect re-pulls from the last event id by itself),
   // large (the root is 28 or 36 px while this page is shown, styles/tokens.css `data-board-size`,
   // read from `?size=l|xl`). The header carries the incident with the drill chip and tint, the
-  // box's clock (this PC's clock plus the offset off the Date header of /auth/me,
-  // sync/hubTime.svelte.ts — the projector PC's clock is not trusted; a warn chip says when it
-  // is all there is), the radio and uplink chips as the bar reads them (lib/statusChips.ts),
+  // hub's clock (this PC's clock plus the offset off the stream's heartbeat, every 15 s on
+  // whichever hub the stream is on, sync/hubTime.svelte.ts — the projector PC's clock is not
+  // trusted; a warn chip says when it is all there is, as it is until the first heartbeat),
+  // the radio and uplink chips as the bar reads them (lib/statusChips.ts),
   // the operator on duty off the latest handover note, and a live chip; after 30 s without a
   // word from the stream a full-width band says so — the one place a band is right, because
   // on a wall nobody watches a chip (docs/design.md "As built"). The projector's browser is let
@@ -25,7 +26,6 @@
   import StatusSlots from "../components/StatusSlots.svelte";
   import { language, t } from "../i18n/index.svelte.ts";
   import {
-    CLOCK_RECALIBRATE_MS,
     CURSOR_HIDE_MS,
     boardFreshness,
     boardPoints,
@@ -201,18 +201,8 @@
     };
   });
 
-  // The box's time: read when the stream is live on a hub, every ten minutes while it stays
-  // so, and again after every round (a reconnect runs one).
-  $effect(() => {
-    const phase = sync.phase();
-    const hub = sync.activeHub();
-    if (phase !== "live" || hub === null) {
-      return;
-    }
-    void hubTime.calibrate(hub.origin);
-    const timer = setInterval(() => void hubTime.calibrate(hub.origin), CLOCK_RECALIBRATE_MS);
-    return () => clearInterval(timer);
-  });
+  // The hub's time needs nothing from this page (P5-01): every heartbeat of the stream carries
+  // it and sync/index.ts hands it to hubTime.
 
   // The size on the root while the board is shown (tokens.css), re-read when the hash changes.
   $effect(() => {

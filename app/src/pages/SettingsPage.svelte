@@ -9,8 +9,9 @@
   // P4-06 the Radio card is the hub's radio state and the quiet-radio threshold (the send
   // attempts and the gap are the hub's), and the Hub card is the hubs this browser knows —
   // the one it talks to, the announced list, "additional hubs" below it, never above — and
-  // this device as the hub enrolled it, with Log out. The Board card (P4-13) opens the
-  // projector view at one of its two sizes.
+  // this device as the hub enrolled it, with Log out; since P5-01 a Devices line lists the
+  // association's enrolled devices as the hub syncs them (name, let in by whom), read-only.
+  // The Board card (P4-13) opens the projector view at one of its two sizes.
   import { t, language } from "../i18n/index.svelte.ts";
   import { FONT_SIZES, settings, updateSettings, type FontSize } from "../lib/settings.svelte.ts";
   import { clockTrust, setClockConfirmed } from "../lib/clock.svelte.ts";
@@ -22,6 +23,7 @@
   import { updater } from "../lib/updates.svelte.ts";
   import { formatBytes, persistence } from "../lib/persistence.svelte.ts";
   import { auth, hubRadio, isAdmin, onBox, ownOrigin, sync } from "../sync/index.ts";
+  import type { Device } from "../sync/boxTypes.ts";
   import { hubList, normalizeOrigin } from "../sync/hubs.ts";
   import Icon from "../components/Icon.svelte";
   import LanguageSelect from "../components/LanguageSelect.svelte";
@@ -129,6 +131,28 @@
       : null,
   );
   let busy = $state(false);
+
+  // The association's devices as the hub lists them at /sync/devices (P5-01), read-only: who
+  // is let in, and by whom. Revoking is the admin's, on Settings → Box. `lastSeenAt` is a hub's
+  // own and the synced rows do not carry it (contract: Device); it is shown where a row has it.
+  const devices = $derived(sync.devices());
+
+  function voucherText(device: Device): string {
+    switch (device.enrolledBy.kind) {
+      case "invitation": {
+        const voucher = devices.find((row) => row.deviceId === device.enrolledBy.deviceId);
+        return t("box.devices.by.invitation", {
+          name: voucher?.name ?? (device.enrolledBy.deviceId ?? "").slice(0, 8),
+        });
+      }
+      case "setup":
+        return t("box.devices.by.setup");
+      case "admin":
+        return t("box.devices.by.admin");
+      default:
+        return t("box.devices.by.pairing");
+    }
+  }
 
   function saveHub(event: SubmitEvent) {
     event.preventDefault();
@@ -287,6 +311,31 @@
               origin: settings.enrolledOn ?? "",
             })}</span
           >
+        {/if}
+      </dd>
+      <!-- The enrolled devices (P5-01), read-only, as the hub lists them at /sync/devices. -->
+      <dt>{t("settings.hub.devices")}</dt>
+      <dd data-settings-devices>
+        {#if devices.length === 0}
+          <span class="msg">{t("settings.hub.devices.none")}</span>
+        {:else}
+          <ul class="hub-list">
+            {#each devices as device (device.deviceId)}
+              <li data-device={device.deviceId} data-revoked={device.revoked}>
+                {device.name}
+                <span class="row-meta">
+                  {#if device.deviceId === settings.deviceId}· {t("box.devices.thisDevice")}{/if}
+                  · {t("settings.hub.devices.by", { by: voucherText(device) })}
+                  {#if device.lastSeenAt !== undefined}
+                    · {t("settings.hub.devices.lastSeen", {
+                      time: formatInstant(device.lastSeenAt),
+                    })}
+                  {/if}
+                  {#if device.revoked}· {t("settings.hub.devices.revoked")}{/if}
+                </span>
+              </li>
+            {/each}
+          </ul>
         {/if}
       </dd>
     </dl>

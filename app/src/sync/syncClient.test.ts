@@ -5,7 +5,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadDeviceKey } from "../lib/deviceKey.ts";
-import { FakeHub, STAFF_PASSWORD } from "../test-support/fakeHub.ts";
+import { ADMIN_PASSWORD, FakeHub, STAFF_PASSWORD } from "../test-support/fakeHub.ts";
 import {
   BOX,
   BOX_ID,
@@ -17,6 +17,7 @@ import {
 } from "../test-support/syncRig.ts";
 import { openTestStore, steppingClock } from "../test-support/testStore.ts";
 import { hubList } from "./hubs.ts";
+import { createHubRadio, RadioActionError } from "./radio.svelte.ts";
 import { createSyncClient } from "./syncClient.svelte.ts";
 import { loadWatermarks } from "./watermarks.ts";
 
@@ -223,8 +224,8 @@ describe("the sync client", () => {
     expect(rig.sync.activeHub()?.origin).toBe(NET);
     expect(rig.auth.phase()).toBe("password");
     expect(rig.auth.hub()).toBe(NET);
+    // The login itself runs the round (P5-01): nobody calls syncNow.
     expect(await rig.auth.loginWithPassword(STAFF_PASSWORD)).toBe(true);
-    await rig.sync.syncNow();
     await rig.settle();
     expect(rig.sync.phase()).toBe("live");
     expect(rig.sync.activeHub()?.origin).toBe(NET);
@@ -272,10 +273,268 @@ describe("the sync client", () => {
     expect(rig.box.requestsTo("/sync/summary")).toHaveLength(0);
     expect(rig.sync.activeClient()).not.toBeNull();
     await rig.auth.loginWithPassword(STAFF_PASSWORD);
-    await rig.sync.syncNow();
     await rig.settle();
     expect(rig.sync.phase()).toBe("live");
     expect(rig.box.requestsTo("/sync/summary")).toHaveLength(1);
+  });
+
+  it("the restart path (P5-01): a client that ended logged out is live within a second of the login — the staff password, a re-enrolment, a code, the admin password — with no page load and no syncNow from the card", async () => {
+    // The staff password: the session is gone and the hub wants the password again.
+    rig.box.sessions.clear();
+    rig.box.knownDevices.clear();
+    rig.sync.start();
+    await rig.settle();
+    expect(rig.sync.phase()).toBe("loggedOut");
+    expect(rig.sync.nextAttemptAt()).toBeNull();
+    // Time passes at "not logged in": the client is alive and waits, it does not give up.
+    await vi.advanceTimersByTimeAsync(120_000);
+    await rig.settle();
+    expect(rig.sync.phase()).toBe("loggedOut");
+    const loggedInAt = Date.now();
+    expect(await rig.auth.loginWithPassword(STAFF_PASSWORD)).toBe(true);
+    await vi.advanceTimersByTimeAsync(999);
+    await rig.settle();
+    expect(rig.sync.phase()).toBe("live");
+    expect(rig.sync.lastSyncedAt()).not.toBeNull();
+    expect(rig.sync.lastSyncedAt()! - loggedInAt).toBeLessThan(1_000);
+    expect(rig.box.streams.size).toBe(1);
+
+    // A rotated key (P4-16): the key store is lost, the id is kept, the card enrols again.
+    await rig.store.deleteMeta("deviceKey");
+    rig.box.sessions.clear();
+    rig.box.dropStreams();
+    await rig.settle();
+    expect(rig.sync.phase()).toBe("loggedOut");
+    expect(rig.auth.phase()).toBe("enrol");
+    const id = rig.deviceId();
+    rig.box.mintInvitation("555555", new Date(Date.now() + 300_000).toISOString());
+    const reEnrolledAt = Date.now();
+    expect(await rig.auth.enrol("555555", "Test browser (again)")).toBe(true);
+    await vi.advanceTimersByTimeAsync(999);
+    await rig.settle();
+    expect(rig.deviceId()).toBe(id);
+    expect(rig.sync.phase()).toBe("live");
+    expect(rig.sync.lastSyncedAt()! - reEnrolledAt).toBeLessThan(1_000);
+
+    // A newcomer with a code: the client started before anyone was let in.
+    const newcomer = await syncRig();
+    await newcomer.auth.start();
+    newcomer.sync.start();
+    await newcomer.settle();
+    expect(newcomer.sync.phase()).toBe("loggedOut");
+    expect(newcomer.auth.phase()).toBe("enrol");
+    // Nobody has said what this origin is yet: the hub announces itself to a session.
+    expect(newcomer.sync.activeHub()?.role ?? null).toBeNull();
+    const joinedAt = Date.now();
+    await newcomer.enrol();
+    await vi.advanceTimersByTimeAsync(999);
+    await newcomer.settle();
+    expect(newcomer.sync.phase()).toBe("live");
+    // The active hub is the row as announced, so the box's chips and Settings → Box show.
+    expect(newcomer.sync.activeHub()?.role).toBe("box");
+    expect(newcomer.sync.lastSyncedAt()! - joinedAt).toBeLessThan(1_000);
+    expect(newcomer.box.requestsTo("/sync/summary")).toHaveLength(1);
+    newcomer.sync.stop();
+    await newcomer.settle();
+    newcomer.store.close();
+
+    // The first device, with the admin password.
+    const first = await syncRig();
+    await first.auth.start();
+    first.sync.start();
+    await first.settle();
+    expect(first.sync.phase()).toBe("loggedOut");
+    const enrolledAt = Date.now();
+    expect(await first.auth.enrolWithAdminPassword(ADMIN_PASSWORD, "Admin laptop")).toBe(true);
+    await vi.advanceTimersByTimeAsync(999);
+    await first.settle();
+    expect(first.sync.phase()).toBe("live");
+    expect(first.sync.activeHub()?.role).toBe("box");
+    expect(first.sync.lastSyncedAt()! - enrolledAt).toBeLessThan(1_000);
+    first.sync.stop();
+    await first.settle();
+    first.store.close();
+  });
+
+  it("flush (P5-01): a radio action right after a local write waits for the push, so the hub knows the incident it names; with nothing pending it asks for nothing", async () => {
+    rig.sync.start();
+    await rig.settle();
+    const radio = createHubRadio({
+      client: () => rig.sync.activeClient(),
+      store: async () => rig.store,
+      flush: () => rig.sync.flush(),
+      operator: () => "Thomas",
+      now: () => Date.now(),
+    });
+    const requests = () =>
+      rig.box
+        .paths()
+        .filter((p) => p === "POST /sync/entries" || p === "POST /radio/send")
+        .join(", ");
+    // Nothing pending: flush is a no-op (no round, no request).
+    const before = rig.box.requests.length;
+    await rig.sync.flush();
+    expect(rig.box.requests.length).toBe(before);
+
+    // An incident created a moment ago, and Send at once — inside the 300 ms of the coalesced
+    // push. The fake hub has no radio route (404 not_found), which is all this test needs: the
+    // order of the two requests, and what the hub held when the action reached it.
+    const incident = await rig.store.createIncident({ name: "Strømsvigt", createdBy: "Thomas" });
+    rig.sync.localWrite();
+    expect(rig.box.incidents.has(incident.id)).toBe(false);
+    const sending = radio
+      .send({ incidentId: incident.id, counterpartyId: "01JB8ZK3QX9V2M4N6P8R0T2W50", text: "x" })
+      .catch((error: unknown) => error);
+    await rig.settle();
+    const refusal = await sending;
+    expect(requests()).toBe("POST /sync/entries, POST /radio/send");
+    expect(rig.box.incidents.has(incident.id)).toBe(true);
+    // The hub holds the incident, so the 404 is not about it: the plain sentence stands.
+    expect(refusal).toBeInstanceOf(RadioActionError);
+    expect((refusal as RadioActionError).code).toBe("not_found");
+    // The coalesced push was taken over by the flush: no second push 300 ms later.
+    await vi.advanceTimersByTimeAsync(300);
+    await rig.settle();
+    expect(rig.box.requestsTo("/sync/entries")).toHaveLength(1);
+
+    // A write that lands while a round is under way is pushed by one more round before the
+    // action goes out.
+    const second = await rig.store.createIncident({
+      name: "Øvelse",
+      createdBy: "Thomas",
+      drill: true,
+    });
+    const round = rig.sync.syncNow();
+    rig.sync.localWrite();
+    await rig.sync.flush();
+    await round;
+    await rig.settle();
+    expect(rig.box.incidents.has(second.id)).toBe(true);
+  });
+
+  it("a 404 to a send names the incident when the incident is what the hub does not know (P5-01)", async () => {
+    rig.sync.start();
+    await rig.settle();
+    // No flush wired: the action reaches the hub before the push, as it did before P5-01.
+    const radio = createHubRadio({
+      client: () => rig.sync.activeClient(),
+      store: async () => rig.store,
+      operator: () => "Thomas",
+      now: () => Date.now(),
+    });
+    const incident = await rig.store.createIncident({ name: "Strømsvigt", createdBy: "Thomas" });
+    const refusal = await radio
+      .send({ incidentId: incident.id, counterpartyId: "01JB8ZK3QX9V2M4N6P8R0T2W50", text: "x" })
+      .catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(RadioActionError);
+    expect((refusal as RadioActionError).code).toBe("incident_not_found");
+    expect((refusal as RadioActionError).details).toMatchObject({
+      incidentId: incident.id,
+      incidentName: "Strømsvigt",
+    });
+    const all = await radio
+      .sendAll({ incidentId: incident.id, counterpartyIds: [], text: "x" })
+      .catch((error: unknown) => error);
+    expect((all as RadioActionError).code).toBe("incident_not_found");
+  });
+
+  it("the register toast (P5-01): only for an entry this device had written; never for the first pull of a newer version of a copy a hub sent", async () => {
+    const hans = {
+      id: "01JB8ZK3QX9V2M4N6P8R0T2W50",
+      label: "Hans",
+      createdAt: at(-3600),
+      createdOnDevice: BOX_ID,
+      updatedAt: at(-60),
+    };
+    rig.box.holdRegister(hans, false);
+    rig.sync.start();
+    await rig.settle();
+    expect((await rig.store.getRegisterEntry(hans.id))?.label).toBe("Hans");
+    const replacedNotices = () => rig.notices.filter((n) => n.kind === "registerReplaced");
+    // Someone at the table edits Hans; this device holds the hub's older copy, not its own.
+    rig.box.holdRegister({ ...hans, label: "Hans Jensen", updatedAt: at(3600) });
+    await rig.settle();
+    expect((await rig.store.getRegisterEntry(hans.id))?.label).toBe("Hans Jensen");
+    expect(replacedNotices()).toEqual([]);
+    // The same in a round (the stream said nothing): still no news.
+    rig.box.holdRegister({ ...hans, label: "Hans J.", updatedAt: at(3700) }, false);
+    await rig.sync.syncNow();
+    await rig.settle();
+    expect((await rig.store.getRegisterEntry(hans.id))?.label).toBe("Hans J.");
+    expect(replacedNotices()).toEqual([]);
+    expect(rig.sync.stats().replaced).toBe(0);
+    // This device edits him, and another device's later edit wins: the operator is told.
+    const mine = await rig.store.putRegisterEntry({
+      ...(await rig.store.getRegisterEntry(hans.id))!,
+      label: "Hans (mit navn)",
+    });
+    rig.box.holdRegister({ ...mine, label: "Hans (deres navn)", updatedAt: at(7200) }, false);
+    await rig.sync.syncNow();
+    await rig.settle();
+    expect((await rig.store.getRegisterEntry(hans.id))?.label).toBe("Hans (deres navn)");
+    expect(replacedNotices()).toEqual([{ kind: "registerReplaced", count: 1 }]);
+    // The flag went with the copy that lost: the next edit elsewhere is no news again.
+    rig.box.holdRegister({ ...mine, label: "Hans igen", updatedAt: at(7300) });
+    await rig.settle();
+    expect((await rig.store.getRegisterEntry(hans.id))?.label).toBe("Hans igen");
+    expect(replacedNotices()).toHaveLength(1);
+  });
+
+  it("the heartbeat's time is handed on, and the device rows are read whole on the first round of a page load (P5-01)", async () => {
+    rig.sync.start();
+    await rig.settle();
+    rig.box.heartbeat();
+    await rig.settle();
+    expect(rig.heartbeats).toHaveLength(1);
+    expect(rig.heartbeats[0]).toMatchObject({
+      at: new Date(START).toISOString(),
+      receivedAt: START,
+    });
+    expect(rig.heartbeats[0]?.hub.origin).toBe(BOX);
+    // The devices as Settings → Hub lists them: the name and who let the device in.
+    expect(rig.sync.devices().map((d) => [d.deviceId, d.name, d.enrolledBy.kind])).toEqual([
+      [rig.deviceId(), "Test browser", "invitation"],
+    ]);
+    // A page load later: the watermark says nothing is new, the list is read all the same.
+    rig.sync.stop();
+    await rig.settle();
+    const again = createSyncClient({
+      store: async () => rig.store,
+      deviceId: () => rig.deviceId(),
+      hubs: () => hubList(BOX, rig.auth.announcedHubs(), []),
+      client: rig.client,
+      ensureSession: rig.auth.ensureSession,
+      openStream: rig.browser.openStream(),
+      now: () => Date.now(),
+      onRadio: () => {},
+    });
+    expect(again.devices()).toEqual([]);
+    again.start();
+    await rig.settle();
+    expect(again.devices().map((d) => d.name)).toEqual(["Test browser"]);
+    const pulls = rig.box.requestsTo("/sync/devices").map((r) => r.path);
+    expect(pulls).toEqual(["/sync/devices?limit=500", "/sync/devices?limit=500"]);
+    // And then by the watermark again.
+    await again.syncNow();
+    await rig.settle();
+    expect(rig.box.requestsTo("/sync/devices")).toHaveLength(2);
+    // A device over the stream joins the list.
+    rig.box.publish("device", {
+      deviceId: "01JEJ00000000000000000N3T1",
+      associationId: "01JEJ00000000000000000GVF1",
+      name: "hub",
+      role: "hub",
+      publicKey: { kty: "EC", crv: "P-256", x: "h".repeat(43), y: "u".repeat(43) },
+      enrolledAt: "2026-12-05T10:00:00Z",
+      enrolledBy: { kind: "setup" },
+      enrolledOnHub: "01JEJ00000000000000000N3T1",
+      revoked: false,
+      updatedAt: "2026-12-05T10:20:00Z",
+    });
+    await rig.settle();
+    expect(again.devices().map((d) => d.name)).toEqual(["Test browser", "hub"]);
+    again.stop();
+    await rig.settle();
   });
 
   it("two missed heartbeats reopen the stream from the last event id; a stream that stays silent reads as stale", async () => {

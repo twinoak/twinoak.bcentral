@@ -211,70 +211,18 @@ export async function expectRadio(
   );
 }
 
-// The first device of a fresh hub is enrolled with the admin password straight at the API, from
-// inside the browser context with the key the app would make (the enrol card takes a code; the
-// admin bootstrap is the portal's, P4-10): the pair goes into the store's `meta` under
-// `deviceKey`, the hub answers with the device id, the settings carry it with the origin it was
-// enrolled on, and the app starts over as an enrolled device.
+// The first device of a fresh hub is enrolled the way a person does it (the contract's
+// first-device rule, P4-18): "Enrol this device" under the code boxes of the enrol card, the
+// device name, the admin password, Enrol. The app makes the key, the hub answers with the device
+// id, and the sync starts by itself (P5-01): the chip is there without a page load.
 export async function enrolAdmin(page: Page, deviceName: string): Promise<void> {
   await page.goto("/#/journal");
   await expect(page.locator("[data-enrol-card]")).toBeVisible();
-  const outcome = await page.evaluate(
-    async ({ adminPassword, name }) => {
-      const open = indexedDB.open("bcentral", 2);
-      const db = await new Promise<IDBDatabase>((resolve, reject) => {
-        open.onsuccess = () => resolve(open.result);
-        open.onerror = () => reject(open.error);
-      });
-      const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, [
-        "sign",
-        "verify",
-      ]);
-      await new Promise<void>((resolve, reject) => {
-        const tx = db.transaction("meta", "readwrite");
-        tx.objectStore("meta").put(
-          { privateKey: pair.privateKey, publicKey: pair.publicKey },
-          "deviceKey",
-        );
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-      });
-      const jwk = await crypto.subtle.exportKey("jwk", pair.publicKey);
-      const response = await fetch("/auth/enroll", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-BCentral-Request": "1" },
-        credentials: "include",
-        body: JSON.stringify({
-          adminPassword,
-          deviceName: name,
-          publicKey: { kty: "EC", crv: "P-256", x: jwk.x, y: jwk.y },
-        }),
-      });
-      const body = (await response.json()) as { deviceId?: string };
-      if (response.status !== 201) {
-        return { error: `${response.status} ${JSON.stringify(body)}` };
-      }
-      const settings = JSON.parse(localStorage.getItem("bcentral.settings") ?? "{}") as Record<
-        string,
-        unknown
-      >;
-      localStorage.setItem(
-        "bcentral.settings",
-        JSON.stringify({
-          ...settings,
-          deviceId: body.deviceId,
-          enrolledOn: location.origin,
-          deviceName: name,
-        }),
-      );
-      return { deviceId: body.deviceId };
-    },
-    { adminPassword: ADMIN_PASSWORD, name: deviceName },
-  );
-  if ("error" in outcome) {
-    throw new Error(`admin enrol failed: ${outcome.error}`);
-  }
-  await page.reload();
+  await page.locator("[data-enrol-admin] button").click();
+  await page.locator("#enrol-device-name").fill(deviceName);
+  await page.locator("#enrol-admin-password").fill(ADMIN_PASSWORD);
+  await page.locator("[data-enrol-admin-submit]").click();
+  await expect(page.locator("[data-enrol-card]")).toBeHidden();
   await expect(chip(page, "sync")).toBeVisible();
 }
 
@@ -319,30 +267,8 @@ export async function deviceIdOf(page: Page): Promise<string> {
   );
 }
 
-// What A writes locally reaches the hub on the next push (coalesced 300 ms after the write); a
-// radio action that names it is refused until then. The test waits on the hub's own state,
-// read with the page's session, before it asks the radio for anything.
-export async function expectHubHolds(
-  page: Page,
-  shape: "incidents" | "register",
-  name: string,
-): Promise<void> {
-  await expect
-    .poll(
-      () =>
-        page.evaluate(async (kind) => {
-          const response = await fetch(`/sync/${kind}`, { credentials: "include" });
-          const body = (await response.json()) as Record<
-            string,
-            { name?: string; label?: string }[]
-          >;
-          return (body[kind] ?? []).map((item) => item.name ?? item.label ?? "");
-        }, shape),
-      { timeout: 10_000 },
-    )
-    .toContain(name);
-}
-
+// A radio action right after a local write needs no wait here (P5-01): the app flushes its
+// pending push before it asks the hub, so the incident or contact created a moment ago is known.
 export async function createIncident(page: Page, name: string, drill: boolean): Promise<void> {
   await page.locator("[data-incident-state] button.chip").click();
   await page.locator("#incident-new").fill(name);
@@ -351,21 +277,17 @@ export async function createIncident(page: Page, name: string, drill: boolean): 
   }
   await page.getByRole("button", { name: da["journal.incident.create"]!, exact: true }).click();
   await expect(page.locator(".compose-card")).toBeVisible();
-  await expectHubHolds(page, "incidents", name);
 }
 
-// The incident is per browser: B picks the one A created once the sync has brought it in. The
-// switcher reads its list when it mounts, so the page is reloaded first (a follow-up). An open
-// incident shows the compose card; a closed one (P4-14) the closed notice instead — the journal
-// derives the state from the entries once they are loaded, so the card is asked for by state,
-// never for the moment before the entries arrive (P4-17 found the walkthrough's step 8 leaning
-// on that moment).
+// The incident is per browser: B picks the one A created once the sync has brought it in — the
+// switcher re-reads its list on every synced change (P5-01), so the option appears by itself.
+// An open incident shows the compose card; a closed one (P4-14) the closed notice instead; the
+// journal shows neither until the incident's entries are loaded.
 export async function pickIncident(
   page: Page,
   name: string,
   state: "open" | "closed" = "open",
 ): Promise<void> {
-  await page.reload();
   await expectSyncLive(page);
   await page.locator("[data-incident-state] button.chip").click();
   await expect(page.locator("#incident-select option", { hasText: name })).toBeAttached();
@@ -385,7 +307,6 @@ export async function addRadioContact(page: Page, label: string, publicKey: stri
   await page.locator("#register-public-key").fill(publicKey);
   await page.getByRole("button", { name: da["register.save"]!, exact: true }).click();
   await expect(page.locator("[data-register-form]")).toBeHidden();
-  await expectHubHolds(page, "register", label);
 }
 
 export async function sendMeshCore(page: Page, recipient: string, text: string): Promise<void> {

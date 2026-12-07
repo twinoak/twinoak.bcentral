@@ -3,7 +3,7 @@
 // memory that verify the signature for real.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { FakeHub, STAFF_PASSWORD } from "../test-support/fakeHub.ts";
+import { ADMIN_PASSWORD, FakeHub, STAFF_PASSWORD } from "../test-support/fakeHub.ts";
 import { BOX, CODE, NET, syncRig, type SyncRig } from "../test-support/syncRig.ts";
 
 const START = Date.parse("2026-10-28T19:00:00Z");
@@ -180,6 +180,43 @@ describe("the login gate", () => {
       (fresh.box.requestsTo("/auth/enroll").at(-1)!.body as { deviceId?: string }).deviceId,
     ).toBeUndefined();
     fresh.store.close();
+  });
+
+  it("one way out of every card (P5-01): a code, a re-enrolment, the staff password and the admin password each tell the app once; a refusal and the sync client's own session check tell nobody", async () => {
+    await rig.auth.start();
+    expect(await rig.auth.enrol("000000", "Test")).toBe(false);
+    expect(rig.loggedIn).toEqual([]);
+    // A code.
+    await rig.enrol();
+    expect(rig.loggedIn).toEqual([BOX]);
+    // The session check the sync client runs before a round is not a card.
+    expect(await rig.auth.ensureSession(BOX)).toBe("ok");
+    rig.box.sessions.clear();
+    expect(await rig.auth.ensureSession(BOX)).toBe("ok");
+    expect(rig.loggedIn).toEqual([BOX]);
+    // The staff password, after a wrong one.
+    rig.box.sessions.clear();
+    rig.box.knownDevices.clear();
+    expect(await rig.auth.ensureSession(BOX)).toBe("password");
+    expect(await rig.auth.loginWithPassword("wrong-password")).toBe(false);
+    expect(rig.loggedIn).toEqual([BOX]);
+    expect(await rig.auth.loginWithPassword(STAFF_PASSWORD)).toBe(true);
+    expect(rig.loggedIn).toEqual([BOX, BOX]);
+    // A re-enrolment under the kept id (the key store was lost).
+    await rig.store.deleteMeta("deviceKey");
+    rig.box.sessions.clear();
+    expect(await rig.auth.ensureSession(BOX)).toBe("enrol");
+    rig.box.mintInvitation("555555", new Date(START + 300_000).toISOString());
+    expect(await rig.auth.enrol("555555", "Test browser (again)")).toBe(true);
+    expect(rig.loggedIn).toEqual([BOX, BOX, BOX]);
+    // The admin password, on a browser of its own.
+    const first = await syncRig();
+    await first.auth.start();
+    expect(await first.auth.enrolWithAdminPassword("wrong-password", "Admin")).toBe(false);
+    expect(first.loggedIn).toEqual([]);
+    expect(await first.auth.enrolWithAdminPassword(ADMIN_PASSWORD, "Admin")).toBe(true);
+    expect(first.loggedIn).toEqual([BOX]);
+    first.store.close();
   });
 
   it("a logged-in device mints an invitation and logs out", async () => {
