@@ -112,6 +112,8 @@ class FakeSystem:
         self.files = {}
         self.modes = {}
         self.mtimes = {}
+        # Symbolic links by path (sysfs driver links), as readlink reports them.
+        self.links = {}
         self.writes = []
         self.commands = []
         self.responses = []
@@ -156,6 +158,9 @@ class FakeSystem:
 
     def exists(self, path):
         return path in self.files or any(k.startswith(path + "/") for k in self.files)
+
+    def readlink(self, path):
+        return self.links.get(path)
 
     def mtime(self, path):
         return self.mtimes.get(path, NOW - 3600 if path in self.files else None)
@@ -216,6 +221,11 @@ def box_with_setup_files(system: FakeSystem) -> None:
     system.files["/sys/class/net/wlan-ap/phy80211/name"] = "phy1\n"
     system.files["/sys/class/net/wlan-up/phy80211/name"] = "phy2\n"
     system.files["/sys/class/net/eth0/address"] = "d8:3a:dd:00:00:01\n"
+    # The drivers behind the interfaces (P4-19): an AWUS036ACS as the AP, an AWUS036ACHM as the
+    # uplink, the Pi 5's own Ethernet; the bridge has no device.
+    system.links["/sys/class/net/wlan-ap/device/driver"] = "../../../../../../../bus/usb/drivers/rtw88_8821au"
+    system.links["/sys/class/net/wlan-up/device/driver"] = "../../../../../../../bus/usb/drivers/mt76x0u"
+    system.links["/sys/class/net/eth0/device/driver"] = "../../../../bus/platform/drivers/macb"
     system.respond(["iw", "phy", "phy1", "info"], IW_PHY_5GHZ)
     system.respond(["nmcli", "-g", "connection.autoconnect", "connection", "show", "box-eth0"], "yes\n")
     system.respond(["nmcli", "-g", "NAME", "connection", "show", "--active"], "box-eth0\n")
@@ -355,6 +365,25 @@ class Renderers(unittest.TestCase):
         self.check("hostapd-2ghz.conf", actual)
         self.assertIn("hw_mode=g\nchannel=6\n", actual)
         self.assertNotIn("ieee80211ac", actual)
+
+    def test_hostapd_is_the_same_for_both_supported_drivers(self):
+        """P4-19: the AWUS036ACS (rtw88_8821au) and the AWUS036ACHM (mt76x0u) are both mac80211
+        drivers behind nl80211, and the rendered file names nothing that is specific to either —
+        no driver= other than nl80211, no vht_capab/ht_capab beyond SHORT-GI-20, 20 MHz only — so
+        the renderer takes no driver and renders the same bytes whichever adapter sits in the AP
+        port (the agent reports the driver in status.json instead)."""
+        for band in (render.BAND_5GHZ, render.BAND_2GHZ):
+            text = render.hostapd_conf("BCentral-GVF", "korrekt-hest-batteri-7", band)
+            self.assertIn("driver=nl80211\n", text)
+            self.assertEqual(1, text.count("driver="))
+            self.assertNotIn("vht_capab", text)
+            self.assertNotIn("80MHZ", text.upper())
+            self.assertEqual(["ht_capab=[SHORT-GI-20]"], [line for line in text.splitlines() if line.startswith("ht_capab=")])
+            if band == render.BAND_5GHZ:
+                self.assertIn("vht_oper_chwidth=0\n", text)
+        import inspect
+
+        self.assertNotIn("driver", inspect.signature(render.hostapd_conf).parameters)
 
     def test_uplink_nft(self):
         self.check("uplink-wifi.nft", render.uplink_nft("wlan-up"))
@@ -790,6 +819,8 @@ class Status(unittest.TestCase):
         for name in ("ap", "uplink", "power", "time", "disk", "system", "radio", "cert"):
             self.assertEqual(parse.iso(NOW), doc[name]["at"], name)
         self.assertEqual({"wlan-ap": "ap", "wlan-up": "uplink", "eth0": "ethernet", "bcentral0": "container"}, {i["name"]: i["role"] for i in doc["interfaces"]})
+        # The driver per interface (P4-19): the name at the end of the sysfs link, null without a device.
+        self.assertEqual({"wlan-ap": "rtw88_8821au", "wlan-up": "mt76x0u", "eth0": "macb", "bcentral0": None}, {i["name"]: i["driver"] for i in doc["interfaces"]})
         self.assertEqual("BCentral-GVF", doc["ap"]["ssid"])
         self.assertEqual(2, len(doc["ap"]["clients"]))
         self.assertEqual({"kind": "wifi", "up": True, "interface": "wlan-up", "ip": "10.0.0.17", "ssid": "Hjemmenet", "signal": -58, "gateway": "10.0.0.1", "dns": ["10.0.0.1"], "since": parse.iso(NOW - 3000), "at": parse.iso(NOW)}, doc["uplink"])

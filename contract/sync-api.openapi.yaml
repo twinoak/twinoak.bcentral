@@ -2830,6 +2830,12 @@ components:
                 type: ["string", "null"]
               state:
                 type: string
+              driver:
+                type: ["string", "null"]
+                description: |
+                  The kernel driver behind the interface (`/sys/class/net/<name>/device/driver`,
+                  P4-19): `rtw88_8821au` for an AWUS036ACS, `mt76x0u` for an AWUS036ACHM; null
+                  for an interface without a device (a bridge, loopback).
             required: [name, role, state]
             additionalProperties: true
         lastApply:

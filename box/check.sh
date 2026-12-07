@@ -128,13 +128,18 @@ grep_check "setup AP: hw_mode g" '^hw_mode=g$' box/hostapd/hostapd-setup.conf
 grep_check "operational AP: 5 GHz channel 36" '^channel=36$' box/hostapd/hostapd-operational.conf
 grep_check "operational AP: hw_mode a" '^hw_mode=a$' box/hostapd/hostapd-operational.conf
 grep_check "operational AP: 20 MHz" '^vht_oper_chwidth=0$' box/hostapd/hostapd-operational.conf
-for f in box/hostapd/hostapd-setup.conf box/hostapd/hostapd-operational.conf; do
+for f in box/hostapd/hostapd-setup.conf box/hostapd/hostapd-operational.conf box/agent/golden/hostapd-5ghz.conf box/agent/golden/hostapd-2ghz.conf; do
 	grep_check "$f: country_code=DK" '^country_code=DK$' "$f"
 	grep_check "$f: ieee80211d=1" '^ieee80211d=1$' "$f"
 	grep_check "$f: ap_isolate=1" '^ap_isolate=1$' "$f"
 	grep_check "$f: WPA2-PSK" '^wpa=2$' "$f"
 	grep_check "$f: CCMP only" '^rsn_pairwise=CCMP$' "$f"
 	grep_check "$f: interface wlan-ap" '^interface=wlan-ap$' "$f"
+	# P4-19: one file for both supported adapters — nl80211 and nothing a driver would reject
+	# (rtw88_8821au and mt76x0u are both mac80211 drivers; 20 MHz, no vht_capab, no 80 MHz).
+	grep_check "$f: driver nl80211 (both adapters)" '^driver=nl80211$' "$f"
+	absent_check "$f: no driver-specific option (vht_capab, 80 MHz, a second driver=)" '^vht_capab=|^vht_oper_chwidth=[1-9]|^driver=(rtl|mt76|rtw)' "$f"
+	absent_check "$f: ht_capab is SHORT-GI-20 only" '^ht_capab=.*(HT40|40-INTOLERANT|LDPC|TX-STBC|RX-STBC|DSSS_CCK-40|MAX-AMSDU)' "$f"
 done
 
 echo "dnsmasq"
@@ -301,6 +306,11 @@ check "agent: the full status golden is JSON" python3 -m json.tool box/agent/gol
 check "agent: every golden ends with a newline" bash -c 'for f in box/agent/golden/*; do [ "$(tail -c1 "$f" | od -An -c | tr -d " ")" = "\\n" ] || { echo "$f"; exit 1; }; done'
 grep_check "provision: the agent installed executable" 'install_file "\$SRC/agent/box-agent" "\$LIB/agent/box-agent" 755' box/provision.sh
 grep_check "box-data: /data/box.json is the hub's file" '^ln -sfn hub/box\.json "\$DATA/box\.json"$' box/bin/box-data
+grep_check "agent: the driver behind each interface is reported (P4-19)" '"driver": self\.driver_of\(entry\["name"\]\)' box/agent/box_agent.py
+grep_check "agent: the driver is read off the sysfs link" 'readlink\(f"\{SYS_NET\}/\{iface\}/device/driver"\)' box/agent/box_agent.py
+grep_check "agent golden: the AP's driver" '"driver": "rtw88_8821au"' box/agent/golden/status-full.json
+grep_check "agent golden: the uplink's driver" '"driver": "mt76x0u"' box/agent/golden/status-full.json
+grep_check "contract: BoxStatus.interfaces[].driver" '^              driver:$' contract/sync-api.openapi.yaml
 
 echo "adversarial (P4-17, docs/threat-model.md: hostile box.json values are refused before rendering)"
 # The P4-09 hostile cases and the threat model's own, each through the agent's validator and its
@@ -349,16 +359,54 @@ grep_check "provision: sshswitch masked" 'for u in hostapd sshswitch userconfig'
 grep_check "provision: the box user has no password" "usermod --password '\*' box" box/provision.sh
 grep_check "provision: no pi user" 'deluser --remove-home pi' box/provision.sh
 grep_check "provision: lego preinstalled (P4-11)" '^lego$' box/packages.txt
-grep_check "provision: the mt7610u firmware package" '^firmware-misc-nonfree$' box/packages.txt
 grep_check "provision: every named package" '^(hostapd|dnsmasq|nftables|caddy|chrony|network-manager|iw|overlayroot)$' box/packages.txt
 for p in openssl nvme-cli python3 i2c-tools; do
 	grep_check "provision: $p for the agent" "^$p\$" box/packages.txt
 done
 grep_check "sysctl: forwarding on" '^net\.ipv4\.ip_forward = 1$' box/sysctl/90-bcentral.conf
-grep_check "pi-gen: bookworm arm64 branch pinned" '^PI_GEN_REF=' box/build.sh
+
+echo "the trixie base (P4-19: Raspberry Pi OS trixie, kernel 6.18)"
+grep_check "pi-gen: the arm64 (trixie 64-bit) branch" '^PI_GEN_BRANCH=arm64$' box/build.sh
+grep_check "pi-gen: pinned to a commit" '^PI_GEN_REF=[0-9a-f]{40}$' box/build.sh
+check "pi-gen: the pin is named with its date" bash -c "grep -B2 '^PI_GEN_REF=' box/build.sh | grep -qE '20[0-9]{2}-[0-9]{2}-[0-9]{2}'"
+grep_check "pi-gen: the build container is Debian trixie" '^PIGEN_BASE_IMAGE=debian:trixie$' box/build.sh
+grep_check "pi-gen: RELEASE=trixie" '^RELEASE=trixie$' box/pi-gen/config
+grep_check "pi-gen: no cloud-init" '^ENABLE_CLOUD_INIT=0$' box/pi-gen/config
+grep_check "pi-gen: the cloud-init sub-stage is skipped" 'touch "\$PIGEN/stage2/04-cloud-init/SKIP"' box/build.sh
 grep_check "pi-gen: Pi OS Lite stages plus ours" '^STAGE_LIST="stage0 stage1 stage2 stage-bcentral"$' box/pi-gen/config
 grep_check "pi-gen: the data partition is made after export" 'mke2fs .* -L data' box/pi-gen/postrun.sh
+grep_check "pi-gen: the container registers qemu-aarch64 itself when the host's entry fails in a chroot" 'arch-test -c "\$probe" arm64' box/pi-gen/run-in-container.sh
+absent_check "pi-gen: no qemu-user-static (trixie's image has qemu-user)" 'dpkg-reconfigure qemu-user-static' box/pi-gen/run-in-container.sh
+grep_check "provision: refuses a root that is not trixie" '^EXPECTED_CODENAME=trixie$' box/provision.sh
+grep_check "provision: Docker's repository by the root's codename" 'https://download.docker.com/linux/debian \$release stable' box/provision.sh
+absent_check "provision: no bookworm left" 'bookworm' box/provision.sh
+grep_check "provision: trixie's first-boot root resize word removed" "sed -i -E '1 s/ resize\( \|\\$\)/\\\\1/' \"\\\$BOOT/cmdline\.txt\"" box/provision.sh
+grep_check "provision: rpi-resize disabled (the box grows its data partition, not the root)" '^\s*for u in ssh rpi-resize ' box/provision.sh
+grep_check "provision: Raspberry Pi Connect and cloud-init purged on a live install" 'for p in rpi-connect-lite rpi-connect cloud-init rpi-cloud-init-mods; do' box/provision.sh
+absent_check "provision: netplan is never purged (Pi's network-manager depends on it)" 'apt-get purge.*netplan|netplan\.io; do' box/provision.sh
+grep_check "provision: no netplan YAML describes an interface" '^\s*rm -f /etc/netplan/\*\.yaml$' box/provision.sh
+grep_check "provision: no swap (rpi-swap drop-in installed)" 'install_file "\$SRC/rpi/swap\.conf\.d/bcentral\.conf" /etc/rpi/swap\.conf\.d/bcentral\.conf 644' box/provision.sh
+grep_check "rpi-swap: Mechanism=none" '^Mechanism=none$' box/rpi/swap.conf.d/bcentral.conf
+grep_check "check container: Debian trixie" '^FROM debian:trixie-slim@sha256:[0-9a-f]{64}$' box/check/Dockerfile
 grep_check "workflow: the release artefact is an .img.xz" 'img\.xz' .github/workflows/box.yml
+grep_check "workflow: the built image is mounted and checked (verify-image.sh)" 'sudo box/verify-image\.sh box/build/out/bcentral-box-\*\.img\.xz' .github/workflows/box.yml
+grep_check "verify-image: trixie" '^EXPECTED_CODENAME=trixie$' box/verify-image.sh
+grep_check "verify-image: kernel 6.18" "^EXPECTED_KERNEL='6\\\\\.18\\\\\.'$" box/verify-image.sh
+grep_check "verify-image: both wifi drivers' modules" '^for module in rtw88_8821au mt76x0u; do$' box/verify-image.sh
+grep_check "verify-image: both firmware files" '^for fw in rtw88/rtw8821a_fw\.bin mediatek/mt7610u\.bin; do$' box/verify-image.sh
+
+echo "supported adapters (docs/box-hardware.md: AWUS036ACS 0bda:0811, AWUS036ACHM 0e8d:7610)"
+grep_check "hardware: AWUS036ACS, RTL8811AU, USB id 0bda:0811" 'AWUS036ACS.*0bda:0811|0bda:0811.*AWUS036ACS' docs/box-hardware.md
+grep_check "hardware: AWUS036ACHM, MT7610U, USB id 0e8d:7610" 'AWUS036ACHM.*0e8d:7610|0e8d:7610.*AWUS036ACHM' docs/box-hardware.md
+grep_check "hardware: the ACS driver rtw88_8821au" 'rtw88_8821au' docs/box-hardware.md
+grep_check "hardware: the ACHM driver mt76x0u" 'mt76x0u' docs/box-hardware.md
+grep_check "hardware: the kernel requirement" '6\.18' docs/box-hardware.md
+grep_check "hardware: the chipset check at delivery" 'lsusb' docs/box-hardware.md
+grep_check "firmware: rtw88 for the AWUS036ACS" '^firmware-realtek$' box/packages.txt
+grep_check "firmware: mt7610u for the AWUS036ACHM (trixie: firmware-mediatek, not firmware-misc-nonfree)" '^firmware-mediatek$' box/packages.txt
+absent_check "firmware: the bookworm package is gone" '^firmware-misc-nonfree$' box/packages.txt
+absent_check "udev: wlan-ap/wlan-up match the port, never a chipset" 'idVendor|idProduct|ATTRS\{' box/udev/70-bcentral-wifi.rules
+grep_check "udev: the rule says both adapters are welcome" 'AWUS036ACS.*AWUS036ACHM' box/udev/70-bcentral-wifi.rules
 
 echo "deploy (the internet hub and the admin workstation's scripts, P4-11)"
 for s in deploy/*.sh deploy/bcentral hub/dev/pebble/*.sh; do

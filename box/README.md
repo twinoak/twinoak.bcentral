@@ -1,7 +1,8 @@
 # box
 
 The Raspberry Pi 5 in the kit, delivered as a flashable image (`bcentral-box-<version>.img.xz`,
-P4-08): Raspberry Pi OS Lite (bookworm, arm64) with a read-only overlay root, a writable `data`
+P4-08; on Raspberry Pi OS trixie / kernel 6.18 since P4-19): Raspberry Pi OS Lite (Debian 13
+"trixie", arm64) with a read-only overlay root, a writable `data`
 partition, the hardware watchdog, hostapd (the staff wifi), dnsmasq (DHCP, the local name, the
 captive-portal probes while the uplink is down), nftables (the firewall and NAT to whichever
 uplink is up), Caddy (plain HTTP in setup mode, TLS for the box name afterwards), Docker with the
@@ -17,12 +18,14 @@ the settings that follow from them), `docs/security.md` ("On the box"),
 
 | Path | Holds |
 | --- | --- |
-| `build.sh`, `build.md`, `pi-gen/` | the image build: pi-gen (`bookworm-arm64`, pinned) in Docker, the custom stage, the post-run step that adds the `data` partition and compresses; how to build, flash, check the EEPROM and maintain a box |
-| `check.sh`, `check/` | every check that runs without a Pi (shellcheck, `hostapd` on the configurations and the agent's goldens, `dnsmasq --test`, `nft -c` on the ruleset with the agent's set file applied, `caddy validate`, `docker compose config`, `chronyd -p`, `systemd-analyze verify`, the Python unit tests, the adversarial section — `check/adversarial.py` runs P4-09's hostile `box.json` files and P4-17's through the agent's validator and its apply against a fake system, one line per case, each refused before a byte is rendered (`docs/threat-model.md`) — and one line per hardware setting); `check/Dockerfile` is the pinned toolchain it runs in |
-| `provision.sh`, `packages.txt` | the one idempotent script that turns a Pi OS Lite root into the box — run by the pi-gen stage, or by hand on a live Pi |
+| `build.sh`, `build.md`, `pi-gen/` | the image build: pi-gen (the `arm64` branch — Raspberry Pi OS trixie 64-bit — pinned) in Docker, the custom stage, the post-run step that adds the `data` partition and compresses; how to build, flash, check the EEPROM and maintain a box |
+| `verify-image.sh` | mounts a built image read-only and checks what a box will boot into: trixie, the 6.18 kernels with `rtw88_8821au` and `mt76x0u` and their firmware, the three partitions and the command line, the packages present and absent, the units enabled (run by the Box workflow after every build, P4-19) |
+| `check.sh`, `check/` | every check that runs without a Pi (shellcheck, `hostapd` on the configurations and the agent's goldens, `dnsmasq --test`, `nft -c` on the ruleset with the agent's set file applied, `caddy validate`, `docker compose config`, `chronyd -p`, `systemd-analyze verify`, the Python unit tests, the adversarial section — `check/adversarial.py` runs P4-09's hostile `box.json` files and P4-17's through the agent's validator and its apply against a fake system, one line per case, each refused before a byte is rendered (`docs/threat-model.md`) — one line per hardware setting, the trixie base and the two supported adapters); `check/Dockerfile` is the pinned toolchain it runs in (Debian trixie) |
+| `provision.sh`, `packages.txt` | the one idempotent script that turns a Pi OS Lite (trixie) root into the box — run by the pi-gen stage, or by hand on a live Pi; refuses another release; purges Raspberry Pi Connect and cloud-init, removes trixie's first-boot root resize, leaves netplan inert |
 | `boot/` | `bcentral.txt` (included from `config.txt`) and the kernel command-line additions |
-| `udev/` | `wlan-ap` / `wlan-up` by USB port path, `/dev/meshcore` by USB vendor id, ModemManager told to leave the companion alone |
-| `hostapd/` | the setup AP (`BCentral-setup`, 2.4 GHz channel 6) and the operational AP as a complete sample (5 GHz channel 36, 20 MHz) — byte for byte what the agent renders for the contract's example (`agent/golden/hostapd-5ghz.conf`) |
+| `rpi/` | the `rpi-swap` drop-in: no swap on the box (trixie's replacement for dphys-swapfile) |
+| `udev/` | `wlan-ap` / `wlan-up` by USB port path (never by chipset: an AWUS036ACS and an AWUS036ACHM are named alike), `/dev/meshcore` by USB vendor id, ModemManager told to leave the companion alone |
+| `hostapd/` | the setup AP (`BCentral-setup`, 2.4 GHz channel 6) and the operational AP as a complete sample (5 GHz channel 36, 20 MHz) — byte for byte what the agent renders for the contract's example (`agent/golden/hostapd-5ghz.conf`); one configuration for both supported drivers (`rtw88_8821au`, `mt76x0u`), nothing driver-specific |
 | `dnsmasq/` | DHCP on the AP network, local name answers from `/run/bcentral/hosts.d`, rebind protection, upstream only while the uplink is up |
 | `captive/` | the connectivity-probe hosts answered locally while the uplink is down, and the body each OS expects |
 | `nftables/` | the whole firewall as one `inet` table (AP in, uplinks hostile, the box's own outbound limited, no forwarding into private ranges); the set `uplink` holds the one interface the AP network is forwarded to and masqueraded behind, filled by the agent |
@@ -70,7 +73,9 @@ factory-reset flags are honoured within 2 s (`box-factory-reset --yes`).
 
 **status.json** (`/data/hub/status.json`, every 10 s, each block with the time it was read, a block
 omitted when its source is not there): `mode`, `presence`, `interfaces[]` (name, role, MAC, IPv4,
-state), `ap` (SSID, channel, band, clients from `hostapd_cli all_sta` and the dnsmasq leases),
+state, and the kernel driver behind it — `rtw88_8821au` for an AWUS036ACS, `mt76x0u` for an
+AWUS036ACHM, read off `/sys/class/net/<name>/device/driver`, P4-19), `ap` (SSID, channel, band,
+clients from `hostapd_cli all_sta` and the dnsmasq leases),
 `uplink` (kind, up, interface, IP, SSID and signal, gateway, DNS, since; in setup mode also `scan`,
 the networks the uplink adapter sees from `iw dev wlan-up scan` at most every 30 s — strongest
 first, one per name, hidden ones left out — for the wizard's uplink step, P4-18), `power` (the DFRobot UPS
@@ -138,10 +143,12 @@ the time to `/data/presence`; the agent mirrors it into `status.json` as a 10-mi
 hub accepts setup login and factory reset only inside it. logind ignores the key.
 
 **Read-only root**: `overlayroot=tmpfs:recurse=0` on the kernel command line — the same mechanism
-`raspi-config nonint do_overlayfs` uses on bookworm — so `/` is a tmpfs overlay on the read-only
-root partition while `/data` and `/boot/firmware` mount normally. `box-overlay disable` turns it
-off for maintenance (then `box-overlay enable`), `overlayroot-chroot` edits the lower root without
-a reboot.
+`raspi-config nonint do_overlayfs` uses on bookworm and on trixie (read from both branches) — so
+`/` is a tmpfs overlay on the read-only root partition while `/data` and `/boot/firmware` mount
+normally. `box-overlay disable` turns it off for maintenance (then `box-overlay enable`),
+`overlayroot-chroot` edits the lower root without a reboot. Trixie's own first-boot root growth
+(`resize` on the command line, `rpi-resize.service`) is removed by `provision.sh`: the box's
+root is never grown, the `data` partition behind it is (`box-firstboot`).
 
 **SSH** is installed and off. `box-ssh enable` (the portal's toggle, run by the agent) needs a public
 key in `/data/ssh/authorized_keys`, generates the host key under `/data/ssh/host`, and opens port 22

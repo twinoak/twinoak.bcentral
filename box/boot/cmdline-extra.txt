@@ -1,6 +1,9 @@
 # Words box/provision.sh appends to /boot/firmware/cmdline.txt when they are missing (one per line).
 # overlayroot: the read-only root (Debian's overlayroot package, what raspi-config nonint
-# do_overlayfs uses on bookworm); recurse=0 leaves /data and /boot/firmware writable.
+# do_overlayfs uses — the same on bookworm and trixie, read from both branches: `apt-get install
+# overlayroot` and `overlayroot=tmpfs ` prepended to the line); recurse=0 leaves /data and
+# /boot/firmware writable. provision.sh also removes trixie's `resize` word (the first-boot root
+# growth; the box grows its data partition instead).
 overlayroot=tmpfs:recurse=0
 # The regulatory domain at boot, before hostapd or NetworkManager set anything.
 cfg80211.ieee80211_regdom=DK

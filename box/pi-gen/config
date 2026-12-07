@@ -1,9 +1,10 @@
 # pi-gen configuration for the box image (bash fragment, sourced by pi-gen's build.sh). box/build.sh
 # copies it into the pi-gen checkout as `config` and appends the per-build lines (IMG_NAME is
 # fixed here; the version, the throwaway first-user password and the hub image facts come from
-# build.sh). The pi-gen branch is bookworm-arm64 (ARCH=arm64 is hard-wired there).
+# build.sh). The pi-gen branch is `arm64` — Raspberry Pi OS trixie, 64-bit (RELEASE=trixie and
+# ARCH=arm64 are hard-wired there; there is no "trixie" branch, P4-19).
 IMG_NAME=bcentral-box
-RELEASE=bookworm
+RELEASE=trixie
 # postrun.sh adds the data partition to the raw image and compresses it itself.
 DEPLOY_COMPRESSION=none
 TARGET_HOSTNAME=bcentral-box
@@ -11,7 +12,11 @@ TARGET_HOSTNAME=bcentral-box
 # random one and box/provision.sh removes it again (the account ends with no password at all).
 FIRST_USER_NAME=box
 DISABLE_FIRST_BOOT_USER_RENAME=1
+PASSWORDLESS_SUDO=0
 ENABLE_SSH=0
+# No cloud-init: the box is configured by its portal and agent (build.sh also skips the trixie
+# stage2's cloud-init sub-stage, so the packages are never installed).
+ENABLE_CLOUD_INIT=0
 LOCALE_DEFAULT=en_DK.UTF-8
 KEYBOARD_KEYMAP=dk
 KEYBOARD_LAYOUT="Danish"

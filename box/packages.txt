@@ -1,6 +1,6 @@
-# Debian bookworm packages box/provision.sh installs on top of Raspberry Pi OS Lite (one per line,
+# Debian trixie packages box/provision.sh installs on top of Raspberry Pi OS Lite (one per line,
 # comments allowed). Docker Engine and the compose plugin come from Docker's repository and are
-# listed in provision.sh itself. Versions are what bookworm ships (box/build.md records them).
+# listed in provision.sh itself. Versions are what trixie ships (box/build.md records them).
 hostapd
 dnsmasq
 nftables
@@ -12,7 +12,13 @@ modemmanager
 iw
 rfkill
 wireless-regdb
-firmware-misc-nonfree
+# The two supported wifi adapters' firmware (docs/box-hardware.md): rtw88/rtw8821a_fw.bin for the
+# AWUS036ACS (RTL8811AU, rtw88_8821au) is in firmware-realtek, mediatek/mt7610u.bin for the
+# AWUS036ACHM (MT7610U, mt76x0u) is in firmware-mediatek — trixie split it out of
+# firmware-misc-nonfree, the package P4-08 named on bookworm. Pi OS Lite's own stage installs both;
+# they are named here so a provision.sh run on a live install has them too.
+firmware-realtek
+firmware-mediatek
 lego
 overlayroot
 cloud-guest-utils

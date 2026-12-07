@@ -1,18 +1,18 @@
-# The toolchain box/check.sh runs in: the same Debian the box runs, with every program that
-# validates a configuration (hostapd, dnsmasq, nft, caddy, chrony, systemd-analyze, shellcheck,
-# python3), plus the Docker CLI and the compose plugin for `docker compose config` (no daemon
-# needed). Pinned by digest (docs/security.md); the tag each digest was taken from is beside it.
-# Built and run by `box/check.sh` when the tools are not on the PATH (a Windows or macOS
+# The toolchain box/check.sh runs in: the same Debian the box runs (trixie since P4-19), with every
+# program that validates a configuration (hostapd, dnsmasq, nft, caddy, chrony, systemd-analyze,
+# shellcheck, python3), plus the Docker CLI and the compose plugin for `docker compose config` (no
+# daemon needed). Pinned by digest (docs/security.md); the tag each digest was taken from is beside
+# it. Built and run by `box/check.sh` when the tools are not on the PATH (a Windows or macOS
 # workstation, the CI runner), so every check runs on the same versions everywhere.
 
-# debian:bookworm-slim
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+# debian:trixie-slim (the image index digest, 2026-11-23)
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update -q \
  && apt-get install -y -q --no-install-recommends \
       bash shellcheck hostapd dnsmasq nftables caddy chrony systemd python3 openssl \
-      iproute2 jq ca-certificates findutils grep sed coreutils \
+      iproute2 jq ca-certificates findutils grep sed coreutils apt xz-utils fdisk e2fsprogs \
  && rm -rf /var/lib/apt/lists/*
 
 # docker:28-cli

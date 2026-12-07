@@ -1,5 +1,5 @@
 #!/bin/bash
-# box/provision.sh — turns a Raspberry Pi OS Lite (bookworm, arm64) root into the box. One
+# box/provision.sh — turns a Raspberry Pi OS Lite (trixie, arm64) root into the box. One
 # idempotent script (tasks/CONVENTIONS.md, Box): every step checks before it changes, so it can be
 # run again after an edit. Two callers:
 #   - the pi-gen stage (box/pi-gen/stage-bcentral) inside the build chroot: `provision.sh --image`
@@ -43,6 +43,9 @@ DOCKER_KEY_FINGERPRINT=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
 # empty = the repository's current version.
 DOCKER_CE_VERSION=${DOCKER_CE_VERSION:-}
 DOCKER_COMPOSE_PLUGIN_VERSION=${DOCKER_COMPOSE_PLUGIN_VERSION:-}
+# The Debian release the box is built on (P4-19: trixie). Docker's repository is picked by the
+# root's own codename, so the script says so when run on the wrong release instead of mixing them.
+EXPECTED_CODENAME=trixie
 
 log() { echo "provision: $*"; }
 
@@ -52,13 +55,23 @@ install_file() {
 	install -D -m "$mode" -o "${owner%%:*}" -g "${owner##*:}" "$src" "$dst"
 }
 
+codename() {
+	# shellcheck disable=SC1091
+	(. /etc/os-release && echo "${VERSION_CODENAME:-}")
+}
+
 # ---- packages ----------------------------------------------------------------------------------
 packages() {
-	local arch list
+	local arch list release
 	arch=$(dpkg --print-architecture)
+	release=$(codename)
+	if [ "$release" != "$EXPECTED_CODENAME" ]; then
+		echo "provision: this root is Debian '$release', the box is built on $EXPECTED_CODENAME (box/build.md)" >&2
+		exit 1
+	fi
 	apt-get update -q
 
-	# The packages of box/packages.txt (bookworm's own).
+	# The packages of box/packages.txt (trixie's own).
 	mapfile -t list < <(sed -e 's/#.*//' -e '/^[[:space:]]*$/d' "$SRC/packages.txt")
 	apt-get install -y -q --no-install-recommends "${list[@]}"
 
@@ -71,7 +84,7 @@ packages() {
 		echo "provision: Docker's apt key does not have the expected fingerprint" >&2
 		exit 1
 	fi
-	echo "deb [arch=$arch signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian bookworm stable" \
+	echo "deb [arch=$arch signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $release stable" \
 		> /etc/apt/sources.list.d/docker.list
 	apt-get update -q
 	apt-get install -y -q --no-install-recommends \
@@ -79,6 +92,28 @@ packages() {
 		"docker-ce-cli${DOCKER_CE_VERSION:+=$DOCKER_CE_VERSION}" \
 		containerd.io \
 		"docker-compose-plugin${DOCKER_COMPOSE_PLUGIN_VERSION:+=$DOCKER_COMPOSE_PLUGIN_VERSION}"
+
+	# What Pi OS Lite (trixie) ships and the box must not run: Raspberry Pi Connect (a remote-access
+	# agent that phones home once a user signs in) and cloud-init (the box is configured by its
+	# portal and agent, and NetworkManager's files are the agent's). The image build never installs
+	# cloud-init (box/build.sh skips the sub-stage); on a live install both are purged here. netplan
+	# stays: Raspberry Pi's network-manager package depends on netplan.io (1.52.1-1+rpt4), it ships
+	# no NetworkManager configuration of its own, and with no YAML under /etc/netplan its generator
+	# renders nothing — the only netplan file Pi OS writes comes from cloud-init.
+	local unwanted=()
+	for p in rpi-connect-lite rpi-connect cloud-init rpi-cloud-init-mods; do
+		if dpkg -s "$p" > /dev/null 2>&1; then
+			unwanted+=("$p")
+		fi
+	done
+	if [ "${#unwanted[@]}" -gt 0 ]; then
+		log "removing ${unwanted[*]}"
+		apt-get purge -y -q "${unwanted[@]}"
+		apt-get autoremove -y -q
+	fi
+	# No netplan configuration may describe an interface: the agent's NetworkManager files are the
+	# only network configuration on the box (a live install may carry cloud-init's leftover file).
+	rm -f /etc/netplan/*.yaml
 	apt-get clean
 }
 
@@ -123,6 +158,8 @@ files() {
 	install_file "$SRC/sysctl/90-bcentral.conf" /etc/sysctl.d/90-bcentral.conf 644
 	install_file "$SRC/tmpfiles/bcentral.conf" /etc/tmpfiles.d/bcentral.conf 644
 	install_file "$SRC/docker/daemon.json" /etc/docker/daemon.json 644
+	# No swap (rpi-swap's generator reads this at every boot; trixie's replacement for dphys-swapfile).
+	install_file "$SRC/rpi/swap.conf.d/bcentral.conf" /etc/rpi/swap.conf.d/bcentral.conf 644
 
 	for f in "$SRC"/systemd/*.service "$SRC"/systemd/*.timer; do
 		install_file "$f" "/etc/systemd/system/$(basename "$f")" 644
@@ -169,6 +206,12 @@ boot_config() {
 	install_file "$SRC/boot/bcentral.txt" "$BOOT/bcentral.txt" 644
 	if ! grep -qx 'include bcentral.txt' "$BOOT/config.txt"; then
 		printf '\n# BCentral box (box/boot/bcentral.txt)\ninclude bcentral.txt\n' >> "$BOOT/config.txt"
+	fi
+	# Pi OS trixie puts `resize` on the command line so the first boot grows the root partition to
+	# the disk. The box's root is never grown: the data partition sits right behind it and is the
+	# one box-firstboot grows (box/pi-gen/postrun.sh, box/bin/box-firstboot).
+	if grep -qwE 'resize' "$BOOT/cmdline.txt"; then
+		sed -i -E '1 s/ resize( |$)/\1/' "$BOOT/cmdline.txt"
 	fi
 	while read -r word; do
 		case "$word" in
@@ -228,8 +271,10 @@ services() {
 	# by the agent, never enabled. box-cert-force.service (the portal's "renew now", P4-18) is
 	# started by the agent on the hub's cert-renew.flag and never enabled either.
 	systemctl enable box-cert.timer > /dev/null 2>&1 || systemctl enable box-cert.timer
-	for u in ssh resize2fs_once regenerate_ssh_host_keys dphys-swapfile avahi-daemon bluetooth hciuart \
-		apt-daily.timer apt-daily-upgrade.timer man-db.timer; do
+	# rpi-resize is trixie's first-boot root growth (raspberrypi-sys-mods; the `resize` command-line
+	# word, removed above, is its trigger): the box grows its data partition instead.
+	for u in ssh rpi-resize regenerate_ssh_host_keys avahi-daemon bluetooth hciuart \
+		apt-daily.timer apt-daily-upgrade.timer man-db.timer apt-listchanges.timer; do
 		case "$u" in
 		*.timer) ;;
 		*) u=$u.service ;;
@@ -243,8 +288,6 @@ services() {
 	for u in hostapd sshswitch userconfig; do
 		systemctl mask "$u.service" > /dev/null 2>&1 || true
 	done
-	rm -f /etc/init.d/resize2fs_once
-	update-rc.d resize2fs_once remove > /dev/null 2>&1 || true
 	if [ "$MODE" = live ]; then
 		systemctl daemon-reload
 	fi

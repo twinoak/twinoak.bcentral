@@ -65,8 +65,10 @@ journal, and the board shows who is on each point. P4-18 closed the portal's loo
 wizard shows that the box's button was pressed before anyone types a password, enrols nobody
 (the first device comes in on `https://<name>` with the admin password), the certificate card
 has "Renew now", a pairing code minted for another box name is refused by name, and the box
-agent reports the networks it sees and 24 hours of its battery. The browser radio
-layer of phases 0–3 is retired to the branch `archive/browser-radio`.
+agent reports the networks it sees and 24 hours of its battery. The box image is built on
+Raspberry Pi OS trixie with kernel 6.18 (P4-19), so the ALFA AWUS036ACS (in-tree `rtw88_8821au`)
+is a supported adapter beside the AWUS036ACHM; every built image is mounted and checked in CI. The
+browser radio layer of phases 0–3 is retired to the branch `archive/browser-radio`.
 Start with [docs/brainstorm-2026-10-28.md](docs/brainstorm-2026-10-28.md), then [contract/](contract/),
 then [spec/ROADMAP.md](spec/ROADMAP.md) and [tasks/](tasks/).
 

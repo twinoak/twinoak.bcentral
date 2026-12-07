@@ -1,7 +1,9 @@
 #!/bin/bash
 # box-docker-forward: Docker sets its ip filter FORWARD policy to DROP; our inet table decides what
 # passes, but a packet must survive both. Docker promises never to touch DOCKER-USER, so the two
-# accepts for the AP network live there (iptables is the nft-backed one on bookworm). Idempotent.
+# accepts for the AP network live there (iptables is the nft-backed one on bookworm and trixie;
+# Docker's own nftables backend is opt-in and experimental, so the iptables chains stay — P4-19
+# checked). Idempotent.
 set -euo pipefail
 
 add_once() {
