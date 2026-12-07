@@ -2,9 +2,9 @@
 
 The image is `bcentral-box-<version>.img.xz` plus its `.sha256`: Raspberry Pi OS Lite (Debian 13
 "trixie", arm64, kernel 6.18 — since P4-19; P4-08 built on bookworm/6.12) with the box's stage on
-top (`box/pi-gen/`), built by pi-gen inside Docker. CI builds it on every `v*` tag and on a manual
-dispatch of the *Box* workflow, then mounts the result and checks it (`box/verify-image.sh`); this
-page is how to build it on a workstation, how to write it to the NVMe, what the Pi 5's EEPROM must
+top (`box/pi-gen/`), built by pi-gen inside Docker. The *Box* workflow builds it on every `v*` tag
+(called by the *Release* workflow, which signs it: `docs/release.md`) and on a manual dispatch, then
+mounts the result and checks it (`box/verify-image.sh`); this page is how to build it on a workstation, how to write it to the NVMe, what the Pi 5's EEPROM must
 say, and how to get into a running box for maintenance.
 
 ## Build locally
@@ -16,8 +16,10 @@ from the host (Docker Desktop on Windows has no problem with it). The hub image 
 registry with skopeo — installed, or run from its container when it is not.
 
 ```
-box/build.sh --version 0.5.0 --hub-image ghcr.io/twinoak/bcentral-hub:0.5.0
+box/build.sh --version 0.5.0 --hub-image ghcr.io/twinoak/bcentral-hub:0.5.0@sha256:<digest>
 ```
+
+Without the `@sha256:…` the digest is the one the tag points at now.
 
 For a development build with a hub built from the checkout (the image on GHCR is published only
 on tags), build the hub for arm64 first — the Dockerfile compiles on the build platform and only
@@ -36,8 +38,8 @@ What the script does, in order (`box/build.sh` is short; read it):
    pi-gen has no `trixie` branch: since the trixie release its `master` is trixie 32-bit and
    `arm64` is trixie 64-bit (`RELEASE=trixie`, `ARCH=arm64` hard-wired); the `bookworm-arm64`
    branch P4-08 used is frozen.
-2. Resolves the hub image's manifest digest for `linux/arm64`, copies **that digest** into a
-   docker-archive tar (`skopeo copy`), and reads the image id (the sha256 of its config) out of the
+2. Takes the hub image's digest from `--hub-image` (or resolves the tag), copies **that digest**, for
+   `linux/arm64`, into a docker-archive tar (`skopeo copy`), and reads the image id (the sha256 of its config) out of the
    archive. Both go into `/etc/bcentral/image.env` on the box; `box-hub-image` refuses to run an
    image whose id differs after `docker load`. The box never pulls (`pull_policy: never`).
 3. Lays the stage out: `box/pi-gen/stage-bcentral/` plus `files/box/` (this directory) and the
@@ -98,8 +100,11 @@ the repository's current version for a trial build. Not pinned: the other Debian
 ## Verify a built image
 
 ```
-sudo box/verify-image.sh box/build/out/bcentral-box-<version>.img.xz
+sudo box/verify-image.sh box/build/out/bcentral-box-<version>.img.xz [sha256:<hub digest>]
 ```
+
+With the digest it also checks that the hub image baked in was copied from it (P5-09; the workflow
+always gives it).
 
 Decompresses to a temporary file, attaches it read-only (`losetup --partscan`), mounts the root
 and the boot partition read-only and checks: `/etc/os-release` says trixie; every `/lib/modules`
@@ -132,7 +137,21 @@ The box boots from the NVMe (`docs/box-hardware.md`), no SD card in the slot.
   Imager verifies the write.
 - **Or `dd`** from a Pi booted off an SD card with the NVMe fitted:
   `xz -dc bcentral-box-<version>.img.xz | sudo dd of=/dev/nvme0n1 bs=4M conv=fsync status=progress`.
-- Check the download first: `sha256sum -c bcentral-box-<version>.img.xz.sha256`.
+
+Check the download first, in the directory it is in. The checksum finds a broken download; the
+signature says the file came out of the release workflow on that tag:
+
+```
+VERSION=1.0.0-rc.1
+sha256sum -c "bcentral-box-$VERSION.img.xz.sha256"
+docker run --rm -v "$PWD:/in:ro" -w /in ghcr.io/sigstore/cosign/cosign:v3.1.5@sha256:191099139868a6cd02abae63f2919e0915dcaa7bcc22bda6fbd11fd0dd5599e7 verify-blob \
+  --bundle "bcentral-box-$VERSION.img.xz.sigstore.json" \
+  --certificate-identity "https://github.com/twinoak/twinoak.bcentral/.github/workflows/release.yml@refs/tags/v$VERSION" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  "bcentral-box-$VERSION.img.xz"               # Verified OK
+```
+
+(In Git Bash on Windows, put `MSYS_NO_PATHCONV=1` in front of `docker`.)
 
 Then fit the NVMe, power the Pi with no SD card, and wait about two minutes: the first boot grows
 the `data` partition, pins the machine id, loads the hub image and starts everything; the LED blinks

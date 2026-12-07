@@ -15,8 +15,9 @@ off until it is turned on under Settings → Box; "on the workstation" is the ad
       Record: green or red, minutes of the first cold run.
 - [ ] [P4-22] `gh run list --workflow hub.yml --branch main --limit 3`.
       Record: green or red on the GitHub runner.
-- [ ] [P4-08, P4-19] Build the box image: `gh workflow run box.yml -f hub_version=<tag> -f version=<version>`
-      (the hub image must be on GHCR first, P5-09; the local build is in `box/build.md`).
+- [ ] [P5-09] The rehearsal, then the release candidate: `docs/release.md`.
+      Record: both run URLs, the hub digest, the last line of each `cosign` command.
+- [ ] [P4-08, P4-19] The box image that release built (the local build is in `box/build.md`).
       Record: run URL, build minutes, image size, the result lines of `verify-image.txt`.
 - [ ] [P4-11] The internet hub from an empty host: `deploy/README.md`, steps 1–6, with a clock.
       Record: minutes, host OS version, any step that did not work as written.
@@ -30,7 +31,7 @@ off until it is turned on under Settings → Box; "on the workstation" is the ad
 
 ## 2. Flash and first boot
 
-- [ ] [P4-08] `sha256sum -c <image>.img.xz.sha256`, then write the image to the NVMe with Raspberry
+- [ ] [P4-08] Check the checksum and the signature (`box/build.md`, "Write the image to the NVMe"), then write the image to the NVMe with Raspberry
       Pi Imager, no customisation. Record: image version, imager version.
 - [ ] [P4-08] Boot with no SD card. Record: seconds from power to `BCentral-setup` on the air
       (about two minutes expected), the LED's pattern (slow blink expected).

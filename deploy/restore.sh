@@ -4,13 +4,14 @@
 # file with the backup key's private half — brought to the host for the occasion, never kept on
 # it — and puts it in place as the store, following hub/README.md's restore steps:
 #
-#   - into the running deployment (the default): the hub is stopped, bcentral.sqlite and its
-#     -wal/-shm are moved aside as *.before-restore-<stamp>, the backup becomes bcentral.sqlite,
-#     the hub is started and prints its identity (the same deviceId as before: it is in the file);
+#   - into the running deployment (the default): the hub is stopped, the backup is copied into the
+#     volume, bcentral.sqlite and its -wal/-shm are moved aside as *.before-restore-<stamp>, the
+#     copy becomes bcentral.sqlite, the hub is started and prints its identity (the same deviceId as before: it is in the file);
 #   - into another volume (--volume <name>): for the restore drill the README asks for — a second
 #     container on that volume proves the backup is whole without touching the live hub.
 #
 # The copy runs inside the hub image itself (its user owns /data), so no other image is needed.
+# Run as root: the decrypted file is handed to that user, and to nobody else.
 # --dry-run prints every command instead of running it.
 set -euo pipefail
 
@@ -97,13 +98,16 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 chmod 700 "$work"
 run age -d -i "$identity" -o "$work/bcentral.sqlite" "$file"
+# The container reads $work as 10001; a directory of root's, mode 700, is closed to it (P5-09).
+run chown -R 10001:10001 "$work"
 log "decrypted $(basename "$file")"
 
 stamp=$(date -u +%Y%m%d-%H%M%S)
-# What runs inside the container as the hub's user: the old store aside, the backup in place. The
+# What runs inside the container as the hub's user: the backup into the volume, and only when that
+# worked the old store aside and the backup in its place. The
 # single quotes are the point: $f expands in the container's shell, $stamp here.
 # shellcheck disable=SC2016
-place='cd /data && for f in bcentral.sqlite bcentral.sqlite-wal bcentral.sqlite-shm; do if [ -e "$f" ]; then mv "$f" "$f.before-restore-'"$stamp"'"; fi; done && cp /restore/bcentral.sqlite /data/bcentral.sqlite && chmod 600 /data/bcentral.sqlite && echo restored'
+place='cd /data && cp /restore/bcentral.sqlite restoring.sqlite && chmod 600 restoring.sqlite && for f in bcentral.sqlite bcentral.sqlite-wal bcentral.sqlite-shm; do if [ -e "$f" ]; then mv "$f" "$f.before-restore-'"$stamp"'"; fi; done && mv restoring.sqlite bcentral.sqlite && echo restored'
 
 if [ -n "$volume" ]; then
 	run docker volume create "$volume" > /dev/null

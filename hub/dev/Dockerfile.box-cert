@@ -4,8 +4,8 @@
 # the box does, against Pebble instead of Let's Encrypt. Pinned by digest (docs/security.md); the tag
 # is beside it.
 
-# debian:bookworm-slim
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+# debian:trixie-slim (the image index digest, 2026-11-23; the same as box/check/Dockerfile)
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update -q \

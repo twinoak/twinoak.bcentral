@@ -1,0 +1,121 @@
+# The release (P5-09, docs/release.md): on a version tag, in this order,
+#
+#   hub       the Hub workflow: every test and scan, then the multi-arch image pushed to GHCR
+#   sign-hub  cosign signs the image's digest, keyless, and verifies it the way a reader would
+#   box       the Box workflow: box/check.sh, then pi-gen with that digest baked in, then
+#             box/verify-image.sh on the result
+#   release   cosign signs the .img.xz, and the GitHub release gets the files and the digest
+#
+# A job that fails stops the ones after it, so a GitHub release exists only when everything passed.
+# Both signatures are made in this file, so both carry one identity:
+# https://github.com/<owner>/<repo>/.github/workflows/release.yml@refs/tags/<tag>. Only the two
+# signing jobs may ask for an OIDC token, and neither checks out or runs the repository's code.
+#
+# Every action is pinned to a commit, the tag it was taken from in the comment beside it (P4-20);
+# .github/dependabot.yml proposes moves. The cosign version is the one deploy/README.md and
+# box/build.md verify with (box/check.sh compares them).
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/bcentral-hub
+  IDENTITY: ${{ github.server_url }}/${{ github.workflow_ref }}
+  ISSUER: https://token.actions.githubusercontent.com
+
+jobs:
+  hub:
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/hub.yml
+
+  sign-hub:
+    needs: hub
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      packages: write
+      id-token: write
+    env:
+      DIGEST: ${{ needs.hub.outputs.digest }}
+    steps:
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.5
+      - run: cosign sign --yes "$IMAGE@$DIGEST"
+      - run: cosign verify --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" "$IMAGE@$DIGEST"
+
+  box:
+    needs: [hub, sign-hub]
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/box.yml
+    with:
+      version: ${{ needs.hub.outputs.version }}
+      hub_image: ghcr.io/${{ github.repository_owner }}/bcentral-hub:${{ needs.hub.outputs.version }}@${{ needs.hub.outputs.digest }}
+
+  release:
+    needs: [hub, box]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      VERSION: ${{ needs.hub.outputs.version }}
+      DIGEST: ${{ needs.hub.outputs.digest }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bcentral-box-${{ needs.hub.outputs.version }}
+          path: out
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.5
+      - name: Sign the box image
+        working-directory: out
+        run: |
+          image="bcentral-box-$VERSION.img.xz"
+          sha256sum -c "$image.sha256"
+          cosign sign-blob --yes --bundle "$image.sigstore.json" "$image"
+          cosign verify-blob --bundle "$image.sigstore.json" --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" "$image"
+      - name: GitHub release
+        working-directory: out
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          image="bcentral-box-$VERSION.img.xz"
+          {
+            echo "The box image for the Raspberry Pi 5 is \`$image\`; verify it and write it as \`box/build.md\` says."
+            echo "The hub image, for \`deploy/env.example\` and the internet hub's \`.env\`:"
+            echo
+            echo '```'
+            echo "BCENTRAL_HUB_IMAGE=$IMAGE@$DIGEST"
+            echo '```'
+            echo
+            echo "Both are signed with cosign; the commands that check it are in \`docs/release.md\`."
+          } > notes.md
+          # A run of the same tag again replaces the files and the digest in the notes.
+          if gh release view "$tag" > /dev/null 2>&1; then
+            gh release edit "$tag" --notes-file notes.md
+          else
+            # v1.0.0-rc.1 is a pre-release, v1.0.0 is not.
+            case "$tag" in *-*) kind=--prerelease ;; *) kind=--prerelease=false ;; esac
+            gh release create "$tag" --verify-tag "$kind" --title "$tag" --notes-file notes.md
+          fi
+          gh release upload "$tag" --clobber "$image" "$image.sha256" "$image.sigstore.json" verify-image.txt "bcentral-box-$VERSION.info"

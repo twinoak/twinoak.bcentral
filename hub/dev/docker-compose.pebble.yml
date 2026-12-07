@@ -1,7 +1,7 @@
 # The box's certificate flow end to end against Pebble (P4-11): Pebble is Let's Encrypt's own
 # miniature ACME server, pebble-challtestsrv its mock DNS, and a CoreDNS in front of it serves the
 # test zone's SOA and NS so lego's own propagation check — the zone's authoritative nameservers,
-# asked directly — runs as it does on a box. The "box" container is Debian bookworm with the
+# asked directly — runs as it does on a box. The "box" container is Debian trixie with the
 # packages the box has (hub/dev/Dockerfile.box-cert) and runs box/bin/box-cert — the real driver,
 # hooks and systemd-less reload — with lego's exec provider and a hook that posts the TXT record to
 # challtestsrv (the same hook shape as deSEC or Cloudflare), proving issuance, renewal, the manual

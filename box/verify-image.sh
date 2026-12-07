@@ -1,7 +1,8 @@
 #!/bin/bash
-# box/verify-image.sh <bcentral-box-<version>.img.xz | .img> — mount a built image read-only and
-# check what a box flashed from it will boot into (P4-19; the Box workflow runs it after every
-# build, a workstation can run it in a privileged Debian container):
+# box/verify-image.sh <bcentral-box-<version>.img.xz | .img> [sha256:<hub digest>] — mount a built
+# image read-only and check what a box flashed from it will boot into (P4-19; the Box workflow runs
+# it after every build, a workstation can run it in a privileged Debian container); with a digest,
+# also that the hub image baked in was copied from it (P5-09):
 #   - Debian trixie (/etc/os-release), the Raspberry Pi 6.18 kernel (the /lib/modules entries are
 #     what `uname -r` will say: one for the Pi 5, one for the Pi 4 line) with the two wifi drivers
 #     the box supports (rtw88_8821au for the AWUS036ACS, mt76x0u for the AWUS036ACHM) and their
@@ -25,8 +26,9 @@ set -euo pipefail
 BOX="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 IMG=${1:-}
+HUB_DIGEST=${2:-}
 if [ -z "$IMG" ] || [ ! -f "$IMG" ]; then
-	echo "usage: box/verify-image.sh <bcentral-box-<version>.img.xz | .img>" >&2
+	echo "usage: box/verify-image.sh <bcentral-box-<version>.img.xz | .img> [sha256:<hub digest>]" >&2
 	exit 2
 fi
 if [ "$(id -u)" != 0 ]; then
@@ -189,6 +191,10 @@ for f in /etc/bcentral/image.env /var/lib/bcentral/hub-image.tar /etc/nftables.c
 	if [ -e "$MNT$f" ]; then pass "$f"; else fail "$f missing"; fi
 done
 grep_check "image.env: the version" '^BOX_IMAGE_VERSION=' "$MNT/etc/bcentral/image.env"
+grep -E '^(BOX_IMAGE_VERSION|BOX_GIT_SHA|BCENTRAL_HUB_IMAGE.*)=' "$MNT/etc/bcentral/image.env" | sed 's/^/       /'
+if [ -n "$HUB_DIGEST" ]; then
+	grep_check "image.env: the hub image is $HUB_DIGEST" "^BCENTRAL_HUB_IMAGE_DIGEST=$HUB_DIGEST\$" "$MNT/etc/bcentral/image.env"
+fi
 grep_check "swap.conf.d: no swap" '^Mechanism=none$' "$MNT/etc/rpi/swap.conf.d/bcentral.conf"
 for u in "${ENABLED[@]}"; do
 	if compgen -G "$MNT/etc/systemd/system/*.wants/$u.service" > /dev/null; then pass "$u.service enabled"; else fail "$u.service not enabled"; fi
