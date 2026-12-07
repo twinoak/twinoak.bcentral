@@ -1,8 +1,10 @@
 # gitleaks configuration for twinoak.bcentral (public repository). SECURITY.md says why.
 #
 # The default rules stay in force in full. The allowlist below is the only exception, and it
-# has no path entries: a real token in a fixture folder is still caught. gitleaks 8.24 reads
-# one global [allowlist]; the regexes run against the matched text (regexTarget = match).
+# has no path entries: a real token in a fixture folder is still caught. gitleaks 8.24 through
+# 8.30 read one global [allowlist] (the newer [[allowlists]] form is not used, so one file serves
+# the hooks and CI alike — CI pins 8.30.1 in .github/scripts/install-gitleaks.sh); the regexes
+# run against the matched text (regexTarget = match).
 #
 #   1. A fake token, key or password in a test, fixture or example MUST contain "not-real"
 #      (test-desec-token-not-real-0001). Nothing else that looks like a secret passes.

@@ -131,6 +131,22 @@ hub does not know the device: a colleague already on the internet hub reads an i
 code over the phone, or the admin bootstrap is used. Radio actions are not possible from
 home (the radio is on the box) until relaying exists (phase 5).
 
+## The repository
+
+The repository is public and holds no credential: [SECURITY.md](../SECURITY.md) states it, and
+three layers keep it so, each enough alone (P4-20). The hooks — `.githooks/pre-commit` over the
+staged changes, `.githooks/pre-push` over every commit leaving the machine — run gitleaks with
+`.gitleaks.toml`, whose one allowance is a value that says `not-real`; CI runs the same binary,
+pinned by version and digest and checked against the release's checksums, over the whole history,
+and tests the hooks on every push by committing and pushing a token-shaped value against them
+(`.github/scripts/test-hooks.sh`); GitHub's secret scanning with push protection is on for the
+repository, with Dependabot alerts and private vulnerability reporting, which
+`deploy/check-repo-settings.sh` reads back with `gh api`. A fourth check is a test, not a scanner:
+`FixtureSecretsTests` reads every value assigned to a `token`, `apiKey`, `secret`, `*_TOKEN` or
+`*_KEY` in the fixture and example folders and fails on one that does not say `not-real`. The
+supply chain of the build is pinned the same way: every GitHub action by commit, every base image
+by digest, with Dependabot proposing the moves.
+
 ## What this does not do
 
 It does not protect against a trusted operator misusing their access, against a device that

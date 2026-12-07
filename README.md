@@ -72,6 +72,28 @@ browser radio layer of phases 0–3 is retired to the branch `archive/browser-ra
 Start with [docs/brainstorm-2026-10-28.md](docs/brainstorm-2026-10-28.md), then [contract/](contract/),
 then [spec/ROADMAP.md](spec/ROADMAP.md) and [tasks/](tasks/).
 
+## Working on this repository
+
+The repository is public, and nothing in it is a credential ([SECURITY.md](SECURITY.md)). Two
+git hooks keep it so on every clone, and a fresh clone turns them on once:
+
+```
+winget install Gitleaks.Gitleaks        # or: brew install gitleaks / apt install gitleaks
+git config core.hooksPath .githooks
+```
+
+`.githooks/pre-commit` runs [gitleaks](https://github.com/gitleaks/gitleaks) over what you stage
+and refuses the commit on a finding; `.githooks/pre-push` scans every commit about to leave the
+machine, `--no-verify` commits included. Both refuse to run without gitleaks installed, so a
+missing tool is a refused commit, never a skipped scan. What they refuse is anything that looks
+like a secret — a token, a key, a password, a private key — unless it says `not-real`
+(`test-desec-token-not-real-0001`): that is the one allowance in `.gitleaks.toml`, with no path
+exceptions, so a fixture that merely looks random is refused too, and a refused commit is a bug
+in the fixture, not in the hook (`tasks/CONVENTIONS.md`, "Secrets"). CI runs the same scanner
+over the whole history, tests the hooks themselves on every push (`.github/scripts/test-hooks.sh`),
+and `hub/BCentral.Hub.Tests/FixtureSecretsTests.cs` reads every token, key and secret in the
+fixture folders. Never bypass the hook; if a real credential lands anyway, rotate it first.
+
 ## Layout
 
 | Folder | Holds |
