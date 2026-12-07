@@ -149,7 +149,9 @@ describe("the box portal", () => {
     expect(portal.listRevision()).toBe(1);
 
     await portal.changePassword("staff", "not-real-ny-kaffe-lygte-9");
-    expect(box.passwordChanges).toEqual([{ role: "staff", newPassword: "not-real-ny-kaffe-lygte-9" }]);
+    expect(box.passwordChanges).toEqual([
+      { role: "staff", newPassword: "not-real-ny-kaffe-lygte-9" },
+    ]);
     const short = await portal.changePassword("admin", "short").catch((error: unknown) => error);
     expect((short as BoxActionError).code).toBe("invalid_body");
 

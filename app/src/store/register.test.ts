@@ -26,7 +26,10 @@ const KEY_B = "7b".repeat(32);
 const KEY_C = "7c".repeat(32);
 
 function contractPublicKeyPattern(): string {
-  const text = readFileSync(new URL("../../../contract/journal.schema.json", import.meta.url), "utf8");
+  const text = readFileSync(
+    new URL("../../../contract/journal.schema.json", import.meta.url),
+    "utf8",
+  );
   const schema = JSON.parse(text) as { $defs: { publicKey: { pattern: string } } };
   return schema.$defs.publicKey.pattern;
 }
@@ -94,7 +97,11 @@ describe("store: public keys are unique", () => {
   it("rejects an edit that takes another entry's key, and allows an edit that keeps its own", async () => {
     const store = await openTestStore();
     const a = await createRadio7(store);
-    const b = await store.createRegisterEntry({ publicKey: KEY_B, label: "radio #8", origin: "adhoc" });
+    const b = await store.createRegisterEntry({
+      publicKey: KEY_B,
+      label: "radio #8",
+      origin: "adhoc",
+    });
 
     await expect(store.putRegisterEntry({ ...b, publicKey: KEY_A })).rejects.toThrow(
       DuplicatePublicKeyError,
@@ -449,7 +456,11 @@ describe("saveRegisterEntry: the edit and its note", () => {
     const store = await openTestStore();
     const incident = await store.createIncident({ name: "Strømsvigt", createdBy: "Thomas" });
     const a = await createRadio7(store);
-    const b = await store.createRegisterEntry({ publicKey: KEY_B, label: "radio #8", origin: "adhoc" });
+    const b = await store.createRegisterEntry({
+      publicKey: KEY_B,
+      label: "radio #8",
+      origin: "adhoc",
+    });
     await expect(
       saveRegisterEntry(
         store,
@@ -526,12 +537,12 @@ describe("contacts without a radio (P3-06)", () => {
 
   it("refuses a key without an origin and an origin without a key, at the store", async () => {
     const store = await openTestStore();
-    await expect(
-      store.createRegisterEntry({ label: "Hans", publicKey: KEY_A }),
-    ).rejects.toThrow(ValidationError);
-    await expect(
-      store.createRegisterEntry({ label: "Grethe", origin: "issued" }),
-    ).rejects.toThrow(ValidationError);
+    await expect(store.createRegisterEntry({ label: "Hans", publicKey: KEY_A })).rejects.toThrow(
+      ValidationError,
+    );
+    await expect(store.createRegisterEntry({ label: "Grethe", origin: "issued" })).rejects.toThrow(
+      ValidationError,
+    );
     await expect(
       store.createRegisterEntries([{ label: "Grethe" }, { label: "Hans", publicKey: KEY_A }]),
     ).rejects.toThrow(ValidationError);
@@ -551,7 +562,11 @@ describe("contacts without a radio (P3-06)", () => {
     await expect(
       store.putRegisterEntry({ ...grethe, publicKey: KEY_A, origin: "private" }),
     ).rejects.toThrow(DuplicatePublicKeyError);
-    const withRadio = await store.putRegisterEntry({ ...grethe, publicKey: KEY_B, origin: "private" });
+    const withRadio = await store.putRegisterEntry({
+      ...grethe,
+      publicKey: KEY_B,
+      origin: "private",
+    });
     expect(hasRadio(withRadio)).toBe(true);
     expect(await store.registerEntryByPublicKey(KEY_B)).toStrictEqual(withRadio);
     // And the other way: the radio taken back, the key is free again.
@@ -570,7 +585,9 @@ describe("contacts without a radio (P3-06)", () => {
       createdOnDevice: "01JB8ZK3QX9V2M4N6P8R0T2W4Y",
       updatedAt: "2026-10-28T18:00:00Z",
     };
-    expect(registerChanges(grethe, { ...grethe, publicKey: KEY_B, origin: "private" })).toStrictEqual([
+    expect(
+      registerChanges(grethe, { ...grethe, publicKey: KEY_B, origin: "private" }),
+    ).toStrictEqual([
       { field: "publicKey", from: undefined, to: KEY_B },
       { field: "origin", from: undefined, to: "private" },
     ]);

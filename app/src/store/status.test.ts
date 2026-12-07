@@ -17,7 +17,10 @@ function id(n: number): string {
 
 // A message_out with the given id: over the radio, or by another transport as a plain record
 // (P3-07). The text is the same either way (text protocol v2: nothing is put in front of it).
-function messageOut(messageId: string, transport: JournalEntry["transport"] = "mesh"): JournalEntry {
+function messageOut(
+  messageId: string,
+  transport: JournalEntry["transport"] = "mesh",
+): JournalEntry {
   return {
     id: messageId,
     incidentId: INCIDENT,
@@ -76,7 +79,10 @@ describe("statusOf", () => {
   it("is pending when nothing refers to the message", () => {
     expect(statusOf([], message)).toBe("pending");
     expect(
-      statusOf([change({ seq: 1, at: "2026-10-28T19:00:00Z", to: "sent", refersTo: OTHER_MESSAGE })], message),
+      statusOf(
+        [change({ seq: 1, at: "2026-10-28T19:00:00Z", to: "sent", refersTo: OTHER_MESSAGE })],
+        message,
+      ),
     ).toBe("pending");
   });
 
@@ -85,10 +91,21 @@ describe("statusOf", () => {
       const plain = messageOut(id(9), transport);
       expect(statusOf([], plain)).toBeNull();
       // A status change referring to it (which the store never writes) does not give it one.
-      expect(statusOf([change({ seq: 1, at: "2026-10-28T19:00:00Z", to: "sent", refersTo: plain.id })], plain)).toBeNull();
+      expect(
+        statusOf(
+          [change({ seq: 1, at: "2026-10-28T19:00:00Z", to: "sent", refersTo: plain.id })],
+          plain,
+        ),
+      ).toBeNull();
     }
     // Nothing but a message_out has a status.
-    expect(statusOf([change({ seq: 1, at: "2026-10-28T19:00:00Z", to: "sent", refersTo: id(9) })], { ...message, id: id(9), type: "note" })).toBeNull();
+    expect(
+      statusOf([change({ seq: 1, at: "2026-10-28T19:00:00Z", to: "sent", refersTo: id(9) })], {
+        ...message,
+        id: id(9),
+        type: "note",
+      }),
+    ).toBeNull();
   });
 
   it("follows the chain in the contract walkthrough: the order delivered, the courier record nothing", () => {
@@ -98,7 +115,9 @@ describe("statusOf", () => {
     expect(statusOf(entries, order1)).toBe("delivered");
     expect(courier.transport).toBe("courier");
     expect(statusOf(entries, courier)).toBeNull();
-    expect(entries.some((entry) => entry.type === "status_change" && entry.refersTo === courier.id)).toBe(false);
+    expect(
+      entries.some((entry) => entry.type === "status_change" && entry.refersTo === courier.id),
+    ).toBe(false);
     expect(latestStatusChange(entries, INCIDENT)?.newStatus).toBe("closed");
   });
 
@@ -161,7 +180,13 @@ describe("statusOf", () => {
   it("breaks a tie on timestamp and deviceSeq across devices by id", () => {
     const entries = [
       change({ seq: 1, at: "2026-10-28T19:00:00Z", to: "sent", id: id(1) }),
-      change({ seq: 1, at: "2026-10-28T19:00:00Z", to: "delivered", id: id(2), deviceId: OTHER_DEVICE }),
+      change({
+        seq: 1,
+        at: "2026-10-28T19:00:00Z",
+        to: "delivered",
+        id: id(2),
+        deviceId: OTHER_DEVICE,
+      }),
     ];
     expect(statusOf(entries, message)).toBe("delivered");
     expect(statusOf([...entries].reverse(), message)).toBe("delivered");
