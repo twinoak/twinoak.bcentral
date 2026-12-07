@@ -35,7 +35,8 @@ In:
     = same id already stored (byte-identical JSON is not required — same id is same fact);
     `message_in` with a known `dedupeKey` but new id → `known` (the contract's dedupe);
     incidents and register by `updatedAt` rule.
-  - `Derive/`: `StatusOf`, `PointsFor`, `UnconfirmedFor` — ports of `status.ts` /
+  - `Derive/`: `StatusOf`, `PointsFor`, `UndeliveredFor` (corrected 2026-12-07, P5-00: it said
+    `UnconfirmedFor`, and P4-00 removed "unconfirmed") — ports of `status.ts` /
     `journalView.ts` sufficient for the radio logic and the summary endpoints; tested
     against `walkthrough.json` for the same results the app's tests assert.
   - **The register is master data, not operation data.** It has no incident scope, it

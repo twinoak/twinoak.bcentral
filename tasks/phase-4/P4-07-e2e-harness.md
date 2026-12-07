@@ -27,7 +27,8 @@ In:
   6. hub container stopped → both show "not connected", B adds a note; hub started → A sees
      B's note;
   7. fake drops the companion link → both chips go disconnected; fake returns → connected.
-  Plus a drill incident assertion (`ØVELSE #` prefix in the fake's received text).
+  Plus a drill incident assertion (`ØVELSE ` prefix in the fake's received text;
+  corrected 2026-12-07, P5-00: it said `ØVELSE #`, and text protocol v2 has no `#n`).
 - `npm run e2e` at the root (a small root `package.json`) and a GitHub Actions job running
   it on amd64 with the hub image built in the job.
 - Flakiness budget: deterministic waits on SSE events (poll the DOM with explicit

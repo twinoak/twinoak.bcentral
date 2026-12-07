@@ -40,7 +40,10 @@ in a total failure BCentral is replaced by people on bicycles carrying notes.
 
 ## Status
 
-Phases 0–3 are merged and drilled once with the association. Phase 4 builds the box: a
+Phases 0–3 are merged and drilled once with the association. Phase 4 is built and merged
+(P4-00 … P4-22); its acceptance on the real box, domain and radio is pending, as the checklist in
+[docs/manual-acceptance.md](docs/manual-acceptance.md). Phase 5a, the review of phase 4, is under
+way ([spec/ROADMAP.md](spec/ROADMAP.md), [tasks/phase-5/](tasks/phase-5/)). Phase 4 is the box: a
 Raspberry Pi in the kit that is the staff wifi, the journal of record and the owner of the
 radio, so iPads and laptops alike send and receive through it — see
 [docs/architecture-v2.md](docs/architecture-v2.md). The hub runs (P4-02 … P4-05) and the app

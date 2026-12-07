@@ -46,14 +46,17 @@ Short, because they are read before every task.
 ## Hub (C#) — from phase 4
 
 - .NET 10 LTS (the workstation has SDK 10.0.4xx; `global.json` pins the major), `hub/BCentral.Hub.sln`: `BCentral.Hub` (ASP.NET Core minimal APIs),
-  `BCentral.Hub.Core` (store, merge, radio — no ASP.NET reference), `BCentral.Hub.Tests`
-  (xunit), `BCentral.Hub.FakeCompanion` (a TCP companion for tests and demos).
+  `BCentral.Hub.Core` (store, merge, radio — no ASP.NET reference; of `Microsoft.Extensions.*`
+  it may reference `Hosting.Abstractions` and `Logging.Abstractions` only, pinned to the shared
+  framework's version), `BCentral.Hub.Tests` (xunit), `BCentral.Hub.FakeCompanion` (a TCP
+  companion for tests and demos).
 - `<Nullable>enable</Nullable>`, `<TreatWarningsAsErrors>true</TreatWarningsAsErrors>`,
   `dotnet format` clean. Plain linear `async`/`await`; no `Task.WhenAll` fan-outs, no
   `ContinueWith`, no fire-and-forget without a named background service.
 - Storage: SQLite via `Microsoft.Data.Sqlite`, hand-written SQL, numbered migration scripts
   in `hub/BCentral.Hub.Core/Migrations/`, WAL mode. No ORM. Entries are rows that are never
-  updated or deleted; every table that holds an entry has `device_id, device_seq` unique.
+  updated or deleted; every table that holds an entry has `device_id, device_seq` unique per
+  association.
 - Validation: every entry that enters the store — from a client, a peer or the radio — is
   validated against `contract/journal.schema.json` (`JsonSchema.Net`) before the insert.
   The schema file is read from `contract/`, never copied into `hub/`.
@@ -63,7 +66,8 @@ Short, because they are read before every task.
 - Radio: `System.IO.Ports` for USB, `TcpClient` for a TCP companion; one `CompanionLink`
   abstraction over both, same as the TypeScript one was. Frame parsers are pure functions
   with the byte layouts in comments, tested with the same fixtures as `serial.test.ts`.
-- HTTP: minimal APIs, one file per area (`Sync`, `Radio`, `Auth`, `Events`), DTOs are the
+- HTTP: minimal APIs, one folder per area (`Sync`, `Radio`, `Auth`, `Events`, `Peers`, `Box`),
+  one file per concern, DTOs are the
   contract's shapes (generated or hand-written to match `sync-api.openapi.yaml`, with a test
   that the served OpenAPI document equals the contract file).
 - Docker: one multi-arch image (`linux/amd64`, `linux/arm64`), non-root user, data under
