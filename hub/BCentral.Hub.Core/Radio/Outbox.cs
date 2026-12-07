@@ -46,25 +46,31 @@ public enum TransmitOutcome
 // then `given_up`. Every transition is a status_change the hub writes. One transmission at a
 // time: the send queue hands the messages over one by one.
 //
-// The sender timestamp is the companion's clock: the hub's clock plus the companion's offset,
-// read once per link with CMD_GET_DEVICE_TIME, and never less than the previous timestamp + 1,
-// so two sends in one second still go forward (meshguide's nextTimestamp, through P0-05).
+// The sender timestamp is the companion's clock: the hub's clock plus the companion's offset off
+// the supervisor's latest reading (P5-04: the one it keeps fresh every ClockSamplePeriod, not a
+// reading of the outbox's own once per link, which went stale when the companion's clock was set
+// or drifted), and never less than the previous timestamp + 1, so two sends in one second still
+// go forward (meshguide's nextTimestamp, through P0-05).
+//
+// A transmission the hub's stop cuts short after the radio took the payload is closed with
+// given_up "hub stopped" before the stop goes on (P5-04): never left at `sent`.
 public sealed class Outbox
 {
     private readonly RadioJournal journal;
     private readonly RadioOptions options;
+    private readonly Func<CancellationToken, Task<CompanionClockSample>> companionClock;
     private readonly ILogger logger;
     private readonly object gate = new();
     private ActiveSend? active;
     private bool cancelled;
-    private CompanionLink? offsetLink;
-    private long clockOffsetSeconds;
     private uint lastTimestamp;
 
-    public Outbox(RadioJournal journal, RadioOptions options, ILogger logger)
+    // `companionClock` is the supervisor's reading of the companion's clock (CompanionClockAsync).
+    public Outbox(RadioJournal journal, RadioOptions options, Func<CancellationToken, Task<CompanionClockSample>> companionClock, ILogger logger)
     {
         this.journal = journal;
         this.options = options;
+        this.companionClock = companionClock;
         this.logger = logger;
     }
 
@@ -139,12 +145,14 @@ public sealed class Outbox
             cancelled = false;
         }
         SetActive(new ActiveSend(message.Id, 0, maxAttempts, SendPhase.Preparing, null));
+        // True from the first `sent` of this run until its end is written.
+        var onAir = false;
         try
         {
             uint timestamp;
             try
             {
-                timestamp = await NextTimestampAsync(link, cancellationToken);
+                timestamp = await NextTimestampAsync(cancellationToken);
             }
             catch (Exception error) when (error is CompanionException or FrameException)
             {
@@ -171,6 +179,7 @@ public sealed class Outbox
                 }
                 catch (CompanionErrorException error)
                 {
+                    onAir = false;
                     journal.RecordStatus(message, Statuses.GivenUp, operatorName, Compose.Texts.CompanionError(error.ErrorCode));
                     return TransmitOutcome.GivenUp;
                 }
@@ -178,6 +187,7 @@ public sealed class Outbox
                 {
                     // ArgumentException: the frame could not be built — a 160-byte text is a
                     // 173-byte payload, one over the 172-byte frame limit (see the P4-05 report).
+                    onAir = false;
                     journal.RecordStatus(message, Statuses.GivenUp, operatorName, Compose.Texts.SendFailed(error.Message));
                     return TransmitOutcome.GivenUp;
                 }
@@ -186,19 +196,31 @@ public sealed class Outbox
                 // The first acceptance is `sent`; each resend is `sent` again with the attempt
                 // as its text (P1-01).
                 journal.RecordStatus(message, Statuses.Sent, operatorName, attempt == 0 ? null : Compose.Texts.Attempt(attempt + 1, maxAttempts));
+                onAir = true;
 
                 var window = options.AckWindow(sent.EstTimeoutMs);
                 SetActive(new ActiveSend(message.Id, attempt, maxAttempts, SendPhase.AwaitingAck, journal.Now + window));
                 var ack = await WaitForAckAsync(link, sent.ExpectedAck, window, cancellationToken);
                 if (ack is not null)
                 {
+                    onAir = false;
                     journal.RecordStatus(message, Statuses.Delivered, operatorName, Compose.Texts.RoundTrip(ack.RoundTripMs));
                     return TransmitOutcome.Delivered;
                 }
                 logger.LogInformation("{Message} attempt {Attempt}/{Max}: no receipt within {Window} ms", message.Id, attempt + 1, maxAttempts, window.TotalMilliseconds);
             }
+            onAir = false;
             journal.RecordStatus(message, Statuses.GivenUp, operatorName, Compose.Texts.NoAck(maxAttempts));
             return TransmitOutcome.GivenUp;
+        }
+        catch (OperationCanceledException) when (onAir)
+        {
+            // The hub is stopping with the payload on the air and no receipt yet. The chain allows
+            // sent → given_up and given_up → sent by a retry (text-protocol.md), so the message
+            // is closed here and stays visible with Retry; the operator is the hub, whose act it is.
+            journal.RecordStatus(message, Statuses.GivenUp, Compose.HubOperator, Compose.Texts.HubStopped);
+            logger.LogWarning("{Message} was on the air when the hub stopped: given up", message.Id);
+            throw;
         }
         finally
         {
@@ -257,29 +279,16 @@ public sealed class Outbox
         }
     }
 
-    // The sender timestamp: hub seconds plus the companion's offset (read once per link), and at
-    // least one more than the last one.
-    private async Task<uint> NextTimestampAsync(CompanionLink link, CancellationToken cancellationToken)
+    // The sender timestamp: hub seconds plus the companion's offset as the supervisor last read it
+    // (companion seconds minus hub seconds at the reading), and at least one more than the last one.
+    private async Task<uint> NextTimestampAsync(CancellationToken cancellationToken)
     {
-        CompanionLink? measured;
+        var reading = await companionClock(cancellationToken);
+        var offset = (long)reading.EpochSeconds - reading.SampledAt.ToUnixTimeSeconds();
+        logger.LogDebug("companion clock offset {Offset} s (read {SampledAt})", offset, Timestamps.Wire(reading.SampledAt));
         lock (gate)
         {
-            measured = offsetLink;
-        }
-        if (measured != link)
-        {
-            var companionSeconds = await link.GetTimeAsync(null, cancellationToken);
-            var offset = (long)companionSeconds - journal.Now.ToUnixTimeSeconds();
-            lock (gate)
-            {
-                clockOffsetSeconds = offset;
-                offsetLink = link;
-            }
-            logger.LogInformation("companion clock offset {Offset} s", offset);
-        }
-        lock (gate)
-        {
-            var candidate = journal.Now.ToUnixTimeSeconds() + clockOffsetSeconds;
+            var candidate = journal.Now.ToUnixTimeSeconds() + offset;
             var next = (uint)Math.Max(candidate, (long)lastTimestamp + 1);
             lastTimestamp = next;
             return next;

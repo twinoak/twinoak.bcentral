@@ -27,6 +27,9 @@ public sealed class RadioSupervisorTests : IAsyncLifetime
     private FakeCompanionServer server = null!;
     private RadioSupervisor supervisor = null!;
     private int connectedEvents;
+    // Long by default, so only the test of the link check sees one run out.
+    private TimeSpan linkCheckTimeout = TimeSpan.FromSeconds(60);
+    private TimeSpan clockSamplePeriod = RadioOptions.DefaultClockSamplePeriod;
 
     public Task InitializeAsync()
     {
@@ -57,6 +60,8 @@ public sealed class RadioSupervisorTests : IAsyncLifetime
             ReconnectDelays = [TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(200)],
             Tick = TimeSpan.FromMilliseconds(25),
             CommandTimeout = TimeSpan.FromSeconds(5),
+            LinkCheckTimeout = linkCheckTimeout,
+            ClockSamplePeriod = clockSamplePeriod,
         };
         var built = new RadioSupervisor(options, new Logger<RadioSupervisor>(logger), time, hostClock: hostClock);
         built.Changed += state =>
@@ -254,6 +259,60 @@ public sealed class RadioSupervisorTests : IAsyncLifetime
         Assert.Equal(time.GetUtcNow(), supervisor.State.LastHeardAt);
         Assert.Equal([MsgWaitingFrame()], pushes);
         Assert.Equal(RadioConnection.Connected, States[^1].Connection);
+    }
+
+    // open-questions 3.4 (P5-04): blind is a state of its own first, then the link is checked;
+    // a companion that answers nothing is reopened through the reconnect loop, with the reason
+    // in the state (the `radio` event) and in the log.
+    [Fact]
+    public async Task A_blind_radio_that_does_not_answer_the_link_check_is_reopened_and_says_why()
+    {
+        linkCheckTimeout = TimeSpan.FromMilliseconds(200);
+        // No periodic clock reading in between: the only query after the connect is the check.
+        clockSamplePeriod = TimeSpan.FromHours(1);
+        await StartConnectedAsync();
+        server.Silent = true;
+        var before = States.Count;
+        time.Advance(BlindAfter + TimeSpan.FromMilliseconds(1));
+        await Wait.Until(() => States.Any(s => s.Connection == RadioConnection.Disconnected && s.Reason == DisconnectReason.Silent), "the silent link given up");
+        // The companion answers again: the reopened port finds it.
+        server.Silent = false;
+
+        var after = States.Skip(before).ToList();
+        var blindAt = after.FindIndex(s => s.Connection == RadioConnection.Blind);
+        var silentAt = after.FindIndex(s => s.Connection == RadioConnection.Disconnected && s.Reason == DisconnectReason.Silent);
+        Assert.True(blindAt >= 0 && blindAt < silentAt, $"blind at {blindAt}, silent at {silentAt}");
+        Assert.Null(after[silentAt].CompanionClock);
+        Assert.True(logger.Any("blind: nothing heard since"));
+        Assert.True(logger.Any("link check: no answer within 0.2 s while blind; reopening tcp:127.0.0.1"));
+
+        await Wait.Until(() => connectedEvents == 2, "the connect on the reopened port");
+        Assert.Equal(2, server.Accepted);
+        Assert.Equal(RadioConnection.Connected, supervisor.State.Connection);
+        Assert.Null(supervisor.State.Reason);
+        Assert.True(logger.Any("reconnect (tcp:127.0.0.1"));
+        Assert.Contains(States, s => s.Reconnecting?.NextAttemptAt is not null && s.Reason == DisconnectReason.Silent);
+    }
+
+    // An answer to the link check is a frame heard: the radio is connected again and stays open.
+    [Fact]
+    public async Task A_blind_radio_that_answers_the_link_check_is_connected_again_on_the_same_link()
+    {
+        linkCheckTimeout = TimeSpan.FromSeconds(30);
+        // No periodic clock reading: its answer would be heard before the radio was ever blind.
+        clockSamplePeriod = TimeSpan.FromHours(1);
+        await StartConnectedAsync();
+        var reads = server.Script.Commands.Count(code => code == Cmd.GetDeviceTime);
+        var link = supervisor.Link;
+        // Nothing is heard only because nothing is said: the companion is there.
+        time.Advance(BlindAfter + TimeSpan.FromMilliseconds(1));
+        await Wait.Until(() => States.Any(s => s.Connection == RadioConnection.Blind), "the blind flip");
+        await Wait.Until(() => server.Script.Commands.Count(code => code == Cmd.GetDeviceTime) > reads, "the link check");
+        await Wait.Until(() => supervisor.State.Connection == RadioConnection.Connected, "connected again on the answer");
+        Assert.Same(link, supervisor.Link);
+        Assert.Equal(1, server.Accepted);
+        Assert.Equal(time.GetUtcNow(), supervisor.State.LastHeardAt);
+        Assert.False(logger.Any("reopening"));
     }
 
     [Fact]

@@ -3,16 +3,6 @@ using BCentral.Hub.Http;
 
 namespace BCentral.Hub.Auth;
 
-public interface IClock
-{
-    DateTimeOffset Now { get; }
-}
-
-public sealed class SystemClock : IClock
-{
-    public DateTimeOffset Now => DateTimeOffset.UtcNow;
-}
-
 // Login nonces: 32 random bytes, 60 s, single use, this process's (a nonce from another hub or
 // an earlier start is unknown). In memory: a restart invalidates them, which is the right thing.
 public sealed class Nonces

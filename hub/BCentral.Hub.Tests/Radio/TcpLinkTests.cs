@@ -25,6 +25,10 @@ public sealed class TcpLinkTests : IAsyncLifetime
         server.Start();
         transport = new TcpTransport("127.0.0.1", server.Port, logger);
         await transport.ConnectAsync(CancellationToken.None);
+        // The connect returns when the kernel has the connection; the fake's accept loop holds it
+        // a moment later, and a push sent in between goes to nobody (seen once in fifty runs,
+        // P5-04: `A_message_from_a_contact…` pushes before any command has been exchanged).
+        await Wait.Until(() => server.OpenConnections == 1, "the fake to hold the connection");
         link = new CompanionLink(transport, new CompanionLinkOptions { DefaultTimeout = TimeSpan.FromSeconds(5) }, logger);
         link.Start();
     }

@@ -306,4 +306,52 @@ public sealed class CompanionLinkTests
         Assert.Equal(ErrCode.TableFull, full.ErrorCode);
         Assert.Equal(["Hans Jensen", "Peter"], (await open.Link.GetContactsAsync()).Select(contact => contact.Name));
     }
+
+    // CMD_REMOVE_CONTACT against the fake (P5-04): OK frees the slot, an unknown key is ERR 2, a
+    // short payload ERR 6.
+    [Fact]
+    public async Task RemoveContact_frees_a_slot_and_an_unknown_key_is_not_found()
+    {
+        var open = new Open();
+        var script = new CompanionScript { MaxContacts = 2 };
+        script.ClearContacts();
+        open.Transport.AutoReply = payload => script.Reply(payload).Now;
+        await open.Link.AddContactAsync(HansKey, "Hans");
+        await open.Link.AddContactAsync(PeterKey, "Peter");
+
+        await open.Link.RemoveContactAsync(HansKey);
+        Assert.Equal([HansKey], script.Removed);
+        Assert.Equal(["Peter"], (await open.Link.GetContactsAsync()).Select(contact => contact.Name));
+        Assert.Equal(Cmd.RemoveContact, open.Transport.Sent[2][0]);
+        // The slot is free again.
+        await open.Link.AddContactAsync(StaffKey, "Stab");
+
+        var gone = await Assert.ThrowsAsync<CompanionErrorException>(() => open.Link.RemoveContactAsync(HansKey));
+        Assert.Equal(ErrCode.NotFound, gone.ErrorCode);
+        Assert.Equal([HansKey], script.Removed);
+        var answer = script.Reply([Cmd.RemoveContact, 0x7a, 0x7a]);
+        Assert.Equal(ErrFrame(ErrCode.IllegalArg), Assert.Single(answer.Now));
+    }
+
+    // The fake hears an advert: a node it does not know takes a slot by itself while there is
+    // one, a node it knows keeps its name and has its advert time moved.
+    [Fact]
+    public void The_fake_learns_a_node_from_an_advert_while_its_table_has_room()
+    {
+        var script = new CompanionScript { MaxContacts = 2, Time = Epoch };
+        script.ClearContacts();
+        script.AddContact(HansKey, "Hans");
+        var learned = script.HearAdvert(PeterKey, "Peter P");
+        Assert.NotNull(learned);
+        Assert.Equal(new Contact(PeterKey, AdvType.Chat, 0, -1, "", "Peter P", Epoch, 0, 0, Epoch), learned);
+        Assert.Equal(["Hans", "Peter P"], script.Contacts.Select(contact => contact.Name));
+
+        script.Time = Epoch + 60;
+        var again = script.HearAdvert(HansKey, "another name");
+        Assert.Equal("Hans", again!.Name);
+        Assert.Equal(Epoch + 60, again.LastAdvert);
+        // Full: a third node is not taken, and nothing changes.
+        Assert.Null(script.HearAdvert(StaffKey, "Stab"));
+        Assert.Equal(2, script.Contacts.Count);
+    }
 }

@@ -21,6 +21,8 @@ internal static class Sql
 
     public const string MetaGet = "SELECT value FROM meta WHERE key = @key";
     public const string MetaPut = "INSERT INTO meta (key, value) VALUES (@key, @value) ON CONFLICT (key) DO UPDATE SET value = excluded.value";
+    // Every key under a prefix (P5-04: a removed peer's cursors and watermarks, "peer.<id>.").
+    public const string MetaDeletePrefix = "DELETE FROM meta WHERE substr(key, 1, length(@prefix)) = @prefix";
 
     // --- entries ----------------------------------------------------------------------------
 
@@ -44,6 +46,23 @@ internal static class Sql
     public const string EntriesForCounterparty = "SELECT json FROM entries WHERE association_id = @association_id AND counterparty_id = @counterparty_id ORDER BY device_id, device_seq";
 
     public const string EntriesByType = "SELECT json FROM entries WHERE association_id = @association_id AND type = @type ORDER BY device_id, device_seq";
+
+    // The entries of one type that refer to an entry of another type (P5-04: the status changes of
+    // the points, without reading every status change of every message).
+    public const string EntriesByTypeReferringToType = """
+        SELECT s.json FROM entries AS s
+        JOIN entries AS t ON t.association_id = s.association_id AND t.id = s.refers_to
+        WHERE s.association_id = @association_id AND s.type = @type AND t.type = @target_type
+        ORDER BY s.device_id, s.device_seq
+        """;
+
+    // The newest timestamp of one type per counterparty (P5-04: when each register entry was last
+    // heard from), answered from the index entries_by_type_counterparty alone.
+    public const string EntriesNewestPerCounterparty = """
+        SELECT counterparty_id, MAX(timestamp) FROM entries
+        WHERE association_id = @association_id AND type = @type AND counterparty_id IS NOT NULL
+        GROUP BY counterparty_id
+        """;
 
     // One more row than the page asks for tells whether a next page exists.
     public const string EntriesSince = """
@@ -91,6 +110,9 @@ internal static class Sql
         """;
 
     public const string RegisterAll = "SELECT json FROM register WHERE association_id = @association_id ORDER BY id";
+
+    // The register's radios (P5-04), off the index register_by_public_key.
+    public const string RegisterKeyed = "SELECT json FROM register WHERE association_id = @association_id AND public_key IS NOT NULL ORDER BY id";
 
     public const string RegisterByPublicKey = "SELECT json FROM register WHERE association_id = @association_id AND public_key = @public_key ORDER BY id";
 

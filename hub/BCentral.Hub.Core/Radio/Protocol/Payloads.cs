@@ -118,6 +118,20 @@ public static class Payloads
         return payload;
     }
 
+    // CMD_REMOVE_CONTACT (MyMesh.cpp): code, the contact's 32-byte public key. The companion
+    // answers OK, or ERR 2 (not found) when its table holds no such key.
+    public const int RemoveContactLength = 1 + Wire.PubKeySize;
+
+    public static byte[] RemoveContact(string publicKey)
+    {
+        var key = Hex.FromHex(publicKey);
+        if (key.Length != Wire.PubKeySize)
+        {
+            throw new ArgumentException($"public key is {key.Length} bytes, need {Wire.PubKeySize}");
+        }
+        return [Cmd.RemoveContact, .. key];
+    }
+
     public static byte[] AddContact(Contact contact)
     {
         return AddContact(contact.PublicKey, contact.Name, contact.Type, contact.Flags, contact.OutPathLen, Hex.FromHex(contact.OutPath), contact.LastAdvert, contact.Lat, contact.Lon);

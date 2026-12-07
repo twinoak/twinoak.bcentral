@@ -101,4 +101,16 @@ public sealed class PayloadsTests
         Assert.Throws<ArgumentException>(() => Payloads.AddContact("7a7a", "x"));
         Assert.Throws<ArgumentException>(() => Payloads.AddContact(HansKey, "x", outPathLen: 65, outPath: new byte[65]));
     }
+
+    [Fact]
+    public void RemoveContact_is_the_code_and_the_whole_key()
+    {
+        var payload = Payloads.RemoveContact(HansKey);
+        Assert.Equal(Payloads.RemoveContactLength, payload.Length);
+        Assert.Equal(33, payload.Length);
+        Assert.Equal(15, payload[0]);
+        Assert.Equal(Cmd.RemoveContact, payload[0]);
+        Assert.Equal(HansKey, Hex.ToHex(payload.AsSpan(1)));
+        Assert.Throws<ArgumentException>(() => Payloads.RemoveContact("7a7a"));
+    }
 }

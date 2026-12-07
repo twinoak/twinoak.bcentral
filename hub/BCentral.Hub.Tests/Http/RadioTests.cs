@@ -215,6 +215,13 @@ internal sealed class RadioRig : IAsyncDisposable
         await WaitForStatus(messageId, Statuses.Delivered);
     }
 
+    // The radio has the message's payload (sending, or waiting for the receipt); a wait that
+    // times out says what the message, the queue and the hub's log looked like.
+    public Task WaitForOnTheAir(string messageId)
+    {
+        return Wait.Until(() => Radio.Outbox.IsTransmitting(messageId), $"{messageId} to be on the air", () => Seen(messageId));
+    }
+
     // Nothing waiting, nothing on the air.
     public Task WaitForIdle()
     {
@@ -232,7 +239,13 @@ internal sealed class RadioRig : IAsyncDisposable
     {
         var queue = Radio.Queue.Snapshot;
         var errors = string.Join(", ", queue.Errors.Select(e => $"{e.Key}: {e.Value}"));
-        return $"radio {Supervisor.State.Connection}, queue {queue.Phase} with {queue.Waiting.Count} waiting, errors [{errors}], {Script.Sends.Count} send(s) at the fake";
+        // The hub's own complaints too (P5-04): a wait that times out because a background service
+        // died says so here, not only "idle with one waiting".
+        var complaints = Hub.Logs.Lines
+            .Where(line => line.StartsWith("Warning ", StringComparison.Ordinal) || line.StartsWith("Error ", StringComparison.Ordinal) || line.StartsWith("Critical ", StringComparison.Ordinal))
+            .TakeLast(8)
+            .Select(line => line.Length > 600 ? line[..600] + "…" : line);
+        return $"radio {Supervisor.State.Connection}, queue {queue.Phase} with {queue.Waiting.Count} waiting, errors [{errors}], {Script.Sends.Count} send(s) at the fake; hub log (warnings and worse): [{string.Join(" | ", complaints)}]";
     }
 
     public IReadOnlyList<Entry> HubEntries()
@@ -776,7 +789,7 @@ public sealed class RadioTests
         await using var rig = await RadioRig.StartAsync(script => script.AckDelay = null);
         var a = Fields.RequireString(await rig.SendOrThrow(rig.Hans, "A"), "id");
         var b = Fields.RequireString(await rig.SendOrThrow(rig.Peter, "B"), "id");
-        await Wait.Until(() => rig.Radio.Outbox.IsTransmitting(a), "A on the air");
+        await rig.WaitForOnTheAir(a);
 
         var cancelB = await rig.Action("/radio/cancel", b);
         Assert.Equal(HttpStatusCode.OK, cancelB.StatusCode);
@@ -801,12 +814,18 @@ public sealed class RadioTests
         Assert.Empty(rig.Chain(b));
         Assert.All(rig.Script.Sends, s => Assert.Equal("A", s.Text));
 
-        // A retry of B queues it again; a second retry while it is held is already_queued.
+        // A retry of B queues it again; a second retry while it is held is already_queued. C is
+        // put on the air first and stays there until the test acknowledges it, so B is held behind
+        // it for as long as the two calls take (P5-04: with an idle queue the gap of 0.1 s was all
+        // that kept B waiting, and a second retry that came later found it `sent`: wrong_status).
+        var c = Fields.RequireString(await rig.SendOrThrow(rig.Hans, "C"), "id");
+        await rig.WaitForOnTheAir(c);
         var retry = await rig.Action("/radio/retry", b);
         Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
         var twice = await rig.Action("/radio/retry", b);
         Assert.Equal(HttpStatusCode.Conflict, twice.StatusCode);
         Assert.Equal(RadioErrorCodes.AlreadyQueued, await HubClient.Code(twice));
+        await rig.Acknowledge(c);
         await rig.Acknowledge(b);
     }
 
@@ -817,7 +836,7 @@ public sealed class RadioTests
         await using var rig = await RadioRig.StartAsync(script => script.AckDelay = null);
         var a = Fields.RequireString(await rig.SendOrThrow(rig.Hans, "A"), "id");
         var b = Fields.RequireString(await rig.SendOrThrow(rig.Peter, "B"), "id");
-        await Wait.Until(() => rig.Radio.Outbox.IsTransmitting(a), "A on the air");
+        await rig.WaitForOnTheAir(a);
 
         // Transmitting: refused, nothing written.
         var onAir = await rig.Action("/radio/give-up", a, "Anne", "Sent by courier");

@@ -212,7 +212,7 @@ internal static class Boxes
     {
         // A pairing code's lifetime is the contract's (Limits.PairingLifetime); the options are
         // the staff codes' and the defaults are right here.
-        var invitations = new Invitations(store, new SystemClock(), new RateLimits(), new HubOptions());
+        var invitations = new Invitations(store, TimeProvider.System, new RateLimits(), new HubOptions());
         var (code, expiresAt) = invitations.MintPairing(home, name);
         stdout.WriteLine(code);
         stderr.WriteLine($"pairing code for box '{name}' in association {home}, valid until {Timestamps.Wire(expiresAt)}, single use");

@@ -51,7 +51,7 @@ public static class BoxRoutes
     // The box status page's "Verify journal" (P4-16): every entry of the association checked
     // against the devices the hub holds, the same check `bcentral verify` runs on an export.
     // Staff or admin; read-only.
-    private static IResult VerifyJournal(HttpContext context, HubOptions options, HomeAssociation home, SqliteStore store, IClock clock)
+    private static IResult VerifyJournal(HttpContext context, HubOptions options, HomeAssociation home, SqliteStore store, TimeProvider clock)
     {
         var (session, error) = Guard.StaffOrAdmin(context);
         if (error is not null)
@@ -68,7 +68,7 @@ public static class BoxRoutes
         }
         var associationId = session!.AssociationId;
         var report = JournalVerifier.Verify(store.AllEntries(associationId), store.AllDevices(associationId).Select(row => row.Device));
-        return Wire.Ok(report.ToJson(clock.Now));
+        return Wire.Ok(report.ToJson(clock.GetUtcNow()));
     }
 
     // Staff, admin or the wizard's setup session (the wizard polls presence).
@@ -78,6 +78,10 @@ public static class BoxRoutes
         if (resolution.Session is null)
         {
             return resolution.Unauthorized();
+        }
+        if (Guard.OverDeviceRate(context, resolution.Session) is { } over)
+        {
+            return over;
         }
         if (!resolution.Session.IsSetup && !resolution.Session.IsStaffOrAdmin)
         {
@@ -99,17 +103,22 @@ public static class BoxRoutes
     // else 404, so nothing about an operational box or an internet hub is public here. What it
     // tells someone on the setup wifi is that a button was pressed on a box they already hold
     // the setup passphrase of.
-    private static IResult GetPresence(HubOptions options, BoxStatusReader reader)
+    private static IResult GetPresence(HttpContext context, HubOptions options, BoxStatusReader reader)
     {
         if (!options.IsBox || !options.IsSetup)
         {
             return Errors.NotFound();
         }
+        // The route is public and polled by a page nobody has logged in on; the agent writes the
+        // status every few seconds, so an answer two seconds old is as good as a new one (P5-04).
+        context.Response.Headers.CacheControl = PresenceCacheControl;
         var status = reader.Current();
         return Wire.Ok(status["presence"] is JsonObject presence
             ? Fields.Clone(presence)
             : new JsonObject { ["open"] = false, ["until"] = null });
     }
+
+    public const string PresenceCacheControl = "max-age=2";
 
     private static IResult GetConfig(HttpContext context, HubOptions options, HomeAssociation home, BoxFiles files)
     {
@@ -243,7 +252,7 @@ public static class BoxRoutes
     }
 
     // Writes the flag with a request id and waits for the agent's result that names it.
-    private static async Task<IResult> Apply(HttpContext context, HubOptions options, HomeAssociation home, BoxFiles files, SqliteStore store, IClock clock, ILogger<BoxFiles> logger)
+    private static async Task<IResult> Apply(HttpContext context, HubOptions options, HomeAssociation home, BoxFiles files, SqliteStore store, TimeProvider clock, ILogger<BoxFiles> logger)
     {
         var (session, error) = Guard.AdminOrSetup(context);
         if (error is not null)
@@ -275,7 +284,7 @@ public static class BoxRoutes
             if (result is not null && Fields.String(result, "requestId") == requestId)
             {
                 result.Remove("requestId");
-                result["items"] = MergePasswords(result["items"] as JsonArray, ApplyPendingPasswords(store, session!.AssociationId, clock.Now));
+                result["items"] = MergePasswords(result["items"] as JsonArray, ApplyPendingPasswords(store, session!.AssociationId, clock.GetUtcNow()));
                 logger.LogInformation("box configuration applied: {Items}", Summary(result));
                 return Wire.Ok(result);
             }
@@ -339,7 +348,7 @@ public static class BoxRoutes
             .Select(i => $"{Fields.String(i, "item")} {Fields.String(i, "result")}"));
     }
 
-    private static IResult Reboot(HttpContext context, HubOptions options, HomeAssociation home, BoxFiles files, IClock clock, ILogger<BoxFiles> logger)
+    private static IResult Reboot(HttpContext context, HubOptions options, HomeAssociation home, BoxFiles files, TimeProvider clock, ILogger<BoxFiles> logger)
     {
         var (session, error) = Guard.Admin(context);
         if (error is not null)
@@ -354,12 +363,12 @@ public static class BoxRoutes
         {
             return Errors.NotABox();
         }
-        files.WriteText(files.RebootFlag, Timestamps.Wire(clock.Now) + "\n");
+        files.WriteText(files.RebootFlag, Timestamps.Wire(clock.GetUtcNow()) + "\n");
         logger.LogWarning("reboot requested by device {Device}", session!.DeviceId);
         return Results.StatusCode(202);
     }
 
-    private static async Task<IResult> FactoryReset(HttpContext context, HubOptions options, HomeAssociation home, BoxFiles files, Presence presence, Audit audit, IClock clock, ILogger<BoxFiles> logger)
+    private static async Task<IResult> FactoryReset(HttpContext context, HubOptions options, HomeAssociation home, BoxFiles files, Presence presence, Audit audit, TimeProvider clock, ILogger<BoxFiles> logger)
     {
         var (session, error) = Guard.Admin(context);
         if (error is not null)
@@ -379,7 +388,7 @@ public static class BoxRoutes
         {
             return bodyError;
         }
-        var now = clock.Now;
+        var now = clock.GetUtcNow();
         if (!presence.IsOpen(now))
         {
             return Errors.Forbidden(ErrorCodes.PresenceRequired, "Press the box's button and try again within ten minutes.");

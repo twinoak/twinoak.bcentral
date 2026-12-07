@@ -27,9 +27,9 @@ public static class AuthRoutes
             .Operation("createInvitation", [(201, "Invitation"), (401, "Error"), (403, "Error"), (429, "Error")]);
     }
 
-    private static IResult Challenge(HttpContext context, Nonces nonces, IClock clock)
+    private static IResult Challenge(HttpContext context, Nonces nonces, TimeProvider clock)
     {
-        var nonce = nonces.Mint(clock.Now, out var expiresAt);
+        var nonce = nonces.Mint(clock.GetUtcNow(), out var expiresAt);
         return Wire.Ok(new JsonObject { ["nonce"] = nonce, ["expiresAt"] = Timestamps.Wire(expiresAt) });
     }
 
@@ -46,7 +46,7 @@ public static class AuthRoutes
         HomeAssociation home,
         PeerDirectory peers,
         RateLimits limits,
-        IClock clock)
+        TimeProvider clock)
     {
         var read = await Bodies.Json(context);
         if (read.Error is not null)
@@ -71,7 +71,7 @@ public static class AuthRoutes
         }
         var deviceName = Fields.RequireString(body, "deviceName");
         var ip = Audit.ClientIp(context);
-        var now = clock.Now;
+        var now = clock.GetUtcNow();
 
         string associationId;
         string role;
@@ -261,14 +261,14 @@ public static class AuthRoutes
         HomeAssociation home,
         RateLimits limits,
         Presence presence,
-        IClock clock)
+        TimeProvider clock)
     {
         var (body, error) = await Bodies.Shaped(context, "oneOf:LoginRequest|SetupLoginRequest");
         if (error is not null)
         {
             return error;
         }
-        var now = clock.Now;
+        var now = clock.GetUtcNow();
         var ip = Audit.ClientIp(context);
 
         if (body!.ContainsKey("setupPassword"))

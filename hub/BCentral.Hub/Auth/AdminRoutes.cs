@@ -22,21 +22,21 @@ public static class AdminRoutes
             .Operation("listAudit", [(200, "AuditPage"), (401, "Error"), (403, "Error")], query: ["before", "limit"]);
     }
 
-    private static IResult ListDevices(HttpContext context, SqliteStore store, IClock clock)
+    private static IResult ListDevices(HttpContext context, SqliteStore store, TimeProvider clock)
     {
         var (session, error) = Guard.Admin(context);
         if (error is not null)
         {
             return error;
         }
-        var sessions = store.LiveSessionCounts(session!.AssociationId, clock.Now);
+        var sessions = store.LiveSessionCounts(session!.AssociationId, clock.GetUtcNow());
         var devices = store.AllDevices(session.AssociationId)
             .OrderByDescending(d => Fields.RequireString(d.Device, "enrolledAt"), StringComparer.Ordinal)
             .Select(d => (JsonNode)Devices.ForAdmin(d, sessions.GetValueOrDefault(Fields.RequireString(d.Device, "deviceId"))));
         return Wire.Ok(new JsonArray(devices.ToArray()));
     }
 
-    private static IResult RevokeDevice(HttpContext context, string deviceId, SqliteStore store, EventBus events, Audit audit, IClock clock)
+    private static IResult RevokeDevice(HttpContext context, string deviceId, SqliteStore store, EventBus events, Audit audit, TimeProvider clock)
     {
         var (session, error) = Guard.Admin(context);
         if (error is not null)
@@ -52,7 +52,7 @@ public static class AdminRoutes
         {
             return Errors.NotFound();
         }
-        var revoked = Devices.IsRevoked(row.Device) ? row.Device : Devices.Revoked(row.Device, clock.Now);
+        var revoked = Devices.IsRevoked(row.Device) ? row.Device : Devices.Revoked(row.Device, clock.GetUtcNow());
         if (!Devices.IsRevoked(row.Device))
         {
             // The device's sessions are dead from here: every call answers 401 device_revoked
@@ -66,7 +66,7 @@ public static class AdminRoutes
         return Wire.Ok(Devices.ForAdmin(new DeviceRow(session.AssociationId, revoked, row.LastSeenAt), 0));
     }
 
-    private static async Task<IResult> ChangePassword(HttpContext context, SqliteStore store, Audit audit, IClock clock)
+    private static async Task<IResult> ChangePassword(HttpContext context, SqliteStore store, Audit audit, TimeProvider clock)
     {
         var (session, error) = Guard.Admin(context);
         if (error is not null)
@@ -79,7 +79,7 @@ public static class AdminRoutes
             return bodyError;
         }
         var role = Fields.RequireString(body!, "role");
-        store.SetPasswordHash(session!.AssociationId, role, Passwords.Hash(Fields.RequireString(body!, "newPassword")), clock.Now);
+        store.SetPasswordHash(session!.AssociationId, role, Passwords.Hash(Fields.RequireString(body!, "newPassword")), clock.GetUtcNow());
         store.DeleteSessionsForRole(session.AssociationId, role);
         audit.Write(context, session.AssociationId, AuditEvents.PasswordChanged, session.DeviceId, role: role);
         return Results.NoContent();

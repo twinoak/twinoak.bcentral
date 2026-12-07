@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using BCentral.Hub.Core.Journal;
 using BCentral.Hub.Events;
 using BCentral.Hub.Http;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
@@ -100,6 +101,109 @@ public sealed class EventsTests : IClassFixture<HubFixture>
         var bad = await admin.Get("/events?lastEventId=abc");
         Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await hub.NewClient().Get("/events")).StatusCode);
+    }
+
+    // P5-04: `reset` was in the contract and in the route and in no test — the ring holds 10 000
+    // events. BCENTRAL_EVENT_RING shortens it (the default is unchanged), so a stream that asks
+    // for an event the ring has dropped is seen to get `reset` first, with the oldest sequence the
+    // ring still holds, and then what the ring has.
+    [Fact]
+    public async Task A_stream_that_resumes_from_before_the_ring_gets_reset_first_and_then_what_the_ring_holds()
+    {
+        const int ring = 5;
+        using var small = new HubFixture(HubOptions.RoleInternet, name: "ring", extra: new Dictionary<string, string> { ["BCENTRAL_EVENT_RING"] = "5" });
+        Assert.Equal(ring, small.Services.GetRequiredService<HubOptions>().EventRing);
+        var admin = small.NewClient();
+        await admin.EnrollWithAdminPassword();
+        var before = (await HubClient.Json(await admin.Get("/sync/summary")))["eventSeq"]!.GetValue<long>();
+        await admin.Push(admin.OwnWalkthrough());
+        var current = (await HubClient.Json(await admin.Get("/sync/summary")))["eventSeq"]!.GetValue<long>();
+        Assert.Equal(before + 11, current);
+        var oldest = current - ring + 1;
+        Assert.Equal(oldest, small.Store.OldestEventSeq(small.HomeAssociationId));
+
+        static Action<HttpRequestMessage> From(long id)
+        {
+            return request => request.Headers.Add("Last-Event-ID", id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
+
+        // From before the ring: reset (its id the hub's current sequence), then the ring.
+        await using (var late = await SseReader.Open(admin, configure: From(before)))
+        {
+            var reset = await late.Next();
+            Assert.Equal(EventNames.Reset, reset!.Event);
+            Assert.Equal(current, reset.Id);
+            Assert.Equal(new JsonObject { ["oldestEventSeq"] = oldest }.ToJsonString(), reset.Data.ToJsonString());
+            for (var seq = oldest; seq <= current; seq++)
+            {
+                var replayed = await late.Next();
+                Assert.Equal(seq, replayed!.Id);
+                Assert.Equal(EventNames.Entry, replayed.Event);
+            }
+            // Then live.
+            var newcomer = small.NewClient();
+            await newcomer.EnrollWithCode(await admin.Invite(), "newcomer");
+            var live = await late.Next();
+            Assert.Equal(EventNames.Device, live!.Event);
+            Assert.Equal(current + 1, live.Id);
+        }
+
+        // The ring moved by one with the enrolment. From the event just before the oldest held:
+        // nothing was missed, so no reset — the ring, whole. From the newest: nothing but live.
+        current++;
+        oldest++;
+        await using (var justInTime = await SseReader.Open(admin, configure: From(oldest - 1)))
+        {
+            for (var seq = oldest; seq <= current; seq++)
+            {
+                var replayed = await justInTime.Next();
+                Assert.NotEqual(EventNames.Reset, replayed!.Event);
+                Assert.Equal(seq, replayed.Id);
+            }
+        }
+        await using (var upToDate = await SseReader.Open(admin, configure: From(current)))
+        {
+            var another = small.NewClient();
+            await another.EnrollWithCode(await admin.Invite(), "another");
+            var live = await upToDate.Next();
+            Assert.Equal(EventNames.Device, live!.Event);
+            Assert.Equal(current + 1, live.Id);
+        }
+        // One event dropped is enough: from two before the oldest, reset.
+        current++;
+        oldest++;
+        await using (var oneMissed = await SseReader.Open(admin, path: $"/events?lastEventId={oldest - 2}"))
+        {
+            var reset = await oneMissed.Next();
+            Assert.Equal(EventNames.Reset, reset!.Event);
+            Assert.Equal(oldest, reset.Data["oldestEventSeq"]!.GetValue<long>());
+        }
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-1")]
+    [InlineData("10001")]
+    [InlineData("many")]
+    [InlineData("")]
+    public void The_ring_can_be_shortened_and_never_lengthened(string value)
+    {
+        IConfiguration With(string? ringSize)
+        {
+            var settings = new Dictionary<string, string?> { ["BCENTRAL_ROLE"] = HubOptions.RoleInternet };
+            if (ringSize is not null)
+            {
+                settings["BCENTRAL_EVENT_RING"] = ringSize;
+            }
+            return new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
+        }
+
+        Assert.Equal(Limits.EventRing, HubOptions.From(With(null)).EventRing);
+        Assert.Equal(10_000, Limits.EventRing);
+        Assert.Equal(1, HubOptions.From(With("1")).EventRing);
+        Assert.Equal(10_000, HubOptions.From(With("10000")).EventRing);
+        var error = Assert.Throws<ArgumentException>(() => HubOptions.From(With(value)));
+        Assert.Contains("BCENTRAL_EVENT_RING", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]

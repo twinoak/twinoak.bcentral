@@ -17,20 +17,3 @@ public sealed class RadioFanout
         radio.StateChanged += state => events.Publish(home.AssociationId, EventNames.Radio, state);
     }
 }
-
-// The hub's IClock as the TimeProvider the radio reads (P4-04's follow-up: two clocks). The tests'
-// clock moves both.
-public sealed class ClockTimeProvider : TimeProvider
-{
-    private readonly IClock clock;
-
-    public ClockTimeProvider(IClock clock)
-    {
-        this.clock = clock;
-    }
-
-    public override DateTimeOffset GetUtcNow()
-    {
-        return clock.Now;
-    }
-}

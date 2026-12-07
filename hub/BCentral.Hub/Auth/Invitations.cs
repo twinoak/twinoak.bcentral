@@ -18,13 +18,13 @@ public sealed class Invitations
     private const string GuessKey = "invitation-guesses";
 
     private readonly SqliteStore store;
-    private readonly IClock clock;
+    private readonly TimeProvider clock;
     private readonly RateLimits limits;
     private readonly TimeSpan staffLifetime;
     private readonly object gate = new();
     private DateTimeOffset? pausedUntil;
 
-    public Invitations(SqliteStore store, IClock clock, RateLimits limits, HubOptions options)
+    public Invitations(SqliteStore store, TimeProvider clock, RateLimits limits, HubOptions options)
     {
         this.store = store;
         this.clock = clock;
@@ -42,7 +42,7 @@ public sealed class Invitations
             {
                 return null;
             }
-            var left = pausedUntil.Value - clock.Now;
+            var left = pausedUntil.Value - clock.GetUtcNow();
             if (left <= TimeSpan.Zero)
             {
                 pausedUntil = null;
@@ -60,7 +60,7 @@ public sealed class Invitations
     // Pairing codes are the CLI's and are not counted.
     public int? CappedForSeconds(string associationId, string voucherDeviceId)
     {
-        var now = clock.Now;
+        var now = clock.GetUtcNow();
         var open = store.OpenInvitations(associationId, Roles.Staff, now);
         var own = open.Where(i => i.VoucherDeviceId == voucherDeviceId).ToList();
         DateTimeOffset? until = null;
@@ -82,7 +82,7 @@ public sealed class Invitations
 
     public (string Code, DateTimeOffset ExpiresAt) MintStaff(string associationId, string voucherDeviceId)
     {
-        var now = clock.Now;
+        var now = clock.GetUtcNow();
         var expiresAt = now + staffLifetime;
         var open = store.RecentInvitations(now).Where(i => !i.Used && !i.Dead && i.ExpiresAt > now).Select(i => i.Code).ToHashSet(StringComparer.Ordinal);
         string code;
@@ -99,7 +99,7 @@ public sealed class Invitations
     // https://<name>.box.<domain> when the code is redeemed.
     public (string Code, DateTimeOffset ExpiresAt) MintPairing(string associationId, string name)
     {
-        var now = clock.Now;
+        var now = clock.GetUtcNow();
         var expiresAt = now + Limits.PairingLifetime;
         var chars = new char[16];
         for (var i = 0; i < chars.Length; i++)
@@ -126,7 +126,7 @@ public sealed class Invitations
     // Finds the offered code among the recent ones (constant-time compare, every code checked).
     public Redemption Redeem(string code)
     {
-        var now = clock.Now;
+        var now = clock.GetUtcNow();
         var offered = Encoding.UTF8.GetBytes(code);
         InvitationRow? match = null;
         foreach (var row in store.RecentInvitations(now))
@@ -155,7 +155,7 @@ public sealed class Invitations
 
     public void MarkUsed(InvitationRow invitation)
     {
-        store.MarkInvitationUsed(invitation.AssociationId, invitation.Id, clock.Now);
+        store.MarkInvitationUsed(invitation.AssociationId, invitation.Id, clock.GetUtcNow());
     }
 
     private Outcome WrongGuess(DateTimeOffset now)

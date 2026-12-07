@@ -17,7 +17,7 @@ public static class PeerClient
 {
     // Logs in on `url` as the device this hub is on the peer (Peering.LoginDeviceKey: its own
     // hubId since P5-02). The signed origin is the peer's public origin, which is the url the box paired with.
-    public static async Task<(string? Cookie, string? Error)> Login(HttpClient client, string url, string loginDeviceId, HubIdentityInfo hub, IClock clock, CancellationToken cancel)
+    public static async Task<(string? Cookie, string? Error)> Login(HttpClient client, string url, string loginDeviceId, HubIdentityInfo hub, TimeProvider clock, CancellationToken cancel)
     {
         try
         {
@@ -27,7 +27,7 @@ public static class PeerClient
                 return (null, ErrorCodes.PeerUnreachable);
             }
             var nonce = Fields.RequireString(Fields.ParseObject(await challenge.Content.ReadAsStringAsync(cancel)), "nonce");
-            var unixTime = clock.Now.ToUnixTimeSeconds();
+            var unixTime = clock.GetUtcNow().ToUnixTimeSeconds();
             var body = new JsonObject
             {
                 ["deviceId"] = loginDeviceId,
@@ -58,7 +58,7 @@ public static class PeerClient
     // holds no hash for a role has nothing to send and sends nothing (the caller asks
     // AssociationSync.Body first). This is the second half: `answer` is the peer's answer to the
     // POST; it must have the contract's shape or it is the peer answering nonsense.
-    public static string? TakeAssociation(Answer answer, SqliteStore store, OpenApiContract contract, string associationId, string peerHubId, IClock clock, ILogger logger)
+    public static string? TakeAssociation(Answer answer, SqliteStore store, OpenApiContract contract, string associationId, string peerHubId, TimeProvider clock, ILogger logger)
     {
         if (!answer.Ok)
         {
@@ -82,7 +82,7 @@ public static class PeerClient
         {
             foreach (var role in outcome.RolesLoggedOut)
             {
-                store.AppendAudit(associationId, AuditEvents.PasswordChanged, clock.Now, peerHubId, role: role, detail: "synced from peer " + peerHubId);
+                store.AppendAudit(associationId, AuditEvents.PasswordChanged, clock.GetUtcNow(), peerHubId, role: role, detail: "synced from peer " + peerHubId);
             }
             logger.LogInformation("association data taken from peer {Peer}: {Roles} changed", peerHubId, outcome.RolesLoggedOut.Count == 0 ? "no password" : string.Join(" and ", outcome.RolesLoggedOut));
         }

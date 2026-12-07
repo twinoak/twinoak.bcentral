@@ -31,7 +31,7 @@ public sealed class PeerSyncService : BackgroundService
     private readonly OpenApiContract contract;
     private readonly RadioService radio;
     private readonly IHttpClientFactory clients;
-    private readonly IClock clock;
+    private readonly TimeProvider clock;
     private readonly ILogger<PeerSyncService> logger;
     private readonly object gate = new();
     private readonly SemaphoreSlim wake = new(0);
@@ -41,7 +41,7 @@ public sealed class PeerSyncService : BackgroundService
     private readonly Dictionary<string, PeerSession> sessions = new(StringComparer.Ordinal);
     private bool wasUp;
 
-    public PeerSyncService(SqliteStore store, HubOptions options, BoxFiles files, EventBus events, HomeAssociation home, HubIdentityInfo hub, OpenApiContract contract, RadioService radio, IHttpClientFactory clients, IClock clock, ILogger<PeerSyncService> logger)
+    public PeerSyncService(SqliteStore store, HubOptions options, BoxFiles files, EventBus events, HomeAssociation home, HubIdentityInfo hub, OpenApiContract contract, RadioService radio, IHttpClientFactory clients, TimeProvider clock, ILogger<PeerSyncService> logger)
     {
         this.store = store;
         this.options = options;
@@ -68,6 +68,17 @@ public sealed class PeerSyncService : BackgroundService
         lock (gate)
         {
             return running.Contains(peerId);
+        }
+    }
+
+    // DELETE /peers/{id}: the session with the peer, its schedule and a pending request go.
+    public void Forget(string peerId)
+    {
+        lock (gate)
+        {
+            sessions.Remove(peerId);
+            dueAt.Remove(peerId);
+            requested.Remove(peerId);
         }
     }
 
@@ -168,7 +179,7 @@ public sealed class PeerSyncService : BackgroundService
             bool due;
             lock (gate)
             {
-                due = requested.Contains(peerId) || !dueAt.TryGetValue(peerId, out var at) || at <= clock.Now;
+                due = requested.Contains(peerId) || !dueAt.TryGetValue(peerId, out var at) || at <= clock.GetUtcNow();
             }
             if (!due || token.IsCancellationRequested)
             {
@@ -177,7 +188,7 @@ public sealed class PeerSyncService : BackgroundService
             await RunRound(peer, token);
             lock (gate)
             {
-                dueAt[peerId] = clock.Now + Limits.PeerSyncInterval;
+                dueAt[peerId] = clock.GetUtcNow() + Limits.PeerSyncInterval;
             }
         }
     }
@@ -230,15 +241,14 @@ public sealed class PeerSyncService : BackgroundService
     // The outcome onto the peer row and out as the `peer` event; a failure is an audit row too.
     private void Record(string peerId, string name, PeerRound.Result result)
     {
-        var at = clock.Now;
+        var at = clock.GetUtcNow();
         var peer = store.Peer(home.AssociationId, peerId);
         if (peer is null)
         {
-            // Removed during the round: nothing to write it on, and nothing to resurrect.
-            lock (gate)
-            {
-                sessions.Remove(peerId);
-            }
+            // Removed during the round: nothing to write it on, and nothing to resurrect — the
+            // watermarks the round wrote after the removal's sweep go too (P5-04).
+            Forget(peerId);
+            store.DeleteMetaUnder(PeerRound.MetaPrefix(peerId));
             logger.LogInformation("peer {Peer}: removed during the round", name);
             return;
         }
@@ -267,7 +277,7 @@ public sealed class PeerSyncService : BackgroundService
             return;
         }
         peer["syncing"] = syncing;
-        peer["updatedAt"] = Timestamps.Wire(clock.Now);
+        peer["updatedAt"] = Timestamps.Wire(clock.GetUtcNow());
         store.UpsertPeer(home.AssociationId, peer);
         events.Publish(home.AssociationId, EventNames.Peer, peer);
     }

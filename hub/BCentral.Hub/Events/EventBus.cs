@@ -1,6 +1,5 @@
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
-using BCentral.Hub.Auth;
 using BCentral.Hub.Core.Journal;
 using BCentral.Hub.Core.Store;
 using BCentral.Hub.Http;
@@ -26,22 +25,24 @@ public static class EventNames
 public sealed class EventBus
 {
     private readonly SqliteStore store;
-    private readonly IClock clock;
+    private readonly TimeProvider clock;
+    private readonly int ring;
     private readonly List<Subscription> subscriptions = [];
     private readonly object gate = new();
 
-    public EventBus(SqliteStore store, IClock clock)
+    public EventBus(SqliteStore store, TimeProvider clock, HubOptions options)
     {
         this.store = store;
         this.clock = clock;
+        ring = options.EventRing;
     }
 
     public long Publish(string associationId, string eventName, JsonNode data)
     {
         lock (gate)
         {
-            var at = clock.Now;
-            var seq = store.AppendEvent(associationId, eventName, data, at, Limits.EventRing);
+            var at = clock.GetUtcNow();
+            var seq = store.AppendEvent(associationId, eventName, data, at, ring);
             var row = new EventRow(seq, eventName, Timestamps.Wire(at), Fields.Serialize(data));
             foreach (var subscription in subscriptions)
             {
@@ -66,7 +67,7 @@ public sealed class EventBus
                 oldest.Close();
                 subscriptions.Remove(oldest);
             }
-            var subscription = new Subscription(associationId, deviceId, clock.Now);
+            var subscription = new Subscription(associationId, deviceId, clock.GetUtcNow());
             subscriptions.Add(subscription);
             return subscription;
         }

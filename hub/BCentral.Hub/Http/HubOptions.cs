@@ -33,6 +33,9 @@ public sealed class HubOptions
     // shorten it, never lengthen it: the e2e harness proves a code dies when its time is up
     // without waiting five minutes (P4-17).
     public TimeSpan InvitationLifetime { get; init; } = Limits.InvitationLifetime;
+    // How many events the ring keeps (the contract says 10 000). A test knob (P5-04): the tests
+    // shorten it to see the reset message of a stream that asks for an event the ring has dropped.
+    public int EventRing { get; init; } = Limits.EventRing;
     // The tests turn this on: every JSON response is checked against the contract's schema.
     public bool CheckResponses { get; init; }
 
@@ -88,6 +91,14 @@ public sealed class HubOptions
             }
             invitationLifetime = TimeSpan.FromSeconds(lifetime);
         }
+        var eventRing = Limits.EventRing;
+        if (configuration["BCENTRAL_EVENT_RING"] is { } ringText)
+        {
+            if (!int.TryParse(ringText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out eventRing) || eventRing < 1 || eventRing > Limits.EventRing)
+            {
+                throw new ArgumentException($"BCENTRAL_EVENT_RING must be a whole number from 1 to {Limits.EventRing}; the contract's ring can be shortened, never lengthened");
+            }
+        }
         return new HubOptions
         {
             Role = role,
@@ -106,6 +117,7 @@ public sealed class HubOptions
             ImageVersion = Blank(configuration["BCENTRAL_IMAGE_VERSION"]),
             ApplyTimeout = applyTimeout,
             InvitationLifetime = invitationLifetime,
+            EventRing = eventRing,
             CheckResponses = configuration["BCENTRAL_CHECK_RESPONSES"] == "1",
         };
     }

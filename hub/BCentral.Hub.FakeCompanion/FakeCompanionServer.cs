@@ -132,6 +132,20 @@ public sealed class FakeCompanionServer : IAsyncDisposable
         PushFrame(CompanionFrames.MsgWaitingFrame());
     }
 
+    // The companion hears an advert (P5-04): the node enters its table by itself when there is
+    // room, and PUSH_CODE_NEW_ADVERT goes to every connection with the contact as the companion
+    // holds it. False when the table was full and the node not in it: nothing is pushed.
+    public bool Advert(string publicKey, string name)
+    {
+        var contact = Script.HearAdvert(publicKey, name);
+        if (contact is null)
+        {
+            return false;
+        }
+        PushFrame(CompanionFrames.ContactFrame(contact, Push.NewAdvert));
+        return true;
+    }
+
     // Any frame, to every connection, now.
     public void PushFrame(byte[] frame)
     {

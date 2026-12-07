@@ -81,6 +81,9 @@ public sealed class HubFixture : WebApplicationFactory<Program>
     public LogSink Logs { get; } = new();
     // Another hub whose TestServer answers this hub's outgoing peer calls (pairing, the round).
     public HubFixture? PeerTarget { get; set; }
+    // What the host says about its clock (the internet hub's clockTrust, P5-04): true, false, or
+    // null for a host that cannot say. May change while the hub runs.
+    public Func<bool?>? HostSynchronised { get; set; }
     // Every outgoing peer call counted (the "no call while the uplink is down" rule), a hook
     // that may hold a call (a round under way), and a fault that fails one (a round interrupted).
     public int PeerRequests => Volatile.Read(ref peerRequests);
@@ -109,6 +112,9 @@ public sealed class HubFixture : WebApplicationFactory<Program>
             b.Logging.SetMinimumLevel(LogLevel.Trace);
             b.Logging.AddProvider(Logs);
             b.Services.AddTransient<IStartupFilter, FakeRemoteIp>();
+            // The host's NTP state as the test says it (P5-04); by default this host cannot say,
+            // whatever the machine the tests run on, so no test depends on its kernel.
+            b.Services.AddSingleton(new HostSyncProbe(() => HostSynchronised?.Invoke()));
             if (PeerTarget is not null)
             {
                 var target = PeerTarget;
@@ -208,8 +214,9 @@ public sealed class HubFixture : WebApplicationFactory<Program>
 }
 
 // The tests only ever move the clock forward (a window that saw a later time must not see an
-// earlier one afterwards, exactly as on a real hub).
-public sealed class TestClock : IClock
+// earlier one afterwards, exactly as on a real hub). It is the hub's one TimeProvider (P5-04):
+// the routes, the radio and the peer rounds of a fixture all step with it.
+public sealed class TestClock : TimeProvider
 {
     private TimeSpan offset;
 
@@ -219,7 +226,12 @@ public sealed class TestClock : IClock
         set => offset = value < offset ? throw new ArgumentOutOfRangeException(nameof(value), "the test clock only moves forward") : value;
     }
 
-    public DateTimeOffset Now => DateTimeOffset.UtcNow + offset;
+    public DateTimeOffset Now => GetUtcNow();
+
+    public override DateTimeOffset GetUtcNow()
+    {
+        return DateTimeOffset.UtcNow + offset;
+    }
 }
 
 // The TestServer has no remote address; every client gets its own from the X-Test-Ip header, so

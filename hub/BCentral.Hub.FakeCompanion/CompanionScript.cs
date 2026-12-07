@@ -28,7 +28,8 @@ public sealed record Answer(IReadOnlyList<byte[]> Now, IReadOnlyList<Scheduled> 
 }
 
 // The behaviour of a companion, free of any transport (the port of scriptedCompanion in
-// companionFrames.ts): a configurable self, a contact table with a capacity, a clock that only
+// companionFrames.ts): a configurable self, a contact table with a capacity (contacts loaded and
+// removed by command, and learned by itself from an advert), a clock that only
 // moves forward, SENT with an ack id and the ack push after a delay (or never), a queue of
 // incoming messages drained by CMD_SYNC_NEXT_MESSAGE. Thread-safe: the TCP server calls it
 // from a connection's read loop, a test from its own thread.
@@ -38,6 +39,7 @@ public sealed class CompanionScript
     private readonly List<Contact> contacts = [];
     private readonly List<SentText> sends = [];
     private readonly List<byte> commands = [];
+    private readonly List<string> removed = [];
     private readonly Queue<byte[]> messages = new();
     private uint time;
 
@@ -118,6 +120,18 @@ public sealed class CompanionScript
             lock (gate)
             {
                 return [.. commands];
+            }
+        }
+    }
+
+    // The keys taken out by CMD_REMOVE_CONTACT, in order.
+    public IReadOnlyList<string> Removed
+    {
+        get
+        {
+            lock (gate)
+            {
+                return [.. removed];
             }
         }
     }
@@ -237,6 +251,8 @@ public sealed class CompanionScript
                     }
                 case Cmd.AddUpdateContact:
                     return Answer.Of(AddOrUpdate(payload));
+                case Cmd.RemoveContact:
+                    return Answer.Of(Remove(payload));
                 default:
                     return Answer.Of(CompanionFrames.ErrFrame(ErrCode.UnsupportedCmd));
             }
@@ -277,6 +293,47 @@ public sealed class CompanionScript
         }
         contacts.Add(contact);
         return CompanionFrames.OkFrame();
+    }
+
+    // CMD_REMOVE_CONTACT as the firmware reads it (layout in Payloads.RemoveContact): OK when the
+    // table held the key, ERR 2 (not found) when it did not.
+    private byte[] Remove(byte[] payload)
+    {
+        if (payload.Length < Payloads.RemoveContactLength)
+        {
+            return CompanionFrames.ErrFrame(ErrCode.IllegalArg);
+        }
+        var key = Hex.ToHex(payload.AsSpan(1, Wire.PubKeySize));
+        if (contacts.RemoveAll(c => c.PublicKey == key) == 0)
+        {
+            return CompanionFrames.ErrFrame(ErrCode.NotFound);
+        }
+        removed.Add(key);
+        return CompanionFrames.OkFrame();
+    }
+
+    // The companion hears an advert: a node it did not know takes a slot of its table by itself
+    // (while there is one), a node it knows has its advert time moved. The contact as the
+    // companion now holds it — the PUSH_CODE_NEW_ADVERT frame is the transport's to push — or
+    // null when the table is full and the node is not in it.
+    public Contact? HearAdvert(string publicKey, string name, byte type = AdvType.Chat)
+    {
+        lock (gate)
+        {
+            var existing = contacts.FindIndex(c => c.PublicKey == publicKey);
+            if (existing >= 0)
+            {
+                contacts[existing] = contacts[existing] with { LastAdvert = time, LastMod = time };
+                return contacts[existing];
+            }
+            if (contacts.Count >= MaxContacts)
+            {
+                return null;
+            }
+            var contact = new Contact(publicKey, type, 0, -1, "", name, time, 0, 0, time);
+            contacts.Add(contact);
+            return contact;
+        }
     }
 
     private static string ReadName(ReadOnlySpan<byte> field)

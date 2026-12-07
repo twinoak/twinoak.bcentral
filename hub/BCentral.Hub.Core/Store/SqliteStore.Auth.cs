@@ -92,6 +92,14 @@ public sealed partial class SqliteStore
         MetaPut(connection, null, key, value);
     }
 
+    // Every key that starts with `prefix` goes; returns how many rows went.
+    public int DeleteMetaUnder(string prefix)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(prefix);
+        using var connection = Connect();
+        return Execute(connection, null, Sql.MetaDeletePrefix, p => p.AddWithValue("@prefix", prefix));
+    }
+
     // --- associations -----------------------------------------------------------------------
 
     // The first-start bootstrap: the row is created with the environment's hashes once; a later

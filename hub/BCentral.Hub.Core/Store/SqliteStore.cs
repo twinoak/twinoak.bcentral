@@ -179,6 +179,35 @@ public sealed partial class SqliteStore
         });
     }
 
+    // The entries of `type` whose refersTo is an entry of `targetType`.
+    public IReadOnlyList<JsonObject> EntriesByTypeReferringToType(string associationId, string type, string targetType)
+    {
+        return Query(Sql.EntriesByTypeReferringToType, p =>
+        {
+            Tenant(p, associationId);
+            p.AddWithValue("@type", type);
+            p.AddWithValue("@target_type", targetType);
+        });
+    }
+
+    // counterpartyId → the newest timestamp among its entries of `type`, in the sort column's
+    // spelling (Timestamps.Sortable: string order is instant order).
+    public IReadOnlyDictionary<string, string> NewestPerCounterparty(string associationId, string type)
+    {
+        using var connection = Connect();
+        using var command = connection.CreateCommand();
+        command.CommandText = Sql.EntriesNewestPerCounterparty;
+        Tenant(command.Parameters, associationId);
+        command.Parameters.AddWithValue("@type", type);
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        using var rows = command.ExecuteReader();
+        while (rows.Read())
+        {
+            result[rows.GetString(0)] = rows.GetString(1);
+        }
+        return result;
+    }
+
     public JsonObject? EntryByDedupeKey(string associationId, string dedupeKey)
     {
         return QueryOne(Sql.EntryByDedupeKey, p =>
@@ -277,6 +306,12 @@ public sealed partial class SqliteStore
     public IReadOnlyList<JsonObject> AllRegisterEntries(string associationId)
     {
         return Query(Sql.RegisterAll, p => Tenant(p, associationId));
+    }
+
+    // The register's radios: every entry with a publicKey, in register order (by id).
+    public IReadOnlyList<JsonObject> KeyedRegisterEntries(string associationId)
+    {
+        return Query(Sql.RegisterKeyed, p => Tenant(p, associationId));
     }
 
     public IReadOnlyList<JsonObject> RegisterEntriesByPublicKey(string associationId, string publicKey)

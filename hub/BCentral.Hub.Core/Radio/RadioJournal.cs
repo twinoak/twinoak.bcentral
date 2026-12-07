@@ -162,7 +162,38 @@ public sealed class RadioJournal
     // The register's radios: every entry with a publicKey, in register order (by id).
     public IReadOnlyList<JsonObject> KeyedRegisterEntries()
     {
-        return store.AllRegisterEntries(AssociationId).Where(entry => Fields.String(entry, "publicKey") is not null).ToList();
+        return store.KeyedRegisterEntries(AssociationId);
+    }
+
+    // The register entries assigned to an open point, for the contact priority (P5-04): read off
+    // the points, the status changes of points and the assignments — three reads by type, not
+    // the whole journal.
+    public IReadOnlySet<string> AssignedToOpenPoints()
+    {
+        var entries = new List<JsonObject>();
+        entries.AddRange(store.EntriesByType(AssociationId, EntryTypes.Point));
+        entries.AddRange(store.EntriesByTypeReferringToType(AssociationId, EntryTypes.StatusChange, EntryTypes.Point));
+        entries.AddRange(store.EntriesByType(AssociationId, EntryTypes.Assignment));
+        return CompanionContacts.AssignedToOpenPoints(Journal.Entry.From(entries));
+    }
+
+    // registerEntryId → the timestamp of its latest message_in, in the sortable spelling (string
+    // order is instant order); entries never heard from are absent. One indexed read (P5-04).
+    public IReadOnlyDictionary<string, string> LastHeard()
+    {
+        return store.NewestPerCounterparty(AssociationId, EntryTypes.MessageIn);
+    }
+
+    // The hub's own mesh messages whose chain stops at `sent`: a transmission that was under way
+    // when the hub went down without a word (power, a kill). Oldest first.
+    public IReadOnlyList<Entry> InterruptedMeshMessages()
+    {
+        var entries = AllEntries();
+        return StatusChain.SortedOldestFirst(entries)
+            .Where(entry => StatusChain.HasStatusChain(entry)
+                && entry.DeviceId == HubId
+                && StatusChain.StatusOf(entries, entry) == Statuses.Sent)
+            .ToList();
     }
 
     public IReadOnlyList<Entry> AllEntries()

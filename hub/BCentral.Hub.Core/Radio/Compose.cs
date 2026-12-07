@@ -216,6 +216,9 @@ public static class Compose
         }
 
         public const string NoRadio = "no radio connected";
+        // A transmission the hub's stop cut short: the radio had the payload, no receipt was
+        // seen before the hub went down (P5-04).
+        public const string HubStopped = "hub stopped";
         public const string RecipientHasNoRadio = "recipient has no radio";
         public const string ContactNotLoadable = "contact not loadable: the companion's contact table is full";
     }

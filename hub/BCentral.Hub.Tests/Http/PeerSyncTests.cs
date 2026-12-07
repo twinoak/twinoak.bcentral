@@ -557,6 +557,122 @@ public sealed class PeerSyncTests
         }
     }
 
+    // P5-04: a tail the peer refuses for good (a device it has revoked) was offered again every
+    // minute, for ever. The box now keeps a "refused up to" mark per (peer, device): the tail is
+    // offered once, not again while the peer's device table stands, once more when that table
+    // changes — and removing the peer sweeps every mark and watermark it left in `meta`.
+    [Fact]
+    public async Task A_tail_the_peer_refuses_for_good_is_offered_once_and_removing_the_peer_sweeps_its_marks()
+    {
+        await using var rig = new Rig();
+        await rig.Start();
+        var tableIncident = Ulids.New();
+        await rig.BoxAdmin.Push(Fixtures.Envelope(rig.BoxAdmin.DeviceId!,
+            [Incident(tableIncident, "Ved bordet", rig.BoxAdmin.DeviceId!, "2026-12-06T10:00:00Z")],
+            [],
+            [Note(rig.BoxAdmin.DeviceId!, 1, tableIncident, "bord 1", "2026-12-06T10:01:00Z")]));
+        var tablet = rig.Box.NewClient();
+        await tablet.EnrollWithCode(await rig.BoxAdmin.Invite(), "a tablet at the table");
+        await tablet.Push(Fixtures.Envelope(tablet.DeviceId!, [], [], [Note(tablet.DeviceId!, 1, tableIncident, "tablet 1", "2026-12-06T10:02:00Z")]));
+        await rig.Pair();
+        var offers = 0;
+        rig.Box.PeerHook = request =>
+        {
+            if (request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath == "/sync/entries")
+            {
+                Interlocked.Increment(ref offers);
+            }
+            return Task.CompletedTask;
+        };
+
+        async Task<JsonObject> Round(string what)
+        {
+            var previous = Fields.RequireString(rig.LastAttempt()!, "at");
+            Volatile.Write(ref offers, 0);
+            Assert.Equal(HttpStatusCode.Accepted, (await rig.BoxAdmin.Post($"/peers/{rig.PeerId}/sync-now")).StatusCode);
+            await rig.RoundAfter(previous, what);
+            var attempt = rig.LastAttempt()!;
+            Assert.True(attempt["ok"]!.GetValue<bool>(), Fields.Serialize(attempt));
+            return attempt;
+        }
+
+        var pairingAttempt = Fields.RequireString(rig.LastAttempt()!, "at");
+        rig.Box.SetUplink(true);
+        await rig.RoundAfter(pairingAttempt, "the first round");
+        Assert.True(rig.LastAttempt()!["ok"]!.GetValue<bool>(), Fields.Serialize(rig.LastAttempt()!));
+        Assert.Equal(2, Entries(rig.Internet, rig.Association));
+
+        // At home the tablet is revoked; at the table it writes two more notes before the box
+        // has heard.
+        rig.MoveClocks(TimeSpan.FromSeconds(2));
+        Assert.Equal(HttpStatusCode.OK, (await rig.InternetAdmin.Delete("/admin/devices/" + tablet.DeviceId)).StatusCode);
+        await tablet.Push(Fixtures.Envelope(tablet.DeviceId!, [], [], [Note(tablet.DeviceId!, 2, tableIncident, "tablet 2", "2026-12-06T10:03:00Z"), Note(tablet.DeviceId!, 3, tableIncident, "tablet 3", "2026-12-06T10:04:00Z")]));
+        Assert.Equal(4, Entries(rig.Box, rig.Association));
+
+        // The round offers the tail, the internet hub refuses it, and the box marks it.
+        var refusedKey = PeerRound.MetaKey(rig.PeerId, "refused." + tablet.DeviceId);
+        Assert.Null(rig.Box.Store.GetMeta(refusedKey));
+        var refused = await Round("the round with the refused tail");
+        Assert.Equal(1, Volatile.Read(ref offers));
+        Assert.Equal(0, refused["pushed"]!.GetValue<int>());
+        Assert.Equal(2, Entries(rig.Internet, rig.Association));
+        var mark = rig.Box.Store.GetMeta(refusedKey);
+        Assert.NotNull(mark);
+        Assert.StartsWith("3|", mark, StringComparison.Ordinal);
+        Assert.Contains(rig.Box.Logs.Lines, line => line.Contains($"its refusals of device {tablet.DeviceId} stand up to deviceSeq 3", StringComparison.Ordinal));
+        Assert.Equal(2, rig.Box.Logs.Lines.Count(line => line.Contains("refused entry", StringComparison.Ordinal) && line.Contains(RejectReasons.DeviceRevoked, StringComparison.Ordinal)));
+
+        // The next rounds offer nothing: not one envelope leaves the box, not one line is logged.
+        await Round("the first quiet round");
+        Assert.Equal(0, Volatile.Read(ref offers));
+        await Round("the second quiet round");
+        Assert.Equal(0, Volatile.Read(ref offers));
+        Assert.Equal(mark, rig.Box.Store.GetMeta(refusedKey));
+        Assert.Equal(2, rig.Box.Logs.Lines.Count(line => line.Contains("refused entry", StringComparison.Ordinal) && line.Contains(RejectReasons.DeviceRevoked, StringComparison.Ordinal)));
+
+        // What the box's other devices write still goes through, past the marked tail.
+        await rig.BoxAdmin.Push(Fixtures.Envelope(rig.BoxAdmin.DeviceId!, [], [], [Note(rig.BoxAdmin.DeviceId!, 2, tableIncident, "bord 2", "2026-12-06T10:05:00Z")]));
+        var passing = await Round("the round with a passing note");
+        Assert.Equal(1, Volatile.Read(ref offers));
+        Assert.Equal(1, passing["pushed"]!.GetValue<int>());
+        Assert.Equal(3, Entries(rig.Internet, rig.Association));
+
+        // The internet hub's device table changes (a device enrols at home): its word may have
+        // changed with it, so the tail is offered once more — refused again, marked again — and
+        // then left alone.
+        rig.MoveClocks(TimeSpan.FromSeconds(2));
+        var atHome = rig.Internet.NewClient();
+        await atHome.EnrollWithCode(await rig.InternetAdmin.Invite(), "a phone at home");
+        await Round("the round after the device table changed");
+        Assert.Equal(1, Volatile.Read(ref offers));
+        var again = rig.Box.Store.GetMeta(refusedKey);
+        Assert.NotNull(again);
+        Assert.StartsWith("3|", again, StringComparison.Ordinal);
+        Assert.NotEqual(mark, again);
+        await Round("the quiet round after");
+        Assert.Equal(0, Volatile.Read(ref offers));
+        Assert.Equal(3, Entries(rig.Internet, rig.Association));
+        Assert.Equal(5, Entries(rig.Box, rig.Association));
+
+        // DELETE /peers/{id}: the row goes, and with it everything the peer left in `meta` — the
+        // login device, the watermarks, the marks.
+        var peerId = rig.PeerId;
+        Assert.NotNull(rig.Box.Store.GetMeta(Peering.LoginDeviceKey(peerId)));
+        Assert.NotNull(rig.Box.Store.GetMeta(PeerRound.MetaKey(peerId, "seq." + rig.BoxAdmin.DeviceId)));
+        Assert.NotNull(rig.Box.Store.GetMeta(PeerRound.MetaKey(peerId, "since.devices")));
+        Assert.Equal(HttpStatusCode.NoContent, (await rig.BoxAdmin.Delete("/peers/" + peerId)).StatusCode);
+        Assert.Null(rig.Box.Store.Peer(rig.Association, peerId));
+        Assert.Null(rig.Box.Store.GetMeta(Peering.LoginDeviceKey(peerId)));
+        Assert.Null(rig.Box.Store.GetMeta(refusedKey));
+        Assert.Null(rig.Box.Store.GetMeta(PeerRound.MetaKey(peerId, "since.devices")));
+        // Nothing under the peer's prefix is left to delete.
+        Assert.Equal(0, rig.Box.Store.DeleteMetaUnder(PeerRound.MetaPrefix(peerId)));
+        rig.Box.ResetPeerRequests();
+        rig.MoveClocks(TimeSpan.FromSeconds(61));
+        await Task.Delay(1500);
+        Assert.Equal(0, rig.Box.PeerRequests);
+    }
+
     [Fact]
     public async Task The_internet_hub_initiates_no_round_and_says_so_on_sync_now()
     {

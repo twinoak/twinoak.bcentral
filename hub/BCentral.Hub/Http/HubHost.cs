@@ -11,6 +11,7 @@ using BCentral.Hub.Peers;
 using BCentral.Hub.Radio;
 using BCentral.Hub.Sync;
 using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using IPNetwork = System.Net.IPNetwork;
 
 namespace BCentral.Hub.Http;
@@ -19,8 +20,10 @@ namespace BCentral.Hub.Http;
 public static class HubHost
 {
     // `configure` runs before anything is read from the configuration (the tests add their
-    // settings, a TestServer and a log sink there); `clock` replaces the system clock.
-    public static WebApplication Build(string[] args, Action<WebApplicationBuilder>? configure = null, IClock? clock = null)
+    // settings, a TestServer and a log sink there); `clock` replaces the system clock. There is
+    // one clock in the hub (P5-04): the TimeProvider the routes, the store's stamps, the radio and
+    // the peer rounds all read, so a test that moves it moves everything.
+    public static WebApplication Build(string[] args, Action<WebApplicationBuilder>? configure = null, TimeProvider? clock = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = args });
         configure?.Invoke(builder);
@@ -29,22 +32,23 @@ public static class HubHost
         var validator = SchemaValidator.Load(options.Contract);
         var store = SqliteStore.OpenInDirectory(options.Data, validator);
         var contract = OpenApiContract.Load(options.Contract);
-        clock ??= new SystemClock();
+        clock ??= TimeProvider.System;
+        var time = clock;
         var home = new HomeAssociation(store.HomeAssociationId(options.AssociationId));
-        store.EnsureAssociation(home.AssociationId, options.StaffPasswordHash, options.AdminPasswordHash, clock.Now);
+        store.EnsureAssociation(home.AssociationId, options.StaffPasswordHash, options.AdminPasswordHash, clock.GetUtcNow());
         var identity = new HubIdentityInfo(store, options);
         EnrolSelf(store, identity, home, options, clock);
         var appDirectory = StaticApp.Locate(options);
         var radioOptions = RadioOptions.FromEnvironment(key => builder.Configuration[key]);
-        var time = new ClockTimeProvider(clock);
-        // The host's time source (P4-15): unknown until the box agent's status.json says otherwise.
+        // The host's time source: unknown until the box agent's status.json says otherwise (P4-15)
+        // or, on the internet hub, until the kernel says the host's clock is synchronised (P5-04).
         var hostClock = new HostClock();
 
         builder.Services.AddSingleton(options);
         builder.Services.AddSingleton(store);
         builder.Services.AddSingleton(validator);
         builder.Services.AddSingleton(contract);
-        builder.Services.AddSingleton(clock);
+        builder.Services.AddSingleton(time);
         builder.Services.AddSingleton(home);
         builder.Services.AddSingleton(identity);
         builder.Services.AddSingleton(new AppInfo(appDirectory));
@@ -62,7 +66,6 @@ public static class HubHost
         // of radio facts; both are hosted and stop with the server. Without BCENTRAL_RADIO they
         // say so once and do nothing.
         builder.Services.AddSingleton(radioOptions);
-        builder.Services.AddSingleton<TimeProvider>(time);
         builder.Services.AddSingleton(hostClock);
         builder.Services.AddSingleton(sp => new RadioSupervisor(radioOptions, sp.GetRequiredService<ILogger<RadioSupervisor>>(), time, hostClock: hostClock));
         builder.Services.AddHostedService(sp => sp.GetRequiredService<RadioSupervisor>());
@@ -77,6 +80,10 @@ public static class HubHost
         builder.Services.AddSingleton<BoxStatusReader>();
         builder.Services.AddHostedService<BoxStatusWatcher>();
         builder.Services.AddSingleton<CompanionClockWriter>();
+        // The internet hub's clockTrust follows its host's NTP state (P5-04); the tests register
+        // their own probe before this line is reached.
+        builder.Services.TryAddSingleton(new HostSyncProbe(KernelClock.Synchronised));
+        builder.Services.AddHostedService<HostSyncWatcher>();
         // Peer sync (P4-12): on a box, a round with the internet hub every 60 s while the agent
         // says the uplink is up; the route /peers/{id}/sync-now asks the same service.
         builder.Services.AddSingleton<PeerSyncService>();
@@ -156,13 +163,13 @@ public static class HubHost
 
     // The hub is a device of role hub in its home association from the first start, so its own
     // entries (P4-05) pass the ownership rule here and on every peer the row syncs to.
-    private static void EnrolSelf(SqliteStore store, HubIdentityInfo identity, HomeAssociation home, HubOptions options, IClock clock)
+    private static void EnrolSelf(SqliteStore store, HubIdentityInfo identity, HomeAssociation home, HubOptions options, TimeProvider clock)
     {
         if (store.Device(home.AssociationId, identity.HubId) is not null)
         {
             return;
         }
-        var device = Devices.New(identity.HubId, home.AssociationId, options.Name, Roles.Hub, identity.PublicKey, clock.Now, Devices.EnrolledBy.Setup, null, identity.HubId);
+        var device = Devices.New(identity.HubId, home.AssociationId, options.Name, Roles.Hub, identity.PublicKey, clock.GetUtcNow(), Devices.EnrolledBy.Setup, null, identity.HubId);
         store.UpsertDevice(home.AssociationId, device, DeviceKeys.Thumbprint(identity.PublicKey));
     }
 }

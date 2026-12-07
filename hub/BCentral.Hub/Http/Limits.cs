@@ -30,7 +30,10 @@ public static class Limits
     public const int Pbkdf2Iterations = 600_000;
 
     // Rate limits and lockout (docs/security.md: per device, per IP).
-    // A household behind one address logging ten devices in is 20 auth requests.
+    // A household behind one address logging ten devices in is 20 auth requests. Per IP in
+    // RequestGuard, before any route; per device in Guard, once the session is known (P5-04):
+    // twice the per-IP number, so a device alone on its address meets the per-IP limit first and
+    // the per-device one is what stops a device that spreads its requests over addresses.
     public const int AuthRequestsPerIp = 120;
     public const int RequestsPerIp = 600;
     public const int RequestsPerDevice = 1200;
@@ -50,6 +53,8 @@ public static class Limits
     public static readonly TimeSpan BoxApplyTimeout = TimeSpan.FromSeconds(30);
     public static readonly TimeSpan BoxApplyPoll = TimeSpan.FromMilliseconds(250);
     public static readonly TimeSpan BoxStatusPoll = TimeSpan.FromSeconds(2);
+    // How often the internet hub asks its host whether the clock is synchronised (P5-04).
+    public static readonly TimeSpan HostSyncPoll = TimeSpan.FromSeconds(2);
 
     // Peer sync (P4-12; sync-protocol.md, "One round between hubs"): a round every 60 s while
     // the box's uplink is up, the uplink flag and the schedule looked at every tick, up to 1000
