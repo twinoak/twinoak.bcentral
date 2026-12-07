@@ -516,6 +516,95 @@ public sealed class RadioTests
         Assert.True(rig.Hub.Store.HubDeviceSeq() == 2);
     }
 
+    // P5-02: nobody typed an incoming text into a form, and the journal's pattern refuses
+    // control characters — the hub stores U+FFFD in their place (text-protocol.md), keeps the
+    // line ends, and the dedupeKey is over the text as received, so a redelivery is still one.
+    [Fact]
+    public async Task An_incoming_text_with_control_characters_is_stored_without_them_and_still_deduplicated()
+    {
+        await using var rig = await RadioRig.StartAsync();
+        var timestamp = rig.Script.Time + 9;
+        const string Received = "Vand\u0007 i\u001b[31m kælder\nnr 4\u007f";
+        rig.Fake.Receive(HansKey, Received, timestamp);
+        rig.Fake.Receive(HansKey, Received, timestamp);
+        await Wait.Until(() => rig.Script.QueuedMessages == 0 && rig.Hub.Store.EntriesByType(rig.Tenant, EntryTypes.MessageIn).Count >= 1, "the drain");
+        await Wait.Until(() => rig.Script.Syncs >= 3, "the companion's queue to be empty");
+        var stored = Assert.Single(rig.Hub.Store.EntriesByType(rig.Tenant, EntryTypes.MessageIn));
+        var incoming = Entry.From(stored);
+        Assert.Equal("Vand� i�[31m kælder\nnr 4�", incoming.Text);
+        Assert.Equal(Compose.DedupeKey(HansKey, timestamp, Received), incoming.DedupeKey);
+        // What is stored is what the journal's schema takes: it syncs to every client.
+        Assert.Null(rig.Hub.Services.GetRequiredService<OpenApiContract>().Check("journal:journalEntry", stored));
+    }
+
+    // P5-02: a send's pointIds name points of the message's own incident, or the send is
+    // refused with the pointer — on /radio/send and /radio/send-all alike, nothing created.
+    [Fact]
+    public async Task A_send_tagged_with_something_that_is_not_a_point_of_its_incident_is_invalid_body()
+    {
+        await using var rig = await RadioRig.StartAsync();
+        var otherIncident = Ulids.New();
+        await rig.Admin.Push(Fixtures.Envelope(rig.Admin.DeviceId!, [rig.Incident(id: otherIncident)], [], []));
+        var seq = 0;
+        JsonObject Own(string incidentId, string type, string? refersTo)
+        {
+            var entry = new JsonObject
+            {
+                ["id"] = Ulids.New(),
+                ["incidentId"] = incidentId,
+                ["deviceId"] = rig.Admin.DeviceId,
+                ["deviceSeq"] = ++seq,
+                ["timestamp"] = "2026-12-05T10:01:00Z",
+                ["clockTrust"] = ClockTrusts.Manual,
+                ["operator"] = "Thomas",
+                ["type"] = type,
+                ["text"] = "Vand i kælderen nr 4",
+            };
+            if (refersTo is not null)
+            {
+                entry["refersTo"] = refersTo;
+            }
+            return entry;
+        }
+
+        var note = Own(rig.IncidentId, EntryTypes.Note, null);
+        var point = Own(rig.IncidentId, EntryTypes.Point, Fields.RequireString(note, "id"));
+        var otherNote = Own(otherIncident, EntryTypes.Note, null);
+        var otherPoint = Own(otherIncident, EntryTypes.Point, Fields.RequireString(otherNote, "id"));
+        var pushed = await rig.Admin.Push(Fixtures.Envelope(rig.Admin.DeviceId!, [], [], [note, point, otherNote, otherPoint]));
+        Assert.Equal(4, pushed["accepted"]!.GetValue<long>());
+        var pointId = Fields.RequireString(point, "id");
+        var before = rig.Hub.Store.EntriesByType(rig.Tenant, EntryTypes.MessageOut).Count;
+
+        var wrong = new (string What, JsonArray PointIds)[]
+        {
+            ("a note", new JsonArray(Fields.RequireString(note, "id"))),
+            ("another incident's point", new JsonArray(Fields.RequireString(otherPoint, "id"))),
+            ("an id nobody holds", new JsonArray(Ulids.New())),
+            ("a point and a stranger", new JsonArray(pointId, Ulids.New())),
+        };
+        foreach (var (what, pointIds) in wrong)
+        {
+            var one = await rig.Admin.Post("/radio/send", new JsonObject { ["incidentId"] = rig.IncidentId, ["counterpartyId"] = rig.Hans, ["text"] = "Meld status", ["operator"] = "Thomas", ["pointIds"] = pointIds.DeepClone() });
+            Assert.True(one.StatusCode == HttpStatusCode.BadRequest, what);
+            var error = await HubClient.Json(one);
+            Assert.Equal(ErrorCodes.InvalidBody, Fields.String(error, "code"));
+            Assert.Equal("/pointIds", Fields.String((JsonObject)error["details"]!, "pointer"));
+            var all = await rig.Admin.Post("/radio/send-all", new JsonObject { ["incidentId"] = rig.IncidentId, ["counterpartyIds"] = new JsonArray(rig.Hans, rig.Peter), ["text"] = "Meld status", ["operator"] = "Thomas", ["pointIds"] = pointIds.DeepClone() });
+            Assert.True(all.StatusCode == HttpStatusCode.BadRequest, what);
+            Assert.Equal("/pointIds", Fields.String((JsonObject)(await HubClient.Json(all))["details"]!, "pointer"));
+        }
+        Assert.Equal(before, rig.Hub.Store.EntriesByType(rig.Tenant, EntryTypes.MessageOut).Count);
+
+        // The incident's own point passes on both routes.
+        var tagged = await rig.Admin.Post("/radio/send", new JsonObject { ["incidentId"] = rig.IncidentId, ["counterpartyId"] = rig.Hans, ["text"] = "Meld status", ["operator"] = "Thomas", ["pointIds"] = new JsonArray(pointId) });
+        Assert.Equal(HttpStatusCode.Created, tagged.StatusCode);
+        var toAll = await rig.Admin.Post("/radio/send-all", new JsonObject { ["incidentId"] = rig.IncidentId, ["counterpartyIds"] = new JsonArray(rig.Hans, rig.Peter), ["text"] = "Meld status", ["operator"] = "Thomas", ["pointIds"] = new JsonArray(pointId) });
+        Assert.Equal(HttpStatusCode.Created, toAll.StatusCode);
+        Assert.Equal(before + 3, rig.Hub.Store.EntriesByType(rig.Tenant, EntryTypes.MessageOut).Count);
+        await rig.WaitForIdle();
+    }
+
     [Fact]
     public async Task An_unknown_sender_gets_a_register_entry_and_a_register_event()
     {
@@ -1046,7 +1135,9 @@ public sealed class RadioTests
         // the box agent feeds to chrony.
         var companionClock = (JsonObject)state["companionClock"]!;
         Assert.Equal(rig.Script.Time, companionClock["epochSeconds"]!.GetValue<uint>());
-        Assert.Equal("unknown", Fields.String(companionClock, "gnssFix"));
+        // One shape for the fix (P5-02): true, false, or null when the companion did not say.
+        Assert.True(companionClock.ContainsKey("gnssFix"));
+        Assert.Null(companionClock["gnssFix"]);
         // The offset is the companion's second at its middle against the moment of the reading,
         // however long the hub took to start (sampledAt is cut to the millisecond).
         Assert.True(Timestamps.TryParse(Fields.RequireString(companionClock, "sampledAt"), out var sampledAt));
@@ -1054,7 +1145,12 @@ public sealed class RadioTests
         Assert.InRange(companionClock["offsetMs"]!.GetValue<double>(), offset - 2, offset + 2);
         var files = rig.Hub.Services.GetRequiredService<BoxFiles>();
         await Wait.Until(() => files.Exists(files.CompanionClock), "the companion clock file for the agent");
-        Assert.Equal(companionClock.ToJsonString(), files.ReadJson(files.CompanionClock)!.ToJsonString());
+        // The agent's file is the same reading; it keeps the agent's word for "did not say"
+        // until the agent reads null (P5-05).
+        var forAgent = files.ReadJson(files.CompanionClock)!;
+        Assert.Equal("unknown", Fields.String(forAgent, "gnssFix"));
+        forAgent["gnssFix"] = null;
+        Assert.Equal(companionClock.ToJsonString(), forAgent.ToJsonString());
         Assert.Null(rig.Hub.Services.GetRequiredService<OpenApiContract>().Check("CompanionClock", companionClock));
         Assert.Equal(new[] { 2, 2, 200 }, new[] { state["contacts"]!["known"]!.GetValue<int>(), state["contacts"]!["registered"]!.GetValue<int>(), state["contacts"]!["max"]!.GetValue<int>() });
         var queue = (JsonObject)state["queue"]!;
@@ -1063,7 +1159,9 @@ public sealed class RadioTests
         Assert.Null(queue["sending"]);
         Assert.Null(queue["active"]);
         Assert.Null(queue["nextTransmissionAt"]);
-        Assert.Equal(0, queue["gapSeconds"]!.GetValue<int>());
+        // A number, not an integer (P5-02): the rig's gap is a fraction of a second and reads so.
+        Assert.Equal(rig.Hub.Services.GetRequiredService<RadioOptions>().Gap.TotalSeconds, queue["gapSeconds"]!.GetValue<double>());
+        Assert.Null(rig.Hub.Services.GetRequiredService<OpenApiContract>().Check("RadioState", state));
         Assert.Empty(queue["batches"]!.AsArray());
         Assert.Empty((JsonObject)queue["errors"]!);
 

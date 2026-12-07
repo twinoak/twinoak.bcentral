@@ -72,7 +72,8 @@ public static class RadioStateJson
             ["sending"] = queue.Sending,
             ["active"] = active is null ? null : Active(active),
             ["nextTransmissionAt"] = queue.NextTransmissionAt is null ? null : Timestamps.Wire(queue.NextTransmissionAt.Value),
-            ["gapSeconds"] = (int)Math.Round(options.Gap.TotalSeconds),
+            // A number, not rounded (P5-02): a gap under a second is a gap.
+            ["gapSeconds"] = options.Gap.TotalSeconds,
             ["batches"] = new JsonArray(queue.Batches.Select(batch => (JsonNode)new JsonObject
             {
                 ["id"] = batch.Id,

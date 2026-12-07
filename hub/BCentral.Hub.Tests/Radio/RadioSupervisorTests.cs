@@ -217,7 +217,11 @@ public sealed class RadioSupervisorTests : IAsyncLifetime
         Assert.Equal(Epoch + 1, json["epochSeconds"]!.GetValue<uint>());
         Assert.Equal(Core.Journal.Timestamps.Wire(at), json["sampledAt"]!.GetValue<string>());
         Assert.Equal(1190, json["offsetMs"]!.GetValue<double>());
-        Assert.Equal("unknown", json["gnssFix"]!.GetValue<string>());
+        // One shape (P5-02): null when the companion did not say; the agent's file keeps its word.
+        Assert.True(json.ContainsKey("gnssFix"));
+        Assert.Null(json["gnssFix"]);
+        Assert.Equal("unknown", sample.ToAgentFile()["gnssFix"]!.GetValue<string>());
+        Assert.True(new CompanionClockSample(Epoch, at, 0, true).ToAgentFile()["gnssFix"]!.GetValue<bool>());
         Assert.True(new CompanionClockSample(Epoch, at, 0, true).ToJson()["gnssFix"]!.GetValue<bool>());
         Assert.False(new CompanionClockSample(Epoch, at, 0, false).ToJson()["gnssFix"]!.GetValue<bool>());
         // Behind by 0.81 s: the companion says Epoch - 1 at Epoch + 0.310.

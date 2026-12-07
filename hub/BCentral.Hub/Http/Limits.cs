@@ -24,6 +24,9 @@ public static class Limits
     public const int InvitationGuessesBeforePause = 10;
     public static readonly TimeSpan InvitationGuessWindow = TimeSpan.FromMinutes(15);
     public static readonly TimeSpan InvitationPause = TimeSpan.FromMinutes(15);
+    // Open invitation codes at any moment (P5-02): per minting device, per association.
+    public const int OpenInvitationsPerDevice = 3;
+    public const int OpenInvitationsPerAssociation = 10;
     public const int Pbkdf2Iterations = 600_000;
 
     // Rate limits and lockout (docs/security.md: per device, per IP).

@@ -66,13 +66,16 @@ public sealed partial class SqliteStore
     // The flag of sync-protocol.md "Signatures": while on, an unsigned entry is refused
     // (signature_required). On for every association (migration 0003, the insert); the store
     // method exists for a test, and for an operator who must take an unsigned client's entries.
-    public void SetRequireSignatures(string associationId, bool required)
+    // The flag is association data (P5-02): the change is stamped and reaches the paired hubs
+    // with the password hashes, newest wins.
+    public void SetRequireSignatures(string associationId, bool required, DateTimeOffset now)
     {
         using var connection = Connect();
         Execute(connection, null, Sql.AssociationSetRequireSignatures, p =>
         {
             Tenant(p, associationId);
             p.AddWithValue("@require_signatures", required ? 1 : 0);
+            p.AddWithValue("@now", Timestamps.Wire(now));
         });
     }
 
@@ -119,16 +122,43 @@ public sealed partial class SqliteStore
         return new AssociationRow(rows.IsDBNull(0) ? null : rows.GetString(0), rows.IsDBNull(1) ? null : rows.GetString(1), rows.GetInt64(2) != 0, rows.GetString(3));
     }
 
-    // A peer's version of both hashes (POST /sync/passwords): taken when `updatedAt` (the wire
-    // spelling, Timestamps.Wire) is newer than what is held; false when ours is as new or newer.
-    public bool ReplacePasswordHashesIfNewer(string associationId, string staffPasswordHash, string adminPasswordHash, string updatedAt)
+    // A peer's version of the association data (POST /sync/association): taken when `updatedAt`
+    // (the wire spelling, Timestamps.Wire) is newer than what is held; false when ours is as new
+    // or newer. On equal stamps nothing is replaced, but a requirement the peer has on is turned
+    // on here too (a peer can turn it on, never off, without being the newer version).
+    public bool ReplaceAssociationDataIfNewer(string associationId, string staffPasswordHash, string adminPasswordHash, bool requireSignatures, string updatedAt)
     {
         using var connection = Connect();
-        return Execute(connection, null, Sql.AssociationReplaceHashesIfNewer, p =>
+        var replaced = Execute(connection, null, Sql.AssociationReplaceIfNewer, p =>
         {
             Tenant(p, associationId);
             p.AddWithValue("@staff_password_hash", staffPasswordHash);
             p.AddWithValue("@admin_password_hash", adminPasswordHash);
+            p.AddWithValue("@require_signatures", requireSignatures ? 1 : 0);
+            p.AddWithValue("@updated_at", updatedAt);
+        }) > 0;
+        if (!replaced && requireSignatures)
+        {
+            Execute(connection, null, Sql.AssociationRequireSignaturesOn, p =>
+            {
+                Tenant(p, associationId);
+                p.AddWithValue("@updated_at", updatedAt);
+            });
+        }
+        return replaced;
+    }
+
+    // The peer's version taken by a hub that holds no hash for a role (it has no version of its
+    // own); false when both hashes are held, and then nothing changed.
+    public bool ReplaceAssociationData(string associationId, string staffPasswordHash, string adminPasswordHash, bool requireSignatures, string updatedAt)
+    {
+        using var connection = Connect();
+        return Execute(connection, null, Sql.AssociationReplaceIfIncomplete, p =>
+        {
+            Tenant(p, associationId);
+            p.AddWithValue("@staff_password_hash", staffPasswordHash);
+            p.AddWithValue("@admin_password_hash", adminPasswordHash);
+            p.AddWithValue("@require_signatures", requireSignatures ? 1 : 0);
             p.AddWithValue("@updated_at", updatedAt);
         }) > 0;
     }
@@ -326,7 +356,42 @@ public sealed partial class SqliteStore
         }) is not null;
     }
 
+    // Device.sessions: the live sessions per device on this hub; a device without one is absent.
+    public IReadOnlyDictionary<string, long> LiveSessionCounts(string associationId, DateTimeOffset now)
+    {
+        using var connection = Connect();
+        using var command = connection.CreateCommand();
+        command.CommandText = Sql.SessionsLiveCounts;
+        Tenant(command.Parameters, associationId);
+        command.Parameters.AddWithValue("@now", Timestamps.Sortable(now));
+        var result = new Dictionary<string, long>();
+        using var rows = command.ExecuteReader();
+        while (rows.Read())
+        {
+            result[rows.GetString(0)] = rows.GetInt64(1);
+        }
+        return result;
+    }
+
     // --- invitations ------------------------------------------------------------------------
+
+    // The open codes of `role` in the association, soonest to expire first (the caps, P5-02).
+    public IReadOnlyList<OpenInvitation> OpenInvitations(string associationId, string role, DateTimeOffset now)
+    {
+        using var connection = Connect();
+        using var command = connection.CreateCommand();
+        command.CommandText = Sql.InvitationsOpen;
+        Tenant(command.Parameters, associationId);
+        command.Parameters.AddWithValue("@role", role);
+        command.Parameters.AddWithValue("@now", Timestamps.Sortable(now));
+        var result = new List<OpenInvitation>();
+        using var rows = command.ExecuteReader();
+        while (rows.Read())
+        {
+            result.Add(new OpenInvitation(rows.IsDBNull(0) ? null : rows.GetString(0), Timestamps.Parse(rows.GetString(1))));
+        }
+        return result;
+    }
 
     public string CreateInvitation(string associationId, string code, string role, string? name, string? voucherDeviceId, DateTimeOffset now, DateTimeOffset expiresAt)
     {

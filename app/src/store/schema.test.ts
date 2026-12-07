@@ -149,6 +149,35 @@ describe("contract schema validators", () => {
     expect(validateJournalEntry({ ...entry, timestamp: "2026-10-28T19:00:00.000Z" })).toBe(true);
   });
 
+  it("refuse control characters in what people read; tab and line ends in text and notes only (P5-02)", () => {
+    const walkthrough = loadWalkthrough();
+    const [contact] = walkthrough.register;
+    const note = walkthrough.entries.find((e) => e.type === "note");
+    for (const field of ["label", "person", "phone", "street", "role"]) {
+      expect(validateRegisterEntry({ ...contact, [field]: "Hans Jensen" })).toBe(true);
+      for (const bad of ["Hans\u0007", "Hans\u001b[31m", "Hans\u0000", "Hans\u007f"]) {
+        expect(validateRegisterEntry({ ...contact, [field]: bad })).toBe(false);
+      }
+      // A single line: no tab, no line end — not even as the last character.
+      for (const bad of ["Hans\tJensen", "Hans\nJensen", "Hans\r\nJensen", "Hans\n"]) {
+        expect(validateRegisterEntry({ ...contact, [field]: bad })).toBe(false);
+      }
+    }
+    expect(validateRegisterEntry({ ...contact, notes: "nøgle hos naboen\n\tring først\r\n" })).toBe(
+      true,
+    );
+    expect(validateRegisterEntry({ ...contact, notes: "nøgle\u0008" })).toBe(false);
+    expect(validateJournalEntry({ ...note, text: "Vand i kælderen\nnr. 4\t(stor pumpe)" })).toBe(
+      true,
+    );
+    expect(validateJournalEntry({ ...note, text: "Vand\u0007 i kælderen" })).toBe(false);
+    expect(validateJournalEntry({ ...note, text: "Vand\u000b i kælderen" })).toBe(false);
+    expect(validateJournalEntry({ ...note, operator: "Anne Æ. Østergård" })).toBe(true);
+    expect(validateJournalEntry({ ...note, operator: "Anne\n" })).toBe(false);
+    expect(validateJournalEntry({ ...note, operator: "An\tne" })).toBe(false);
+    expect(validateJournalEntry({ ...note, operator: "Anne\u009b" })).toBe(true);
+  });
+
   it("assertValid throws a ValidationError that names what failed", () => {
     const [entry] = loadWalkthrough().entries;
     expect(() => assertValid(validateJournalEntry, entry, "journalEntry")).not.toThrow();

@@ -63,14 +63,16 @@ public static class Devices
         return copy;
     }
 
-    // The admin list carries this hub's last-seen time; the synced shape does not.
-    public static JsonObject WithLastSeen(DeviceRow row)
+    // The admin list carries this hub's own facts about a device — its last-seen time and the
+    // number of live sessions it holds here (P5-02); the synced shape carries neither.
+    public static JsonObject ForAdmin(DeviceRow row, long sessions)
     {
         var copy = Fields.Clone(row.Device);
         if (row.LastSeenAt is not null)
         {
             copy["lastSeenAt"] = row.LastSeenAt;
         }
+        copy["sessions"] = IsRevoked(row.Device) ? 0 : sessions;
         return copy;
     }
 

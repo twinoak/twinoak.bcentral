@@ -17,6 +17,8 @@ public sealed record CompanionClockSample(uint EpochSeconds, DateTimeOffset Samp
     // The contract's clockDriftSeconds: companion minus hub, whole seconds.
     public int DriftSeconds => (int)Math.Clamp((long)EpochSeconds - SampledAt.ToUnixTimeSeconds(), int.MinValue, int.MaxValue);
 
+    // The contract's CompanionClock: gnssFix is true, false or null — "not known" is null, the
+    // same shape as BoxStatus.time.gnssFix (P5-02; it was the word "unknown" here before).
     public JsonObject ToJson()
     {
         return new JsonObject
@@ -24,8 +26,22 @@ public sealed record CompanionClockSample(uint EpochSeconds, DateTimeOffset Samp
             ["epochSeconds"] = EpochSeconds,
             ["sampledAt"] = Timestamps.Wire(SampledAt),
             ["offsetMs"] = OffsetMs,
-            ["gnssFix"] = GnssFix is null ? FixUnknown : GnssFix.Value,
+            ["gnssFix"] = GnssFix,
         };
+    }
+
+    // The reading as the box agent reads it from companion-clock.json. That file is the hub's
+    // and the agent's own, and the agent (box/agent, parse.companion_clock) takes true, false
+    // or the word "unknown" there and refuses anything else, so "not known" keeps its word in
+    // the file until the agent reads null (P5-05).
+    public JsonObject ToAgentFile()
+    {
+        var file = ToJson();
+        if (GnssFix is null)
+        {
+            file["gnssFix"] = FixUnknown;
+        }
+        return file;
     }
 }
 

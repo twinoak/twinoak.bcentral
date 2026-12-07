@@ -22,16 +22,17 @@ public static class AdminRoutes
             .Operation("listAudit", [(200, "AuditPage"), (401, "Error"), (403, "Error")], query: ["before", "limit"]);
     }
 
-    private static IResult ListDevices(HttpContext context, SqliteStore store)
+    private static IResult ListDevices(HttpContext context, SqliteStore store, IClock clock)
     {
         var (session, error) = Guard.Admin(context);
         if (error is not null)
         {
             return error;
         }
-        var devices = store.AllDevices(session!.AssociationId)
+        var sessions = store.LiveSessionCounts(session!.AssociationId, clock.Now);
+        var devices = store.AllDevices(session.AssociationId)
             .OrderByDescending(d => Fields.RequireString(d.Device, "enrolledAt"), StringComparer.Ordinal)
-            .Select(d => (JsonNode)Devices.WithLastSeen(d));
+            .Select(d => (JsonNode)Devices.ForAdmin(d, sessions.GetValueOrDefault(Fields.RequireString(d.Device, "deviceId"))));
         return Wire.Ok(new JsonArray(devices.ToArray()));
     }
 
@@ -61,7 +62,8 @@ public static class AdminRoutes
             audit.Write(context, session.AssociationId, AuditEvents.DeviceRevoked, deviceId, role: Devices.Role(revoked), detail: "by " + session.DeviceId);
             events.Publish(session.AssociationId, EventNames.Device, revoked);
         }
-        return Wire.Ok(Devices.WithLastSeen(new DeviceRow(session.AssociationId, revoked, row.LastSeenAt)));
+        // A revoked device holds no session (every call of its answers 401 from here).
+        return Wire.Ok(Devices.ForAdmin(new DeviceRow(session.AssociationId, revoked, row.LastSeenAt), 0));
     }
 
     private static async Task<IResult> ChangePassword(HttpContext context, SqliteStore store, Audit audit, IClock clock)

@@ -27,7 +27,7 @@ public sealed class PeerSession
     }
 
     public string Url { get; }
-    // The device the peer minted for this hub at pairing (Peering.LoginDeviceKey).
+    // The device this hub is on the peer (Peering.LoginDeviceKey): its own hubId since P5-02.
     public string LoginDeviceId { get; }
     public string? Cookie { get; set; }
 }
@@ -39,7 +39,7 @@ public sealed class PeerSession
 //      per peer) and apply them by the newest-wins rule; then every device's entries above the
 //      box's watermark for (peer, device), page by page, through the same union merge and
 //      ownership rule as a push from a hub session;
-//   3. push the devices and the password hashes, then envelopes of up to 1000 entries of every
+//   3. push the devices, exchange the association data, then envelopes of up to 1000 entries of every
 //      device the peer lacks or is behind on, in deviceSeq order, the first one carrying the
 //      incidents and register entries newer than the push watermark.
 // Every watermark lives in meta under peer.<peerId>.* and moves as soon as the page it stands
@@ -169,13 +169,13 @@ public sealed class PeerRound
             }
         }
 
-        // The push: devices, the password hashes, then the entries with the mutable shapes.
+        // The push: devices, the association data, then the entries with the mutable shapes.
         error = await PushDevices();
         if (error is not null)
         {
             return error;
         }
-        error = await PushPasswords();
+        error = await ExchangeAssociation();
         if (error is not null)
         {
             return error;
@@ -323,6 +323,7 @@ public sealed class PeerRound
         }
         var stored = Fields.Clone(device);
         stored.Remove("lastSeenAt");
+        stored.Remove("sessions");
         if (store.UpsertDevice(associationId, stored, DeviceKeys.Thumbprint(Devices.PublicKey(stored))) != UpsertOutcome.Accepted)
         {
             return false;
@@ -415,15 +416,17 @@ public sealed class PeerRound
         return null;
     }
 
-    private async Task<string?> PushPasswords()
+    // The association data, both ways: ours goes out, the peer's answer is merged here
+    // (PeerClient.TakeAssociation).
+    private async Task<string?> ExchangeAssociation()
     {
-        var association = store.Association(associationId);
-        if (association?.StaffPasswordHash is null || association.AdminPasswordHash is null)
+        var body = AssociationSync.Body(store.Association(associationId));
+        if (body is null)
         {
             return null;
         }
-        var answer = await Call(cookie => PeerClient.PostJson(client, session.Url + "/sync/passwords", PeerClient.PasswordsBody(association), cookie, cancel));
-        return answer.Ok ? null : answer.Error;
+        var answer = await Call(cookie => PeerClient.PostJson(client, session.Url + "/sync/association", body, cookie, cancel));
+        return PeerClient.TakeAssociation(answer, store, contract, associationId, peerHubId, clock, logger);
     }
 
     // Every device the peer lacks or is behind on, in deviceSeq order, up to 1000 entries per

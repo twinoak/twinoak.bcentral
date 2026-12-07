@@ -67,7 +67,8 @@ public static class Peering
         };
     }
 
-    // The meta key under which the box keeps the device it logs in as on a peer (P4-12 reads it).
+    // The meta key under which the box keeps the device it logs in as on a peer (P4-12 reads
+    // it): the box's own hubId since P5-02, as the peer's enrolment answered it.
     public static string LoginDeviceKey(string peerId)
     {
         return "peer." + peerId + ".loginDeviceId";
@@ -113,7 +114,8 @@ public static class PeerRoutes
         EventBus events,
         Audit audit,
         IHttpClientFactory clients,
-        IClock clock)
+        IClock clock,
+        ILogger<PeerSyncService> logger)
     {
         var (session, error) = Guard.AdminOrSetup(context);
         if (error is not null)
@@ -154,11 +156,21 @@ public static class PeerRoutes
         {
             return Errors.Conflict(ErrorCodes.AlreadyPaired, "Already paired with that hub.");
         }
+        if (Fields.RequireString(identity, "associationId") != associationId)
+        {
+            // Two hubs of different associations share nothing: every later round would refuse
+            // every object (P4-12 found it a minute after the pairing). Said here, before the
+            // code is spent and before anything of this box is sent.
+            return Errors.Conflict(ErrorCodes.AssociationMismatch, "The peer serves another association than this box; set the same BCENTRAL_ASSOCIATION_ID on both.");
+        }
 
+        // The box enrols under its own hubId (P5-02): the row the internet hub makes is the row
+        // the box's entries carry — one key, one row on every hub of the association.
         var enrol = new JsonObject
         {
             ["code"] = code,
             ["deviceName"] = options.Name,
+            ["deviceId"] = hub.HubId,
             ["publicKey"] = Fields.Clone(hub.PublicKey),
         };
         HttpResponseMessage enrolResponse;
@@ -206,13 +218,19 @@ public static class PeerRoutes
             audit.Write(context, associationId, AuditEvents.PeerPaired, session.IsSetup ? null : session.DeviceId, detail: peerHubId);
 
             // The same passwords log in on both hubs from now on: log in there as the device just
-            // minted and push the association's hashes (P4-11). A failure does not undo the
-            // pairing — the row says what happened, and P4-12's round pushes them again.
-            var association = store.Association(associationId);
-            if (association?.StaffPasswordHash is not null && association.AdminPasswordHash is not null)
+            // enrolled and exchange the association data (P4-11; both ways and with
+            // requireSignatures since P5-02). A failure does not undo the pairing — the row says
+            // what happened, and the round exchanges it again.
+            var associationBody = Sync.AssociationSync.Body(store.Association(associationId));
+            if (associationBody is not null)
             {
                 var (cookie, loginError) = await PeerClient.Login(client, url, loginDeviceId, hub, clock, context.RequestAborted);
-                var pushError = loginError ?? await PeerClient.PushPasswords(client, url, cookie!, association, context.RequestAborted);
+                var pushError = loginError;
+                if (pushError is null)
+                {
+                    var answer = await PeerClient.PostJson(client, url + "/sync/association", associationBody, cookie!, context.RequestAborted);
+                    pushError = PeerClient.TakeAssociation(answer, store, contract, associationId, peerHubId, clock, logger);
+                }
                 var at = clock.Now;
                 peer["lastAttempt"] = PeerClient.Outcome(at, 0, pushError is null ? 1 : 0, pushError);
                 if (pushError is null)
@@ -221,7 +239,7 @@ public static class PeerRoutes
                 }
                 else
                 {
-                    audit.Write(context, associationId, AuditEvents.PeerSyncFailed, session.IsSetup ? null : session.DeviceId, detail: "passwords " + pushError);
+                    audit.Write(context, associationId, AuditEvents.PeerSyncFailed, session.IsSetup ? null : session.DeviceId, detail: "association " + pushError);
                 }
                 peer["updatedAt"] = Timestamps.Wire(at);
                 store.UpsertPeer(associationId, peer);
@@ -251,8 +269,8 @@ public static class PeerRoutes
     // The round starts at the scheduler's next tick and the answer is the row as it now reads
     // (syncing: true); the outcome arrives as a `peer` event and on GET /peers. 409 sync_running
     // while a round with this peer is under way, 409 uplink_down on a box whose uplink is down,
-    // and 409 not_initiator on the internet hub, which never calls a box (the P4-12 report names
-    // that code as a contract gap).
+    // and 409 not_initiator on the internet hub, which never calls a box (in the contract since
+    // P5-02).
     private static IResult SyncNow(HttpContext context, string peerId, SqliteStore store, PeerSyncService scheduler)
     {
         var (session, error) = Guard.Admin(context);

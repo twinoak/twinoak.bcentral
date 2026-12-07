@@ -226,6 +226,7 @@ public sealed class RadioService : BackgroundService
                     throw new RadioRefusedException(400, RadioErrorCodes.InvalidBody, "refersTo must be a message_in.", new JsonObject { ["pointer"] = "/refersTo" });
                 }
             }
+            CheckPoints(request.IncidentId, request.PointIds);
             await EnsureLoadedIfConnectedAsync(recipient, cancellationToken);
             var message = Journal.Append(Compose.MessageOut(request.IncidentId, Journal.Now, Journal.ClockTrust, request.Operator, request.CounterpartyId, text, null, request.RefersTo, request.PointIds));
             Queue.Enqueue([(message, request.Operator)]);
@@ -256,6 +257,7 @@ public sealed class RadioService : BackgroundService
             }
             var drill = CheckIncident(request.IncidentId);
             var text = Compose.Text(request.Text, drill);
+            CheckPoints(request.IncidentId, request.PointIds);
             var recipients = new List<JsonObject>();
             foreach (var counterpartyId in request.CounterpartyIds)
             {
@@ -389,6 +391,23 @@ public sealed class RadioService : BackgroundService
             throw new RadioRefusedException(409, RadioErrorCodes.IncidentClosed, "The incident is closed.");
         }
         return Fields.Boolean(incident, "drill") ?? false;
+    }
+
+    // Every id a message is tagged with must be a point of the message's own incident (P5-02): a
+    // tag on anything else — a note, another incident's point, an id nobody holds — would show
+    // the message under a point that is not there. The hub writes the message, so the hub is
+    // where this is known; an entry a client pushes is not judged this way (the union merge
+    // takes entries in any order, and a point may arrive after the entry that names it).
+    private void CheckPoints(string incidentId, IReadOnlyList<string>? pointIds)
+    {
+        foreach (var pointId in pointIds ?? [])
+        {
+            var point = Journal.EntryById(pointId);
+            if (point is null || point.Type != EntryTypes.Point || point.IncidentId != incidentId)
+            {
+                throw new RadioRefusedException(400, RadioErrorCodes.InvalidBody, "pointIds must name points of this incident.", new JsonObject { ["pointer"] = "/pointIds" });
+            }
+        }
     }
 
     // The recipient must be a register entry with a radio.

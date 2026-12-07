@@ -141,8 +141,17 @@ public static class AuthRoutes
             return Errors.InvalidBody("", "One of code or adminPassword is required.");
         }
 
+        // A hub pairs under its own hubId (P5-02): the pairing code's enrol body names the id the
+        // box's entries carry, so the row made here is that row — one key, one row on every hub
+        // of the association. A box that pairs again with the id and the key this hub already
+        // holds (a new code after its peer row was removed, or its own row arrived by sync
+        // first) is the same device and is taken as it is, not as a key in use.
         var thumbprint = DeviceKeys.Thumbprint(publicKey);
-        if (store.DeviceByPublicKey(associationId, thumbprint) is not null)
+        var claimed = Fields.String(body, "deviceId");
+        var claimedRow = claimed is null ? null : store.Device(associationId, claimed);
+        var keyHolder = store.DeviceByPublicKey(associationId, thumbprint);
+        var samePairing = role == Roles.Hub && claimedRow is not null && keyHolder is not null && Fields.RequireString(keyHolder, "deviceId") == claimed;
+        if (keyHolder is not null && !samePairing)
         {
             return Errors.Conflict(ErrorCodes.PublicKeyInUse, "This key is already an enrolled device.");
         }
@@ -150,47 +159,78 @@ public static class AuthRoutes
         // A re-enrolment (P4-16): the body names the deviceId the device had, and the proof above
         // let it into that device's association. The device keeps its id, the key it had goes to
         // previousKeys so its old entries still verify, and the new key signs from now on. The
-        // claimed device must exist here, not be revoked, and have the role the proof gives.
-        var claimed = Fields.String(body, "deviceId");
+        // claimed device must exist here — a hub's may be new — not be revoked, and have the role
+        // the proof gives.
         JsonObject? known = null;
         if (claimed is not null)
         {
-            var row = store.Device(associationId, claimed);
-            if (row is null)
+            var row = claimedRow;
+            if (row is null && role == Roles.Hub)
+            {
+                // New here. Login names a device and no tenant, so an id is one device hub-wide:
+                // an id that is someone's already cannot be claimed, whoever's it is.
+                if (store.DeviceAnyTenant(claimed) is not null)
+                {
+                    audit.Write(context, associationId, AuditEvents.EnrolFailed, detail: ErrorCodes.RoleNotClaimable);
+                    return Errors.Forbidden(ErrorCodes.RoleNotClaimable, "This id cannot be claimed with this proof.");
+                }
+            }
+            else if (row is null)
             {
                 audit.Write(context, associationId, AuditEvents.EnrolFailed, claimed, detail: ErrorCodes.DeviceNotEnrolled);
                 return Errors.Forbidden(ErrorCodes.DeviceNotEnrolled, "No device with this id is enrolled here; enrol without deviceId for a new one.");
             }
-            if (Devices.IsRevoked(row.Device))
+            else if (Devices.IsRevoked(row.Device))
             {
                 audit.Write(context, associationId, AuditEvents.EnrolFailed, claimed, detail: ErrorCodes.DeviceRevoked);
                 return Errors.Forbidden(ErrorCodes.DeviceRevoked, "This device has been revoked.");
             }
-            if (Devices.Role(row.Device) != role)
+            else if (Devices.Role(row.Device) != role)
             {
                 audit.Write(context, associationId, AuditEvents.EnrolFailed, claimed, detail: ErrorCodes.RoleNotClaimable);
                 return Errors.Forbidden(ErrorCodes.RoleNotClaimable, "The proof gives another role than this device has.");
             }
-            known = row.Device;
+            known = row?.Device;
         }
 
         var deviceId = claimed ?? Ulids.New();
-        var device = known is null
-            ? Devices.New(deviceId, associationId, deviceName, role, publicKey, now, enrolledBy, voucherDeviceId, hub.HubId)
-            : Devices.Rotated(known, publicKey, deviceName, now);
-        store.UpsertDevice(associationId, device, thumbprint);
+        JsonObject device;
+        string how;
+        if (known is null)
+        {
+            device = Devices.New(deviceId, associationId, deviceName, role, publicKey, now, enrolledBy, voucherDeviceId, hub.HubId);
+            how = enrolledBy;
+        }
+        else if (samePairing)
+        {
+            device = known;
+            how = enrolledBy + " again";
+        }
+        else
+        {
+            device = Devices.Rotated(known, publicKey, deviceName, now);
+            how = enrolledBy + " re-enrolled";
+        }
+        if (!samePairing)
+        {
+            store.UpsertDevice(associationId, device, thumbprint);
+        }
         store.TouchDevice(associationId, deviceId, now);
         if (invitation is not null)
         {
             invitations.MarkUsed(invitation);
         }
-        audit.Write(context, associationId, AuditEvents.Enrolled, deviceId, voucherDeviceId, role, known is null ? enrolledBy : enrolledBy + " re-enrolled");
-        events.Publish(associationId, EventNames.Device, device);
+        audit.Write(context, associationId, AuditEvents.Enrolled, deviceId, voucherDeviceId, role, how);
+        if (!samePairing)
+        {
+            events.Publish(associationId, EventNames.Device, device);
+        }
 
-        if (role == Roles.Hub && known is null)
+        if (role == Roles.Hub && store.PeerByHubId(associationId, deviceId) is null)
         {
             // The internet hub side of pairing: the box is listed as a peer under its name
-            // (CORS allowlist, /auth/me hubs). Its hubId here is the device the box logs in as.
+            // (CORS allowlist, /auth/me hubs). Its hubId here is the box's own hubId — the device
+            // the box logs in as and the one its entries carry (P5-02).
             var peer = Peering.NewPeer(
                 url: $"https://{invitation!.Name}.box.{options.Domain}",
                 hubId: deviceId,
@@ -358,7 +398,14 @@ public static class AuthRoutes
         {
             return Errors.TooMany(ErrorCodes.InvitationsPaused, "Ten wrong codes in fifteen minutes; invitations are paused.", paused.Value);
         }
-        var (code, expiresAt) = invitations.MintStaff(session!.AssociationId, session.DeviceId);
+        // The caps on open codes (P5-02): six digits against five guesses a code is only as good
+        // as the number of codes open at once.
+        var capped = invitations.CappedForSeconds(session!.AssociationId, session.DeviceId);
+        if (capped is not null)
+        {
+            return Errors.TooMany(ErrorCodes.InvitationsPaused, "Too many open invitation codes; use one, or wait for one to expire.", capped.Value);
+        }
+        var (code, expiresAt) = invitations.MintStaff(session.AssociationId, session.DeviceId);
         audit.Write(context, session.AssociationId, AuditEvents.InvitationMinted, session.DeviceId, role: Roles.Staff);
         return Wire.Ok(new JsonObject { ["code"] = code, ["expiresAt"] = Timestamps.Wire(expiresAt), ["role"] = Roles.Staff }, 201);
     }

@@ -13,7 +13,8 @@ public sealed record DrainResult(int Stored, int Duplicates, int Skipped, bool C
 // CMD_SYNC_NEXT_MESSAGE until it says empty. For each direct message the 6-byte sender prefix is
 // matched against the companion's contact list (read again once when it is not there), then the
 // register's radios, to the full public key; the key to a register entry (created as "unknown
-// <prefix>", origin private, when there is none); and the message_in is stored as received with
+// <prefix>", origin private, when there is none); and the message_in is stored as received
+// (control characters the schema refuses replaced by U+FFFD, P5-02) with
 // its dedupe key and the sender's current assignments as its pointIds (P4-14) — a second delivery
 // of the same message stores nothing. Nothing in the text is read; no status moves because of an
 // incoming message. Channel messages are logged only.
@@ -127,7 +128,11 @@ public sealed class Inbox
         // assignments at arrival, read off the journal, never guessed.
         var now = journal.Now;
         var pointIds = journal.AssignmentsOf(counterpartyId, now);
-        var stored = journal.Append(Compose.MessageIn(incidentId, now, journal.ClockTrust, counterpartyId, message.Text, key, pointIds));
+        // The journal's texts carry no control characters but tab, line feed and carriage return
+        // (the schema's multiLine); a radio does not ask the schema, so the others are replaced,
+        // one for one, and the message is never dropped for them (text-protocol.md, "Incoming").
+        // The dedupe key above is over the text as the radio delivered it.
+        var stored = journal.Append(Compose.MessageIn(incidentId, now, journal.ClockTrust, counterpartyId, Texts.WithoutControlCharacters(message.Text), key, pointIds));
         logger.LogInformation("message_in {Id} from \"{Label}\": {Text}{Snr}{Points}", stored.Id, label, message.Text, message.Snr is null ? "" : $" (SNR {message.Snr} dB)", pointIds.Count == 0 ? "" : $" [points {string.Join(", ", pointIds)}]");
         return Receipt.Stored;
     }

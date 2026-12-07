@@ -29,7 +29,7 @@ public static class BoxRoutes
         app.MapPut("/box/config", PutConfig)
             .Operation("putBoxConfig", [(200, "BoxConfig"), (400, "Error"), (401, "Error"), (403, "Error"), (501, "Error")], body: "BoxConfig");
         app.MapPost("/box/apply", Apply)
-            .Operation("applyBoxConfig", [(200, "ApplyResult"), (401, "Error"), (403, "Error"), (409, "Error"), (501, "Error"), (504, "Error")]);
+            .Operation("applyBoxConfig", [(200, "ApplyResult"), (401, "Error"), (403, "Error"), (404, "Error"), (409, "Error"), (501, "Error"), (504, "Error")]);
         app.MapPost("/box/certificate/renew", RenewCertificate)
             .Operation("renewBoxCertificate", [(202, "CertBlock"), (401, "Error"), (403, "Error"), (404, "Error"), (409, "Error"), (501, "Error"), (503, "Error"), (504, "Error")]);
         app.MapPost("/box/reboot", Reboot)

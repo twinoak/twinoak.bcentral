@@ -16,18 +16,20 @@ public static class DiscoveryRoutes
             .Operation("getHealth", [(200, "Health"), (503, "Error")]);
         app.MapGet("/version", Version)
             .Operation("getVersion", [(200, "Version")]);
-        // The contract itself, as JSON. Not an operation of the contract: the equality test
-        // exempts exactly this route (see OpenApiTests).
-        app.MapGet("/openapi.json", (OpenApiContract contract) => Wire.Ok(contract.Document));
+        // The contract itself, as JSON; an operation of the contract like any other since P5-02.
+        app.MapGet("/openapi.json", (OpenApiContract contract) => Wire.Ok(contract.Document))
+            .Operation("getOpenApiDocument", [(200, "OpenApiDocument")]);
     }
 
-    private static IResult Identity(HubIdentityInfo hub, HubOptions options, AppInfo app)
+    private static IResult Identity(HubIdentityInfo hub, HubOptions options, AppInfo app, Auth.HomeAssociation home)
     {
         return Wire.Ok(new JsonObject
         {
             ["hubId"] = hub.HubId,
             ["name"] = options.Name,
             ["hubRole"] = options.Role,
+            // The association this hub serves: a box compares it with its own before it pairs.
+            ["associationId"] = home.AssociationId,
             ["publicKey"] = Fields.Clone(hub.PublicKey),
             ["domain"] = options.Domain,
             ["appVersion"] = app.Version,

@@ -31,8 +31,10 @@ const SHORT_LIFETIME_SECONDS = 20;
 const NOBODY = "01JEJ00000000000000000N0B0";
 // The routes the contract serves without a session (sync-api.openapi.yaml, the description).
 // GET /box/presence (P4-18) answers a box in setup mode only: here, on the operational box, it is
-// 404 to everyone, which is what "public" means for it.
+// 404 to everyone, which is what "public" means for it. GET /openapi.json is the contract itself,
+// an operation of its own document since P5-02 (the walk below reads it as a stranger).
 const PUBLIC_ROUTES = new Set([
+  "GET /openapi.json",
   "GET /auth/challenge",
   "POST /auth/enroll",
   "POST /auth/login",

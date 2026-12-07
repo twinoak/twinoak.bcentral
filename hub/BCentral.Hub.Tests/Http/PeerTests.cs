@@ -89,6 +89,11 @@ public sealed class PeerTests
         var devices = await HubClient.JsonArray(await internetAdmin.Get("/admin/devices"));
         var boxDevice = devices.Select(d => (JsonObject)d!).Single(d => Fields.String(d, "role") == Roles.Hub && Fields.String(d, "name") == "gvf");
         Assert.Equal(Devices.EnrolledBy.Pairing, Fields.String((JsonObject)boxDevice["enrolledBy"]!, "kind"));
+        // Under the box's own hubId (P5-02): the row its entries carry, not a second id.
+        Assert.Equal(box.HubId, Fields.String(boxDevice, "deviceId"));
+        // Device.sessions (P5-02): the box logged in once at pairing; the laptop holds one too.
+        Assert.Equal(1, boxDevice["sessions"]!.GetValue<long>());
+        Assert.Equal(1, devices.Select(d => (JsonObject)d!).Single(d => Fields.String(d, "deviceId") == remoteStaff.DeviceId)["sessions"]!.GetValue<long>());
         var internetPeers = await HubClient.JsonArray(await internetAdmin.Get("/peers"));
         var boxPeer = (JsonObject)Assert.Single(internetPeers)!;
         Assert.Equal("https://gvf.box.bcentral.dk", Fields.String(boxPeer, "url"));
@@ -104,7 +109,7 @@ public sealed class PeerTests
 
         // The box remembers the device it logs in as on the peer (P4-12's round).
         var loginDevice = box.Store.GetMeta(Peering.LoginDeviceKey(Fields.RequireString(peer, "id")));
-        Assert.Equal(Fields.String(boxDevice, "deviceId"), loginDevice);
+        Assert.Equal(box.HubId, loginDevice);
 
         // The box can log in there with its own key, no password (role hub).
         var asBox = internet.NewClient();
@@ -225,105 +230,89 @@ public sealed class PeerTests
         Assert.Null(peer["lastSuccessAt"]);
         Assert.Single(await HubClient.JsonArray(await admin.Get("/peers")));
         var audit = await HubClient.Json(await admin.Get("/admin/audit?limit=50"));
-        Assert.Contains(audit["rows"]!.AsArray(), r => Fields.String((JsonObject)r!, "event") == AuditEvents.PeerSyncFailed && (Fields.String((JsonObject)r!, "detail") ?? "").StartsWith("passwords ", StringComparison.Ordinal));
+        Assert.Contains(audit["rows"]!.AsArray(), r => Fields.String((JsonObject)r!, "event") == AuditEvents.PeerSyncFailed && (Fields.String((JsonObject)r!, "detail") ?? "").StartsWith("association ", StringComparison.Ordinal));
+    }
+
+    // P5-02: the identity document carries the association, and a box refuses a peer of another
+    // one before it spends the code or sends anything of its own (P4-12 let the pairing through
+    // and every round after it failed).
+    [Fact]
+    public async Task Pairing_two_hubs_of_different_associations_is_association_mismatch_and_nothing_is_spent()
+    {
+        var association = Ulids.New();
+        using var internet = InternetHub(association);
+        using var stranger = new HubFixture(HubOptions.RoleBox, associationId: Ulids.New(), name: "gvf") { PeerTarget = internet };
+        _ = internet.NewClient();
+        var identity = await HubClient.Json(await internet.NewClient().Get("/.well-known/bcentral-hub.json"));
+        Assert.Equal(association, Fields.String(identity, "associationId"));
+        var (code, _) = internet.Services.GetRequiredService<Invitations>().MintPairing(association, "gvf");
+
+        var admin = stranger.NewClient();
+        await admin.EnrollWithAdminPassword();
+        stranger.ResetPeerRequests();
+        var refused = await admin.Post("/peers/pair", new JsonObject { ["url"] = InternetUrl, ["code"] = code });
+        Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+        Assert.Equal(ErrorCodes.AssociationMismatch, await HubClient.Code(refused));
+        // One call left the box — the identity document — and no enrolment was tried.
+        Assert.Equal(1, stranger.PeerRequests);
+        Assert.Empty(await HubClient.JsonArray(await admin.Get("/peers")));
+        Assert.Empty(internet.Store.Peers(association));
+        Assert.DoesNotContain(internet.Store.AllDevices(association), d => Fields.String(d.Device, "deviceId") == stranger.HubId);
+        var open = Assert.Single(internet.Store.RecentInvitations(internet.Clock.Now), i => i.Role == Roles.Hub);
+        Assert.False(open.Used);
+        Assert.Equal(0, open.WrongGuesses);
+
+        // The code is still good for the box it was minted for.
+        using var box = new HubFixture(HubOptions.RoleBox, associationId: association, name: "gvf") { PeerTarget = internet };
+        var boxAdmin = box.NewClient();
+        await boxAdmin.EnrollWithAdminPassword();
+        Assert.Equal(HttpStatusCode.Created, (await boxAdmin.Post("/peers/pair", new JsonObject { ["url"] = InternetUrl, ["code"] = code })).StatusCode);
+    }
+
+    // P5-02: a box that pairs again — its peer row removed, a new code — is the device the
+    // internet hub already holds, taken as it is; a revoked box is refused whatever its code.
+    [Fact]
+    public async Task A_box_pairs_again_as_the_same_device_and_a_revoked_box_does_not()
+    {
+        var association = Ulids.New();
+        using var internet = InternetHub(association);
+        using var box = new HubFixture(HubOptions.RoleBox, associationId: association, name: "gvf") { PeerTarget = internet };
+        _ = internet.NewClient();
+        var invitations = internet.Services.GetRequiredService<Invitations>();
+        var admin = box.NewClient();
+        await admin.EnrollWithAdminPassword();
+        var first = await HubClient.Json(await admin.Post("/peers/pair", new JsonObject { ["url"] = InternetUrl, ["code"] = invitations.MintPairing(association, "gvf").Code }));
+        var row = internet.Store.Device(association, box.HubId)!;
+
+        // Removed on the box and on the internet hub's side, then paired again with a new code.
+        Assert.Equal(HttpStatusCode.NoContent, (await admin.Delete("/peers/" + Fields.String(first, "id"))).StatusCode);
+        internet.Store.DeletePeer(association, Fields.RequireString(Assert.Single(internet.Store.Peers(association)), "id"));
+        var again = await admin.Post("/peers/pair", new JsonObject { ["url"] = InternetUrl, ["code"] = invitations.MintPairing(association, "gvf").Code });
+        Assert.Equal(HttpStatusCode.Created, again.StatusCode);
+        // The same row, untouched: no second device, no key moved to previousKeys.
+        Assert.Equal(Fields.Serialize(row.Device), Fields.Serialize(internet.Store.Device(association, box.HubId)!.Device));
+        Assert.Single(internet.Store.AllDevices(association), d => Devices.Role(d.Device) == Roles.Hub && Fields.String(d.Device, "name") == "gvf");
+        Assert.Equal(box.HubId, Fields.String(Assert.Single(internet.Store.Peers(association)), "hubId"));
+        Assert.True(((JsonObject)(await HubClient.Json(again))["lastAttempt"]!)["ok"]!.GetValue<bool>());
+
+        // Revoked on the internet hub: a new code does not let the box back in.
+        var internetAdmin = internet.NewClient();
+        await internetAdmin.EnrollWithAdminPassword("internet admin");
+        // The association data came from the box at pairing; the admin password is unchanged.
+        Assert.Equal(HttpStatusCode.OK, (await internetAdmin.Delete("/admin/devices/" + box.HubId)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await admin.Delete("/peers/" + Fields.String(await HubClient.Json(again), "id"))).StatusCode);
+        var refused = await admin.Post("/peers/pair", new JsonObject { ["url"] = InternetUrl, ["code"] = invitations.MintPairing(association, "gvf").Code });
+        // The box hears the peer's 403 as a refused code (the pairing route's one word for it).
+        Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
+        Assert.Empty(await HubClient.JsonArray(await admin.Get("/peers")));
+
+        // A staff device cannot take an id with a pairing code's deviceId trick either way: an id
+        // that is a device of another role is not claimable.
+        var staffId = internetAdmin.DeviceId!;
+        var impostor = internet.NewClient();
+        var claim = await impostor.Post("/auth/enroll", new JsonObject { ["code"] = invitations.MintPairing(association, "evil").Code, ["deviceName"] = "evil", ["deviceId"] = staffId, ["publicKey"] = impostor.Jwk });
+        Assert.Equal(HttpStatusCode.Forbidden, claim.StatusCode);
+        Assert.Equal(ErrorCodes.RoleNotClaimable, await HubClient.Code(claim));
     }
 }
 
-// POST /sync/passwords on its own: who may push, the newest-wins rule, the logout of a changed role.
-public sealed class PasswordSyncTests : IClassFixture<HubFixture>
-{
-    private readonly HubFixture hub;
-
-    public PasswordSyncTests(HubFixture hub)
-    {
-        this.hub = hub;
-    }
-
-    private static JsonObject Hashes(string staff, string admin, string updatedAt)
-    {
-        return new JsonObject { ["staffPasswordHash"] = staff, ["adminPasswordHash"] = admin, ["updatedAt"] = updatedAt };
-    }
-
-    // A hub-role session: a pairing code redeemed by a client that then logs in by signature alone.
-    private async Task<HubClient> HubSession()
-    {
-        var code = hub.Services.GetRequiredService<Invitations>().MintPairing(hub.HomeAssociationId, "sync").Code;
-        var client = hub.NewClient();
-        await client.EnrollWithCode(code, "sync");
-        await client.LoginOrThrow();
-        return client;
-    }
-
-    [Fact]
-    public async Task Only_a_hub_session_pushes_and_the_shape_is_checked()
-    {
-        var admin = hub.NewClient();
-        await admin.EnrollWithAdminPassword();
-        var staff = hub.NewClient();
-        await staff.EnrollWithCode(await admin.Invite());
-        var held = hub.Store.Association(hub.HomeAssociationId)!;
-        var body = Hashes(Passwords.Hash("x-staff-123456", 1000), Passwords.Hash("x-admin-123456", 1000), HubClient.NowPlus(TimeSpan.FromHours(1)));
-
-        var asStaff = await staff.Post("/sync/passwords", body);
-        Assert.Equal(HttpStatusCode.Forbidden, asStaff.StatusCode);
-        Assert.Equal(ErrorCodes.HubRoleRequired, await HubClient.Code(asStaff));
-        var asAdmin = await admin.Post("/sync/passwords", body);
-        Assert.Equal(HttpStatusCode.Forbidden, asAdmin.StatusCode);
-        var anonymous = await hub.NewClient().Post("/sync/passwords", body);
-        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
-        Assert.Equal(held.StaffPasswordHash, hub.Store.Association(hub.HomeAssociationId)!.StaffPasswordHash);
-
-        var peer = await HubSession();
-        var notAHash = await peer.Post("/sync/passwords", Hashes("plain-text-password", Fields.RequireString(body, "adminPasswordHash"), Fields.RequireString(body, "updatedAt")));
-        Assert.Equal(HttpStatusCode.BadRequest, notAHash.StatusCode);
-        var error = await HubClient.Json(notAHash);
-        Assert.Equal(ErrorCodes.InvalidBody, Fields.String(error, "code"));
-        Assert.Equal("/staffPasswordHash", Fields.String((JsonObject)error["details"]!, "pointer"));
-        Assert.Equal(held.StaffPasswordHash, hub.Store.Association(hub.HomeAssociationId)!.StaffPasswordHash);
-    }
-
-    [Fact]
-    public async Task The_newest_version_wins_and_a_changed_role_is_logged_out()
-    {
-        var admin = hub.NewClient();
-        await admin.EnrollWithAdminPassword();
-        var staff = hub.NewClient();
-        await staff.EnrollWithCode(await admin.Invite());
-        Assert.Equal(HttpStatusCode.OK, (await staff.Get("/sync/summary")).StatusCode);
-        var held = hub.Store.Association(hub.HomeAssociationId)!;
-        var peer = await HubSession();
-
-        // Older than what is held: ignored, 204, nothing changes, the staff session lives.
-        var older = await peer.Post("/sync/passwords", Hashes(Passwords.Hash("old-staff-123456", 1000), Passwords.Hash("old-admin-123456", 1000), "2020-01-01T00:00:00.000Z"));
-        Assert.Equal(HttpStatusCode.NoContent, older.StatusCode);
-        Assert.Equal(held.StaffPasswordHash, hub.Store.Association(hub.HomeAssociationId)!.StaffPasswordHash);
-        Assert.Equal(HttpStatusCode.OK, (await staff.Get("/sync/summary")).StatusCode);
-
-        // Newer, with a new staff hash and the admin hash as held: taken, the staff role logged
-        // out here and nobody else, the staff password now the new one.
-        var newStaff = Passwords.Hash("new-staff-123456", 1000);
-        var when = HubClient.NowPlus(TimeSpan.FromMinutes(1));
-        var newer = await peer.Post("/sync/passwords", Hashes(newStaff, held.AdminPasswordHash!, when));
-        Assert.Equal(HttpStatusCode.NoContent, newer.StatusCode);
-        var now = hub.Store.Association(hub.HomeAssociationId)!;
-        Assert.Equal(newStaff, now.StaffPasswordHash);
-        Assert.Equal(held.AdminPasswordHash, now.AdminPasswordHash);
-        Assert.Equal(Timestamps.Wire(Timestamps.Parse(when)), now.UpdatedAt);
-        var loggedOut = await staff.Get("/sync/summary");
-        Assert.Equal(HttpStatusCode.Unauthorized, loggedOut.StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await admin.Get("/sync/summary")).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await peer.Get("/sync/summary")).StatusCode);
-        var wrong = await staff.Login(HubFixture.StaffPassword);
-        Assert.Equal(HttpStatusCode.Unauthorized, wrong.StatusCode);
-        Assert.Equal(ErrorCodes.BadPassword, await HubClient.Code(wrong));
-        Assert.Equal(HttpStatusCode.OK, (await staff.Login("new-staff-123456")).StatusCode);
-
-        // The same version again is 204 and changes nothing (idempotent).
-        var same = await peer.Post("/sync/passwords", Hashes(newStaff, held.AdminPasswordHash!, when));
-        Assert.Equal(HttpStatusCode.NoContent, same.StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await staff.Get("/sync/summary")).StatusCode);
-
-        var audit = await HubClient.Json(await admin.Get("/admin/audit?limit=50"));
-        Assert.Contains(audit["rows"]!.AsArray(), r => Fields.String((JsonObject)r!, "event") == AuditEvents.PasswordChanged && Fields.String((JsonObject)r!, "role") == Roles.Staff && (Fields.String((JsonObject)r!, "detail") ?? "").StartsWith("synced from peer", StringComparison.Ordinal));
-    }
-}

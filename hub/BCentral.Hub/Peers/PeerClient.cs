@@ -15,8 +15,8 @@ namespace BCentral.Hub.Peers;
 // session. Every method returns the error code of the step that failed, or null.
 public static class PeerClient
 {
-    // Logs in on `url` as the device the peer minted for this hub at pairing (Peering.LoginDeviceKey).
-    // The signed origin is the peer's public origin, which is the url the box paired with.
+    // Logs in on `url` as the device this hub is on the peer (Peering.LoginDeviceKey: its own
+    // hubId since P5-02). The signed origin is the peer's public origin, which is the url the box paired with.
     public static async Task<(string? Cookie, string? Error)> Login(HttpClient client, string url, string loginDeviceId, HubIdentityInfo hub, IClock clock, CancellationToken cancel)
     {
         try
@@ -51,33 +51,42 @@ public static class PeerClient
         }
     }
 
-    // POST /sync/passwords with the association's two hashes; the peer keeps the newest.
-    public static async Task<string?> PushPasswords(HttpClient client, string url, string cookie, AssociationRow association, CancellationToken cancel)
+    // The association data exchanged with a peer (POST /sync/association, P5-02): this hub's
+    // version goes out — the two hashes as stored, never a password, and requireSignatures — the
+    // peer keeps the newest and answers with what it holds, and the answer is merged here by the
+    // same rule (AssociationSync), so a password changed on the peer arrives too. A hub that
+    // holds no hash for a role has nothing to send and sends nothing (the caller asks
+    // AssociationSync.Body first). This is the second half: `answer` is the peer's answer to the
+    // POST; it must have the contract's shape or it is the peer answering nonsense.
+    public static string? TakeAssociation(Answer answer, SqliteStore store, OpenApiContract contract, string associationId, string peerHubId, IClock clock, ILogger logger)
     {
-        if (association.StaffPasswordHash is null || association.AdminPasswordHash is null)
+        if (!answer.Ok)
         {
-            return null;
+            return answer.Error;
         }
+        JsonObject theirs;
         try
         {
-            using var response = await Post(client, url + "/sync/passwords", PasswordsBody(association), cookie, cancel);
-            return response.StatusCode == HttpStatusCode.NoContent ? null : await ErrorCode(response, cancel);
+            theirs = answer.Json();
         }
-        catch (Exception reached) when (reached is HttpRequestException or TaskCanceledException)
+        catch (JsonException)
         {
             return ErrorCodes.PeerUnreachable;
         }
-    }
-
-    // The PasswordHashes body (sync-api.openapi.yaml): the two hashes as stored, never a password.
-    public static JsonObject PasswordsBody(AssociationRow association)
-    {
-        return new JsonObject
+        if (contract.Check("AssociationData", theirs) is not null)
         {
-            ["staffPasswordHash"] = association.StaffPasswordHash,
-            ["adminPasswordHash"] = association.AdminPasswordHash,
-            ["updatedAt"] = association.UpdatedAt,
-        };
+            return ErrorCodes.PeerUnreachable;
+        }
+        var outcome = Sync.AssociationSync.Take(store, associationId, theirs);
+        if (outcome.Taken)
+        {
+            foreach (var role in outcome.RolesLoggedOut)
+            {
+                store.AppendAudit(associationId, AuditEvents.PasswordChanged, clock.Now, peerHubId, role: role, detail: "synced from peer " + peerHubId);
+            }
+            logger.LogInformation("association data taken from peer {Peer}: {Roles} changed", peerHubId, outcome.RolesLoggedOut.Count == 0 ? "no password" : string.Join(" and ", outcome.RolesLoggedOut));
+        }
+        return null;
     }
 
     // One answer of the peer: the status, the body as text, and the error code of a refusal —

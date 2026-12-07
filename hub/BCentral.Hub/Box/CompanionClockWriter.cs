@@ -5,7 +5,8 @@ namespace BCentral.Hub.Box;
 
 // On a box: every new reading of the companion's clock (RadioSupervisor, on connect and every
 // minute) is written to companion-clock.json under the hub's data directory — the contract's
-// CompanionClock shape — for the box agent to hand to chrony as the GNSS reference clock
+// CompanionClock shape, with "not known" spelled as the agent reads it
+// (CompanionClockSample.ToAgentFile) — for the box agent to hand to chrony as the GNSS reference clock
 // (P4-15). The file is removed when the radio is disconnected, so the agent never feeds a
 // reading from a companion that is gone. On the internet hub nothing is written.
 public sealed class CompanionClockWriter
@@ -45,7 +46,7 @@ public sealed class CompanionClockWriter
                 {
                     return;
                 }
-                files.WriteJson(files.CompanionClock, sample.ToJson());
+                files.WriteJson(files.CompanionClock, sample.ToAgentFile());
                 written = sample.SampledAt;
             }
         }

@@ -94,17 +94,31 @@ store's; its report names ids, never a text or a signature.
 
 ## Pairing and the passwords (P4-11)
 
-`POST /peers/pair` on a box enrols the box's key at the internet hub with the pairing code (role
-`hub`), keeps the peer row, and then — in the same call — logs in there as the device the peer
-minted (`PeerClient.Login`: the challenge-response with the hub's own key, no password) and pushes
-the association's two password hashes with `POST /sync/passwords` (`PeerClient.PushPasswords`), so
-the staff and admin passwords typed into the wizard log in on both hubs from that moment. The
-receiving side keeps the version with the newest `updatedAt` and logs out the role whose hash
-changed, exactly as `POST /admin/password` does; a stale or equal push is 204 and changes nothing.
-A failed push does not undo the pairing: the peer row's `lastAttempt` says what happened, an audit
-row `peer_sync_failed` is written, and P4-12's round pushes again. Only a hub-role session may
-call `/sync/passwords` (403 `hub_role_required`); the body is the hashes as the hubs store them
+`POST /peers/pair` on a box first reads the peer's `GET /hub` and refuses a hub of another
+association (409 `association_mismatch`, before the code is spent; P5-02). Then it enrols the
+box's key at the internet hub with the pairing code (role `hub`) **under the box's own `hubId`**
+(P5-02 — P4-12 let the peer mint an id, which left two device rows for one key: the one the box
+logged in as and the one its entries carried), keeps the peer row, and — in the same call — logs
+in there as that device (`PeerClient.Login`: the challenge-response with the hub's own key, no
+password) and exchanges the association data with `POST /sync/association`
+(`PeerRound.ExchangeAssociation`, `PeerClient.TakeAssociation`): the two password hashes and
+`requireSignatures` under one `updatedAt`, so the staff and admin passwords typed into the wizard
+log in on both hubs from that moment. The receiving side keeps the version with the newest
+`updatedAt` and logs out the role whose hash changed, exactly as `POST /admin/password` does, and
+answers 200 with the version it holds afterwards, which the caller takes by the same rule
+(`Sync/AssociationSync`) — so a password changed at home reaches the table with the next round.
+On equal stamps each side keeps its hashes and the signature requirement is on if either has it
+on; a hub that holds no hash for a role takes the peer's version whatever the stamps. A failed
+exchange does not undo the pairing: the peer row's `lastAttempt` says what happened, an audit row
+`peer_sync_failed` is written, and the next round exchanges again. Only a hub-role session may
+call `/sync/association` (403 `hub_role_required`); the body is the hashes as the hubs store them
 (`pbkdf2-sha256$…`), never a password.
+
+Pairing again with the same `hubId` and key keeps the row (audit detail `pairing again`); an id
+some device on the hub already holds cannot be claimed (403 `role_not_claimable`), and a revoked
+box does not come back (403 `device_revoked`). `bcentral box list` shows the box's `hubId`, and
+`bcentral box revoke` revokes the row the box's entries carry: what the box signs is
+`device_revoked` from then on, by whatever road it arrives.
 
 ## Peer sync (P4-12)
 
@@ -123,7 +137,7 @@ in again once, a second refusal is the round's error): `GET /sync/summary`; the 
 devices and the incidents the box has not seen (`since` per shape, per peer), applied newest-wins
 and fanned out as `register` / `device` / `incident` events; every device's entries above the
 box's watermark for (peer, device), page by page through the same union merge and ownership rule
-as a push from a hub session; then `POST /sync/devices`, `POST /sync/passwords`, and envelopes
+as a push from a hub session; then `POST /sync/devices`, `POST /sync/association` (both ways, above), and envelopes
 of up to 1000 entries of every device the peer lacks or is behind on, the first one carrying the
 incidents and register entries newer than the push watermark. The watermarks live in `meta`
 under `peer.<peerId>.since.<shape>`, `peer.<peerId>.seq.<deviceId>` and
@@ -188,9 +202,10 @@ connect and every 60 s against the hub's own, keeps the latest reading as
 `offsetMs` with the companion's second taken at its middle, `gnssFix`), and on a box
 `CompanionClockWriter` writes every new reading to `companion-clock.json` under `/data` for the
 box agent, which hands it to `chrony` as the GNSS reference clock (`box/README.md`). The
-firmware the hub speaks has no frame that reports whether the GNSS has a fix, so `gnssFix` is the
-word `unknown` for now; `CompanionClockSample.GnssFix` is a `bool?` so a later read of it only
-adds the frame. The hub sets the companion's clock from the box only while the companion reports
+firmware the hub speaks has no frame that reports whether the GNSS has a fix, so `gnssFix` is
+`null` in the API for now (one shape since P5-02: `true`, `false` or `null`; the agent's file
+keeps the word `unknown` until the agent reads `null`, P5-05); `CompanionClockSample.GnssFix` is
+a `bool?` so a later read of it only adds the frame. The hub sets the companion's clock from the box only while the companion reports
 no fix **and** the host's time source is NTP (`CompanionClockRules.ShouldSetCompanionClock`): a
 clock that is not synchronised is never pushed into a companion, whose firmware only moves its
 clock forward.
@@ -298,7 +313,14 @@ list to exactly those. Entries are inserted and never updated or deleted;
 `(association_id, device_id, device_seq)` is unique, so a device that forked is caught.
 Incidents, register entries and devices are replaced whole by the version with the newest
 `updatedAt` (on a tie, the one whose RFC 8785 canonical form sorts higher; a device's
-`revoked: true` is sticky). Every journal object is validated against
+`revoked: true` is sticky). For incidents and register entries that `updatedAt` is the hub's
+(P5-02): a push from a staff or admin session is stamped on ingest (`Writer.IngestIncident` /
+`IngestRegisterEntry`: the hub's clock, or 1 ms after the held version when the clock is not
+past it; the same content again is `known` and keeps its stamp), the client's own value is
+ignored and logged at Debug, and a hub session's push and a peer pull keep the stamp the other
+hub gave. Open invitation codes are capped (`Limits.OpenInvitationsPerDevice` 3,
+`OpenInvitationsPerAssociation` 10; the next mint is 429 `invitations_paused` with `Retry-After`
+until the oldest expires or is used). Every journal object is validated against
 `contract/journal.schema.json` before its statement runs; every API shape against
 `sync-api.openapi.yaml`.
 

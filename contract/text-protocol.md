@@ -16,13 +16,23 @@ The text is sent as typed, with one exception: in a drill incident it is prefixe
 (the on-air word is the same in both UI languages). No numbering, no markers.
 
 Length: a MeshCore text message is at most 160 bytes of UTF-8. Danish letters cost two bytes
-each; the drill prefix costs eight. The hub counts bytes and refuses over the limit.
+each; the drill prefix costs eight. The hub counts bytes and refuses over the limit. A text
+with a control character other than tab, line feed and carriage return is refused too (400
+`invalid_body` at `/text`, the schema's `multiLine` pattern, P5-02).
 
 ## Incoming: field → staff
 
 Every incoming message is stored as `message_in`, as received. Nothing is parsed; nothing
 changes any status. A reply is linked to the message it answers only when the operator links
 it (a `refersTo` set by hand), never by a rule.
+
+One exception to "as received" (P5-02): the journal's texts carry no control characters but
+tab, line feed and carriage return (`journal.schema.json`, `multiLine`), because the app, the
+board, the print and the verifier's report render them. A radio does not ask the schema, so the
+hub stores an incoming text with every other control character (U+0000–U+0008, U+000B, U+000C,
+U+000E–U+001F, U+007F) replaced by U+FFFD, one for one — the message is never dropped for it —
+and computes the `dedupeKey` over the text exactly as the radio delivered it, so a second
+delivery of the same bytes is still the same message.
 
 ## Status of an outgoing radio message
 

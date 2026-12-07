@@ -125,6 +125,14 @@ public sealed class SchemaValidator
     // errors. Of those, the deepest instance location wins; a `required` message names the
     // missing property, which becomes the pointer's last segment.
     // Also used by the HTTP layer for the API's request bodies (sync-api.openapi.yaml shapes).
+    // Whether a schema path passes through the keyword as a whole segment: `/not/…` or `…/not`.
+    // (A plain substring test took `/properties/notes` for a `not` and lost the pointer of
+    // every error in a register entry's notes — found by P5-02's pattern.)
+    private static bool IsUnder(string path, string keyword)
+    {
+        return path.Contains("/" + keyword + "/", StringComparison.Ordinal) || path.EndsWith("/" + keyword, StringComparison.Ordinal);
+    }
+
     public static (string Pointer, string Message) Explain(EvaluationResults results)
     {
         var details = new List<EvaluationResults>();
@@ -134,7 +142,7 @@ public sealed class SchemaValidator
         {
             return ("", "does not match the schema");
         }
-        var outsideNot = errors.Where(d => !PathOf(d).Contains("/not", StringComparison.Ordinal) && !PathOf(d).Contains("/if", StringComparison.Ordinal)).ToList();
+        var outsideNot = errors.Where(d => !IsUnder(PathOf(d), "not") && !IsUnder(PathOf(d), "if")).ToList();
         if (outsideNot.Count > 0)
         {
             errors = outsideNot;
