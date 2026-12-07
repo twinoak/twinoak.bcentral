@@ -1,6 +1,8 @@
 # The hub (P4-03): on every push and pull request, build and test the hub, scan the dependencies
 # for known vulnerabilities and the repository for secrets, and test the git hooks; on a version
-# tag, build the multi-arch image and push it to GHCR.
+# tag, build the multi-arch image and push it to GHCR. A push to a task branch runs the `test` job
+# alone (P5-07, docs/open-questions.md 3.15); the rest, Pebble and the image included, stays on
+# main, tags and pull requests.
 #
 # The security scans are the repository's (docs/security.md, SECURITY.md): `dotnet list package
 # --vulnerable --include-transitive` fails the job on High or Critical; the gitleaks binary (not
@@ -14,7 +16,7 @@ name: Hub
 
 on:
   push:
-    branches: [main]
+    branches: [main, "task/**"]
     tags: ["v*"]
   pull_request:
 
@@ -56,6 +58,7 @@ jobs:
   # box/bin/box-cert with lego against Let's Encrypt's test server; the box container's exit
   # code is the job's.
   pebble:
+    if: ${{ !startsWith(github.ref, 'refs/heads/task/') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -64,6 +67,7 @@ jobs:
         run: docker compose -f hub/dev/docker-compose.pebble.yml down -v --remove-orphans
 
   vulnerabilities:
+    if: ${{ !startsWith(github.ref, 'refs/heads/task/') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -84,6 +88,7 @@ jobs:
           fi
 
   secrets:
+    if: ${{ !startsWith(github.ref, 'refs/heads/task/') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -99,16 +104,17 @@ jobs:
   # README.md says, in which a token-shaped value is refused at the commit and at the push and a
   # value that says not-real goes through.
   hooks:
+    if: ${{ !startsWith(github.ref, 'refs/heads/task/') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: .github/scripts/install-gitleaks.sh
-      - run: shellcheck -x -S style .github/scripts/install-gitleaks.sh .github/scripts/test-hooks.sh
+      - run: shellcheck -x -S style .github/scripts/install-gitleaks.sh .github/scripts/install-actionlint.sh .github/scripts/test-hooks.sh
       - run: .github/scripts/test-hooks.sh
 
   image:
     # Only a version tag publishes; the amd64 image is also built on every push to prove the
-    # Dockerfile.
+    # Dockerfile. On a task branch the jobs it needs are skipped, and so is this one.
     needs: [test, vulnerabilities, secrets, hooks]
     runs-on: ubuntu-latest
     permissions:

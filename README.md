@@ -107,6 +107,6 @@ fixture folders. Never bypass the hook; if a real credential lands anyway, rotat
 | `contract/` | the data format and protocols both sides build against |
 | `docs/` | brainstorms, spec, decisions |
 | `deploy/` | how to run a hub |
-| `e2e/` | the end-to-end harness: a box hub, an internet hub, the fake companion and three browsers run the phase-4 walkthrough (`npm run e2e` at the root) |
+| `e2e/` | the end-to-end harness: a box hub, an internet hub, the fake companion, three laptops and the projector run the phase-4 walkthrough, the two-hub failover included (`npm run e2e` at the root) |
 | `spec/` | roadmap and phase plans |
 | `tasks/` | task files per phase, runbook, reports |

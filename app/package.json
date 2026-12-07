@@ -15,9 +15,10 @@
     "build": "vite build",
     "preview": "vite preview --open /",
     "check": "svelte-check --tsconfig ./tsconfig.json",
-    "lint": "eslint .",
-    "format": "prettier --write .",
-    "format:check": "prettier --check .",
+    "lint": "eslint . && npm run lint:e2e",
+    "lint:e2e": "cd .. && node app/node_modules/eslint/bin/eslint.js --config app/eslint.config.js e2e",
+    "format": "prettier --config .prettierrc --write . \"../e2e/*.{ts,mjs,yml}\"",
+    "format:check": "prettier --config .prettierrc --check . \"../e2e/*.{ts,mjs,yml}\"",
     "test": "node scripts/check-contrast.mjs && vitest run",
     "screenshots": "node scripts/screenshots.mjs",
     "icon": "node scripts/make-icon.mjs"

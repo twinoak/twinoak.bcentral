@@ -2,4 +2,6 @@ node_modules/
 dist/
 dev-dist/
 package-lock.json
+# Written by hand, with *emphasis*; Prettier would rewrite every line of it.
+README.md
 public/icon-*.png

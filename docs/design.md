@@ -216,7 +216,7 @@ outside `tokens.css`.
 
 Written 2026-10-31 at the end of the sprint (P2-05). What the five tasks built differently
 from the text above, and why; the reports under `tasks/phase-2/reports/` have the detail, and
-`tasks/phase-2/reports/screens/` the screenshots of every screen.
+`docs/screens/` the screenshots of every screen.
 
 - `--rule-2` is `#7f8791`, not `#bac1ca`: the document's grey is 1.8:1 on white and an input
   border is chrome at 3:1 on every grey surface. `--rule` stays as written and is not checked

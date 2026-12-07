@@ -1,13 +1,18 @@
-# The stack the end-to-end harness runs against (P4-07, P4-12): a box-role hub built from this
-# repository, serving the app on http://localhost:8080 and talking to the fake companion over
-# TCP; the fake with a control port the test drives (inject a message, drop and restore the
-# link, read what it was asked to send); and an internet-role hub of the same image on
-# https://internet:8443, which the box pairs with and syncs to over its "uplink" (P4-12). No
-# Caddy: BCENTRAL_PUBLIC_URL is the origin the browser opens, because the devices sign it at
-# login — plain HTTP for the box, and for the internet hub HTTPS served by Kestrel itself with
-# the self-signed certificate e2e/run.mjs writes into e2e/.certs (pairing is https-only by
-# contract). The box trusts that certificate through OpenSSL's SSL_CERT_FILE; the browser is told
-# to ignore it and to resolve `internet` to 127.0.0.1 (e2e/playwright.config.ts).
+# The stack the end-to-end harness runs against (P4-07, P4-12, P5-07): a box-role hub built from
+# this repository, serving the app on https://e2e.box.bcentral.localhost:8080 and talking to the fake
+# companion over TCP; the fake with a control port the test drives (inject a message, drop and
+# restore the link, read what it was asked to send); and an internet-role hub of the same image on
+# https://hub.bcentral.localhost:8443, which the box pairs with and syncs to over its "uplink"
+# (P4-12). No Caddy: BCENTRAL_PUBLIC_URL is the origin the browser opens, because the devices sign
+# it at login, and Kestrel itself serves HTTPS with the self-signed certificate e2e/run.mjs writes
+# into e2e/.certs (pairing is https-only by contract). The box trusts that certificate through
+# OpenSSL's SSL_CERT_FILE; the test's browsers are told to ignore it (e2e/playwright.config.ts).
+#
+# The two names share one site (`bcentral.localhost`, both HTTPS), as <box>.box.bcentral.dk and
+# hub.bcentral.dk do: the session cookie is SameSite=Strict, so a browser that fails over from the
+# box to the internet hub (P5-07) is logged in there only within one site. A browser resolves every
+# *.localhost name to 127.0.0.1 by itself; on the compose network `hub.bcentral.localhost` is an
+# alias of the internet hub.
 #
 # The two hubs serve one association (BCENTRAL_ASSOCIATION_ID on both, as deploy/README.md says
 # for a real pair); the box's uplink flag is the agent's status.json under the box's /data, which
@@ -22,14 +27,14 @@
 #
 # The fake's timings are the harness's parameters: E2E_ACK_DELAY_MS (the receipt after SENT,
 # default 1000) and E2E_GAP_SECONDS (the hub's gap between two transmissions, default 0.5).
-# E2E_HUB_PORT, E2E_SETUP_PORT and E2E_CONTROL_PORT move the three published ports (8080, 8081,
-# 5001), all on 127.0.0.1 only; the internet hub's 8443 is fixed, because it is part of the origin
+# E2E_HUB_PORT, E2E_SETUP_PORT, E2E_SHORT_PORT and E2E_CONTROL_PORT move four published ports
+# (8080, 8081, 8082, 5001), all on 127.0.0.1 only; the internet hub's 8443 is fixed, because it is part of the origin
 # the box pairs with and the browser opens.
 #
-#   docker compose -f e2e/docker-compose.e2e.yml -p bcentral-e2e up --build -d
-#   docker compose -f e2e/docker-compose.e2e.yml -p bcentral-e2e down -v
-#
-# `npm run e2e` at the repository root does both around the Playwright run (e2e/run.mjs).
+# `npm run e2e` at the repository root brings it up and takes it down around the Playwright run
+# (e2e/run.mjs); `E2E_KEEP=1` leaves it up for a look by hand, and `npm run e2e:down` takes that one
+# down. One box over plain HTTP for work on the app is hub/dev/docker-compose.yml, which extends the
+# `hub` and `fake` services below.
 
 name: bcentral-e2e
 
@@ -48,7 +53,7 @@ services:
     environment:
       BCENTRAL_ROLE: box
       BCENTRAL_NAME: e2e
-      BCENTRAL_PUBLIC_URL: http://localhost:${E2E_HUB_PORT:-8080}
+      BCENTRAL_PUBLIC_URL: https://e2e.box.bcentral.localhost:${E2E_HUB_PORT:-8080}
       BCENTRAL_ASSOCIATION_ID: 01JEJ00000000000000000E2E1
       BCENTRAL_STAFF_PASSWORD_HASH: ${E2E_STAFF_HASH}
       BCENTRAL_ADMIN_PASSWORD_HASH: ${E2E_ADMIN_HASH}
@@ -56,38 +61,65 @@ services:
       BCENTRAL_RADIO_GAP_SECONDS: ${E2E_GAP_SECONDS:-0.5}
       BCENTRAL_RADIO_ACK_MIN_SECONDS: "2"
       BCENTRAL_RADIO_ACK_MAX_SECONDS: "5"
-      # The internet hub's self-signed certificate is the box's trust anchor for its peer calls.
-      SSL_CERT_FILE: /certs/internet.pem
+      ASPNETCORE_URLS: https://+:8080
+      ASPNETCORE_Kestrel__Certificates__Default__Path: /certs/hubs.pem
+      ASPNETCORE_Kestrel__Certificates__Default__KeyPath: /certs/hubs-key.pem
+      # The harness's self-signed certificate is the box's trust anchor for its peer calls.
+      SSL_CERT_FILE: /certs/hubs.pem
     volumes:
       - hub-e2e-data:/data
       - ./.certs:/certs:ro
 
   # The internet hub (P4-12): the same image, role internet, no radio, HTTPS from Kestrel with
-  # the harness's certificate; reached by the box as https://internet:8443 on the compose
-  # network and by the browser on the same origin through the host's 127.0.0.1:8443.
+  # the harness's certificate; reached by the box as https://hub.bcentral.localhost:8443 on the
+  # compose network and by the browser on the same origin through the host's 127.0.0.1:8443.
   internet:
     image: bcentral-hub:e2e
     container_name: bcentral-e2e-internet
     ports:
       - "127.0.0.1:8443:8443"
+    networks:
+      default:
+        aliases:
+          - hub.bcentral.localhost
     environment:
       BCENTRAL_ROLE: internet
       BCENTRAL_NAME: hub
-      BCENTRAL_PUBLIC_URL: https://internet:8443
+      BCENTRAL_PUBLIC_URL: https://hub.bcentral.localhost:8443
+      # The internet hub knows a paired box as https://<short>.box.<domain> — its CORS allowlist and
+      # its `hubs` — so the domain carries the box's published port here (P5-07).
+      BCENTRAL_DOMAIN: bcentral.localhost:${E2E_HUB_PORT:-8080}
       BCENTRAL_ASSOCIATION_ID: 01JEJ00000000000000000E2E1
       BCENTRAL_STAFF_PASSWORD_HASH: ${E2E_STAFF_HASH}
       BCENTRAL_ADMIN_PASSWORD_HASH: ${E2E_ADMIN_HASH}
       ASPNETCORE_URLS: https://+:8443
-      ASPNETCORE_Kestrel__Certificates__Default__Path: /certs/internet.pem
-      ASPNETCORE_Kestrel__Certificates__Default__KeyPath: /certs/internet-key.pem
-      # P4-17 (uninvited.spec.ts): a vouching code minted here dies after 20 s instead of the
-      # contract's five minutes, so the harness proves the expiry without waiting for it. The
-      # knob can only shorten (deploy/README.md); the box keeps the five minutes the walkthrough
-      # asserts.
-      BCENTRAL_INVITATION_LIFETIME_SECONDS: "20"
+      ASPNETCORE_Kestrel__Certificates__Default__Path: /certs/hubs.pem
+      ASPNETCORE_Kestrel__Certificates__Default__KeyPath: /certs/hubs-key.pem
     volumes:
       - internet-e2e-data:/data
       - ./.certs:/certs:ro
+
+  # A hub of its own for U3 of uninvited.spec.ts (P4-17, P5-07): a vouching code minted here dies
+  # after 20 s instead of the contract's five minutes, so the harness proves the expiry without
+  # waiting for it; every other hub of the stack keeps the contract's number. The knob can only
+  # shorten (deploy/README.md). Plain HTTP on localhost, its own association, paired with nobody.
+  short:
+    image: bcentral-hub:e2e
+    container_name: bcentral-e2e-short
+    depends_on:
+      - hub
+    ports:
+      - "127.0.0.1:${E2E_SHORT_PORT:-8082}:8080"
+    environment:
+      BCENTRAL_ROLE: internet
+      BCENTRAL_NAME: e2e-short
+      BCENTRAL_PUBLIC_URL: http://localhost:${E2E_SHORT_PORT:-8082}
+      BCENTRAL_ASSOCIATION_ID: 01JEJ00000000000000000E2E3
+      BCENTRAL_STAFF_PASSWORD_HASH: ${E2E_STAFF_HASH}
+      BCENTRAL_ADMIN_PASSWORD_HASH: ${E2E_ADMIN_HASH}
+      BCENTRAL_INVITATION_LIFETIME_SECONDS: "20"
+    volumes:
+      - short-e2e-data:/data
 
   # A second box of the same image in setup mode (P4-18, first-device.spec.ts): a box before its
   # first apply, plain HTTP on 127.0.0.1:8081, no radio, its own association and data; the test
@@ -138,3 +170,4 @@ volumes:
   hub-e2e-data:
   internet-e2e-data:
   setup-e2e-data:
+  short-e2e-data:

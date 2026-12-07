@@ -2,8 +2,8 @@
 // a fresh browser on a box in setup mode sees "press the button" turn into "the button was
 // pressed" without logging in — the public presence window, polled by the wizard's welcome step —
 // and the setup password's field open with it; then, on the operational box of the stack (the
-// e2e stand-in for the box after its switch: the same image, HTTP on localhost, which the browser
-// treats as a secure context like the box's HTTPS), a fresh browser enrols as the association's
+// e2e stand-in for the box after its switch: the same image, over HTTPS like the box), a fresh
+// browser enrols as the association's
 // first device with the admin password through the enrol card, is an admin, is listed as let in by
 // the admin password, and vouches a second browser in with a code. Runs first (file order) on a
 // fresh stack; it creates no incident and sends nothing on the radio, and leaves two devices on the

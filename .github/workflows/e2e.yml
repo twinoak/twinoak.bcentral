@@ -1,7 +1,7 @@
-# The end-to-end harness (P4-07): on every push and pull request, build the hub and the fake
-# companion images in the job (amd64), bring the stack up and run the phase-4 walkthrough in two
-# headless browser contexts (e2e/walkthrough.spec.ts). Playwright's report, traces, screenshots
-# and the containers' logs are kept as an artefact when a step fails.
+# The end-to-end harness (P4-07): on every push to main and every pull request, build the hub and
+# the fake companion images in the job (amd64) from the layer cache of the runs before it (P5-07),
+# bring the stack up and run the specs of e2e/ in headless browser contexts. Playwright's report,
+# traces, screenshots and the containers' logs are kept as an artefact when a step fails.
 #
 # Every action is pinned to a commit, the tag it was taken from in the comment beside it (P4-20);
 # .github/dependabot.yml proposes moves.
@@ -28,10 +28,32 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
-      # Builds bcentral-hub:e2e and bcentral-fake-companion:e2e from this checkout, runs the
-      # walkthrough, takes the stack down.
+      - uses: ./.github/actions/chromium
+        with:
+          working-directory: .
+      # The two images under the names docker-compose.e2e.yml gives them, each with a cache scope of
+      # its own (one scope would keep the last writer only).
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: hub/Dockerfile
+          load: true
+          tags: bcentral-hub:e2e
+          cache-from: type=gha,scope=e2e-hub
+          cache-to: type=gha,scope=e2e-hub,mode=max
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: hub/dev/Dockerfile.fake
+          load: true
+          tags: bcentral-fake-companion:e2e
+          cache-from: type=gha,scope=e2e-fake
+          cache-to: type=gha,scope=e2e-fake,mode=max
+      # Takes the images as built, brings the stack up, runs the specs, takes the stack down.
       - run: npm run e2e
+        env:
+          E2E_PREBUILT: "1"
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

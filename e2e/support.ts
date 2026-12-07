@@ -34,7 +34,7 @@ export const COMPOSE = [
 export const CONTROL_PORT = Number(process.env["E2E_CONTROL_PORT"] ?? "5001");
 // The stack's passwords, defined here once (P4-21): e2e/run.mjs hashes them with the hub image's
 // own `hash-password` when the stack starts and writes the hashes to e2e/.env, which
-// docker-compose.e2e.yml reads — no hash literal is in the tree. Diceware fixtures, the dev
+// docker-compose.e2e.yml reads — no hash literal is in the tree. Diceware fixtures, also the
 // passwords of hub/dev/docker-compose.yml, never real ones (tasks/CONVENTIONS.md, "Secrets").
 // The first device is enrolled with the admin password; the setup-mode box's login takes the
 // setup password, which is the staff password's twin as P4-18 seeded it.
@@ -42,8 +42,10 @@ export const STAFF_PASSWORD = "stab-kaffe-lygte-9-nord";
 export const ADMIN_PASSWORD = "admin-regn-kort-4-vest";
 export const SETUP_PASSWORD = STAFF_PASSWORD;
 // The internet hub of docker-compose.e2e.yml (P4-12): its origin as the box pairs with it and
-// as a browser at home opens it (playwright.config.ts resolves the name to 127.0.0.1).
-export const INTERNET_URL = "https://internet:8443";
+// as a browser at home opens it (*.localhost is 127.0.0.1 to a browser).
+export const INTERNET_URL = "https://hub.bcentral.localhost:8443";
+// The hub whose vouching codes live 20 s (U3 of uninvited.spec.ts, P5-07).
+export const SHORT_URL = `http://localhost:${process.env["E2E_SHORT_PORT"] ?? "8082"}`;
 // The box in setup mode of the same stack (P4-18, first-device.spec.ts): a freshly flashed box as
 // a browser on the setup wifi finds it, plain HTTP.
 export const SETUP_URL = `http://localhost:${process.env["E2E_SETUP_PORT"] ?? "8081"}`;
@@ -265,6 +267,22 @@ export async function deviceIdOf(page: Page): Promise<string> {
       (JSON.parse(localStorage.getItem("bcentral.settings") ?? "{}") as { deviceId: string })
         .deviceId,
   );
+}
+
+// The projector's view of the same journal (P4-13): the live chip's word is the freshness.
+export async function expectBoard(
+  board: Page,
+  freshness: "live" | "offline",
+  timeout = 30_000,
+): Promise<void> {
+  await expect(board.locator("[data-board]")).toHaveAttribute("data-freshness", freshness, {
+    timeout,
+  });
+  if (freshness === "live") {
+    await expect(board.locator("[data-board-band]")).toHaveCount(0);
+  } else {
+    await expect(board.locator(`[data-board-band="${freshness}"]`)).toBeVisible();
+  }
 }
 
 // A radio action right after a local write needs no wait here (P5-01): the app flushes its

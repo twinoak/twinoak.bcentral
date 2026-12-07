@@ -1,32 +1,42 @@
 // `npm run e2e` (P4-07): build the hub and the fake companion images from this checkout, write
-// the internet hub's self-signed certificate (P4-12) and the hashes of the stack's passwords
-// (P4-21), bring the stack of docker-compose.e2e.yml up, wait for both hubs, run the Playwright
-// walkthrough, take the stack down; the exit code is the test run's. On a failure the containers'
-// logs are kept in e2e/test-results/compose.log beside Playwright's own artefacts.
+// the hubs' self-signed certificate (P4-12) and the hashes of the stack's passwords (P4-21,
+// hashes.mjs), bring the stack of docker-compose.e2e.yml up, wait for the hubs, run the Playwright
+// specs, take the stack down and delete e2e/.env; the exit code is the test run's. On a failure
+// the containers' logs are kept in e2e/test-results/compose.log beside Playwright's own artefacts.
 //
 // The browser: Playwright's Chromium when it is installed (`npx playwright install chromium`;
 // CI does `--with-deps`), else Edge, else Chrome — all Chromium, which is what the app targets.
 // E2E_BROWSER_CHANNEL forces one (`msedge`, `chrome`, or an empty string for Playwright's own).
-// E2E_KEEP=1 leaves the stack running afterwards, for a look at the hub by hand.
-//
-// The passwords are imported from support.ts, a TypeScript file: node strips its types (22.18+).
+// E2E_KEEP=1 leaves the stack running afterwards, for a look at the hubs by hand; `npm run
+// e2e:down` (`node e2e/run.mjs down`) takes it down. E2E_PREBUILT=1 skips the image build: CI has
+// built and loaded the two images from its layer cache (.github/workflows/e2e.yml).
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
-import { ADMIN_PASSWORD, SETUP_PASSWORD, STAFF_PASSWORD } from "./support.ts";
+import { writeHashes } from "./hashes.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, "..");
 const hubPort = process.env.E2E_HUB_PORT ?? "8080";
 const setupPort = process.env.E2E_SETUP_PORT ?? "8081";
+const shortPort = process.env.E2E_SHORT_PORT ?? "8082";
+const envFile = path.join(here, ".env");
 const compose = ["compose", "-f", path.join(here, "docker-compose.e2e.yml"), "-p", "bcentral-e2e"];
 
 function docker(args, options = {}) {
   return spawnSync("docker", [...compose, ...args], { cwd: root, stdio: "inherit", ...options });
+}
+
+// The stack and its volumes away, and with them the hashes written for it (P5-07): no stale
+// e2e/.env between runs.
+function down(options = {}) {
+  const result = docker(["down", "-v", "--remove-orphans"], { stdio: "ignore", ...options });
+  rmSync(envFile, { force: true });
+  return result;
 }
 
 function step(name, result) {
@@ -59,10 +69,10 @@ async function pickChannel() {
   );
 }
 
-// The internet hub's certificate (P4-12): self-signed for `internet` (its name on the compose
-// network, and what the browser resolves to 127.0.0.1), two days, written by the hub image's
-// own openssl into e2e/.certs as the image's user, so the hub containers (uid 10001) can read
-// it; the box's SSL_CERT_FILE and Kestrel's certificate variables point at the two files.
+// The hubs' certificate (P4-12, both hubs since P5-07): self-signed for e2e.box.bcentral.localhost and
+// hub.bcentral.localhost, two days, written by the hub image's own openssl into e2e/.certs as the
+// image's user, so the hub containers (uid 10001) can read it; the box's SSL_CERT_FILE and
+// Kestrel's certificate variables point at the two files.
 function writeCertificate() {
   const dir = path.join(here, ".certs");
   mkdirSync(dir, { recursive: true });
@@ -87,58 +97,16 @@ function writeCertificate() {
       "-days",
       "2",
       "-keyout",
-      "/certs/internet-key.pem",
+      "/certs/hubs-key.pem",
       "-out",
-      "/certs/internet.pem",
+      "/certs/hubs.pem",
       "-subj",
-      "/CN=internet",
+      "/CN=bcentral.localhost",
       "-addext",
-      "subjectAltName=DNS:internet,DNS:localhost",
+      "subjectAltName=DNS:e2e.box.bcentral.localhost,DNS:hub.bcentral.localhost,DNS:localhost",
     ],
     { cwd: root, stdio: "inherit" },
   );
-}
-
-// The stack's password hashes (P4-21): the three fixture passwords of support.ts, hashed one by
-// one by the hub image's own `hash-password` (the password on its stdin, never an argument), and
-// written to e2e/.env — the compose project directory's own .env, which compose reads for
-// `${E2E_STAFF_HASH}` and the other two in docker-compose.e2e.yml; `*.env` is ignored by git, so no
-// hash literal is in the tree. Each value is single-quoted: a hash is `$`-separated fields, and
-// compose's .env parser expands `$name` in an unquoted or double-quoted value but leaves a
-// single-quoted one as it is. Returns the hashes by name, for the check after `up`.
-const HASH_NAMES = [
-  ["E2E_STAFF_HASH", STAFF_PASSWORD],
-  ["E2E_ADMIN_HASH", ADMIN_PASSWORD],
-  ["E2E_SETUP_HASH", SETUP_PASSWORD],
-];
-
-function writeHashes() {
-  const hashes = {};
-  for (const [name, password] of HASH_NAMES) {
-    const result = spawnSync("docker", ["run", "--rm", "-i", "bcentral-hub:e2e", "hash-password"], {
-      cwd: root,
-      input: `${password}\n`,
-      encoding: "utf8",
-      stdio: ["pipe", "pipe", "inherit"],
-    });
-    const hash = (result.stdout ?? "").trim();
-    if (
-      result.status !== 0 ||
-      !/^pbkdf2-sha256\$[0-9]+\$[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+$/.test(hash)
-    ) {
-      console.error(
-        `e2e: hash-password did not print a hash for ${name} (exit ${result.status ?? 1})`,
-      );
-      return { status: 1, hashes };
-    }
-    hashes[name] = hash;
-  }
-  const lines = HASH_NAMES.map(([name]) => `${name}='${hashes[name]}'`);
-  writeFileSync(
-    path.join(here, ".env"),
-    `# Written by e2e/run.mjs for each run (P4-21): the hashes of the fixture passwords in\n# e2e/support.ts, read by docker-compose.e2e.yml. Ignored by git (*.env); never real ones.\n${lines.join("\n")}\n`,
-  );
-  return { status: 0, hashes };
 }
 
 // The interpolation, proven (P4-21): every hash each hub got through its `${E2E_*_HASH}` is the
@@ -153,6 +121,11 @@ function checkHashes(hashes) {
     ],
     [
       "internet",
+      ["BCENTRAL_STAFF_PASSWORD_HASH", "BCENTRAL_ADMIN_PASSWORD_HASH"],
+      ["E2E_STAFF_HASH", "E2E_ADMIN_HASH"],
+    ],
+    [
+      "short",
       ["BCENTRAL_STAFF_PASSWORD_HASH", "BCENTRAL_ADMIN_PASSWORD_HASH"],
       ["E2E_STAFF_HASH", "E2E_ADMIN_HASH"],
     ],
@@ -182,7 +155,7 @@ function checkHashes(hashes) {
       return { status: 1 };
     }
   }
-  console.log("e2e: the three hubs hold the hashes of e2e/.env");
+  console.log("e2e: the four hubs hold the hashes of e2e/.env");
   return { status: 0 };
 }
 
@@ -227,14 +200,16 @@ async function main() {
   console.log(`e2e: browser ${channel === "" ? "Playwright's Chromium" : `channel ${channel}`}`);
 
   // A clean start: no volume from an earlier run (the hub would hold its journal and devices).
-  docker(["down", "-v", "--remove-orphans"], { stdio: "ignore" });
-  if (step("docker compose build", docker(["build"])) !== 0) {
+  down();
+  if (process.env.E2E_PREBUILT === "1") {
+    console.log("e2e: E2E_PREBUILT=1, the images are taken as they are");
+  } else if (step("docker compose build", docker(["build"])) !== 0) {
     return 1;
   }
-  if (step("internet hub certificate", writeCertificate()) !== 0) {
+  if (step("the hubs' certificate", writeCertificate()) !== 0) {
     return 1;
   }
-  const written = writeHashes();
+  const written = writeHashes(envFile);
   if (step("password hashes", written) !== 0) {
     return 1;
   }
@@ -247,20 +222,17 @@ async function main() {
       keepLogs();
       return 1;
     }
-    if (!(await waitForHub(`http://localhost:${hubPort}/healthz`, "the box"))) {
-      console.error("e2e: the box did not answer /healthz within 120 s");
-      keepLogs();
-      return 1;
-    }
-    if (!(await waitForHub("https://localhost:8443/healthz", "the internet hub"))) {
-      console.error("e2e: the internet hub did not answer /healthz within 120 s");
-      keepLogs();
-      return 1;
-    }
-    if (!(await waitForHub(`http://localhost:${setupPort}/healthz`, "the box in setup mode"))) {
-      console.error("e2e: the box in setup mode did not answer /healthz within 120 s");
-      keepLogs();
-      return 1;
+    for (const [url, name] of [
+      [`https://localhost:${hubPort}/healthz`, "the box"],
+      ["https://localhost:8443/healthz", "the internet hub"],
+      [`http://localhost:${setupPort}/healthz`, "the box in setup mode"],
+      [`http://localhost:${shortPort}/healthz`, "the hub with short-lived codes"],
+    ]) {
+      if (!(await waitForHub(url, name))) {
+        console.error(`e2e: ${name} did not answer /healthz within 120 s`);
+        keepLogs();
+        return 1;
+      }
     }
     const require = createRequire(import.meta.url);
     const cli = require.resolve("@playwright/test/cli");
@@ -275,6 +247,7 @@ async function main() {
           E2E_BROWSER_CHANNEL: channel,
           E2E_HUB_PORT: hubPort,
           E2E_SETUP_PORT: setupPort,
+          E2E_SHORT_PORT: shortPort,
         },
       },
     );
@@ -285,11 +258,16 @@ async function main() {
     return code;
   } finally {
     if (process.env.E2E_KEEP === "1") {
-      console.log("e2e: E2E_KEEP=1, the stack stays up");
+      console.log(
+        `e2e: E2E_KEEP=1, the stack stays up (https://e2e.box.bcentral.localhost:${hubPort}); npm run e2e:down takes it down`,
+      );
     } else {
-      docker(["down", "-v", "--remove-orphans"], { stdio: "ignore" });
+      down();
     }
   }
 }
 
+if (process.argv[2] === "down") {
+  process.exit(down({ stdio: "inherit" }).status ?? 1);
+}
 process.exit(await main());
