@@ -265,8 +265,9 @@ def parse_iso(text: str) -> float | None:
 
 # The hub's companion-clock.json: the contract's CompanionClock — the companion's whole seconds
 # (CMD_GET_DEVICE_TIME), the hub's time at the answer, companion minus hub in ms with the
-# companion's second taken at its middle, and whether the companion's GNSS has a fix (True,
-# False, or None for "unknown", the word the hub writes while its firmware reports no fix).
+# companion's second taken at its middle, and whether the companion's GNSS has a fix: True,
+# False, or not known — the contract's null since P5-02, read here since P5-05, and still the
+# word "unknown", which the hub writes into this file until it drops it.
 
 
 def companion_clock(text: str | None) -> dict | None:
@@ -289,7 +290,7 @@ def companion_clock(text: str | None) -> dict | None:
         return None
     if sampled_at is None:
         return None
-    if fix not in (True, False, "unknown"):
+    if "gnssFix" not in raw or not (fix is None or isinstance(fix, bool) or fix == "unknown"):
         return None
     return {"epochSeconds": epoch, "sampledAt": raw["sampledAt"], "sampledAtUnix": sampled_at, "offsetMs": float(offset), "gnssFix": fix if fix != "unknown" else None}
 
@@ -401,6 +402,17 @@ def meminfo(text: str) -> dict:
         if key in ("MemTotal", "MemAvailable") and parts and parts[0].isdigit():
             out[key] = int(parts[0]) * 1024
     return out
+
+
+def swap_bytes(proc_swaps: str) -> int:
+    """/proc/swaps — what `swapon --show` prints: a header line, then one line per swap area,
+    `<name> <type> <size in KiB> <used> <priority>`. The total size in bytes; 0 with no area."""
+    total = 0
+    for line in proc_swaps.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) >= 3 and parts[2].isdigit():
+            total += int(parts[2]) * 1024
+    return total
 
 
 def nvme_smart_log(json_text: str) -> dict:

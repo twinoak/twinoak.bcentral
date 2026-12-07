@@ -1,6 +1,6 @@
-# The Pi 5's activity LED as the box's one display (box/README.md lists the patterns): presence
-# window fast, error three-and-pause, setup slow, certificate under 14 days double, uplink down
-# off, operational steady.
+# The Pi 5's activity LED as the box's one display (box/README.md lists the patterns): box-led
+# plays the word the agent writes into status.json as `led` — powering off, presence window,
+# error, setup, on battery, certificate under 14 days, uplink down, operational.
 [Unit]
 Description=BCentral box: status LED
 After=box-data.service

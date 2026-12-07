@@ -22,10 +22,15 @@ The loop, every 2 s:
   - every new reading of the companion's clock the hub wrote (companion-clock.json, P4-15) is
     handed to chrony through its SOCK reference clock when the reading is believable (a GNSS fix,
     or an unknown fix within 2 s of a clock that was synchronised before);
-  - every 10 s status.json is written with every block the hardware allows, each with its time;
-    in setup mode the uplink block carries the networks the uplink adapter can see (`iw dev
-    wlan-up scan`, at most every 30 s) for the wizard, and the power block carries 24 hours of
-    the charge, one sample a minute, for the status page's sparkline (P4-18).
+  - every 60 s the uplink is reconciled (P5-05): the applied configuration against what
+    NetworkManager holds — the keyfile, the Ethernet port's autoconnect, which profile is active —
+    and what was dropped is put back, each step state-checked (`nmcli up` never on an active
+    profile) and counted in the status;
+  - every 10 s status.json is written with every block the hardware allows, each with its time,
+    and `led`, the one word box-led plays (P5-05); in setup mode, while a client is on the setup
+    AP, the uplink block carries the networks the uplink adapter can see (`iw dev wlan-up scan`,
+    at most every 30 s) for the wizard, and the power block carries 24 hours of the charge, one
+    sample a minute, for the status page's sparkline (P4-18).
 
 Python 3 standard library only (nothing is installed with pip on the box).
 """
@@ -66,6 +71,9 @@ APPLIED_JSON = DATA + "/box/applied.json"
 MODE_ENV = DATA + "/box/mode.env"
 HOSTAPD_CONF = DATA + "/box/hostapd.conf"
 BOX_ENV = DATA + "/box.env"
+# The agent's settings (P5-05; box-data writes the file once): what is no secret and may be tuned.
+# box.env stays the secrets file.
+AGENT_ENV = DATA + "/box/agent.env"
 PRESENCE_FILE = DATA + "/presence"
 POWER_LOG = DATA + "/power.log"
 CERT_DIR = DATA + "/cert"
@@ -94,11 +102,23 @@ SYS_NET = "/sys/class/net"
 UPTIME_FILE = "/proc/uptime"
 MEMINFO_FILE = "/proc/meminfo"
 CMDLINE_FILE = "/proc/cmdline"
+# What `swapon --show` reads; the box is built without swap (box/rpi/swap.conf.d).
+SWAPS_FILE = "/proc/swaps"
 SOC_TEMP_FILE = "/sys/class/thermal/thermal_zone0/temp"
 WATCHDOG_DEVICE = "/dev/watchdog"
 
 TICK_SECONDS = 2
 STATUS_SECONDS = 10
+# How often the uplink is compared with the applied configuration and put back (P5-05).
+RECONCILE_SECONDS = 60
+# nmcli's wait for an activation: an apply waits (the portal shows the outcome), the reconcile
+# does not (the tick must not stand still for a network that is out of range).
+APPLY_UP_WAIT_SECONDS = 20
+RECONCILE_UP_WAIT_SECONDS = 0
+# The LED (P5-05): the contract's BoxStatus.led, in the order the agent decides it — the first
+# that holds. box-led plays the word and reads nothing else.
+LED_STATES = ("powering_off", "presence", "error", "setup", "on_battery", "cert_soon", "no_uplink", "operational")
+CERT_SOON_DAYS = 14
 PRESENCE_WINDOW_SECONDS = 600
 POWER_LOG_SECONDS = 24 * 3600
 POWER_LOG_REWRITE_EVERY = 60
@@ -285,6 +305,14 @@ class Agent:
         self.gnss_sample = None
         self.gnss_fed_at = None
         self.gnss_verdict = None
+        # The uplink's reconcile (P5-05): when it last looked, how often it had to put something
+        # back since the agent started, when and what the last time, and what the log last said.
+        self.reconciled_at = None
+        self.reconcile_count = 0
+        self.reconcile_last_at = None
+        self.reconcile_reason = None
+        self.reconcile_said = None
+        self.swap_said = None
 
     # --- files ---------------------------------------------------------------------------------
 
@@ -409,9 +437,23 @@ class Agent:
         return others[0] if others else "wlan-up"
 
     def apply_uplink(self, cfg) -> tuple:
+        actions, failure = self.ensure_uplink(cfg, APPLY_UP_WAIT_SECONDS)
+        # An apply is a look at the uplink too: the next reconcile is a minute from here.
+        self.reconciled_at = self.system.now()
+        if failure is not None:
+            return "failed", failure
+        return ("applied" if actions else "unchanged"), None
+
+    def ensure_uplink(self, cfg, wait: int) -> tuple:
+        """The uplink as the configuration says, each step checked against the state before it is
+        taken: the keyfile of the chosen kind and no other, the Ethernet port's autoconnect, the
+        other profiles down, the chosen one up — `nmcli up` only when it is not active — and the
+        firewall's uplink set. Returns what had to be done (empty: everything was in place) and
+        why the chosen profile did not come up, if it did not. `wait` is nmcli's activation wait:
+        an apply waits for the outcome, the reconcile (0) does not."""
         uplink = cfg["uplink"]
         kind = uplink["kind"]
-        changed = False
+        actions = []
         wanted = {}
         expected_device = None
         if kind == "wifi":
@@ -423,13 +465,17 @@ class Agent:
             wanted[render.NM_LTE_ID] = render.nm_lte(uplink["lte"]["apn"])
         elif kind == "ethernet":
             expected_device = "eth0"
+        rewritten = False
         for profile in (render.NM_WIFI_ID, render.NM_TETHER_ID, render.NM_LTE_ID):
             path = f"{NM_DIR}/{profile}.nmconnection"
             if profile in wanted:
-                changed |= self.write_if_changed(path, wanted[profile], 0o600)
-            else:
-                changed |= self.system.remove(path)
-        if changed:
+                if self.write_if_changed(path, wanted[profile], 0o600):
+                    actions.append(f"{profile}: keyfile written")
+                    rewritten = True
+            elif self.system.remove(path):
+                actions.append(f"{profile}: keyfile removed")
+                rewritten = True
+        if rewritten:
             self.run_or_raise(["nmcli", "connection", "reload"])
 
         # Exactly one profile active: the Ethernet port autoconnects only as the chosen uplink —
@@ -440,31 +486,59 @@ class Agent:
             current = self.system.run(["nmcli", "-g", "connection.autoconnect", "connection", "show", render.NM_ETHERNET_ID])
             if current.code == 0 and current.out.strip() != auto:
                 self.run_or_raise(["nmcli", "connection", "modify", render.NM_ETHERNET_ID, "connection.autoconnect", auto])
-                changed = True
+                actions.append(f"{render.NM_ETHERNET_ID}: autoconnect {auto}")
         chosen = {"wifi": render.NM_WIFI_ID, "tether": render.NM_TETHER_ID, "lte": render.NM_LTE_ID, "ethernet": render.NM_ETHERNET_ID}.get(kind)
         active = set(self.system.run(["nmcli", "-g", "NAME", "connection", "show", "--active"]).out.splitlines())
         for profile in (render.NM_WIFI_ID, render.NM_TETHER_ID, render.NM_LTE_ID, render.NM_ETHERNET_ID):
             if profile != chosen and profile in active and not (profile == render.NM_ETHERNET_ID and fallback):
                 self.system.run(["nmcli", "connection", "down", profile])
-                changed = True
+                actions.append(f"{profile}: taken down")
         failure = None
         if chosen is not None and chosen not in active:
-            up = self.system.run(["nmcli", "--wait", "20", "connection", "up", chosen], timeout=40)
-            changed = True
+            up = self.system.run(["nmcli", "--wait", str(wait), "connection", "up", chosen], timeout=wait + 20)
+            actions.append(f"{chosen}: was not active, brought up")
             if up.code != 0:
-                failure = up.first_line
+                failure = f"{chosen}: {up.first_line}"
         device = expected_device
+        # No uplink at all is known for certain: the empty set.
+        device_known = chosen is None
         if chosen is not None and failure is None:
             shown = self.system.run(["nmcli", "-g", "GENERAL.DEVICES", "connection", "show", chosen])
             if shown.code == 0 and shown.out.strip():
                 device = shown.out.strip()
-        # The forwarding and NAT set of the firewall: the one active uplink, or nothing.
-        if self.write_if_changed(UPLINK_NFT, render.uplink_nft(device), 0o644):
+                device_known = True
+        # The forwarding and NAT set of the firewall: the one active uplink, or nothing. An apply
+        # renders it either way (the kind's own interface when the profile is not up); the
+        # reconcile leaves the set as it is until NetworkManager names the profile's device.
+        if (wait > 0 or device_known) and self.write_if_changed(UPLINK_NFT, render.uplink_nft(device), 0o644):
             self.run_or_raise(["nft", "-f", UPLINK_NFT])
-            changed = True
-        if failure is not None:
-            return "failed", f"{chosen}: {failure}"
-        return ("applied" if changed else "unchanged"), None
+            actions.append("firewall: uplink set " + (device or "emptied"))
+        return actions, failure
+
+    def reconcile(self, now: float) -> None:
+        """What NetworkManager dropped by itself is put back (P5-05): a deleted keyfile, a changed
+        autoconnect, a profile that went down and stayed down. The applied configuration is the
+        measure — a saved but unapplied box.json is not the box's state. Every round that had to
+        do something is counted for the status; the log says a line when the outcome changes."""
+        self.reconciled_at = now
+        if self.applied is None:
+            return
+        try:
+            actions, failure = self.ensure_uplink(self.applied, RECONCILE_UP_WAIT_SECONDS)
+        except Exception as error:  # nmcli or nft refused: said in the status, tried again in a minute
+            actions, failure = [], str(error)
+        if not actions and failure is None:
+            self.say_reconcile("reconcile: the uplink is as applied")
+            return
+        self.reconcile_count += 1
+        self.reconcile_last_at = now
+        self.reconcile_reason = "; ".join(actions + ([f"failed: {failure}"] if failure is not None else []))
+        self.say_reconcile(f"reconcile: {self.reconcile_reason}")
+
+    def say_reconcile(self, line: str) -> None:
+        if line != self.reconcile_said:
+            self.reconcile_said = line
+            self.log(line)
 
     def apply_passwords(self, cfg) -> tuple:
         # Pairing, peers and the password hashes live in the hub's own store; the agent never
@@ -473,7 +547,7 @@ class Agent:
 
     def apply_certificate(self, cfg) -> tuple:
         existing = self.system.read_text(BOX_ENV) or ""
-        text = render.cert_env(existing, cfg["certificate"]["provider"], cfg["certificate"].get("token"))
+        text = render.cert_env(existing, cfg["certificate"]["provider"], cfg["certificate"].get("token"), cfg["certificate"].get("email"))
         changed = text != existing
         if changed:
             self.system.write_text(BOX_ENV, text, 0o600)
@@ -576,7 +650,8 @@ class Agent:
         blocks = (
             ("interfaces", lambda: self.interfaces(now, uplink_line)),
             ("ap", lambda: self.ap_block(now)),
-            ("uplink", lambda: self.uplink_block(now, cfg, uplink_line, scan=doc["mode"] == "setup")),
+            # The scan runs only for somebody (P5-05): in setup mode, while a client is on the AP.
+            ("uplink", lambda: self.uplink_block(now, cfg, uplink_line, scan=doc["mode"] == "setup" and bool((doc.get("ap") or {}).get("clients")))),
             ("power", lambda: self.power_block(now)),
             ("time", lambda: self.time_block(now)),
             ("disk", lambda: self.disk_block(now)),
@@ -594,7 +669,33 @@ class Agent:
                 doc[name] = block
         if self.last_apply is not None:
             doc["lastApply"] = self.last_apply
+        doc["led"] = self.led(doc)
         return doc
+
+    def led(self, doc) -> str:
+        """The one word box-led plays (the contract's BoxStatus.led), decided here from what the
+        agent has just read — the first of LED_STATES that holds: the clean power-off has been
+        decided; the presence window is open; there is no AP adapter (the portal is on the
+        Ethernet port); setup mode; running on the battery; the certificate has fewer than 14 days
+        left; an uplink is configured and down; else operational."""
+        power = doc.get("power") or {}
+        if "shutdown" in power:
+            return "powering_off"
+        if doc["presence"]["open"]:
+            return "presence"
+        if self.system.exists(FALLBACK_FLAG):
+            return "error"
+        if doc["mode"] == "setup":
+            return "setup"
+        if power.get("source") == "battery":
+            return "on_battery"
+        days = (doc.get("cert") or {}).get("daysLeft")
+        if days is not None and days < CERT_SOON_DAYS:
+            return "cert_soon"
+        uplink = doc.get("uplink") or {}
+        if uplink.get("kind", "none") != "none" and not uplink.get("up"):
+            return "no_uplink"
+        return "operational"
 
     def presence(self, now: float) -> dict:
         text = self.system.read_text(PRESENCE_FILE)
@@ -650,10 +751,17 @@ class Agent:
     def uplink_block(self, now: float, cfg, uplink_line, scan: bool = False) -> dict:
         kind = cfg["uplink"]["kind"] if cfg else "none"
         block = {"kind": kind, "up": False, "interface": None, "ip": None, "ssid": None, "signal": None,
-                 "gateway": None, "dns": [], "since": None, "at": parse.iso(now)}
+                 "gateway": None, "dns": [], "since": None,
+                 # The reconcile (P5-05): how often it had to put the uplink back since the agent
+                 # started, when it last did and what it did.
+                 "reconcileCount": self.reconcile_count,
+                 "reconciledAt": parse.iso(self.reconcile_last_at) if self.reconcile_last_at is not None else None,
+                 "reconcileReason": self.reconcile_reason,
+                 "at": parse.iso(now)}
         if scan:
-            # Setup mode: the networks the wizard's uplink step offers (a scan interrupts a
-            # connected uplink, so never in operational mode). No key when there is no adapter.
+            # Setup mode with a client on the AP: the networks the wizard's uplink step offers (a
+            # scan interrupts a connected uplink, so never in operational mode, and a box left in
+            # setup mode with nobody on it does not scan). No key when there is no adapter.
             networks = self.wifi_scan(now)
             if networks is not None:
                 block["scan"] = networks
@@ -728,7 +836,7 @@ class Agent:
         return block
 
     def power_off_percent(self) -> int:
-        value = self.env(BOX_ENV).get("BOX_POWER_OFF_PERCENT", "")
+        value = self.env(AGENT_ENV).get("BOX_POWER_OFF_PERCENT", "")
         return int(value) if value.isdigit() and 0 < int(value) < 100 else DEFAULT_POWER_OFF_PERCENT
 
     def chrony_tracking(self) -> dict | None:
@@ -838,6 +946,16 @@ class Agent:
         if "MemAvailable" in mem:
             block["memFreeBytes"] = mem["MemAvailable"]
             block["memTotalBytes"] = mem.get("MemTotal")
+        # `swapon --show` as a number (P5-05): the box is built without swap, so anything but 0 is
+        # a fault of the image, said once in the log and shown for as long as it lasts.
+        swaps = self.system.read_text(SWAPS_FILE)
+        if swaps is not None:
+            block["swapBytes"] = parse.swap_bytes(swaps)
+            said = f"swap is active ({block['swapBytes']} bytes); the box is built without (box/rpi/swap.conf.d)" if block["swapBytes"] else None
+            if said != self.swap_said:
+                self.swap_said = said
+                if said:
+                    self.log(said)
         block["overlayRoot"] = "overlayroot=tmpfs" in (self.system.read_text(CMDLINE_FILE) or "")
         block["watchdog"] = self.system.exists(WATCHDOG_DEVICE)
         return block
@@ -921,6 +1039,11 @@ class Agent:
         if up and self.uplink_was_up is False and self.cert_wanted(now):
             self.start_cert_run("uplink up")
         self.uplink_was_up = up
+        # The first tick starts the minute (a boot's apply, when there was one, already did).
+        if self.reconciled_at is None:
+            self.reconciled_at = now
+        if now - self.reconciled_at >= RECONCILE_SECONDS:
+            self.reconcile(now)
         self.feed_gnss(now)
         if now - self.last_status_at >= STATUS_SECONDS:
             self.write_status(now)
@@ -931,7 +1054,7 @@ class Agent:
             self.system.run(["systemctl", "poweroff"])
 
     def run(self, once: bool = False) -> int:
-        self.log(f"starting; status every {STATUS_SECONDS} s, flags every {TICK_SECONDS} s")
+        self.log(f"starting; status every {STATUS_SECONDS} s, flags every {TICK_SECONDS} s, the uplink reconciled every {RECONCILE_SECONDS} s")
         self.start()
         if once:
             self.tick(self.system.now())

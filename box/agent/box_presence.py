@@ -1,5 +1,5 @@
-#!/usr/bin/env python3
-"""box-presence: the power button as the "I am holding this box" proof (docs/security.md).
+"""box-presence: the power button as the "I am holding this box" proof (docs/security.md). A module
+like the agent's (mode 644, no shebang): box-presence.service runs it with python3.
 
 The Pi 5's onboard power button (and a momentary button on the J2 header, the same signal) is a
 gpio-keys input device that emits KEY_POWER. logind is told to ignore it; this service reads the

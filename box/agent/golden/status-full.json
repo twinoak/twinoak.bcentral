@@ -78,6 +78,9 @@
       "10.0.0.1"
     ],
     "since": "2025-12-06T04:56:40Z",
+    "reconcileCount": 1,
+    "reconciledAt": "2025-12-06T05:16:40Z",
+    "reconcileReason": "box-uplink-wifi: was not active, brought up",
     "at": "2025-12-06T05:46:40Z"
   },
   "power": {
@@ -135,6 +138,7 @@
     ],
     "memFreeBytes": 7168000000,
     "memTotalBytes": 8589934592,
+    "swapBytes": 0,
     "overlayRoot": true,
     "watchdog": true
   },
@@ -198,5 +202,6 @@
       }
     ],
     "needsReboot": false
-  }
+  },
+  "led": "presence"
 }

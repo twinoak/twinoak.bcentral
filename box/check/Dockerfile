@@ -1,6 +1,7 @@
 # The toolchain box/check.sh runs in: the same Debian the box runs (trixie since P4-19), with every
 # program that validates a configuration (hostapd, dnsmasq, nft, caddy, chrony, systemd-analyze,
-# shellcheck, python3), plus the Docker CLI and the compose plugin for `docker compose config` (no
+# shellcheck, python3, and since P5-05 network-manager for `nmcli --offline`, which reads a keyfile
+# without a daemon), plus the Docker CLI and the compose plugin for `docker compose config` (no
 # daemon needed). Pinned by digest (docs/security.md); the tag each digest was taken from is beside
 # it. Built and run by `box/check.sh` when the tools are not on the PATH (a Windows or macOS
 # workstation, the CI runner), so every check runs on the same versions everywhere.
@@ -13,6 +14,7 @@ RUN apt-get update -q \
  && apt-get install -y -q --no-install-recommends \
       bash shellcheck hostapd dnsmasq nftables caddy chrony systemd python3 openssl \
       iproute2 jq ca-certificates findutils grep sed coreutils apt xz-utils fdisk e2fsprogs \
+      network-manager \
  && rm -rf /var/lib/apt/lists/*
 
 # docker:28-cli

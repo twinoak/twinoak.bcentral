@@ -22,7 +22,9 @@ NM_ETHERNET_ID = "box-eth0"
 # adapters (enx<mac>). The same list box-uplink maps to kind tether.
 TETHER_INTERFACES = "usb*;eth1;enx*"
 # The env keys the agent owns in /data/box.env; everything else in the file stays as written.
-CERT_ENV_KEYS = ("BOX_CERT_PROVIDER", "DESEC_TOKEN", "CLOUDFLARE_DNS_API_TOKEN")
+# BOX_ACME_EMAIL (P5-05, the contract's certificate.email) is no secret; it sits beside the token
+# because box-cert reads the two together.
+CERT_ENV_KEYS = ("BOX_CERT_PROVIDER", "DESEC_TOKEN", "CLOUDFLARE_DNS_API_TOKEN", "BOX_ACME_EMAIL")
 
 
 def hostapd_conf(ssid: str, passphrase: str, band: str) -> str:
@@ -196,11 +198,14 @@ def env_update(existing: str, values: dict) -> str:
     return "\n".join(out) + "\n"
 
 
-def cert_env(existing: str, provider: str, token: str | None) -> str:
+def cert_env(existing: str, provider: str, token: str | None, email: str | None = None) -> str:
     """/data/box.env with the certificate provider and lego's token variable for it; the other
-    providers' variables are removed. `manual` keeps no token."""
+    providers' variables are removed. `manual` keeps no token. The ACME account's contact address
+    is BOX_ACME_EMAIL when the configuration names one, and gone when it does not (box-cert then
+    uses box@<domain>)."""
     values = {key: None for key in CERT_ENV_KEYS}
     values["BOX_CERT_PROVIDER"] = provider
+    values["BOX_ACME_EMAIL"] = email
     if provider == "desec" and token is not None:
         values["DESEC_TOKEN"] = token
     if provider == "cloudflare" and token is not None:

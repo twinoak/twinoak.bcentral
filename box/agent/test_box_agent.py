@@ -99,6 +99,9 @@ OPENSSL_X509 = (
     "    DNS:gvf.box.bcentral.dk\n"
 )
 NVME_SMART = json.dumps({"critical_warning": 0, "temperature": 311, "avail_spare": 100})
+# /proc/swaps on a box: the header and no swap area.
+PROC_SWAPS_NONE = "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n"
+AGENT_ENV_DEFAULT = "# The box agent's settings (box/agent).\nBOX_POWER_OFF_PERCENT=10\n"
 IMAGE_ENV = "BOX_IMAGE_VERSION=0.5.0\nBCENTRAL_HUB_IMAGE=ghcr.io/twinoak/bcentral-hub:0.5.0\nBCENTRAL_HUB_IMAGE_DIGEST=sha256:" + "0" * 64 + "\nBOX_DOMAIN=bcentral.dk\n"
 BOX_ENV_SETUP = "# Created by box-data on first boot. Mode 600, root only.\nBOX_SETUP_PASSPHRASE=bcentral-setup\nBOX_DOMAIN=bcentral.dk\n"
 MODE_ENV_SETUP = "# The box's mode\nBOX_MODE=setup\nBOX_NAME=box\nBOX_PUBLIC_URL=http://192.168.4.1\n"
@@ -264,7 +267,27 @@ class ContractPatterns(unittest.TestCase):
             self.assertEqual(self.pattern_of_schema(yaml, name), config.PATTERNS[name], name)
         self.assertEqual(self.pattern_of_property(yaml, "association", "name"), config.PATTERNS["association.name"])
         self.assertEqual(self.pattern_of_property(yaml, "certificate", "token"), config.PATTERNS["certificate.token"])
+        self.assertEqual(self.pattern_of_property(yaml, "certificate", "email"), config.PATTERNS["certificate.email"])
         self.assertEqual(self.pattern_of_property(yaml, "ssh", "authorizedKey"), config.PATTERNS["ssh.authorizedKey"])
+
+    def test_the_patterns_end_at_the_end_of_the_string(self):
+        # The contract's `(?![\s\S])` is its end of string (P5-02); the agent matches the whole
+        # value, so a final line feed fails either way.
+        for name, good in (("Ssid", "BCentral-GVF"), ("Passphrase", "korrekt-hest-batteri-7"), ("certificate.email", "vagt@gvf.example")):
+            self.assertIsNotNone(re.fullmatch(config.PATTERNS[name], good), name)
+            self.assertIsNone(re.fullmatch(config.PATTERNS[name], good + "\n"), name)
+
+    def test_the_led_words_are_the_contracts(self):
+        yaml = self.read_contract()
+        match = re.search(r"\n        led:\n(?:          .*\n)*?          enum: \[([a-z_, ]+)\]\n", yaml)
+        self.assertIsNotNone(match, "BoxStatus.led")
+        self.assertEqual(sorted(match.group(1).split(", ")), sorted(agent.LED_STATES))
+        # box-led has a pattern for every word and reads that one field of the status.
+        with open(os.path.join(REPO, "box", "bin", "box-led"), encoding="utf-8") as f:
+            script = f.read()
+        for word in agent.LED_STATES:
+            self.assertRegex(script, rf"\n\t{word}\) echo \"[01]+\" ;;\n", word)
+        self.assertEqual(["jq -r '.led // \"setup\"' \"$STATUS\""], re.findall(r"jq [^|\n]*?\"\$STATUS\"", script))
 
     def test_the_enums_match_the_contract(self):
         yaml = self.read_contract()
@@ -309,6 +332,9 @@ HOSTILE = [
     ("a url field with http://", {**EXAMPLE, "url": "http://evil.example"}, "association", "/url"),
     ("a password in the file", {**EXAMPLE, "staffPassword": "stab-kaffe-lygte-9-nord"}, "passwords", "/staffPassword"),
     ("a token with a quote", with_("/certificate/token", 'test-token-not-real"-0001'), "certificate", "/certificate/token"),
+    ("an e-mail address with a line feed and a second variable", with_("/certificate/email", "vagt@gvf.example\nDESEC_TOKEN=evil"), "certificate", "/certificate/email"),
+    ("an e-mail address without an @", with_("/certificate/email", "vagt uden snabel-a"), "certificate", "/certificate/email"),
+    ("an e-mail address of 255 characters", with_("/certificate/email", "v@" + "a" * 253), "certificate", "/certificate/email"),
     ("a time zone with ..", with_("/timezone", "Europe/../../etc/passwd"), "timezone", "/timezone"),
     ("an SSH key with a newline in the comment", {**EXAMPLE, "ssh": {"enabled": True, "authorizedKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGb9 thomas\nevil"}}, "ssh", "/ssh/authorizedKey"),
     ("an uplink of kind wifi without the wifi object", {**EXAMPLE, "uplink": {"kind": "wifi"}}, "uplink", "/uplink/wifi"),
@@ -409,6 +435,10 @@ class Renderers(unittest.TestCase):
         self.assertEqual(BOX_ENV_SETUP + "BOX_CERT_PROVIDER=manual\n", manual)
         # The same text again changes nothing.
         self.assertEqual(with_desec, render.cert_env(with_desec, "desec", "test-desec-token-not-real-0001"))
+        # The ACME contact address (P5-05): set when the configuration names one, gone when not.
+        with_email = render.cert_env(with_desec, "desec", "test-desec-token-not-real-0001", "vagt@gvf.example")
+        self.assertEqual(with_desec + "BOX_ACME_EMAIL=vagt@gvf.example\n", with_email)
+        self.assertEqual(with_desec, render.cert_env(with_email, "desec", "test-desec-token-not-real-0001", None))
 
     def test_mode_env(self):
         self.check("mode-operational.env", render.mode_env("operational", "gvf", "bcentral.dk"))
@@ -483,7 +513,13 @@ class Parsers(unittest.TestCase):
         self.assertEqual({"epochSeconds": 1765000000, "sampledAt": "2025-12-06T05:46:40.100Z", "sampledAtUnix": NOW + 0.1, "offsetMs": 400.0, "gnssFix": None}, sample)
         self.assertIs(True, parse.companion_clock(json.dumps({"epochSeconds": 1, "sampledAt": "2025-12-06T06:26:40Z", "offsetMs": -1, "gnssFix": True}))["gnssFix"])
         self.assertIs(False, parse.companion_clock(json.dumps({"epochSeconds": 1, "sampledAt": "2025-12-06T06:26:40Z", "offsetMs": 0, "gnssFix": False}))["gnssFix"])
+        # "Not known" is the contract's null (P5-02) as well as the word the hub still writes.
+        not_known = parse.companion_clock(json.dumps({"epochSeconds": 1, "sampledAt": "2025-12-06T06:26:40Z", "offsetMs": 0, "gnssFix": None}))
+        self.assertIsNotNone(not_known)
+        self.assertIsNone(not_known["gnssFix"])
         for bad in (None, "", "garbage", "[]", json.dumps({"epochSeconds": "1", "sampledAt": "2025-12-06T06:26:40Z", "offsetMs": 0, "gnssFix": True}),
+                    json.dumps({"epochSeconds": 1, "sampledAt": "2025-12-06T06:26:40Z", "offsetMs": 0}),
+                    json.dumps({"epochSeconds": 1, "sampledAt": "2025-12-06T06:26:40Z", "offsetMs": 0, "gnssFix": 1}),
                     json.dumps({"epochSeconds": 1, "sampledAt": "yesterday", "offsetMs": 0, "gnssFix": True}),
                     json.dumps({"epochSeconds": 1, "sampledAt": "2025-12-06T06:26:40Z", "offsetMs": "0", "gnssFix": True}),
                     json.dumps({"epochSeconds": 1, "sampledAt": "2025-12-06T06:26:40Z", "offsetMs": 0, "gnssFix": "maybe"}),
@@ -541,6 +577,10 @@ class Parsers(unittest.TestCase):
         self.assertIsNone(parse.throttled("VCHI initialization failed\n"))
         self.assertEqual({"MemTotal": 8_388_608 * 1024, "MemAvailable": 7_000_000 * 1024}, parse.meminfo("MemTotal:        8388608 kB\nMemFree:          100 kB\nMemAvailable:    7000000 kB\n"))
         self.assertEqual({"smartHealthy": True, "nvmeTempC": 37.9}, parse.nvme_smart_log(NVME_SMART))
+        # /proc/swaps (what `swapon --show` reads): the header alone is no swap; sizes are KiB.
+        self.assertEqual(0, parse.swap_bytes(PROC_SWAPS_NONE))
+        self.assertEqual(0, parse.swap_bytes(""))
+        self.assertEqual((2097148 + 524284) * 1024, parse.swap_bytes(PROC_SWAPS_NONE + "/dev/zram0                              partition\t2097148\t\t0\t\t100\n/var/swap                               file\t\t524284\t\t12\t\t-2\n"))
 
     def test_max17043_registers(self):
         # VCELL: 12 bits in the upper nibbles, 1.25 mV per LSB: 0xC9A0 >> 4 = 3226 → 4.0325 V, kept
@@ -739,6 +779,31 @@ class Apply(unittest.TestCase):
         self.assertIn("BOX_CERT_PROVIDER=manual\n", self.system.files[agent.BOX_ENV])
         self.assertIn("BOX_SETUP_PASSPHRASE=bcentral-setup\n", self.system.files[agent.BOX_ENV])
 
+    def test_the_certificate_email_reaches_box_cert_as_box_acme_email(self):
+        # P5-02's certificate.email: box-cert reads BOX_ACME_EMAIL from /data/box.env.
+        doc = {**EXAMPLE, "certificate": {**EXAMPLE["certificate"], "email": "vagt@gvf.example"}}
+        result = self.agent.apply(doc, "portal")
+        self.assertEqual("applied", self.results(result)["certificate"])
+        self.assertIn("BOX_ACME_EMAIL=vagt@gvf.example\n", self.system.files[agent.BOX_ENV])
+        self.assertEqual(0o600, self.system.modes[agent.BOX_ENV])
+        self.assertEqual("unchanged", self.results(self.agent.apply(doc, "portal"))["certificate"])
+        # Taken out of the configuration again, it leaves the file (box-cert falls back to box@<domain>).
+        result = self.agent.apply(json.loads(json.dumps(EXAMPLE)), "portal")
+        self.assertEqual("applied", self.results(result)["certificate"])
+        self.assertNotIn("BOX_ACME_EMAIL", self.system.files[agent.BOX_ENV])
+        with open(os.path.join(REPO, "box", "bin", "box-cert"), encoding="utf-8") as f:
+            self.assertIn('email=$(env_get "$BOX_ENV" BOX_ACME_EMAIL)', f.read())
+
+    def test_boot_sets_the_hostname_from_data(self):
+        # The root is an overlay: /etc/hostname is the image's again at every boot, and the name
+        # comes back from /data/box/applied.json when the agent starts (P4-09; verified in P5-05).
+        self.system.files[agent.APPLIED_JSON] = json.dumps(EXAMPLE)
+        self.assertEqual("bcentral-box", self.system.hostname())
+        self.agent.start()
+        self.assertEqual("gvf", self.system.hostname())
+        self.assertIn(["hostnamectl", "set-hostname", "gvf"], self.system.commands)
+        self.assertEqual("127.0.1.1\tgvf\n", self.system.files[agent.ETC_HOSTS].splitlines(keepends=True)[-1])
+
     def test_the_certificate_item_starts_box_cert_only_with_the_uplink_up(self):
         start = ["systemctl", "start", "--no-block", "box-cert.service"]
         # No uplink yet (the wizard applies before the uplink is up): nothing is started.
@@ -771,6 +836,8 @@ def box_with_everything(system: FakeSystem) -> None:
     system.files[agent.UPTIME_FILE] = "86400.55 170000.00\n"
     system.files[agent.MEMINFO_FILE] = "MemTotal:        8388608 kB\nMemAvailable:    7000000 kB\n"
     system.files[agent.CMDLINE_FILE] = "console=serial0,115200 root=PARTUUID=x-02 overlayroot=tmpfs:recurse=0 cfg80211.ieee80211_regdom=DK\n"
+    system.files[agent.SWAPS_FILE] = PROC_SWAPS_NONE
+    system.files[agent.AGENT_ENV] = AGENT_ENV_DEFAULT
     system.files[agent.SOC_TEMP_FILE] = "48123\n"
     system.files[agent.MESHCORE_DEVICE] = ""
     system.files[agent.WATCHDOG_DEVICE] = ""
@@ -809,6 +876,12 @@ class Status(unittest.TestCase):
         # The companion's reading was fed to chrony half a minute ago (P4-15).
         box.feed_gnss(NOW - 30)
         self.assertEqual(1, len(system.datagrams))
+        # Half an hour ago the reconcile found the uplink profile down and brought it up (P5-05).
+        system.respond(["nmcli", "-g", "connection.autoconnect", "connection", "show", "box-eth0"], "no\n")
+        system.respond(["nmcli", "-g", "NAME", "connection", "show", "--active"], "")
+        system.files[f"{agent.NM_DIR}/box-uplink-wifi.nmconnection"] = render.nm_wifi("Hjemmenet", "sommerhus2026", "wlan-up")
+        system.files[agent.UPLINK_NFT] = render.uplink_nft("wlan-up")
+        box.reconcile(NOW - 1800)
         doc = box.status(NOW)
         text = json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
         self.assertEqual(json.loads(golden("status-full.json", text)), doc)
@@ -823,7 +896,10 @@ class Status(unittest.TestCase):
         self.assertEqual({"wlan-ap": "rtw88_8821au", "wlan-up": "mt76x0u", "eth0": "macb", "bcentral0": None}, {i["name"]: i["driver"] for i in doc["interfaces"]})
         self.assertEqual("BCentral-GVF", doc["ap"]["ssid"])
         self.assertEqual(2, len(doc["ap"]["clients"]))
-        self.assertEqual({"kind": "wifi", "up": True, "interface": "wlan-up", "ip": "10.0.0.17", "ssid": "Hjemmenet", "signal": -58, "gateway": "10.0.0.1", "dns": ["10.0.0.1"], "since": parse.iso(NOW - 3000), "at": parse.iso(NOW)}, doc["uplink"])
+        self.assertEqual({"kind": "wifi", "up": True, "interface": "wlan-up", "ip": "10.0.0.17", "ssid": "Hjemmenet", "signal": -58, "gateway": "10.0.0.1", "dns": ["10.0.0.1"], "since": parse.iso(NOW - 3000),
+                          "reconcileCount": 1, "reconciledAt": parse.iso(NOW - 1800), "reconcileReason": "box-uplink-wifi: was not active, brought up", "at": parse.iso(NOW)}, doc["uplink"])
+        self.assertEqual("presence", doc["led"], "the button was pressed 100 s ago")
+        self.assertEqual(0, doc["system"]["swapBytes"])
         self.assertEqual({"source": "mains", "percent": 92, "voltage": 4.032, "minutesLeft": None, "powerOffPercent": 10, "history": [{"at": parse.iso(NOW), "percent": 92}], "at": parse.iso(NOW)}, doc["power"])
         self.assertNotIn("scan", doc["uplink"], "no scan in operational mode: it would interrupt the uplink")
         self.assertEqual({"source": "ntp", "stratum": 3, "offsetMs": -0.012, "gnssFix": None, "companionOffsetSeconds": 0.4, "gnssFedAt": parse.iso(NOW - 30), "gnssOffsetMs": 0.312, "at": parse.iso(NOW)}, doc["time"])
@@ -865,12 +941,46 @@ class Status(unittest.TestCase):
         system.respond(["vcgencmd"], "", code=127)
         box = agent.Agent(system, log=lambda text: None)
         doc = box.status(NOW)
-        self.assertEqual({"mode": "setup", "at": parse.iso(NOW), "presence": {"open": False, "until": None}, "uplink": {"kind": "none", "up": False, "interface": None, "ip": None, "ssid": None, "signal": None, "gateway": None, "dns": [], "since": None, "at": parse.iso(NOW)}, "radio": {"devicePresent": False, "at": parse.iso(NOW)}}, doc)
+        self.assertEqual({"mode": "setup", "at": parse.iso(NOW), "presence": {"open": False, "until": None},
+                          "uplink": {"kind": "none", "up": False, "interface": None, "ip": None, "ssid": None, "signal": None, "gateway": None, "dns": [], "since": None,
+                                     "reconcileCount": 0, "reconciledAt": None, "reconcileReason": None, "at": parse.iso(NOW)},
+                          "radio": {"devicePresent": False, "at": parse.iso(NOW)}, "led": "setup"}, doc)
+
+    def test_in_setup_mode_the_scan_runs_only_while_a_client_is_on_the_ap(self):
+        # P5-05: a box left in setup mode with nobody on its wifi does not scan (P4-18 scanned
+        # every 30 s for as long as the mode lasted).
+        system = FakeSystem()
+        box_with_setup_files(system)
+        system.respond(["iw", "dev", "wlan-up", "scan"], IW_SCAN)
+        system.respond(["hostapd_cli", "-i", "wlan-ap", "status"], HOSTAPD_STATUS.replace("BCentral-GVF", "BCentral-setup"))
+        system.respond(["hostapd_cli", "-i", "wlan-ap", "all_sta"], "")
+        box = agent.Agent(system, log=lambda text: None)
+        for later in (0, 40, 80):
+            doc = box.status(NOW + later)
+            self.assertEqual("setup", doc["mode"])
+            self.assertEqual([], doc["ap"]["clients"])
+            self.assertNotIn("scan", doc["uplink"])
+        self.assertEqual(0, system.commands.count(["iw", "dev", "wlan-up", "scan"]))
+        # Somebody joins: the next status carries the list. They leave: no key, no scan.
+        system.respond(["hostapd_cli", "-i", "wlan-ap", "all_sta"], HOSTAPD_ALL_STA)
+        self.assertEqual(["Hjemmenet", "Nabo"], [n["ssid"] for n in box.status(NOW + 120)["uplink"]["scan"]])
+        self.assertEqual(1, system.commands.count(["iw", "dev", "wlan-up", "scan"]))
+        system.respond(["hostapd_cli", "-i", "wlan-ap", "all_sta"], "")
+        self.assertNotIn("scan", box.status(NOW + 160)["uplink"])
+        self.assertEqual(1, system.commands.count(["iw", "dev", "wlan-up", "scan"]))
+        # No AP at all (hostapd not answering): no clients to scan for.
+        system.respond(["hostapd_cli", "-i", "wlan-ap", "status"], "", code=255, err="Failed to connect to hostapd")
+        doc = box.status(NOW + 200)
+        self.assertNotIn("ap", doc)
+        self.assertNotIn("scan", doc["uplink"])
 
     def test_in_setup_mode_the_uplink_block_carries_the_scan_at_most_every_30_s(self):
         system = FakeSystem()
         box_with_setup_files(system)
         system.respond(["iw", "dev", "wlan-up", "scan"], IW_SCAN)
+        # A client on the setup AP: the wizard is open on somebody's screen.
+        system.respond(["hostapd_cli", "-i", "wlan-ap", "status"], HOSTAPD_STATUS.replace("BCentral-GVF", "BCentral-setup"))
+        system.respond(["hostapd_cli", "-i", "wlan-ap", "all_sta"], HOSTAPD_ALL_STA)
         box = agent.Agent(system, log=lambda text: None)
         doc = box.status(NOW)
         self.assertEqual("setup", doc["mode"])
@@ -1060,11 +1170,215 @@ class Loop(unittest.TestCase):
         self.agent.tick(NOW + 30)
         self.assertNotIn(["systemctl", "poweroff"], self.system.commands, "once")
 
-    def test_the_threshold_comes_from_box_env(self):
-        self.system.files[agent.BOX_ENV] = BOX_ENV_SETUP + "BOX_POWER_OFF_PERCENT=25\n"
+    def test_the_threshold_comes_from_agent_env(self):
+        # P5-05: the agent's settings have a file of their own; box.env is the secrets file and a
+        # setting written there is not read.
+        self.assertEqual("/data/box/agent.env", agent.AGENT_ENV)
+        self.assertEqual(10, self.agent.power_off_percent(), "no file yet: the default")
+        self.system.files[agent.AGENT_ENV] = AGENT_ENV_DEFAULT.replace("=10", "=25")
         self.assertEqual(25, self.agent.power_off_percent())
-        self.system.files[agent.BOX_ENV] = BOX_ENV_SETUP + "BOX_POWER_OFF_PERCENT=abc\n"
+        for bad in ("abc", "0", "100", "-5", ""):
+            self.system.files[agent.AGENT_ENV] = f"BOX_POWER_OFF_PERCENT={bad}\n"
+            self.assertEqual(10, self.agent.power_off_percent(), bad)
+        del self.system.files[agent.AGENT_ENV]
+        self.system.files[agent.BOX_ENV] = BOX_ENV_SETUP + "BOX_POWER_OFF_PERCENT=25\n"
         self.assertEqual(10, self.agent.power_off_percent())
+        with open(os.path.join(REPO, "box", "bin", "box-data"), encoding="utf-8") as f:
+            box_data = f.read()
+        self.assertIn('echo "BOX_POWER_OFF_PERCENT=10"', box_data)
+        self.assertIn('> "$DATA/box/agent.env.tmp"', box_data)
+
+    # --- the uplink's reconcile (P5-05) ---
+
+    def applied_box(self):
+        """A box after its boot apply: the wifi uplink's profile written and active."""
+        self.system.files[agent.APPLIED_JSON] = json.dumps(EXAMPLE)
+        self.agent.start()
+        self.system.respond(["nmcli", "-g", "connection.autoconnect", "connection", "show", "box-eth0"], "no\n")
+        self.system.respond(["nmcli", "-g", "NAME", "connection", "show", "--active"], "box-uplink-wifi\n")
+        self.system.respond(["timedatectl", "show", "-p", "Timezone", "--value"], "Europe/Copenhagen\n")
+        self.system.commands.clear()
+        self.system.writes.clear()
+        self.logs.clear()
+        # The boot's apply was a look at the uplink: the minute runs from where it ended.
+        self.base = self.system.now()
+
+    def at(self, seconds):
+        """One tick `seconds` after the boot's apply, on the system's own clock."""
+        self.system.time = getattr(self, "base", NOW) + seconds
+        self.agent.tick(self.system.time)
+
+    def nmcli(self):
+        return [c for c in self.system.commands if c[0] in ("nmcli", "nft")]
+
+    def test_the_reconcile_runs_once_a_minute_and_changes_nothing_on_a_healthy_uplink(self):
+        self.applied_box()
+        for seconds in range(2, 60, 2):
+            self.at(seconds)
+        self.assertEqual([], self.nmcli(), "not before a minute after the boot's apply")
+        self.at(60)
+        # Three questions, no change: the autoconnect, the active profiles, the profile's device.
+        self.assertEqual(
+            [["nmcli", "-g", "connection.autoconnect", "connection", "show", "box-eth0"],
+             ["nmcli", "-g", "NAME", "connection", "show", "--active"],
+             ["nmcli", "-g", "GENERAL.DEVICES", "connection", "show", "box-uplink-wifi"]],
+            self.nmcli(),
+        )
+        self.assertNotIn("up", [c[4] for c in self.nmcli() if len(c) > 4], "nmcli up never on an active profile")
+        self.system.commands.clear()
+        for seconds in range(62, 120, 2):
+            self.at(seconds)
+        self.assertEqual([], self.nmcli())
+        self.at(120)
+        self.assertEqual(3, len(self.nmcli()))
+        uplink = json.loads(self.system.files[agent.STATUS_JSON])["uplink"]
+        self.assertEqual((0, None, None), (uplink["reconcileCount"], uplink["reconciledAt"], uplink["reconcileReason"]))
+        self.assertEqual(["reconcile: the uplink is as applied"], [line for line in self.logs if line.startswith("reconcile")], "said once, not every minute")
+
+    def test_the_reconcile_brings_a_dropped_profile_back_and_counts_it(self):
+        self.applied_box()
+        up = ["nmcli", "--wait", "0", "connection", "up", "box-uplink-wifi"]
+        # NetworkManager dropped the profile (somebody ran `nmcli connection down`).
+        self.system.respond(["nmcli", "-g", "NAME", "connection", "show", "--active"], "")
+        self.at(60)
+        self.assertEqual(1, self.system.commands.count(up), "brought up without waiting: the tick does not stand still")
+        self.assertEqual(self.base + 60, self.system.now(), "no sleep in the round")
+        uplink = json.loads(self.system.files[agent.STATUS_JSON])["uplink"]
+        self.assertEqual((1, parse.iso(self.base + 60), "box-uplink-wifi: was not active, brought up"), (uplink["reconcileCount"], uplink["reconciledAt"], uplink["reconcileReason"]))
+        self.assertIn("reconcile: box-uplink-wifi: was not active, brought up", self.logs)
+        # It is active again: the next rounds ask and do nothing; the counter and its time stay.
+        self.system.respond(["nmcli", "-g", "NAME", "connection", "show", "--active"], "box-uplink-wifi\n")
+        self.at(120)
+        self.at(180)
+        self.assertEqual(1, self.system.commands.count(up))
+        uplink = json.loads(self.system.files[agent.STATUS_JSON])["uplink"]
+        self.assertEqual((1, parse.iso(self.base + 60)), (uplink["reconcileCount"], uplink["reconciledAt"]))
+
+    def test_the_reconcile_puts_a_deleted_keyfile_and_a_changed_autoconnect_back(self):
+        self.applied_box()
+        path = f"{agent.NM_DIR}/box-uplink-wifi.nmconnection"
+        del self.system.files[path]
+        self.system.respond(["nmcli", "-g", "connection.autoconnect", "connection", "show", "box-eth0"], "yes\n")
+        self.system.respond(["nmcli", "-g", "NAME", "connection", "show", "--active"], "box-eth0\n")
+        self.at(60)
+        self.assertEqual(render.nm_wifi("Hjemmenet", "sommerhus2026", "wlan-up"), self.system.files[path])
+        self.assertEqual(0o600, self.system.modes[path])
+        commands = self.nmcli()
+        self.assertIn(["nmcli", "connection", "reload"], commands)
+        self.assertIn(["nmcli", "connection", "modify", "box-eth0", "connection.autoconnect", "no"], commands)
+        self.assertIn(["nmcli", "connection", "down", "box-eth0"], commands)
+        self.assertIn(["nmcli", "--wait", "0", "connection", "up", "box-uplink-wifi"], commands)
+        uplink = json.loads(self.system.files[agent.STATUS_JSON])["uplink"]
+        self.assertEqual(1, uplink["reconcileCount"], "one round, however many steps")
+        self.assertEqual("box-uplink-wifi: keyfile written; box-eth0: autoconnect no; box-eth0: taken down; box-uplink-wifi: was not active, brought up", uplink["reconcileReason"])
+        # The applied configuration is the measure, not a saved box.json nobody applied.
+        self.system.files[agent.BOX_JSON] = json.dumps({**EXAMPLE, "uplink": {"kind": "ethernet"}})
+        self.system.respond(["nmcli", "-g", "connection.autoconnect", "connection", "show", "box-eth0"], "no\n")
+        self.system.respond(["nmcli", "-g", "NAME", "connection", "show", "--active"], "box-uplink-wifi\n")
+        self.system.commands.clear()
+        self.at(120)
+        self.assertEqual(3, len(self.nmcli()))
+        self.assertIn(path, self.system.files)
+
+    def test_the_reconcile_leaves_the_firewall_set_alone_until_the_device_is_known(self):
+        # A tethered phone that is not plugged in: the profile is not active, `nmcli up` is tried
+        # each minute, and the uplink set is not rewritten on a guess.
+        self.system.files[agent.APPLIED_JSON] = json.dumps({**EXAMPLE, "uplink": {"kind": "tether"}})
+        self.system.respond(["nmcli", "-g", "GENERAL.DEVICES", "connection", "show", "box-uplink-tether"], "usb0\n")
+        self.system.respond(["nmcli", "-g", "connection.autoconnect", "connection", "show", "box-eth0"], "no\n")
+        self.system.respond(["nmcli", "-g", "NAME", "connection", "show", "--active"], "box-uplink-tether\n")
+        self.agent.start()
+        self.base = self.system.now()
+        self.assertEqual(render.uplink_nft("usb0"), self.system.files[agent.UPLINK_NFT])
+        self.system.respond(["nmcli", "-g", "NAME", "connection", "show", "--active"], "")
+        self.system.respond(["nmcli", "-g", "GENERAL.DEVICES", "connection", "show", "box-uplink-tether"], "\n")
+        self.system.commands.clear()
+        self.at(60)
+        self.at(120)
+        self.assertEqual(2, self.system.commands.count(["nmcli", "--wait", "0", "connection", "up", "box-uplink-tether"]))
+        self.assertNotIn(["nft", "-f", agent.UPLINK_NFT], self.system.commands)
+        self.assertEqual(render.uplink_nft("usb0"), self.system.files[agent.UPLINK_NFT])
+        self.assertEqual(2, json.loads(self.system.files[agent.STATUS_JSON])["uplink"]["reconcileCount"])
+        self.assertEqual(1, len([line for line in self.logs if line.startswith("reconcile")]), "the same outcome is logged once")
+
+    def test_the_reconcile_does_nothing_before_a_configuration_is_applied_and_survives_nmcli(self):
+        self.agent.start()
+        self.system.commands.clear()
+        self.at(0)
+        self.at(60)
+        self.assertEqual([], self.nmcli(), "setup mode before the wizard: nothing to compare with")
+        # nmcli refusing a step is a counted round with the reason, and the loop goes on.
+        self.applied_box()
+        del self.system.files[f"{agent.NM_DIR}/box-uplink-wifi.nmconnection"]
+        self.system.respond(["nmcli", "connection", "reload"], "", code=8, err="Error: NetworkManager is not running.\n")
+        self.at(60)
+        uplink = json.loads(self.system.files[agent.STATUS_JSON])["uplink"]
+        self.assertEqual(1, uplink["reconcileCount"])
+        self.assertEqual("failed: nmcli connection reload: Error: NetworkManager is not running.", uplink["reconcileReason"])
+
+    def test_an_apply_from_the_portal_starts_the_reconcile_minute_again(self):
+        self.applied_box()
+        self.system.files[agent.BOX_JSON] = json.dumps(EXAMPLE)
+        self.system.files[agent.APPLY_FLAG] = "req\n"
+        self.at(50)
+        self.assertNotIn(agent.APPLY_FLAG, self.system.files)
+        # The apply ended here (it may have waited on a service); the minute runs from this point.
+        self.base = self.system.now() - 50
+        self.system.commands.clear()
+        self.at(60)
+        self.at(108)
+        self.assertEqual([], self.nmcli())
+        self.at(110)
+        self.assertEqual(3, len(self.nmcli()))
+
+    # --- the LED word (P5-05) ---
+
+    def led_of(self, system, cfg=EXAMPLE):
+        box = agent.Agent(system, log=lambda text: None)
+        box.applied = json.loads(json.dumps(cfg)) if cfg else None
+        return box.status(NOW)["led"]
+
+    def operational_box(self):
+        system = FakeSystem()
+        box_with_everything(system)
+        del system.files[agent.PRESENCE_FILE]
+        return system
+
+    def test_the_led_word_follows_what_the_agent_knows_in_priority_order(self):
+        system = self.operational_box()
+        self.assertEqual("operational", self.led_of(system))
+        # The configured uplink is down.
+        del system.files[agent.UPLINK_FILE]
+        self.assertEqual("no_uplink", self.led_of(system))
+        # A box with no uplink configured has none to miss.
+        self.assertEqual("operational", self.led_of(system, {**EXAMPLE, "uplink": {"kind": "none"}}))
+        # The certificate has 13 days left: that outranks the uplink.
+        system.respond(["openssl", "x509", "-in", agent.CERT_FULLCHAIN], OPENSSL_X509.replace("Mar  5 10:00:00 2026", "Dec 19 10:00:00 2025"))
+        self.assertEqual("cert_soon", self.led_of(system))
+        system.respond(["openssl", "x509", "-in", agent.CERT_FULLCHAIN], OPENSSL_X509.replace("Mar  5 10:00:00 2026", "Dec 20 10:00:00 2025"))
+        self.assertEqual("no_uplink", self.led_of(system), "14 days left is not under 14")
+        system.respond(["openssl", "x509", "-in", agent.CERT_FULLCHAIN], OPENSSL_X509.replace("Mar  5 10:00:00 2026", "Dec 19 10:00:00 2025"))
+        # On the battery (the charge fell over the last minute): that outranks the certificate.
+        system.files[agent.POWER_LOG] = parse.power_log_lines([{"at": NOW - 100, "voltage": 4.0, "percent": 91.6, "soc": 0x5B99}])
+        self.assertEqual("on_battery", self.led_of(system))
+        # Setup mode outranks the battery; the error (no AP adapter) outranks setup; the presence
+        # window outranks the error.
+        system.files[agent.MODE_ENV] = MODE_ENV_SETUP
+        self.assertEqual("setup", self.led_of(system))
+        system.files[agent.FALLBACK_FLAG] = "2025-12-06T05:40:00Z\n"
+        self.assertEqual("error", self.led_of(system))
+        system.files[agent.PRESENCE_FILE] = f"{int(NOW) - 100}\n"
+        self.assertEqual("presence", self.led_of(system))
+        # The clean power-off outranks everything: the box halts in 20 s.
+        system.i2c = [0x0012, 0xB000, 0x0500]
+        system.files[agent.POWER_LOG] = parse.power_log_lines([{"at": NOW - 100, "voltage": 3.5, "percent": 6.0, "soc": 0x0600}])
+        self.assertEqual("powering_off", self.led_of(system))
+
+    def test_the_led_word_is_in_every_status_and_always_one_of_the_contracts(self):
+        self.agent.tick(NOW)
+        self.assertEqual("setup", json.loads(self.system.files[agent.STATUS_JSON])["led"], "before the wizard")
+        self.assertIn(self.led_of(self.operational_box()), agent.LED_STATES)
+        self.assertEqual("setup", self.led_of(FakeSystem(), None), "nothing readable at all")
 
     def test_on_mains_a_low_charge_does_not_power_off(self):
         self.system.i2c = [0x0012, 0xB000, 0x0500]
