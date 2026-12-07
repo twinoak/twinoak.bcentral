@@ -47,3 +47,4 @@
 - 2026-12-07 16:50 P4-22 GIVEN UP after 2 attempt(s)
 - 2026-12-07 16:50 run finished: ok 0, failed 1 [P4-22], skipped 0 []
 - 2026-12-07 16:53 run started: phase 4, 1 task file(s), retries 1, keep going
+- 2026-12-07 17:36 P4-22 OK (merged task/P4-22-radio-tests-without-the-clock (claude-opus-5-5), 43 min)
