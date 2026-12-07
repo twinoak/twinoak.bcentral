@@ -21,6 +21,49 @@ Short, because they are read before every task.
 - Dependencies: only what the stack decision lists plus what a task file names. Adding one
   is a decision for the report.
 
+## Danish words
+
+`da.json` uses one word for one thing, in the plain Danish the staff speak: short sentences, no
+word-for-word English, a comma before every subordinate clause. The first table is the
+association's vocabulary; the second is every term P5-08 found with two Danish words (or one word
+for two things), settled.
+
+| English | Danish |
+| --- | --- |
+| operation (`incident`) | indsats |
+| point | punkt |
+| staff | stab |
+| box (the Pi) | boks; the *kit* it lies in is kassen |
+| record (what you write by hand) | registrering |
+| courier | bud |
+| drill | øvelse |
+| assigned / release | tilknyttet / løsn |
+| given up / delivered | opgivet / leveret |
+
+| English | Danish | Not |
+| --- | --- | --- |
+| journal entry | post (journalpost) | linje; a linje is what is seen on the screen or on paper |
+| DNS record | DNS-record, TXT-record | post |
+| let in (a device, with a code) | lukke ind, lukket ind | komme ind (the Join button alone is "Kom ind") |
+| enrol (with the admin password) | tilmelde | |
+| revoke, revoked | spær, spærret | tilbagekald |
+| password / passphrase (wifi) | kodeord / adgangskode | one for the other |
+| staff password | stabens kodeord | stabskodeord |
+| uplink | internetforbindelse; "Internet" on a chip or a narrow row; oppe / nede | uplink, ikke oppe |
+| tethering | internetdeling | telefondeling |
+| batch (send to all) | udsendelse | sending |
+| handover | vagtskifte | overdragelse |
+| check (look at it) / verify (the journal) | tjek / kontrollér | se efter |
+| the box or a hub reports | melder | siger, lister |
+| box agent | boksen | agenten |
+| companion radio | radio, boksens radio | companion |
+| wifi client | enhed på wifi | klient |
+| chip (top bar) | name the place: "i toplinjen" | chippen, operatørknappen |
+| session expired | dit login er udløbet | sessionen er udløbet |
+| last synced | senest synkroniseret | seneste synk |
+| free (disk, memory) | ledig | fri |
+| internet hub | internet-hub, internet-hubben | internethub |
+
 ## Tests
 
 - Vitest. The text protocol rules in `contract/text-protocol.md` each get a test, including
