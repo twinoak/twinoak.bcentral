@@ -1,0 +1,26 @@
+﻿# P4-19 attempt 1 - exit 0 - 64 min - session 17df4bc0-cd24-4466-af7c-2108b2c1c61e - turns 242 - cost USD 21.139423250000004
+
+P4-19 is done and committed as `d132fee` on `task/P4-19-box-image-trixie`. The working tree is clean, no container or process of mine is left running, and the report is at `tasks/phase-4/reports/P4-19.md`.
+
+**What was built**
+
+- The box image now comes from pi-gen's `arm64` branch, which is Raspberry Pi OS trixie 64-bit. There is no `trixie` branch, so the pin and a comment in `build.sh` say why. The build container is Debian trixie and registers its own `qemu-aarch64` the way pi-gen's trixie scripts do.
+- Everything P4-08 derived from bookworm was re-derived from the trixie branches and the Pi archive, not assumed. The overlay root word is unchanged (raspi-config's trixie `do_overlayfs` uses the same mechanism). Trixie's first-boot root resize is removed because the data partition sits behind the root. Swap is off through rpi-swap's own drop-in. The cloud-init sub-stage is skipped and Raspberry Pi Connect is purged. The wifi firmware comes from `firmware-realtek` and `firmware-mediatek`, since trixie moved `mt7610u.bin` out of `firmware-misc-nonfree`.
+- One hostapd configuration serves both adapters, and a renderer test pins that nothing is driver-specific. The agent now reports the kernel driver per interface in `status.json`, with the contract naming the optional field.
+- A new `box/verify-image.sh` mounts a built image and checks the release, the two 6.18 kernels with both drivers and firmware, the partitions, the command line, the packages and the units. The Box workflow runs it after every build.
+- `docs/box-hardware.md` is rewritten around the AWUS036ACS as the primary adapter with the ACHM as the equal alternative, including the `lsusb` chipset check at delivery.
+
+**Verification**
+
+- `box/check.sh` passes in the trixie check container with 348 result lines. Agent tests pass (64), hub tests pass (308), the contract lints clean, actionlint is clean.
+- A clean local image build took 16 min 31 s and produced a 737 MB image that passes the verify script: trixie, kernels `6.18.65+rpt-rpi-2712` and `rpi-v8`, both driver modules and firmware files present, no `resize` word, Docker 29.10 from the trixie suite.
+
+**One thing worth knowing**
+
+The first build attempt failed because `provision.sh` purged `netplan.io`, and Raspberry Pi's NetworkManager package depends on it. netplan now stays installed and inert. Whether Pi's netplan-integrated NetworkManager migrates the agent's keyfiles at runtime is an open question for the real box, listed in the report.
+
+**Not done from this session**
+
+The release workflow's manual dispatch could not be run (no `gh`, no hub image on GHCR, workflow on an unmerged branch). The local build plus the same verify script stand in. The hardware acceptance with two AWUS036ACS and the T096 is the reviewer's manual step.
+
+## stderr

@@ -33,3 +33,4 @@
 - 2026-12-06 22:38 P4-16 OK (merged task/P4-16-signed-entries, 8 min)
 - 2026-12-06 23:39 P4-17 OK (merged task/P4-17-threat-model-and-adversarial-tests, 61 min)
 - 2026-12-07 00:26 P4-18 OK (merged task/P4-18-portal-first-device-and-presence, 47 min)
+- 2026-12-07 01:30 P4-19 OK (merged task/P4-19-box-image-trixie, 64 min)
