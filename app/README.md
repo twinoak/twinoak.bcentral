@@ -383,8 +383,11 @@ what the devices sign. `hub/dev/docker-compose.yml` runs a box-role hub with the
 on `http://localhost:8080`, serving the built app itself. A device key belongs to the origin
 the app was loaded from (IndexedDB), so the dev origin and the hub's own origin are two devices.
 
-Deployment: `.github/workflows/deploy.yml` publishes `dist/` to GitHub Pages on every push to
-`main`; see `../deploy/README.md`, also for the custom-domain switch.
+CI: `.github/workflows/app.yml` runs `check`, `lint`, `test`, `build` and `screenshots` on every
+push and pull request and keeps the screenshot set as an artefact (P4-20). Nothing is deployed from
+there: the hub image serves the app (`hub/Dockerfile` builds it at base `/`), and the GitHub Pages
+copy of phases 0–3 is retired — a hub client without a hub had nothing to talk to. The build keeps
+Vite's `base` at `/twinoak.bcentral/` for `npm run preview` and the screenshots (`vite.config.ts`).
 
 ## Layout
 

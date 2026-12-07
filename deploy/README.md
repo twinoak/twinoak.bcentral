@@ -1,9 +1,10 @@
 # deploy
 
 How BCentral is published: the hub as a container (phase 4, P4-03) on the **internet hub** — a
-small Debian host, walked through below from empty to running with backups (P4-11) — and the
-staff app on GitHub Pages (phase 0). The box's image, which carries the same hub container, is
-`box/` (P4-08); adding a box to the association is `box-add.sh` here (P4-11).
+small Debian host, walked through below from empty to running with backups (P4-11) — which serves
+the staff app itself (the GitHub Pages copy of phases 0–3 is retired, P4-20). The box's image,
+which carries the same hub container, is `box/` (P4-08); adding a box to the association is
+`box-add.sh` here (P4-11).
 
 ## The hub image
 
@@ -345,43 +346,30 @@ goes into the task's report.
 A new hub release is a new digest in `.env`, then `sudo bcentral-backup && sudo docker compose
 pull && sudo docker compose up -d`. A migration newer than the store runs on the way up.
 
-## The app on GitHub Pages
+## The app
 
-`.github/workflows/deploy.yml` runs on every push to `main`: `npm ci`, `check`, `lint`, `test`,
-`build` in `app/`, then publishes `app/dist` to GitHub Pages. The app is at
+The app is served by the hubs — the box at `https://<short>.box.<domain>`, the internet hub at
+`https://hub.<domain>` — from the build inside the hub image (`hub/Dockerfile`, base `/`), and
+installs as a PWA from there (`app/README.md` tells the staff how). There is no other copy: the
+GitHub Pages site of phases 0–3 (`https://twinoak.github.io/twinoak.bcentral/`) is retired since
+P4-20, because a hub client without a hub has nothing to talk to. Its workflow is now
+`.github/workflows/app.yml`: `check`, `lint`, `test`, `build` and the screenshot set as an
+artefact on every push and pull request, deploying nothing. One repository setting goes with it,
+by hand: **Settings → Pages → Build and deployment → Source: None**, and the `github-pages`
+environment under **Settings → Environments** is deleted.
 
-    https://twinoak.github.io/twinoak.bcentral/
-
-and installs as a PWA from there (`app/README.md` tells the staff how). The hub serves the same
-build at `/` (built with `--base=/` in the image); the Pages build keeps its base path.
-
-One-time repository setting, done once by hand: **Settings → Pages → Build and deployment →
-Source: GitHub Actions**. Until that is set the `deploy` job fails with a "Pages not enabled"
-error while `build` is green.
-
-The build carries its version: `package.json` version, the short hash of the commit the
-workflow ran on, and the build time (`define` in `app/vite.config.ts`, shown under Settings →
-About and in the top bar's tooltip). The version string in a running app therefore names the
-commit on `main` it was built from.
-
-A new deployment does not replace the app a staff is running. The service worker is
-registered with `registerType: "prompt"`: the new build is downloaded in the background and the
+The build carries its version: `package.json` version, the short hash of the commit it was built
+from and the build time (`define` in `app/vite.config.ts`, shown under Settings → About and in the
+top bar's tooltip). A new hub image does not replace the app a staff is running: the service worker
+is registered with `registerType: "prompt"`, the new build is downloaded in the background and the
 app shows "A new version is available" with a Reload button; nothing changes until the operator
 clicks it.
 
-## Switching to a custom domain later
+## The repository's own settings — `check-repo-settings.sh`
 
-The project site lives under the repository path, so the production build has Vite's `base`
-set to `/twinoak.bcentral/` (`PAGES_BASE` in `app/vite.config.ts`). With a custom domain the
-site is served from `/`, so three things change, all in one commit:
-
-1. `PAGES_BASE` in `app/vite.config.ts` becomes `"/"`.
-2. A `CNAME` file with the domain name goes into `app/public/`, so every build carries it and
-   Pages keeps the domain across deployments.
-3. The DNS record (a `CNAME` to `twinoak.github.io`, or the Pages `A`/`AAAA` records for an
-   apex domain) and **Settings → Pages → Custom domain** are set by hand; tick "Enforce HTTPS"
-   once the certificate is issued.
-
-The installed PWAs on the staff laptops are bound to the old origin; after the move each
-laptop installs the app once more from the new address. Everything in the browser's storage
-(journal, settings) belongs to the origin, so export the journal first.
+The third layer of `SECURITY.md` is four GitHub settings, read back from the outside:
+`deploy/check-repo-settings.sh` (P4-20) asks the API with `gh api` under the admin's own login
+whether secret scanning, push protection, Dependabot alerts and private vulnerability reporting are
+on for `twinoak/twinoak.bcentral`, one line each, exit 1 when any is off. Run it after changing a
+repository setting and once per review; the output goes into the task's report. The hooks and
+their CI test are in `README.md` ("Working on this repository").

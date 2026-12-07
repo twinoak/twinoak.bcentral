@@ -2,13 +2,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { fakeStorage } from "../test-support/fakeStorage.ts";
 
-const STORAGE_KEY = "bcentral.settings";
+const STORAGE_NAME = "bcentral.settings";
 const DEVICE = "01JB8ZK3QX9V2M4N6P8R0T2W4Y";
 const BOX = "https://gvf.box.bcentral.dk";
 
 // The device id must be a ULID exactly as the contract defines one.
 function contractUlidPattern(): RegExp {
-  const text = readFileSync(new URL("../../../contract/journal.schema.json", import.meta.url), "utf8");
+  const text = readFileSync(
+    new URL("../../../contract/journal.schema.json", import.meta.url),
+    "utf8",
+  );
   const schema = JSON.parse(text) as { $defs: { ulid: { pattern: string } } };
   return new RegExp(schema.$defs.ulid.pattern);
 }
@@ -55,7 +58,10 @@ describe("settings", () => {
   });
 
   it("drops a device id that no hub minted (an earlier version's own, with no origin)", async () => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ deviceId: DEVICE, operatorName: "Thomas" }));
+    localStorage.setItem(
+      STORAGE_NAME,
+      JSON.stringify({ deviceId: DEVICE, operatorName: "Thomas" }),
+    );
     const { settings } = await loadSettings();
     expect(settings.deviceId).toBe("");
     expect(settings.enrolledOn).toBeNull();
@@ -84,26 +90,26 @@ describe("settings", () => {
   });
 
   it("recovers from a damaged record with defaults", async () => {
-    localStorage.setItem(STORAGE_KEY, "{not json");
+    localStorage.setItem(STORAGE_NAME, "{not json");
     const { settings } = await loadSettings();
     expect(settings.operatorName).toBe("");
     expect(settings.deviceId).toBe("");
   });
 
   it("falls back to the default when the stored blind time is not a positive integer", async () => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ blindAfterMinutes: 0 }));
+    localStorage.setItem(STORAGE_NAME, JSON.stringify({ blindAfterMinutes: 0 }));
     expect((await loadSettings()).settings.blindAfterMinutes).toBe(15);
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ blindAfterMinutes: "20" }));
+    localStorage.setItem(STORAGE_NAME, JSON.stringify({ blindAfterMinutes: "20" }));
     expect((await loadSettings()).settings.blindAfterMinutes).toBe(15);
   });
 
   it("keeps only strings in the additional hubs", async () => {
     localStorage.setItem(
-      STORAGE_KEY,
+      STORAGE_NAME,
       JSON.stringify({ additionalHubs: ["https://a.example", 3, "", null] }),
     );
     expect((await loadSettings()).settings.additionalHubs).toEqual(["https://a.example"]);
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ additionalHubs: "https://a.example" }));
+    localStorage.setItem(STORAGE_NAME, JSON.stringify({ additionalHubs: "https://a.example" }));
     expect((await loadSettings()).settings.additionalHubs).toEqual([]);
   });
 
@@ -133,7 +139,7 @@ describe("settings", () => {
 
   it("falls back to normal size and no high contrast when the stored values are not valid", async () => {
     for (const bad of ["huge", 18, null, true]) {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ fontSize: bad, highContrast: "yes" }));
+      localStorage.setItem(STORAGE_NAME, JSON.stringify({ fontSize: bad, highContrast: "yes" }));
       const { settings } = await loadSettings();
       expect(settings.fontSize).toBe("normal");
       expect(settings.highContrast).toBe(false);
@@ -141,7 +147,7 @@ describe("settings", () => {
   });
 
   it("drops a stored device id that is not a ULID, origin or not", async () => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ deviceId: "not-a-ulid", enrolledOn: BOX }));
+    localStorage.setItem(STORAGE_NAME, JSON.stringify({ deviceId: "not-a-ulid", enrolledOn: BOX }));
     const { settings } = await loadSettings();
     expect(settings.deviceId).toBe("");
     expect(settings.enrolledOn).toBeNull();

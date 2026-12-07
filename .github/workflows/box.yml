@@ -9,6 +9,9 @@
 # The hub image the box carries is ghcr.io/<owner>/bcentral-hub:<version>, which the Hub workflow
 # publishes on the same tag; this job waits for it to appear (at most 45 minutes) and then copies it
 # by digest. A dispatch names the hub tag to bake and the image version to stamp.
+#
+# Every action is pinned to a commit, the tag it was taken from in the comment beside it (P4-20);
+# .github/dependabot.yml proposes moves.
 
 name: Box
 
@@ -35,7 +38,7 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # The tools are not on the runner; the script builds box/check/Dockerfile and runs inside.
       - run: box/check.sh --docker
 
@@ -50,7 +53,7 @@ jobs:
     env:
       REGISTRY_IMAGE: ghcr.io/${{ github.repository_owner }}/bcentral-hub
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Versions
         id: versions
         run: |
@@ -91,7 +94,7 @@ jobs:
       - name: Verify the image
         run: |
           sudo box/verify-image.sh box/build/out/bcentral-box-*.img.xz | tee box/build/out/verify-image.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: bcentral-box-${{ steps.versions.outputs.box }}
           path: |

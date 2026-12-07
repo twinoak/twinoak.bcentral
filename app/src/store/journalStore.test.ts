@@ -18,7 +18,7 @@ import type { JournalEntry, NewJournalEntry } from "./types.ts";
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const INCIDENT = "01JB8ZK3QX9V2M4N6P8R0T2W4Z";
 const HANS = "01JB8ZK3QX9V2M4N6P8R0T2W50";
-const HANS_KEY = "7a".repeat(32);
+const HANS_PUBLIC_KEY_HEX = "7a".repeat(32);
 
 function note(text: string): NewJournalEntry {
   return { incidentId: INCIDENT, operator: "Thomas", type: "note", text };
@@ -273,7 +273,7 @@ describe("appendEntry", () => {
 
   it("a second message_in with the same dedupeKey returns the first and stores nothing", async () => {
     const store = await openTestStore();
-    const key = await dedupeKey(HANS_KEY, 1793214220, "R1");
+    const key = await dedupeKey(HANS_PUBLIC_KEY_HEX, 1793214220, "R1");
     const first = await store.appendEntry(messageIn("R1", key));
     const again = await store.appendEntry(messageIn("R1", key));
     expect(again).toStrictEqual(first);
@@ -282,7 +282,7 @@ describe("appendEntry", () => {
     expect(await store.entryByDedupeKey(key)).toStrictEqual(first);
 
     const other = await store.appendEntry(
-      messageIn("R1", await dedupeKey(HANS_KEY, 1793214221, "R1")),
+      messageIn("R1", await dedupeKey(HANS_PUBLIC_KEY_HEX, 1793214221, "R1")),
     );
     expect(other.id).not.toBe(first.id);
     expect(other.deviceSeq).toBe(2);
@@ -314,7 +314,7 @@ describe("queries", () => {
     const delivered = await store.appendEntry(statusChange(out.id, "delivered"));
     expect(await store.statusOf(out.id)).toBe("delivered");
     const inbound = await store.appendEntry(
-      messageIn("Alle ok", await dedupeKey(HANS_KEY, 1793214220, "Alle ok")),
+      messageIn("Alle ok", await dedupeKey(HANS_PUBLIC_KEY_HEX, 1793214220, "Alle ok")),
     );
     expect(await store.statusOf(out.id)).toBe("delivered");
     const aside = await store.appendEntry(note("phone call"));
@@ -435,7 +435,7 @@ describe("incidents and register", () => {
   it("createRegisterEntry and putRegisterEntry validate and store", async () => {
     const store = await openTestStore();
     const entry = await store.createRegisterEntry({
-      publicKey: HANS_KEY,
+      publicKey: HANS_PUBLIC_KEY_HEX,
       label: "Hans",
       origin: "adhoc",
       street: "Nørregade",
@@ -455,7 +455,7 @@ describe("incidents and register", () => {
     });
 
     await expect(
-      store.putRegisterEntry({ ...entry, publicKey: HANS_KEY.toUpperCase() }),
+      store.putRegisterEntry({ ...entry, publicKey: HANS_PUBLIC_KEY_HEX.toUpperCase() }),
     ).rejects.toThrow(ValidationError);
     await expect(
       store.createRegisterEntry({ publicKey: "7a", label: "x", origin: "issued" }),
@@ -481,7 +481,7 @@ describe("incidents and register", () => {
   it("exportEnvelope keeps drills and real incidents apart when scoped, and the drill file is named -drill (P1-05)", async () => {
     const store = await openTestStore();
     const hans = await store.createRegisterEntry({
-      publicKey: HANS_KEY,
+      publicKey: HANS_PUBLIC_KEY_HEX,
       label: "Hans",
       origin: "adhoc",
     });

@@ -1,10 +1,14 @@
 # The hub (P4-03): on every push and pull request, build and test the hub, scan the dependencies
-# for known vulnerabilities and the repository for secrets; on a version tag, build the
-# multi-arch image and push it to GHCR.
+# for known vulnerabilities and the repository for secrets, and test the git hooks; on a version
+# tag, build the multi-arch image and push it to GHCR.
 #
-# The security scans are the repository's (docs/security.md): `dotnet list package --vulnerable
-# --include-transitive` fails the job on High or Critical, and the gitleaks binary (not the
-# licensed GitHub action) runs over the whole history.
+# The security scans are the repository's (docs/security.md, SECURITY.md): `dotnet list package
+# --vulnerable --include-transitive` fails the job on High or Critical; the gitleaks binary (not
+# the licensed GitHub action), pinned and verified against the release's checksums by
+# .github/scripts/install-gitleaks.sh, runs over the whole history; and the `hooks` job commits
+# and pushes against .githooks/pre-commit and pre-push to prove they refuse a token-shaped value
+# (P4-20, .github/scripts/test-hooks.sh). Every action is pinned to a commit, the tag it was taken
+# from in the comment beside it; .github/dependabot.yml proposes moves.
 
 name: Hub
 
@@ -25,13 +29,13 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: app/package-lock.json
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           global-json-file: hub/global.json
       # The app build the hub's smoke test serves when present.
@@ -52,7 +56,7 @@ jobs:
   pebble:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: docker compose -f hub/dev/docker-compose.pebble.yml up --build --abort-on-container-exit --exit-code-from box
       - if: always()
         run: docker compose -f hub/dev/docker-compose.pebble.yml down -v --remove-orphans
@@ -60,8 +64,8 @@ jobs:
   vulnerabilities:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           global-json-file: hub/global.json
       - run: dotnet restore
@@ -80,45 +84,53 @@ jobs:
   secrets:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      # The gitleaks binary, pinned, over the whole history.
-      - name: gitleaks
-        env:
-          GITLEAKS_VERSION: "8.24.3"
-        run: |
-          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -o gitleaks.tar.gz
-          tar -xzf gitleaks.tar.gz gitleaks
-          ./gitleaks git --config .gitleaks.toml --redact --verbose --exit-code 1 .
+      # The gitleaks binary, pinned by version and digest and checked against the release's
+      # checksums file (.github/scripts/install-gitleaks.sh), over the whole history.
+      - run: .github/scripts/install-gitleaks.sh
+      - run: gitleaks git --config .gitleaks.toml --redact --verbose --exit-code 1 .
+
+  # The hooks are tested, not trusted (P4-20): the same gitleaks, `shellcheck -s sh` over the hooks,
+  # the executable bit in the index, then a repository with `core.hooksPath .githooks` set as
+  # README.md says, in which a token-shaped value is refused at the commit and at the push and a
+  # value that says not-real goes through.
+  hooks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: .github/scripts/install-gitleaks.sh
+      - run: shellcheck -x -S style .github/scripts/install-gitleaks.sh .github/scripts/test-hooks.sh
+      - run: .github/scripts/test-hooks.sh
 
   image:
     # Only a version tag publishes; the amd64 image is also built on every push to prove the
     # Dockerfile.
-    needs: [test, vulnerabilities, secrets]
+    needs: [test, vulnerabilities, secrets, hooks]
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         if: startsWith(github.ref, 'refs/tags/v')
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: ghcr.io/${{ github.repository_owner }}/bcentral-hub
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=sha
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: hub/Dockerfile

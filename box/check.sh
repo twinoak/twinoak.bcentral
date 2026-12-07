@@ -409,7 +409,7 @@ absent_check "udev: wlan-ap/wlan-up match the port, never a chipset" 'idVendor|i
 grep_check "udev: the rule says both adapters are welcome" 'AWUS036ACS.*AWUS036ACHM' box/udev/70-bcentral-wifi.rules
 
 echo "deploy (the internet hub and the admin workstation's scripts, P4-11)"
-for s in deploy/*.sh deploy/bcentral hub/dev/pebble/*.sh; do
+for s in deploy/*.sh deploy/bcentral hub/dev/pebble/*.sh .github/scripts/*.sh; do
 	check "$s" shellcheck -x -S style "$s"
 done
 check "deploy/nftables.conf (nft -c -f)" nft -c -f deploy/nftables.conf
@@ -459,6 +459,54 @@ check "deploy/Caddyfile (caddy validate)" env BCENTRAL_HOST=hub.bcentral.dk cadd
 check "the Pebble compose (docker compose config)" docker compose -f hub/dev/docker-compose.pebble.yml config --quiet
 grep_check "Pebble compose: images by digest" 'ghcr\.io/letsencrypt/pebble@sha256:' hub/dev/docker-compose.pebble.yml
 grep_check "workflow: the Pebble job runs in CI" 'docker-compose\.pebble\.yml up --build --abort-on-container-exit --exit-code-from box' .github/workflows/hub.yml
+
+echo "the repository (P4-20, SECURITY.md: the hooks, the workflows, the settings check)"
+# The hooks are POSIX sh; .github/scripts/test-hooks.sh commits and pushes against them and checks
+# the executable bit in the index (CI's hooks job — this container has no git — and by hand where
+# gitleaks is installed).
+check "shellcheck -s sh .githooks/pre-commit .githooks/pre-push" shellcheck -s sh .githooks/pre-commit .githooks/pre-push
+for hook in pre-commit pre-push; do
+	grep_check "$hook starts with #!/bin/sh" '^#!/bin/sh$' ".githooks/$hook"
+done
+grep_check "pre-commit: gitleaks over the staged changes with the repository's configuration" '^exec gitleaks git --pre-commit --staged --redact --no-banner --config \.gitleaks\.toml$' .githooks/pre-commit
+grep_check "pre-push: gitleaks over every commit of the range" 'gitleaks git --redact --no-banner --config \.gitleaks\.toml --log-opts="\$range" \.' .githooks/pre-push
+absent_check "gitleaks: the allowlist has no path entries" '^\s*paths\s*=' .gitleaks.toml
+grep_check "gitleaks: the allowlist is the not-real shape" "'''not-real'''" .gitleaks.toml
+# Every action pinned to a commit with the tag beside it; permissions at the top of every workflow;
+# gitleaks downloaded under its release name and checked against the release's checksums file.
+check "workflows: every uses: is a 40-hex commit with the tag in a comment" bash -c '! grep -hE "^\s*-?\s*uses:" .github/workflows/*.yml | grep -vE "uses: [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+$" | grep -q .'
+check "workflows: permissions: at the top of every workflow" bash -c 'for f in .github/workflows/*.yml; do grep -q "^permissions:" "$f" || { echo "$f"; exit 1; }; done'
+absent_check "workflows: no Pages deployment" 'deploy-pages|upload-pages-artifact|pages: write' .github/workflows/app.yml
+grep_check "workflows: the app job is check, lint, test, build, screenshots" '^\s*- run: npm run screenshots$' .github/workflows/app.yml
+grep_check "workflows: the hooks job runs the hook test" '^\s*- run: \.github/scripts/test-hooks\.sh$' .github/workflows/hub.yml
+grep_check "workflows: gitleaks installed by the verified script in both jobs" '^\s*- run: \.github/scripts/install-gitleaks\.sh$' .github/workflows/hub.yml
+grep_check "install-gitleaks: the release's checksums file with --ignore-missing" 'sha256sum -c --ignore-missing "\$checksums"' .github/scripts/install-gitleaks.sh
+grep_check "install-gitleaks: the tarball under its release name" '^asset="gitleaks_\$\{GITLEAKS_VERSION\}_linux_x64\.tar\.gz"$' .github/scripts/install-gitleaks.sh
+grep_check "install-gitleaks: the digest pinned beside the version" '^GITLEAKS_SHA256=\$\{GITLEAKS_SHA256:-[0-9a-f]{64}\}$' .github/scripts/install-gitleaks.sh
+grep_check "dependabot: github-actions keeps the pins moving" '^\s*- package-ecosystem: github-actions$' .github/dependabot.yml
+# check-repo-settings.sh against a fake gh: the four calls it makes, answered on or off.
+mkdir -p "$TMP/bin"
+cat > "$TMP/bin/gh" << 'FAKE_GH'
+#!/bin/bash
+# A fake gh for box/check.sh: answers the calls deploy/check-repo-settings.sh makes; FAKE_GH_OFF
+# names the one setting that is off (scanning, push, alerts, reporting).
+args="$*"
+off=${FAKE_GH_OFF:-}
+case "$args" in
+"auth status") exit 0 ;;
+*secret_scanning_push_protection.status*) if [ "$off" = push ]; then echo disabled; else echo enabled; fi ;;
+*secret_scanning.status*) if [ "$off" = scanning ]; then echo disabled; else echo enabled; fi ;;
+*/vulnerability-alerts*) if [ "$off" = alerts ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi ;;
+*/private-vulnerability-reporting*) if [ "$off" = reporting ]; then echo false; else echo true; fi ;;
+*) echo "fake gh: unexpected call: $args" >&2; exit 2 ;;
+esac
+FAKE_GH
+chmod 755 "$TMP/bin/gh"
+check "check-repo-settings.sh: all four on is exit 0" env PATH="$TMP/bin:$PATH" deploy/check-repo-settings.sh twinoak/twinoak.bcentral
+for off in scanning push alerts reporting; do
+	check "check-repo-settings.sh: $off off is exit 1" bash -c "! env PATH='$TMP/bin:$PATH' FAKE_GH_OFF=$off deploy/check-repo-settings.sh twinoak/twinoak.bcentral > /dev/null"
+done
+check "check-repo-settings.sh: a name that is not owner/repo is refused" bash -c "! env PATH='$TMP/bin:$PATH' deploy/check-repo-settings.sh 'not a repo' > /dev/null 2>&1"
 
 if [ "$failed" -ne 0 ]; then
 	echo "check: FAILED"
