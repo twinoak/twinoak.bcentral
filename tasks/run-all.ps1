@@ -149,10 +149,17 @@ function Commit-RunLog([string]$text) {
 function Reset-ToCleanMain([string]$id) {
   $current = Get-CurrentBranch
   $dirty = [bool](git -C $repo status --porcelain)
-  $stamp = (Get-Date).ToString("yyyyMMdd-HHmm")
+  $stamp = (Get-Date).ToString("yyyyMMdd-HHmmss")
   if ($dirty) {
     if ($current -eq "main") {
-      Invoke-Git @("checkout", "-b", "task/$id-failed-$stamp") | Out-Null
+      $name = "task/$id-failed-$stamp"
+      $n = 1
+      while (git -C $repo branch --list $name) { $n++; $name = "task/$id-failed-$stamp-$n" }
+      $b = Invoke-Git @("checkout", "-b", $name)
+      if ($b.code -ne 0 -or (Get-CurrentBranch) -ne $name) {
+        Write-RunLog "STOPPED: could not create $name to keep $id's leftover work: $($b.out)"
+        throw "run-all: could not create $name; main is dirty and nothing is committed on it. Fix by hand, then resume with -From."
+      }
     }
     Invoke-Git @("add", "-A") | Out-Null
     Invoke-Git @("commit", "-q", "-m", "WIP $id (failed attempt $stamp, kept by run-all)", "--no-verify") | Out-Null
@@ -212,6 +219,10 @@ function Invoke-Task([System.IO.FileInfo]$task, [string]$id, [int]$attempt, [str
   Write-Host $text
 
   if (($raw + "`n" + $stderr) -match "out of usage credits|usage limit|rate limit") { return Fail "out of credits" $log $tmpLog $minutes $true }
+  if (($raw + "`n" + $stderr) -match "does not support this model|Run 'claude update'") {
+    Write-RunLog "STOPPED at ${id}: the Claude Code CLI does not support model '$taskModel' - run 'claude update', then resume with -From $id. $($text.Trim())"
+    throw "run-all: the CLI does not support model '$taskModel' (claude update)."
+  }
   if ($exit -ne 0) { return Fail "session exited $exit" $log $tmpLog $minutes }
   $report = Join-Path $reportsDir "$id.md"
   if (-not (Test-Path $report)) { return Fail "no report" $log $tmpLog $minutes }
@@ -289,10 +300,10 @@ try {
       $result = Invoke-Task $task $id $attempt $previousLog
       if ($result.ok) { break }
       if ($result.credits) {
-        Write-RunLog "$id attempt $attempt paused: out of credits after $($result.minutes) min - log: $($result.log)"
         Reset-ToCleanMain $id
         Rename-StaleBranches $id
         Keep-AttemptLog $result
+        Write-RunLog "$id attempt $attempt paused: out of credits after $($result.minutes) min - log: $($result.log)"
         Commit-RunLog "$id paused"
         if ($result.minutes -gt 0) { $previousLog = $result.log }
         if ($waitedMinutes -ge ($CreditWaitMaxHours * 60)) { $outOfCredits = $true; break }
@@ -301,10 +312,10 @@ try {
         $waitedMinutes += $CreditWaitMinutes
         continue
       }
-      Write-RunLog "$id attempt $attempt FAILED ($($result.why)) after $($result.minutes) min - log: $($result.log)"
       Reset-ToCleanMain $id
       Rename-StaleBranches $id
       Keep-AttemptLog $result
+      Write-RunLog "$id attempt $attempt FAILED ($($result.why)) after $($result.minutes) min - log: $($result.log)"
       Commit-RunLog "$id attempt $attempt failed"
       $previousLog = $result.log
       $attempt++
