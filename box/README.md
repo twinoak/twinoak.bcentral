@@ -122,12 +122,21 @@ uplink"): the hub reads the companion radio's GNSS-disciplined clock once a minu
 reading to `/data/hub/companion-clock.json` (the contract's `CompanionClock`); every 2 s the agent
 takes a new reading (by its `sampledAt`) and, when it is believable, hands it to `chrony` as one
 sample on the `SOCK` reference clock `/run/chrony.meshcore.sock` (`box/chrony/bcentral.conf`,
-`refid GNSS`, precision a tenth, poll 6 to match the hub's period): the hub's time at the reading
-as the sample's time, the companion's offset as the sample's offset. Believable means the
-companion reports a GNSS fix, or — the firmware the hub speaks today reports no fix — the fix is
-`unknown` and the reading is within 2 s of a box clock `chronyc tracking` has a reference for (an
-NTP server, the GNSS clock itself, or the RTC-backed orphan source; never "not synchronised"), so
-a companion that lost its clock after a week without power is refused and nothing is claimed.
+`refid GNSS`, precision a tenth, poll 6 to match the hub's period, `filter 1` so each reading
+counts): the hub's time at the reading as the sample's time, the companion's offset as the
+sample's offset. Believable is the firmware's word on its GNSS fix, which the hub asks for with
+every reading (P5-06, `hub/README.md`): a **fix** is fed whatever the box's own clock says — a
+box whose RTC battery is dead has chrony step to the companion's time (`makestep 1 3`); **no
+fix** is never fed, however well the companion agrees with the box (it is then the box's own
+time coming back); and when the firmware **says nothing** (an older build: the fix is `unknown`)
+the reading is fed only within 2 s of a box clock `chronyc tracking` has a reference for (an NTP
+server, the GNSS clock itself, or the RTC-backed orphan source; never "not synchronised"), so a
+companion that lost its clock after a week without power is refused and nothing is claimed.
+chrony's `SOCK` sample has no field for a fix: the fix is said by sending the sample and its
+absence by sending none, after which the reference goes unreachable and chrony falls back.
+Checked against chronyd 4.6.1 in the check container (`tasks/phase-5/reports/P5-06.md`): one
+sample a minute an hour ahead of the box, `Selected source GNSS` 3 min 12 s after the first
+sample, then `System clock wrong by 3600.400000 seconds` — the step.
 `chrony` prefers NTP while the uplink is up and compares the two; without it the box runs on the
 GNSS reference; the hub reads `time.source` back from `status.json` and stamps its entries `ntp`
 while chrony is synchronised (`hub/README.md`). The verdict is logged when it changes.

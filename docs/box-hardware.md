@@ -90,9 +90,20 @@ companion's clock, and the companion protocol exposes that clock (`CMD_GET_DEVIC
 hub reads it once a minute and the box agent feeds it to `chrony` as a `SOCK` reference clock
 (`refid GNSS`), so the box's `clockTrust` stays `ntp`-class offline and the laptops at the table
 take their clock from the box (built by P4-15: `contract/sync-protocol.md` "Time",
-`box/README.md`, `hub/README.md`). The companion protocol the hub speaks reports no GNSS fix, so
-a reading is believed only within 2 s of the RTC-backed clock until a firmware frame says
-otherwise; the RTC battery is therefore what makes the GNSS clock usable after a long power cut.
+`box/README.md`, `hub/README.md`). The hub asks the firmware for its fix with every reading
+(P5-06: the CLI line `gps fix` over the companion protocol, firmware protocol 14 or later), and a
+reading with a fix is believed whatever the box's own clock says — so a box whose RTC battery is
+dead steps to GNSS time once the T096 has found the satellites, and the RTC battery is what
+carries the time while it has not (indoors, the first minutes after power-on). A firmware older
+than that says nothing about a fix; its readings are believed only within 2 s of the RTC-backed
+clock, and for such a build the RTC battery is still what makes the GNSS clock usable after a
+long power cut.
+
+Two things on the T096 itself, set once when the kit is built (the phone app's settings, or the
+firmware's CLI): **GNSS on** (`gps on`; the firmware's default is off, and it keeps the setting)
+and **continuous** (`gps period 0`, the default: with a period set the receiver sleeps between
+acquisitions and the firmware then reports "a fix earlier", which the box does not take as a
+fix). `gps fix` on the CLI says what the hub will be told.
 
 ## Open
 

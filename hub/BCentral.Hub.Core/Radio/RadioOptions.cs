@@ -92,6 +92,14 @@ public sealed class RadioOptions
     // feeds chrony on the box).
     public static readonly TimeSpan DefaultClockSamplePeriod = TimeSpan.FromSeconds(60);
 
+    // How long the firmware must have reported a fix before the hub calls the companion's clock
+    // GNSS time (P5-06). The firmware writes GNSS time into its clock only once the fix has been
+    // valid for three of its one-second ticks (MicroNMEALocationProvider.h, updateTime:
+    // `time_valid > 2`), so a fix seen for the first time may sit beside a clock that has not
+    // been set yet; ten seconds is that with room, and with a reading a minute it means "the
+    // fix was there at the reading before this one too".
+    public static readonly TimeSpan DefaultGnssFixSettle = TimeSpan.FromSeconds(10);
+
     // The link check of a blind radio (P5-04, open-questions 3.4): how long CMD_GET_DEVICE_TIME may
     // go unanswered before the port is reopened.
     public static readonly TimeSpan DefaultLinkCheckTimeout = TimeSpan.FromSeconds(3);
@@ -128,6 +136,8 @@ public sealed class RadioOptions
     public TimeSpan ClockSamplePeriod { get; init; } = DefaultClockSamplePeriod;
 
     public TimeSpan LinkCheckTimeout { get; init; } = DefaultLinkCheckTimeout;
+
+    public TimeSpan GnssFixSettle { get; init; } = DefaultGnssFixSettle;
 
     // What CMD_APP_START announces.
     public string AppName { get; init; } = "BCentral";

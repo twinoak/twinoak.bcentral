@@ -41,6 +41,7 @@ public sealed class CompanionScript
     private readonly List<byte> commands = [];
     private readonly List<string> removed = [];
     private readonly Queue<byte[]> messages = new();
+    private readonly List<string> cliLines = [];
     private uint time;
 
     public CompanionScript()
@@ -57,6 +58,11 @@ public sealed class CompanionScript
     public string FirmwareBuildDate { get; set; } = "19 Feb 2025";
     public string Model { get; set; } = "Fake companion";
     public byte ProtocolVersion { get; set; } = 7;
+
+    // What the CLI answers to `gps fix` (CompanionFrames.Gnss*), from protocol 14 on
+    // (CMD_RUN_CLI_COMMAND; an older firmware answers ERR 1 to the command itself). Null is a
+    // CLI without the gps commands: "Unknown command".
+    public string? GnssFixLine { get; set; }
 
     // The contact table's capacity (DeviceInfo.maxContacts); CMD_ADD_UPDATE_CONTACT beyond it
     // answers ERR 3 (table full). Even, as the firmware reports it halved.
@@ -137,6 +143,52 @@ public sealed class CompanionScript
     }
 
     public int Syncs { get; private set; }
+
+    // The CLI lines received through CMD_RUN_CLI_COMMAND, in order.
+    public IReadOnlyList<string> CliLines
+    {
+        get
+        {
+            lock (gate)
+            {
+                return [.. cliLines];
+            }
+        }
+    }
+
+    // The GNSS receiver by a word (the console app's `gnss` command): fix | earlier | never |
+    // absent, each the firmware's reply line and protocol 14; `unknown` is a firmware that
+    // reports nothing (protocol 7 again). False for any other word.
+    public bool SetGnss(string word)
+    {
+        string? line;
+        switch (word)
+        {
+            case "fix":
+                line = CompanionFrames.GnssFixNow;
+                break;
+            case "earlier":
+                line = CompanionFrames.GnssFixEarlier;
+                break;
+            case "never":
+                line = CompanionFrames.GnssNoFixSearching;
+                break;
+            case "absent":
+                line = CompanionFrames.GnssNoReceiver;
+                break;
+            case "unknown":
+                line = null;
+                break;
+            default:
+                return false;
+        }
+        lock (gate)
+        {
+            GnssFixLine = line;
+            ProtocolVersion = line is null ? (byte)7 : Wire.CliProtocolVersion;
+        }
+        return true;
+    }
 
     public void AddContact(Contact contact)
     {
@@ -253,6 +305,15 @@ public sealed class CompanionScript
                     return Answer.Of(AddOrUpdate(payload));
                 case Cmd.RemoveContact:
                     return Answer.Of(Remove(payload));
+                case Cmd.RunCliCommand when ProtocolVersion >= Wire.CliProtocolVersion && payload.Length >= 3:
+                    {
+                        // MyMesh.cpp:1107-1120: the text after the code is the command line; a line
+                        // no handler takes is answered "Unknown command".
+                        var line = System.Text.Encoding.ASCII.GetString(payload.AsSpan(1));
+                        cliLines.Add(line);
+                        var reply = line == GnssFixReply.Command && GnssFixLine is not null ? GnssFixLine : CompanionFrames.CliUnknownCommand;
+                        return Answer.Of(CompanionFrames.CliReplyFrame(reply));
+                    }
                 default:
                     return Answer.Of(CompanionFrames.ErrFrame(ErrCode.UnsupportedCmd));
             }

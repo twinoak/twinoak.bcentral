@@ -1132,6 +1132,22 @@ public sealed class RadioTests
         Assert.Equal(ClockTrusts.Unknown, Fields.String(me, "clockTrust"));
     }
 
+    // P5-06: what the firmware says about its fix reaches /radio/state and the agent's file as a
+    // boolean — here "no fix since start", so false in both, in the contract's shape.
+    [Fact]
+    public async Task The_firmware_s_word_on_the_GNSS_fix_is_in_the_state_and_in_the_agent_s_file()
+    {
+        await using var rig = await RadioRig.StartAsync(script => script.SetGnss("never"));
+        await Wait.Until(() => rig.Supervisor.State.CompanionClock is not null, "the clock to be read");
+        var companionClock = (JsonObject)(await rig.State())["companionClock"]!;
+        Assert.False(companionClock["gnssFix"]!.GetValue<bool>());
+        Assert.Null(rig.Hub.Services.GetRequiredService<OpenApiContract>().Check("CompanionClock", companionClock));
+        var files = rig.Hub.Services.GetRequiredService<BoxFiles>();
+        await Wait.Until(() => files.Exists(files.CompanionClock), "the companion clock file for the agent");
+        Assert.False(files.ReadJson(files.CompanionClock)!["gnssFix"]!.GetValue<bool>());
+        Assert.Contains("gps fix", rig.Script.CliLines);
+    }
+
     [Fact]
     public async Task The_state_reads_as_the_contract_s_RadioState()
     {

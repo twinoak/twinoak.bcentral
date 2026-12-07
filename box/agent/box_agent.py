@@ -128,7 +128,9 @@ POWER_HISTORY_STEP_SECONDS = 60
 SCAN_SECONDS = 30
 DEFAULT_POWER_OFF_PERCENT = 10
 SHUTDOWN_GRACE_SECONDS = 20
-# A companion reading with an unknown GNSS fix is believed only this close to the box's clock.
+# A companion reading whose GNSS fix is not known — a firmware that does not report one, or a fix
+# the hub has seen for less than its settle time (P5-06) — is believed only this close to the
+# box's clock. A reported fix needs no such agreement; a reported "no fix" is never fed.
 GNSS_AGREEMENT_SECONDS = 2.0
 DEFAULT_DOMAIN = "bcentral.dk"
 I2C_SLAVE = 0x0703

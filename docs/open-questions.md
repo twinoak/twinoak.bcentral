@@ -79,7 +79,7 @@ questions marked *staff* need the association, not the maintainer.
 | 3.15 | Task branches triggering CI? (P4-20) | `main` and pull requests | **Yes for `task/**`**: check, lint, unit tests and hub tests on every push; e2e, Pebble and the image on `main` and PRs (P5-07) |
 | 3.16 (staff) | Who holds the private half of the internet hub's backup key, and where is it written? (P4-11) | "With the kit's paper" | The association decides; the drill checklist carries the line |
 | 3.17 | The setup passphrase `bcentral-setup` on every kit label? (P4-08) | A fixed word in three places | **Kept** — presence (the button) is the control, not the word |
-| 3.18 | Which companion command reports the GNSS fix? (P4-15) | Unknown: `gnssFix` is null, the 2-second rule stands in | **Looked up in the MeshCore firmware source** (P5-06 runs with `meshguide.dk` added to the session) |
+| 3.18 | Which companion command reports the GNSS fix? (P4-15) | Unknown: `gnssFix` is null, the 2-second rule stands in | **Looked up in the MeshCore firmware source** (P5-06 runs with `meshguide.dk` added to the session). **Answered 2026-12-07 (P5-06):** the CLI line `gps fix` through `CMD_RUN_CLI_COMMAND` (66), firmware protocol 14 and later; `gnssFix` is `true`/`false` from its reply, `null` and the 2-second rule only for a firmware that does not answer. Not yet tried against a real T096 (`docs/manual-acceptance.md` §8) |
 | 3.19 | The deSEC token never expires (P4-11) | No rotation | **A yearly line on the maintenance list** (`docs/drill-checklist.md`), not code |
 | 3.20 | AAAA records for boxes? (P4-11) | `A` only | **Kept**: the box's wifi is IPv4 only |
 

@@ -2584,13 +2584,20 @@ components:
         `CMD_GET_DEVICE_TIME` on connect and every 60 s and notes the hub's own time at the
         answer. `offsetMs` is the companion's time minus the hub's, in milliseconds; the companion
         reports whole seconds, so its second is taken at its middle (+500 ms), the same rule as
-        the board's reading of the `Date` header. `gnssFix` is `true` or `false` when the companion's
-        firmware reports whether its GNSS has a fix, else `null` — the same three values as
-        `BoxStatus.time.gnssFix`, which is this reading copied by the agent (one shape since
-        P5-02; the word `unknown` is gone from the API). The box agent feeds the reading to
-        `chrony` as the GNSS reference clock when the fix is `true`, or when it is not known and
-        the reading agrees with the box's clock within 2 s. The hub stops setting the
-        companion's clock from the box while `gnssFix` is `true`.
+        the board's reading of the `Date` header. `gnssFix` is what the companion's firmware says
+        about its GNSS receiver at the reading (P5-06): the hub asks it `gps fix` through the
+        firmware's CLI command (companion protocol 14 and later). `true`: a fix now, reported for
+        at least 10 s — the firmware writes GNSS time into its clock three seconds after the fix,
+        so only then is the clock that was read GNSS time. `false`: no fix now, none since the
+        companion started, or no receiver. `null`: not known — a firmware that does not answer
+        the question (an older build), or a fix reported for less than 10 s. The same three
+        values as `BoxStatus.time.gnssFix`, which is this reading copied by the agent (one shape
+        since P5-02; the word `unknown` is gone from the API). The box agent feeds the reading
+        to `chrony` as the GNSS reference clock when the fix is `true`, whatever the box's own
+        clock says; never when it is `false`; and when it is `null` only if the box's clock has
+        a reference and the reading agrees with it within 2 s — that rule is for the firmware
+        that says nothing, and stays for it. The hub does not set the companion's clock from
+        the box while the firmware reports a fix.
       properties:
         epochSeconds:
           type: integer
@@ -2605,7 +2612,7 @@ components:
           description: Companion minus hub, milliseconds (the companion's second at its middle).
         gnssFix:
           type: ["boolean", "null"]
-          description: "`true` / `false` as the firmware reports it; `null` while it reports nothing."
+          description: "`true` / `false` as the firmware reports it (`true` once a fix has been reported for 10 s); `null` while it reports nothing or the fix is newer than that."
       required: [epochSeconds, sampledAt, offsetMs, gnssFix]
       additionalProperties: false
 
@@ -3187,7 +3194,8 @@ components:
             is the companion's clock fed as a reference clock (P4-15), `ntp` for a server, `rtc`
             for chrony's orphan local source (the RTC-backed clock, stratum 10), `none` when not
             synchronised. `gnssFix` and `companionOffsetSeconds` come from the hub's latest
-            companion clock reading (`RadioState.companionClock`; null when there is none),
+            companion clock reading (`RadioState.companionClock`; null when there is none) —
+            `gnssFix` is the firmware's own word on its GNSS fix since P5-06, see `CompanionClock` —
             `gnssFedAt` is when the agent last handed a reading to chrony, `gnssOffsetMs` the
             GNSS reference clock's last sample offset as `chronyc sources` reports it.
           properties:

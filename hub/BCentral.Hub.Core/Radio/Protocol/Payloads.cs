@@ -39,6 +39,19 @@ public static class Payloads
         return [Cmd.SetDeviceTime, .. Bytes.U32(epochSeconds)];
     }
 
+    // CMD_RUN_CLI_COMMAND (MyMesh.cpp, protocol 14+): code, the command line as text — no
+    // terminator, the firmware adds the NUL itself and wants at least two characters of text
+    // (`len >= 3`). The answer is RESP_CODE_CLI_REPLY with the CLI's reply line.
+    public static byte[] CliCommand(string command)
+    {
+        var text = Encoding.ASCII.GetBytes(command);
+        if (text.Length < 2 || text.Length > Wire.MaxTextLength)
+        {
+            throw new ArgumentException($"a CLI command is 2 to {Wire.MaxTextLength} bytes, not {text.Length}");
+        }
+        return [Cmd.RunCliCommand, .. text];
+    }
+
     public static byte[] SyncNextMessage()
     {
         return [Cmd.SyncNextMessage];

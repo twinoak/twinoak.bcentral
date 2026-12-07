@@ -24,6 +24,11 @@ public static class Wire
     // (RESP_CODE_*_V3) once it has seen this in CMD_DEVICE_QUERY / CMD_APP_START.
     public const byte AppTargetVersion = 3;
 
+    // The firmware protocol version (DeviceInfo.FirmwareVer, FIRMWARE_VER_CODE in MyMesh.h) from
+    // which the companion runs its CLI over the companion protocol (CMD_RUN_CLI_COMMAND, "V14+" in
+    // MyMesh.cpp). The hub asks an older firmware nothing it cannot answer.
+    public const byte CliProtocolVersion = 14;
+
     public const int PubKeySize = 32;
     public const int PubKeyPrefixSize = 6;
     public const int MaxPathSize = 64;
@@ -57,6 +62,7 @@ public static class Cmd
     public const byte GetBattAndStorage = 20;
     public const byte SetTuningParams = 21;
     public const byte DeviceQuery = 22;
+    public const byte RunCliCommand = 66;
 }
 
 // Responses, companion → app, to the last command.
@@ -80,6 +86,7 @@ public static class Resp
     public const byte Disabled = 15;
     public const byte ContactMsgRecvV3 = 16;
     public const byte ChannelMsgRecvV3 = 17;
+    public const byte CliReply = 29;
 }
 
 // Pushes, companion → app, unsolicited. Everything >= 0x80.

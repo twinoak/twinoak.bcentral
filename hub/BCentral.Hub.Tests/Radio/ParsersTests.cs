@@ -142,4 +142,57 @@ public sealed class ParsersTests
         Assert.Equal(Payloads.AppStart("x")[1], Payloads.DeviceQuery()[1]);
         Assert.Equal(Resp.SelfInfo, SelfInfoFrame()[0]);
     }
+
+    // P5-06: the firmware's answer to the CLI line `gps fix` (CMD_RUN_CLI_COMMAND 66 →
+    // RESP_CODE_CLI_REPLY 29), every line CommonGpsPrefs.cpp:118-146 can print.
+    [Fact]
+    public void GnssFixReply_is_code_29_and_the_reply_line_byte_for_byte()
+    {
+        Assert.Equal(29, Resp.CliReply);
+        Assert.Equal(
+            [29, 0x3e, 0x20, 0x4e, 0x6f, 0x20, 0x66, 0x69, 0x78],
+            CliReplyFrame(GnssNoFix));
+        Assert.Equal(new GnssFixReply(GnssFixState.Never, null), GnssFixReply.Parse([29, 0x3e, 0x20, 0x4e, 0x6f, 0x20, 0x66, 0x69, 0x78]));
+    }
+
+    [Fact]
+    public void GnssFixReply_reads_a_fix_now_an_earlier_fix_no_fix_and_no_receiver()
+    {
+        Assert.Equal(new GnssFixReply(GnssFixState.Current, 7), GnssFixReply.Parse(CliReplyFrame(GnssFixNow)));
+        Assert.Equal(new GnssFixReply(GnssFixState.Current, 12), GnssFixReply.Parse(CliReplyFrame("> Fix (12 sat): -33.868800, -151.209300")));
+        Assert.Equal(new GnssFixReply(GnssFixState.Earlier, 6), GnssFixReply.Parse(CliReplyFrame(GnssFixEarlier)));
+        Assert.Equal(new GnssFixReply(GnssFixState.Earlier, 5), GnssFixReply.Parse(CliReplyFrame(GnssFixEarlierSearching)));
+        Assert.Equal(new GnssFixReply(GnssFixState.Earlier, 4), GnssFixReply.Parse(CliReplyFrame("> Fix 45s ago (4 sat): 55.676098, 12.568337")));
+        Assert.Equal(new GnssFixReply(GnssFixState.Never, null), GnssFixReply.Parse(CliReplyFrame(GnssNoFix)));
+        Assert.Equal(new GnssFixReply(GnssFixState.Never, null), GnssFixReply.Parse(CliReplyFrame(GnssNoFixSearching)));
+        Assert.Equal(new GnssFixReply(GnssFixState.NoReceiver, null), GnssFixReply.Parse(CliReplyFrame(GnssNoReceiver)));
+        Assert.Equal(new GnssFixReply(GnssFixState.NotReported, null), GnssFixReply.Parse(CliReplyFrame(CliUnknownCommand)));
+    }
+
+    [Theory]
+    [InlineData("> Fix")]
+    [InlineData("> Fix (7 sat)")]
+    [InlineData("> Fix (7 sat): 55.676098")]
+    [InlineData("> Fix (seven sat): 55.676098, 12.568337")]
+    [InlineData("> Fix (7 sat): 55.676098, 12.568337 ")]
+    [InlineData("> fix (7 sat): 55.676098, 12.568337")]
+    [InlineData("> Fix 12 ago (6 sat): 55.676098, 12.568337")]
+    [InlineData("> Fix (99999999999 sat): 55.676098, 12.568337")]
+    [InlineData("> No fix yet")]
+    [InlineData("> No fix\n")]
+    [InlineData("> on, active, 7 sats 2s ago, continuous")]
+    [InlineData("OK")]
+    [InlineData("xx|> No fix")]
+    public void GnssFixReply_rejects_any_other_line(string line)
+    {
+        Assert.Throws<FrameException>(() => GnssFixReply.Parse(CliReplyFrame(line)));
+    }
+
+    [Fact]
+    public void GnssFixReply_rejects_the_wrong_code_and_an_empty_reply()
+    {
+        Assert.Throws<FrameException>(() => GnssFixReply.Parse(OkFrame()));
+        Assert.Throws<FrameException>(() => GnssFixReply.Parse([Resp.CliReply]));
+        Assert.Throws<FrameException>(() => GnssFixReply.Parse([]));
+    }
 }

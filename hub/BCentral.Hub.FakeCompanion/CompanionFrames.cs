@@ -160,6 +160,24 @@ public static class CompanionFrames
         return [Resp.CurrTime, .. U32(epochSeconds)];
     }
 
+    // RESP_CODE_CLI_REPLY: code, the CLI's reply line (layout in GnssFixReply).
+    public static byte[] CliReplyFrame(string line)
+    {
+        return [Resp.CliReply, .. Encoding.ASCII.GetBytes(line)];
+    }
+
+    // The firmware's answers to the CLI line `gps fix`, written out from the snprintf formats of
+    // src/helpers/CommonGpsPrefs.cpp:118-146 (MeshCore a2921870) — "%d sat", "%.6f, %.6f", ages
+    // and acquisition times as formatDuration prints them ("45s", "12m", "3h"). No capture from a
+    // radio: the manual acceptance records one. The position is Rådhuspladsen, nobody's home.
+    public const string GnssFixNow = "> Fix (7 sat): 55.676098, 12.568337";
+    public const string GnssFixEarlier = "> Fix 12m ago (6 sat): 55.676098, 12.568337";
+    public const string GnssFixEarlierSearching = "> Fix 3h ago (5 sat), acq 45s: 55.676098, 12.568337";
+    public const string GnssNoFix = "> No fix";
+    public const string GnssNoFixSearching = "> No fix, acq 12m";
+    public const string GnssNoReceiver = "Error, gps provider not found";
+    public const string CliUnknownCommand = "Unknown command";
+
     public static byte[] OkFrame()
     {
         return [Resp.Ok];

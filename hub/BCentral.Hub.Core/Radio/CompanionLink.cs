@@ -411,6 +411,15 @@ public sealed class CompanionLink
         return CurrentTime.Parse(frame);
     }
 
+    // What the firmware says about its GNSS fix (P5-06): the CLI line `gps fix` through
+    // CMD_RUN_CLI_COMMAND. A firmware older than Wire.CliProtocolVersion answers ERR
+    // (CompanionErrorException); the caller does not ask one.
+    public async Task<GnssFixReply> GetGnssFixAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+    {
+        var frame = await CommandAsync(Payloads.CliCommand(GnssFixReply.Command), [Resp.CliReply], timeout, cancellationToken);
+        return GnssFixReply.Parse(frame);
+    }
+
     // Sets the companion's clock and reads it back; the caller logs the result.
     public async Task<SetTimeResult> SetTimeAsync(uint epochSeconds, TimeSpan? timeout = null, CancellationToken cancellationToken = default)
     {

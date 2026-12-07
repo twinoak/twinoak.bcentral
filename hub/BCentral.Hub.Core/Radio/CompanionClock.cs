@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using BCentral.Hub.Core.Journal;
+using BCentral.Hub.Core.Radio.Protocol;
 
 namespace BCentral.Hub.Core.Radio;
 
@@ -7,7 +8,9 @@ namespace BCentral.Hub.Core.Radio;
 // CMD_GET_DEVICE_TIME answers whole seconds; the companion's second is taken at its middle
 // (+500 ms) — the same rule as the app's reading of the Date header — so OffsetMs is the best
 // estimate of companion minus hub at SampledAt. MonotonicMs is Stopwatch time at the reading,
-// for ages that must not move when the system clock is stepped.
+// for ages that must not move when the system clock is stepped. GnssFix is what the firmware
+// said about its GNSS fix at this reading (CompanionClockRules.FixOf): true, false, or null when
+// it said nothing.
 public sealed record CompanionClockSample(uint EpochSeconds, DateTimeOffset SampledAt, long MonotonicMs, bool? GnssFix)
 {
     public const string FixUnknown = "unknown";
@@ -55,5 +58,25 @@ public static class CompanionClockRules
     public static bool ShouldSetCompanionClock(bool? gnssFix, HostTimeReading host)
     {
         return gnssFix != true && host.Source == HostTimeSource.Ntp;
+    }
+
+    // CompanionClockSample.GnssFix from the firmware's answer to `gps fix` (P5-06), nothing else:
+    //   no answer (a firmware before the CLI, or one that does not know the command)  → null, not known
+    //   no receiver, no fix since start, or a fix that is gone                         → false
+    //   a fix now, reported for less than `settle`                                     → null
+    //   a fix now, reported for `settle` or longer                                     → true
+    // The wait is the firmware's own: it writes GNSS time into its clock only after the fix has
+    // been valid for three seconds (RadioOptions.DefaultGnssFixSettle), and `true` is what lets a
+    // box with no clock of its own step to the companion's — so `true` must mean the clock that
+    // was read is GNSS time, not only that the receiver sees the sky. `currentFor` is how long
+    // the unbroken run of "fix now" answers has lasted on this link; null when there is none.
+    public static bool? FixOf(GnssFixState? said, TimeSpan? currentFor, TimeSpan settle)
+    {
+        return said switch
+        {
+            null or GnssFixState.NotReported => null,
+            GnssFixState.Current => currentFor is not null && currentFor.Value >= settle ? true : null,
+            _ => false,
+        };
     }
 }
