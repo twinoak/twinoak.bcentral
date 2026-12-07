@@ -3,10 +3,12 @@
 # swapping the plugs swaps the roles. ID_PATH is imported here so this file can run at 70, before
 # 75-net-description and 80-net-setup-link.
 #
-# The paths below are the Pi 5's two xHCI controllers (RP1), each of which has one blue USB 3 port
-# and one black USB 2 port; a USB 2.0 device such as the AWUS036ACHM in a blue port enumerates on
-# the controller's USB 2 root hub as port 1. VERIFY ON THE REAL PI (manual acceptance): plug one
-# adapter into the port labelled AP and run
+# The rule matches the port, not the chipset: an AWUS036ACS (rtw88_8821au) and an AWUS036ACHM
+# (mt76x0u) get the same name in the same port, and the two may be mixed (docs/box-hardware.md).
+# The paths below are the Pi 5's two xHCI controllers (RP1), each of which
+# has one blue USB 3 port and one black USB 2 port; a USB 2.0 device such as either adapter in a
+# blue port enumerates on the controller's USB 2 root hub as port 1. VERIFY ON THE REAL PI (manual
+# acceptance): plug one adapter into the port labelled AP and run
 #   udevadm info -q property /sys/class/net/wl* | grep -E 'ID_PATH=|INTERFACE='
 # then correct the two ID_PATH values here if they differ, and keep the port labels in step.
 #

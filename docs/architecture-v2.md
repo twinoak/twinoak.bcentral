@@ -110,7 +110,8 @@ with a code (`docs/security.md`, "Two passwords"). A host-side **box agent** app
 portal saves (hostapd, dnsmasq, NetworkManager, Caddy) and writes `/data/status.json`; the hub
 container itself never touches the host.
 
-- Raspberry Pi OS Lite 64-bit (Bookworm, arm64); **root filesystem read-only (overlay)**; the journal, certs and
+- Raspberry Pi OS Lite 64-bit (Debian 13 "trixie", arm64, kernel 6.18 LTS — since P4-19; P4-08
+  built on Bookworm/6.12); **root filesystem read-only (overlay)**; the journal, certs and
   hub data on a separate partition or a small USB SSD; hardware watchdog on. SD-card death on
   power loss is the classic failure and is designed out, not hoped away.
 - `hostapd` (AP on `wlan-ap`, a USB adapter), `dnsmasq` (DHCP; answers the box name locally,

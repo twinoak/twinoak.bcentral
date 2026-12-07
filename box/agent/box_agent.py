@@ -175,6 +175,13 @@ class System:
     def exists(self, path: str) -> bool:
         return os.path.exists(path)
 
+    def readlink(self, path: str) -> str | None:
+        """The target of a symbolic link (sysfs: a device's driver), None when there is none."""
+        try:
+            return os.readlink(path)
+        except OSError:
+            return None
+
     def mtime(self, path: str) -> float | None:
         try:
             return os.stat(path).st_mtime
@@ -612,8 +619,20 @@ class Agent:
             role = parse.interface_role(entry["name"], render.AP_INTERFACE, uplink)
             if role is None:
                 continue
-            out.append({"name": entry["name"], "role": role, "mac": entry["mac"], "ipv4": entry["ipv4"], "state": entry["state"], "at": parse.iso(now)})
+            out.append({"name": entry["name"], "role": role, "mac": entry["mac"], "ipv4": entry["ipv4"], "state": entry["state"],
+                        "driver": self.driver_of(entry["name"]), "at": parse.iso(now)})
         return out
+
+    def driver_of(self, iface: str) -> str | None:
+        """The kernel driver behind an interface (P4-19: `rtw88_8821au` for an AWUS036ACS,
+        `mt76x0u` for an AWUS036ACHM), read off the sysfs link; None for an interface without a
+        device (a bridge, a veth). The two drivers take the same hostapd configuration, so nothing
+        is rendered differently per driver — the name is reported for the status page and dmesg."""
+        target = self.system.readlink(f"{SYS_NET}/{iface}/device/driver")
+        if not target:
+            return None
+        name = target.rstrip("/").rsplit("/", 1)[-1]
+        return name or None
 
     def ap_block(self, now: float) -> dict | None:
         status = self.system.run(["hostapd_cli", "-i", render.AP_INTERFACE, "status"])

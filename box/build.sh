@@ -10,19 +10,27 @@
 #   … --keep --continue      run again in that work tree: finished stages are not rebuilt
 #   … --apt-proxy URL        an apt cache for repeated builds
 #
-# Steps: clone pi-gen (bookworm-arm64, pinned) into box/build/, copy the hub image for arm64 by
-# digest into a docker-archive (skopeo, via its container when not installed), lay the stage out
-# (box/ + the archive + image.env), write the config, build the pi-gen image, run the build
-# privileged, copy deploy/ out, print size and time. box/build.md has the rest.
+# Steps: clone pi-gen (the arm64 branch — Raspberry Pi OS trixie, 64-bit — pinned) into box/build/,
+# copy the hub image for arm64 by digest into a docker-archive (skopeo, via its container when not
+# installed), lay the stage out (box/ + the archive + image.env), write the config, build the
+# pi-gen image, run the build privileged, copy deploy/ out, print size and time. box/build.md has
+# the rest.
 set -euo pipefail
 
 BOX="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$BOX/.." && pwd)"
 WORK="$BOX/build"
 PI_GEN_REPO=https://github.com/RPi-Distro/pi-gen
-PI_GEN_BRANCH=bookworm-arm64
-# Merge branch 'bookworm' into bookworm-arm64, 2026-11-30.
-PI_GEN_REF=ed270be6b116314973d34ba01715c8e7a700a24e
+# pi-gen has no "trixie" branch: since the trixie release its `master` is trixie (32-bit) and
+# `arm64` is trixie 64-bit (RELEASE=trixie, ARCH=arm64 hard-wired there); `bookworm-arm64` is the
+# frozen branch P4-08 built from. P4-19 moved the pin to:
+PI_GEN_BRANCH=arm64
+# Merge branch 'master' into arm64, 2026-11-30 (master: "Build the full image again, with the
+# recommended software metapackage", 2026-11-30).
+PI_GEN_REF=ac7da68984dee90bee0e581a3dd2af067ec824bd
+# The Debian the build container runs: the same release as the image, as pi-gen's build-docker.sh
+# does (debootstrap and the e2fsprogs/dosfstools that make the filesystems come from here).
+PIGEN_BASE_IMAGE=debian:trixie
 # quay.io/skopeo/stable, used when skopeo is not installed.
 SKOPEO_IMAGE=quay.io/skopeo/stable:v1.17.0
 CONTAINER=bcentral-pigen
@@ -175,10 +183,18 @@ touch "$PIGEN/stage2/SKIP_IMAGES"
 for s in stage3 stage4 stage5; do
 	[ -d "$PIGEN/$s" ] && touch "$PIGEN/$s/SKIP" "$PIGEN/$s/SKIP_IMAGES"
 done
+# The trixie stage2 adds a cloud-init sub-stage (cloud-init + rpi-cloud-init-mods, seed files on
+# the boot partition for Raspberry Pi Imager's customisation). The box is configured by its own
+# portal and agent, never by cloud-init, so the whole sub-stage is skipped — ENABLE_CLOUD_INIT=0
+# in box/pi-gen/config alone would still install the packages (a sub-stage's package list has no
+# switch, only its run script has).
+if [ -d "$PIGEN/stage2/04-cloud-init" ]; then
+	touch "$PIGEN/stage2/04-cloud-init/SKIP"
+fi
 
 # ---- build ---------------------------------------------------------------------------------------
 log "building the pi-gen container image"
-docker build --quiet --build-arg BASE_IMAGE=debian:bookworm -t "$PIGEN_IMAGE" "$PIGEN" > /dev/null
+docker build --quiet --build-arg BASE_IMAGE="$PIGEN_BASE_IMAGE" -t "$PIGEN_IMAGE" "$PIGEN" > /dev/null
 # --continue reuses the work tree of a container kept by --keep (pi-gen's CONTINUE=1): the finished
 # stages are not rebuilt, the changed stage runs again on the same root.
 run_args=(--name "$CONTAINER")

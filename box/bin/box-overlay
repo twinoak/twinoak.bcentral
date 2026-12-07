@@ -1,7 +1,8 @@
 #!/bin/bash
 # box-overlay status | disable | enable: the read-only root for maintenance. The root is an
 # overlay because the kernel command line carries overlayroot=tmpfs:recurse=0 (Debian's overlayroot
-# package, the mechanism raspi-config nonint do_overlayfs uses on bookworm). `disable` removes the
+# package, the mechanism raspi-config nonint do_overlayfs uses on bookworm and trixie alike;
+# raspi-config's own status check greps the same word). `disable` removes the
 # word and the next boot has a writable root; `enable` puts it back. For a one-off edit without a
 # reboot use `overlayroot-chroot` instead. The same edit can be made on the boot partition from
 # any PC: it is the first line of cmdline.txt.

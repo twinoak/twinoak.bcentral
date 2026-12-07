@@ -1,8 +1,10 @@
 # The box image (P4-08): on every push and pull request, box/check.sh (every configuration file's
 # own syntax check, shellcheck, the unit tests, one line per hardware setting) in the pinned
 # toolchain container. On a version tag, and on a manual dispatch, pi-gen builds
-# bcentral-box-<version>.img.xz for the Pi 5 and the file lands as an artefact and, for a tag, on
-# the GitHub release.
+# bcentral-box-<version>.img.xz (Raspberry Pi OS trixie, kernel 6.18, P4-19) for the Pi 5,
+# box/verify-image.sh mounts the result and checks the release, the kernel, the two wifi drivers,
+# the partitions and the packages, and the file lands as an artefact and, for a tag, on the GitHub
+# release.
 #
 # The hub image the box carries is ghcr.io/<owner>/bcentral-hub:<version>, which the Hub workflow
 # publishes on the same tag; this job waits for it to appear (at most 45 minutes) and then copies it
@@ -84,6 +86,11 @@ jobs:
           box/build.sh --version "${{ steps.versions.outputs.box }}" \
             --hub-image "$REGISTRY_IMAGE:${{ steps.versions.outputs.hub }}"
           ls -la box/build/out
+      # What a box flashed from this file boots into: trixie, kernel 6.18 with rtw88_8821au and
+      # mt76x0u, the three partitions, the command line, the packages (P4-19's acceptance).
+      - name: Verify the image
+        run: |
+          sudo box/verify-image.sh box/build/out/bcentral-box-*.img.xz | tee box/build/out/verify-image.txt
       - uses: actions/upload-artifact@v4
         with:
           name: bcentral-box-${{ steps.versions.outputs.box }}
@@ -92,6 +99,7 @@ jobs:
             box/build/out/bcentral-box-*.img.xz.sha256
             box/build/out/bcentral-box-*.info
             box/build/out/build-docker.log
+            box/build/out/verify-image.txt
           if-no-files-found: error
       - name: Release
         if: startsWith(github.ref, 'refs/tags/v')
