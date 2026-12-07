@@ -22,13 +22,30 @@ docker buildx build --platform linux/amd64,linux/arm64 -f hub/Dockerfile .   # b
 `.github/workflows/hub.yml` builds and tests the hub on every push, runs the box's certificate
 flow against Pebble (`hub/dev/docker-compose.pebble.yml`), runs
 `dotnet list package --vulnerable --include-transitive` (fails on High or Critical) and the
-`gitleaks` binary over the whole history, and on a `v*` tag builds the multi-arch image and pushes
-it to `ghcr.io/twinoak/bcentral-hub` with the version, `major.minor` and `sha` tags. A deployment
-references the image **by digest**, never `latest` (docs/security.md):
+`gitleaks` binary over the whole history. On a `v*` tag `.github/workflows/release.yml` runs all of
+that and then pushes the multi-arch image to `ghcr.io/twinoak/bcentral-hub` with the version and
+`sha` tags (and `major.minor` when it is not a pre-release; there is no `latest`), signs it and
+builds the box image around it: `docs/release.md`. A deployment references the image **by digest**
+(docs/security.md); the line for `.env` is in the GitHub release's notes and in `env.example`.
+
+### Verifying the signature
+
+The image is signed with [cosign](https://docs.sigstore.dev), keyless: there is no key to keep, the
+certificate says which workflow on which tag made the signature, and it is in Sigstore's public log.
+Check it before a digest goes into `.env`, wherever Docker runs (with cosign 3 installed, `cosign`
+instead of the `docker run …`; Debian 13's own package is cosign 2, which is not tested here):
 
 ```
-docker buildx imagetools inspect ghcr.io/twinoak/bcentral-hub:<version>   # the first Digest: line
+TAG=v1.0.0-rc.1
+DIGEST=sha256:…                              # from the release's notes
+docker run --rm ghcr.io/sigstore/cosign/cosign:v3.1.5@sha256:191099139868a6cd02abae63f2919e0915dcaa7bcc22bda6fbd11fd0dd5599e7 verify \
+  --certificate-identity "https://github.com/twinoak/twinoak.bcentral/.github/workflows/release.yml@refs/tags/$TAG" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  "ghcr.io/twinoak/bcentral-hub@$DIGEST"
 ```
+
+It prints the checks it made and exits 0; anything else means the image is not the release's, and it
+is not run.
 
 ## Running a hub
 
@@ -126,7 +143,7 @@ on a fresh host and times it; nothing below needs more than the shell.
 
 ### 1. The host and its name
 
-A Debian 12 (bookworm) host with a public IPv4 address (a small VPS is plenty: the hub is one
+A Debian 13 (trixie) host with a public IPv4 address (a small VPS is plenty: the hub is one
 process and a SQLite file), and at the registrar (Simply.com for `bcentral.dk`) an `A` record
 `hub.<domain>` → that address. The `box.<domain>` subzone is **not** here: it is delegated to
 deSEC ("Adding a box", below), so the registrar's account key — which is account-wide — is used
@@ -134,10 +151,11 @@ once, by hand, for these two records, and is on no machine of this system.
 
 ### 2. SSH, key-only
 
-As root on the fresh host:
+As root on the fresh host (a minimal Debian 13 may lack every package on the first line):
 
 ```
-adduser --disabled-password --gecos "" admin
+apt-get update && apt-get install -y sudo git curl gnupg ca-certificates
+adduser --disabled-password --comment "" admin
 install -d -m 700 -o admin -g admin /home/admin/.ssh
 echo 'ssh-ed25519 AAAA… admin@workstation' > /home/admin/.ssh/authorized_keys
 chown admin:admin /home/admin/.ssh/authorized_keys && chmod 600 /home/admin/.ssh/authorized_keys
@@ -175,7 +193,7 @@ it, with the key's fingerprint checked:
 sudo install -d -m 755 /etc/apt/keyrings
 sudo curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
 gpg --show-keys --with-colons /etc/apt/keyrings/docker.asc | grep '^fpr' | grep 9DC858229FC7DD38854AE2D88D81803C0EBFCD88
-echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian bookworm stable" | sudo tee /etc/apt/sources.list.d/docker.list
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian trixie stable" | sudo tee /etc/apt/sources.list.d/docker.list
 sudo apt-get update && sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
 ```
 
@@ -186,7 +204,7 @@ sudo install -d -m 750 -o admin -g admin /opt/bcentral
 cp docker-compose.yml Caddyfile /opt/bcentral/
 cp env.example /opt/bcentral/.env && cp hub.env.example /opt/bcentral/hub.env && chmod 600 /opt/bcentral/hub.env
 cd /opt/bcentral
-$EDITOR .env        # BCENTRAL_HOST=hub.<domain>; BCENTRAL_HUB_IMAGE=ghcr.io/twinoak/bcentral-hub@sha256:<digest of the release>
+$EDITOR .env        # BCENTRAL_HOST=hub.<domain>; BCENTRAL_HUB_IMAGE=ghcr.io/twinoak/bcentral-hub@sha256:<digest of the release, verified as above>
 sudo docker compose pull
 echo 'stab-kaffe-lygte-9-nord' | sudo docker compose run --rm --no-deps -T hub hash-password    # → hub.env BCENTRAL_STAFF_PASSWORD_HASH
 echo 'admin-regn-kort-4-vest'  | sudo docker compose run --rm --no-deps -T hub hash-password    # → hub.env BCENTRAL_ADMIN_PASSWORD_HASH
@@ -268,7 +286,8 @@ afterwards (`shred -u`). **The drill, into a second container** — do it once a
 once a year, so the day it matters is not the first time:
 
 ```
-scp bcentral-backup-key.txt admin@hub.<domain>:/tmp/key.txt
+scp -p bcentral-backup-key.txt admin@hub.<domain>:/tmp/key.txt      # from the workstation; -p keeps the file's mode 600
+sudo ls /var/backups/bcentral                                       # on the host from here on; pick the newest <stamp>
 sudo bcentral-restore /var/backups/bcentral/bcentral-<stamp>.sqlite.age --identity /tmp/key.txt --volume bcentral-restore-drill
 sudo docker run --rm -v bcentral-restore-drill:/data "$(sed -n 's/^BCENTRAL_HUB_IMAGE=//p' /opt/bcentral/.env)" identity
 sudo docker compose -f /opt/bcentral/docker-compose.yml exec hub dotnet bcentral.dll identity    # the same id: the backup is whole
@@ -276,9 +295,13 @@ sudo docker volume rm bcentral-restore-drill
 shred -u /tmp/key.txt
 ```
 
-**For real**, into the running deployment: the same command without `--volume`. It stops the
-hub, moves `bcentral.sqlite` and its `-wal`/`-shm` aside as `*.before-restore-<stamp>`, puts the
-backup in place, starts the hub and prints its identity. Sessions are in the file, so the devices
+**For real**, into the running deployment: the same command without `--volume`, and `shred -u` the
+key afterwards here too. It stops the hub, copies the backup into the volume, moves
+`bcentral.sqlite` and its `-wal`/`-shm` aside as `*.before-restore-<stamp>`, puts the backup in their
+place, starts the hub and prints its identity. If the copy fails the old store has not been touched:
+`sudo docker compose -f /opt/bcentral/docker-compose.yml start hub` brings the hub back on it. The
+file is decrypted under `/tmp`, which on Debian 13 is memory (half the RAM at most), and removed when
+the script ends; for a store larger than that, `sudo TMPDIR=/var/tmp bcentral-restore …`. Sessions are in the file, so the devices
 stay logged in; nonces and rate-limit windows start afresh (hub/README.md, "Backup and restore").
 
 ### 8. Adding a box — `box-add.sh`, on the admin workstation
@@ -350,7 +373,7 @@ goes into the task's report.
 
 ### Upgrading
 
-A new hub release is a new digest in `.env`, then `sudo bcentral-backup && sudo docker compose
+A new hub release is a new digest, verified ("Verifying the signature") and put in `.env`, then `sudo bcentral-backup && sudo docker compose
 pull && sudo docker compose up -d`. A migration newer than the store runs on the way up.
 
 ## The app

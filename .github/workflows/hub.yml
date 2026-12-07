@@ -1,8 +1,9 @@
 # The hub (P4-03): on every push and pull request, build and test the hub, scan the dependencies
-# for known vulnerabilities and the repository for secrets, and test the git hooks; on a version
-# tag, build the multi-arch image and push it to GHCR. A push to a task branch runs the `test` job
-# alone (P5-07, docs/open-questions.md 3.15); the rest, Pebble and the image included, stays on
-# main, tags and pull requests.
+# for known vulnerabilities and the repository for secrets, and test the git hooks. On a version
+# tag the Release workflow calls this one (P5-09): the same jobs, and then the multi-arch image is
+# pushed to GHCR and its digest handed back. A push to a task branch runs the `test` job alone
+# (P5-07, docs/open-questions.md 3.15); the rest, Pebble and the image included, stays on main,
+# tags and pull requests.
 #
 # The security scans are the repository's (docs/security.md, SECURITY.md): `dotnet list package
 # --vulnerable --include-transitive` fails the job on High or Critical; the gitleaks binary (not
@@ -17,8 +18,15 @@ name: Hub
 on:
   push:
     branches: [main, "task/**"]
-    tags: ["v*"]
   pull_request:
+  workflow_call:
+    outputs:
+      version:
+        description: "The pushed image's version tag (1.0.0-rc.1 for the git tag v1.0.0-rc.1)"
+        value: ${{ jobs.image.outputs.version }}
+      digest:
+        description: "The pushed image's index digest (sha256:...)"
+        value: ${{ jobs.image.outputs.digest }}
 
 permissions:
   contents: read
@@ -120,6 +128,9 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      digest: ${{ steps.build.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
@@ -134,11 +145,14 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/${{ github.repository_owner }}/bcentral-hub
+          # Nothing is deployed from `latest` (docs/security.md), so there is none.
+          flavor: latest=false
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=sha
-      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+      - id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: hub/Dockerfile
@@ -146,8 +160,9 @@ jobs:
           push: ${{ startsWith(github.ref, 'refs/tags/v') }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # The version without the tag's v: .NET refuses to restore with VERSION=v1.0.0.
           build-args: |
-            VERSION=${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('0.0.0-{0}', github.sha) }}
+            VERSION=${{ startsWith(github.ref, 'refs/tags/v') && steps.meta.outputs.version || format('0.0.0-{0}', github.sha) }}
             GIT_SHA=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

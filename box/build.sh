@@ -4,7 +4,7 @@
 # no qemu is needed on it — pi-gen's build container carries qemu-user-static and registers the
 # arm64 binfmt handler itself, the same steps as pi-gen's build-docker.sh without its host checks.
 #
-#   box/build.sh --version 0.5.0 --hub-image ghcr.io/twinoak/bcentral-hub:0.5.0
+#   box/build.sh --version 0.5.0 --hub-image ghcr.io/twinoak/bcentral-hub:0.5.0@sha256:<digest>
 #   box/build.sh --version 0.0.0-dev --hub-archive hub-arm64.tar      # a local arm64 build
 #   … --keep                 keep the build container (and its work tree) after the run
 #   … --keep --continue      run again in that work tree: finished stages are not rebuilt
@@ -65,6 +65,10 @@ if [ -z "$VERSION" ]; then
 fi
 if [ -z "$HUB_IMAGE" ] && [ -z "$HUB_ARCHIVE" ]; then
 	echo "build.sh: one of --hub-image <ref> or --hub-archive <docker-archive.tar> is required" >&2
+	exit 2
+fi
+if [ -z "$HUB_ARCHIVE" ] && [[ ! "$HUB_IMAGE" =~ :[^:@/]+(@sha256:[0-9a-f]{64})?$ ]]; then
+	echo "build.sh: --hub-image is <name>:<tag> or <name>:<tag>@sha256:<digest>" >&2
 	exit 2
 fi
 if [[ ! "$VERSION" =~ ^[0-9A-Za-z.+-]+$ ]]; then
@@ -128,10 +132,17 @@ if [ -n "$HUB_ARCHIVE" ]; then
 	fi
 else
 	log "copying $HUB_IMAGE (linux/arm64) into a docker-archive"
-	# Resolve the manifest digest first, then copy by digest so the archive is exactly that image.
-	digest=$(skopeo_run inspect --override-os linux --override-arch arm64 --format '{{.Digest}}' "docker://$HUB_IMAGE")
-	repo=${HUB_IMAGE%%@*}
-	repo=${repo%%:*}
+	# The copy is always by digest, so the archive is exactly that image: the digest given with
+	# the name (a release, P5-09), else the one the tag points at now. An archive cannot carry a
+	# digest reference, so on the box the image has its tag for a name.
+	case "$HUB_IMAGE" in
+	*@*)
+		digest=${HUB_IMAGE#*@}
+		HUB_IMAGE=${HUB_IMAGE%%@*}
+		;;
+	*) digest=$(skopeo_run inspect --override-os linux --override-arch arm64 --format '{{.Digest}}' "docker://$HUB_IMAGE") ;;
+	esac
+	repo=${HUB_IMAGE%:*}
 	if command -v skopeo > /dev/null 2>&1; then
 		skopeo copy --override-os linux --override-arch arm64 "docker://$repo@$digest" "docker-archive:$archive:$HUB_IMAGE"
 	else

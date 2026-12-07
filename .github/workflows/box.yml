@@ -1,14 +1,14 @@
 # The box image (P4-08): on every push and pull request, box/check.sh (every configuration file's
 # own syntax check, shellcheck, the unit tests, one line per hardware setting) in the pinned
-# toolchain container. On a version tag, and on a manual dispatch, pi-gen builds
-# bcentral-box-<version>.img.xz (Raspberry Pi OS trixie, kernel 6.18, P4-19) for the Pi 5,
-# box/verify-image.sh mounts the result and checks the release, the kernel, the two wifi drivers,
-# the partitions and the packages, and the file lands as an artefact and, for a tag, on the GitHub
-# release.
+# toolchain container. When the Release workflow calls it on a version tag (P5-09), and on a manual
+# dispatch, pi-gen builds bcentral-box-<version>.img.xz (Raspberry Pi OS trixie, kernel 6.18, P4-19)
+# for the Pi 5, box/verify-image.sh mounts the result and checks the release, the kernel, the two
+# wifi drivers, the partitions, the packages and the hub digest, and the files land as an artefact;
+# the Release workflow signs the image and puts it on the GitHub release.
 #
-# The hub image the box carries is ghcr.io/<owner>/bcentral-hub:<version>, which the Hub workflow
-# publishes on the same tag; this job waits for it to appear (at most 45 minutes) and then copies it
-# by digest. A dispatch names the hub tag to bake and the image version to stamp.
+# The hub image the box carries is named by the caller with its tag and its digest
+# (ghcr.io/<owner>/bcentral-hub:<version>@sha256:<digest>): the digest is what is copied, the tag is
+# the name it gets on the box.
 #
 # Every action is pinned to a commit, the tag it was taken from in the comment beside it (P4-20);
 # .github/dependabot.yml proposes moves.
@@ -18,17 +18,27 @@ name: Box
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
-  workflow_dispatch:
+  workflow_call:
     inputs:
-      hub_version:
-        description: "The hub image tag to bake (ghcr.io/<owner>/bcentral-hub:<tag>)"
+      hub_image:
+        description: "The hub image to bake (ghcr.io/<owner>/bcentral-hub:<version>@sha256:<digest>)"
         required: true
-        default: "latest"
+        type: string
       version:
         description: "The box image version to stamp (bcentral-box-<version>.img.xz)"
         required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      hub_image:
+        description: "The hub image to bake (ghcr.io/<owner>/bcentral-hub:<version>@sha256:<digest>)"
+        required: true
+        type: string
+      version:
+        description: "The box image version to stamp (bcentral-box-<version>.img.xz)"
+        required: true
+        type: string
         default: "0.0.0-dev"
 
 permissions:
@@ -43,60 +53,46 @@ jobs:
       - run: box/check.sh --docker
 
   image:
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    # Only a call or a dispatch has inputs.
+    if: inputs.version != ''
     needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 180
     permissions:
-      contents: write
+      contents: read
       packages: read
     env:
-      REGISTRY_IMAGE: ghcr.io/${{ github.repository_owner }}/bcentral-hub
+      HUB_IMAGE: ${{ inputs.hub_image }}
+      VERSION: ${{ inputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Versions
-        id: versions
+      - name: The hub image is named by digest
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "box=${{ github.event.inputs.version }}" >> "$GITHUB_OUTPUT"
-            echo "hub=${{ github.event.inputs.hub_version }}" >> "$GITHUB_OUTPUT"
-          else
-            v="${GITHUB_REF_NAME#v}"
-            echo "box=$v" >> "$GITHUB_OUTPUT"
-            echo "hub=$v" >> "$GITHUB_OUTPUT"
-          fi
+          [[ "$HUB_IMAGE" =~ :[^:@/]+@sha256:[0-9a-f]{64}$ ]] || { echo "::error::hub_image must be <name>:<tag>@sha256:<digest>"; exit 1; }
       - name: Tools (skopeo)
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q skopeo
           skopeo login ghcr.io -u "${{ github.actor }}" --password-stdin <<< "${{ secrets.GITHUB_TOKEN }}"
-      - name: Wait for the hub image
-        run: |
-          ref="$REGISTRY_IMAGE:${{ steps.versions.outputs.hub }}"
-          for i in $(seq 1 90); do
-            if skopeo inspect --override-os linux --override-arch arm64 --format '{{.Digest}}' "docker://$ref" > /dev/null 2>&1; then
-              echo "$ref is there"; exit 0
-            fi
-            echo "waiting for $ref ($i/90)"; sleep 30
-          done
-          echo "::error::$ref did not appear within 45 minutes"; exit 1
       - name: Free disk space
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
       - name: Build the image
         run: |
-          box/build.sh --version "${{ steps.versions.outputs.box }}" \
-            --hub-image "$REGISTRY_IMAGE:${{ steps.versions.outputs.hub }}"
+          box/build.sh --version "$VERSION" --hub-image "$HUB_IMAGE"
           ls -la box/build/out
       # What a box flashed from this file boots into: trixie, kernel 6.18 with rtw88_8821au and
-      # mt76x0u, the three partitions, the command line, the packages (P4-19's acceptance).
+      # mt76x0u, the three partitions, the command line, the packages (P4-19's acceptance), and the
+      # hub digest. `shell: bash` is what turns pipefail on: without it tee's exit code is the
+      # step's, and a failed check is a green step.
       - name: Verify the image
+        shell: bash
         run: |
-          sudo box/verify-image.sh box/build/out/bcentral-box-*.img.xz | tee box/build/out/verify-image.txt
+          sudo box/verify-image.sh box/build/out/bcentral-box-*.img.xz "${HUB_IMAGE#*@}" | tee box/build/out/verify-image.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: bcentral-box-${{ steps.versions.outputs.box }}
+          name: bcentral-box-${{ inputs.version }}
           path: |
             box/build/out/bcentral-box-*.img.xz
             box/build/out/bcentral-box-*.img.xz.sha256
@@ -104,13 +100,3 @@ jobs:
             box/build/out/build-docker.log
             box/build/out/verify-image.txt
           if-no-files-found: error
-      - name: Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          tag="$GITHUB_REF_NAME"
-          if ! gh release view "$tag" > /dev/null 2>&1; then
-            gh release create "$tag" --title "$tag" --notes "BCentral $tag: the box image for the Raspberry Pi 5 (write it with Raspberry Pi Imager, box/build.md) and the hub image ghcr.io/${{ github.repository_owner }}/bcentral-hub:${{ steps.versions.outputs.hub }}."
-          fi
-          gh release upload "$tag" --clobber box/build/out/bcentral-box-*.img.xz box/build/out/bcentral-box-*.img.xz.sha256 box/build/out/bcentral-box-*.info

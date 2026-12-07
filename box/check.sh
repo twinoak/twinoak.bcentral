@@ -441,7 +441,8 @@ grep_check "provision: no swap (rpi-swap drop-in installed)" 'install_file "\$SR
 grep_check "rpi-swap: Mechanism=none" '^Mechanism=none$' box/rpi/swap.conf.d/bcentral.conf
 grep_check "check container: Debian trixie" '^FROM debian:trixie-slim@sha256:[0-9a-f]{64}$' box/check/Dockerfile
 grep_check "workflow: the release artefact is an .img.xz" 'img\.xz' .github/workflows/box.yml
-grep_check "workflow: the built image is mounted and checked (verify-image.sh)" 'sudo box/verify-image\.sh box/build/out/bcentral-box-\*\.img\.xz' .github/workflows/box.yml
+grep_check "workflow: the built image is mounted and checked (verify-image.sh)" 'sudo box/verify-image\.sh box/build/out/bcentral-box-\*\.img\.xz "\$\{HUB_IMAGE#\*@\}" \| tee' .github/workflows/box.yml
+check "workflow: a failed verify-image.sh fails its step (shell: bash is pipefail)" bash -c "grep -A1 'name: Verify the image' .github/workflows/box.yml | grep -q 'shell: bash'"
 grep_check "verify-image: trixie" '^EXPECTED_CODENAME=trixie$' box/verify-image.sh
 grep_check "verify-image: kernel 6.18" "^EXPECTED_KERNEL='6\\\\\.18\\\\\.'$" box/verify-image.sh
 grep_check "verify-image: both wifi drivers' modules" '^for module in rtw88_8821au mt76x0u; do$' box/verify-image.sh
@@ -554,6 +555,7 @@ check "box-add.sh refuses a name that is not a BoxName" bash -c "! deploy/box-ad
 check "box-add.sh --dry-run: the token policy is one TXT record, default deny" bash -c "deploy/box-add.sh gvf --dry-run | grep -q '\"subname\":\"_acme-challenge.gvf\",\"type\":\"TXT\",\"perm_write\":true' && deploy/box-add.sh gvf --dry-run | grep -q '\"perm_write\":false'"
 check "backup.sh --dry-run runs without a configuration file" bash -c "deploy/backup.sh --dry-run | grep -q '^DRY-RUN age -r '"
 check "restore.sh --dry-run runs" bash -c "deploy/restore.sh backup.sqlite.age --identity key.txt --volume bcentral-restore --dry-run | grep -q '^DRY-RUN docker run '"
+check "restore.sh: the decrypted copy is the container user's to read" bash -c "deploy/restore.sh backup.sqlite.age --identity key.txt --dry-run | grep -q '^DRY-RUN chown -R 10001:10001 '"
 deploy_systemd_verify() {
 	local root="$TMP/deploy-root"
 	install -d -m 755 "$root/etc/systemd/system" "$root/usr/local/bin"
@@ -601,18 +603,40 @@ grep_check "gitleaks: the allowlist is the not-real shape" "'''not-real'''" .git
 grep_check "gitleaks: the password-hash rule" '^id = "bcentral-password-hash"$' .gitleaks.toml
 absent_check "e2e compose: no password hash literal" 'pbkdf2-sha256\$\$?600000\$\$?[A-Za-z0-9+/=]{8,}' e2e/docker-compose.e2e.yml
 grep_check "e2e compose: the hashes come from e2e/.env" '^\s*BCENTRAL_SETUP_PASSWORD_HASH: \$\{E2E_SETUP_HASH\}$' e2e/docker-compose.e2e.yml
-# Every action pinned to a commit with the tag beside it; permissions at the top of every workflow;
-# gitleaks downloaded under its release name and checked against the release's checksums file.
-check "workflows: every uses: is a 40-hex commit with the tag in a comment" bash -c '! grep -hE "^\s*-?\s*uses:" .github/workflows/*.yml | grep -vE "uses: [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+$" | grep -q .'
+# Every action pinned to a commit with the tag beside it (the repository's own, by path, need no
+# pin); permissions at the top of every workflow; gitleaks downloaded under its release name and checked against the release's checksums file.
+check "workflows: every uses: is a 40-hex commit with the tag in a comment" bash -c '! grep -hE "^\s*-?\s*uses:" .github/workflows/*.yml | grep -vE "uses: \./\.github/(actions|workflows)/[a-z.-]+$" | grep -vE "uses: [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+$" | grep -q .'
 check "workflows: permissions: at the top of every workflow" bash -c 'for f in .github/workflows/*.yml; do grep -q "^permissions:" "$f" || { echo "$f"; exit 1; }; done'
 absent_check "workflows: no Pages deployment" 'deploy-pages|upload-pages-artifact|pages: write' .github/workflows/app.yml
-grep_check "workflows: the app job is check, lint, test, build, screenshots" '^\s*- run: npm run screenshots$' .github/workflows/app.yml
+grep_check "workflows: the app job is check, lint, test, build, screenshots" '^\s*(- )?run: npm run screenshots$' .github/workflows/app.yml
 grep_check "workflows: the hooks job runs the hook test" '^\s*- run: \.github/scripts/test-hooks\.sh$' .github/workflows/hub.yml
 grep_check "workflows: gitleaks installed by the verified script in both jobs" '^\s*- run: \.github/scripts/install-gitleaks\.sh$' .github/workflows/hub.yml
 grep_check "install-gitleaks: the release's checksums file with --ignore-missing" 'sha256sum -c --ignore-missing "\$checksums"' .github/scripts/install-gitleaks.sh
 grep_check "install-gitleaks: the tarball under its release name" '^asset="gitleaks_\$\{GITLEAKS_VERSION\}_linux_x64\.tar\.gz"$' .github/scripts/install-gitleaks.sh
 grep_check "install-gitleaks: the digest pinned beside the version" '^GITLEAKS_SHA256=\$\{GITLEAKS_SHA256:-[0-9a-f]{64}\}$' .github/scripts/install-gitleaks.sh
 grep_check "dependabot: github-actions keeps the pins moving" '^\s*- package-ecosystem: github-actions$' .github/dependabot.yml
+# The release (P5-09, docs/release.md): one workflow on a version tag, signing both images.
+check "release: only release.yml runs on a tag" bash -c '[ "$(grep -lE "^    tags: \[" .github/workflows/*.yml)" = .github/workflows/release.yml ]'
+grep_check "release: the hub image is signed by digest" 'run: cosign sign --yes "\$IMAGE@\$DIGEST"$' .github/workflows/release.yml
+grep_check "release: the box image is signed" '^\s*cosign sign-blob --yes --bundle ' .github/workflows/release.yml
+grep_check "release: the box image carries the digest the hub job pushed" 'hub_image: .*@\$\{\{ needs\.hub\.outputs\.digest \}\}$' .github/workflows/release.yml
+grep_check "release: no latest tag" '^\s*flavor: latest=false$' .github/workflows/hub.yml
+cosign_agrees() {
+	# One cosign version: what the workflow signs with is what the two documents verify with.
+	local v f
+	v=$(sed -n 's/^ *cosign-release: //p' .github/workflows/release.yml | sort -u)
+	[[ "$v" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+		echo "release.yml names no single cosign version: $v"
+		return 1
+	}
+	for f in deploy/README.md box/build.md; do
+		grep -qE "ghcr\.io/sigstore/cosign/cosign:$v@sha256:[0-9a-f]{64}" "$f" || {
+			echo "$f does not verify with cosign $v by digest"
+			return 1
+		}
+	done
+}
+check "release: deploy/README.md and box/build.md verify with the workflow's cosign, by digest" cosign_agrees
 # check-repo-settings.sh against a fake gh: the four calls it makes, answered on or off.
 mkdir -p "$TMP/bin"
 cat > "$TMP/bin/gh" << 'FAKE_GH'
