@@ -1,0 +1,17 @@
+﻿# P5-00 attempt 1 - exit 0 - 7 min - model claude-opus-5-5 - session d084ca5c-abd4-494f-ab14-ffe1808088cf - turns 131 - cost USD 5.335694199999999 - models used: claude-opus-5-5
+
+P5-00 is done and committed as `6c3b778` on `task/P5-00-ledger-docs-and-manual-acceptance`. It is not merged or pushed; the tree is clean and nothing is running.
+
+- **Ledger:** `docs/decisions.md` has 64 new rows, one for each decision the phase-4 reports flagged that wasn't already there. The report has the count per task. P4-04 gets no row: your task lists it, but its report flags nothing.
+- **Checklist:** `docs/manual-acceptance.md` covers everything still to check on the real box, domain and radio. Every item has a command or something to write down. I haven't run any of those commands.
+- **Doc fixes:** every correction the task listed is made. `README.md` and the roadmap say the phase-4 tasks are done, with the hardware acceptance still pending.
+
+`npm run check` passes with 0 errors. `markdownlint-cli2` isn't installed here, so the markdown has not been linted.
+
+**Sort this out before P5-02 runs:** a new box creates its own association id, and nothing in the box setup or the wizard lets you set it. From reading the code, an internet hub with a different id would pair with the box but refuse its data, so nothing would sync. P5-02's planned id check at pairing would then refuse every new box, so P5-02 also needs a way to pass the id across.
+
+Until then, section 4 of the checklist has an untested workaround: give the internet hub the box's id. It deletes the internet hub's store, so only do it while that hub is empty.
+
+The smaller doc mismatches I found are under *Follow-ups* in `tasks/phase-5/reports/P5-00.md`.
+
+## stderr

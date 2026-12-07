@@ -1,1 +1,2 @@
 ﻿- 2026-12-07 18:49 run started: phase 5, 11 task file(s), retries 1, keep going
+- 2026-12-07 18:56 P5-00 OK (merged task/P5-00-ledger-docs-and-manual-acceptance (claude-opus-5-5), 7 min)
