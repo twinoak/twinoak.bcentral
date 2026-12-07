@@ -1,0 +1,27 @@
+﻿# P5-06 attempt 1 - exit 0 - 41 min - model default - session 6f1ce8b8-3637-49df-b69c-c7dbf056aae2 - turns 214 - cost USD 13.833241200000002 - models used: claude-fable-5-2
+
+P5-06 is committed as `42a18e4` on `task/P5-06-gnss-fix-from-the-firmware`, not merged; the tree is clean and nothing of mine is left running (the only container up is your own `meshmaster-db-1`).
+
+Verify, all in the foreground:
+
+- **Hub:** `dotnet format --verify-no-changes` clean, `dotnet build -warnaserror` with 0 warnings, `dotnet test` 399 passed. The suite was also green ten more times locally and six times in a 2-CPU Linux container.
+- **Box:** `box/check.sh` ended "check: all passed"; the agent's 80 tests pass.
+- **Contract:** Redocly lint is valid. The contract changes are description text only, no shape changed.
+
+What the firmware says, and what was built on it:
+
+- **The command:** the fix is reported by the CLI line `gps fix`, sent through `CMD_RUN_CLI_COMMAND` 66 and answered with `RESP_CODE_CLI_REPLY` 29 (companion protocol 14+). The source is `examples/companion_radio/MyMesh.cpp:68`, `:104`, `:1107-1120` and `src/helpers/CommonGpsPrefs.cpp:118-146`; the report has the full layout table.
+- **Where the source came from:** `../meshguide.dk` holds no firmware (it is the web site), so I read a shallow clone of the public `meshcore-dev/MeshCore` at commit `a2921870`, kept in gitignored scratch.
+- **`gnssFix` values:** `true` for a fix reported for 10 s, `false` for no fix, an earlier fix or no receiver, and `null` when the firmware says nothing ÔÇö only then does the 2-second rule apply. The 10 s wait is there because the firmware sets its clock three seconds after the fix.
+- **The fix flag:** chrony's `SOCK` sample has no fix field, so the agent says "fix" by sending a sample and "no fix" by sending none.
+
+Things to look at:
+
+1. **I changed the refclock line, which the task said stays unchanged in shape.** It now ends in `filter 1`. Against a real chronyd 4.6.1 with one sample a minute, the P4-15 line never became selectable in eight minutes ("no selectable sources"). With `filter 1` it was selected 3 min 12 s after the first sample and reported the full offset. Without this a dead-RTC box cannot step to GNSS time; the alternative that keeps the line is a hub that reads the companion four times a minute.
+2. **The `gps fix` reply has never been seen from a real T096.** The parser and fixture are written from the source, not a capture. The firmware's own document and code disagree on one reply line (`> Last fix ÔÇª ago` vs `> Fix ÔÇª ago`); the parser follows the code.
+3. **GNSS is off by default in the firmware.** A companion never told `gps on` reads `false` for ever; the hub does not switch it on. That line is now in `docs/box-hardware.md`.
+4. **Manual checks pending** (need the radio and the sky): the four `[P5-06]` lines in `docs/manual-acceptance.md` ┬º8, including the cold boot without the RTC battery.
+
+The report is `tasks/phase-5/reports/P5-06.md`, with eleven follow-ups.
+
+## stderr

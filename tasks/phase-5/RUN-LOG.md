@@ -5,3 +5,4 @@
 - 2026-12-07 20:18 P5-03 OK (merged task/P5-03-app-polish-and-contract-client-side (claude-opus-5-5), 25 min)
 - 2026-12-07 22:24 P5-04 OK (merged task/P5-04-hub-robustness (default model), 126 min)
 - 2026-12-07 22:59 P5-05 OK (merged task/P5-05-box-agent-and-image-follow-through (default model), 34 min)
+- 2026-12-07 23:40 P5-06 OK (merged task/P5-06-gnss-fix-from-the-firmware (default model), 41 min)
