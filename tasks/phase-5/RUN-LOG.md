@@ -8,3 +8,4 @@
 - 2026-12-07 23:40 P5-06 OK (merged task/P5-06-gnss-fix-from-the-firmware (default model), 41 min)
 - 2026-12-08 00:07 P5-07 OK (merged task/P5-07-e2e-growth-and-ci-speed (claude-opus-5-5), 27 min)
 - 2026-12-08 00:13 P5-08 OK (merged task/P5-08-danish-review (claude-opus-5-5), 6 min)
+- 2026-12-08 00:40 P5-09 OK (merged task/P5-09-release-candidate (claude-opus-5-5), 27 min)

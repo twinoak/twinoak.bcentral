@@ -1,0 +1,23 @@
+﻿# P5-09 attempt 1 - exit 0 - 27 min - model claude-opus-5-5 - session 53aa12d3-c8c9-437c-8866-7c186f23f2ee - turns 101 - cost USD 3.7373866 - models used: claude-opus-5-5
+
+P5-09 is committed as `2f79f79` on `task/P5-09-release-candidate`, but `v1.0.0-rc.1` does not exist yet and the release workflow has never run on GitHub. Both verify commands pass: `box/check.sh`, and the hub build with warnings as errors. The tree is clean and nothing of mine is running.
+
+**Why I pushed no test tag:**
+- `main` is 29 commits ahead of the public repository, so the tag would have published phase 5a before your review.
+- Deleting the test release and test image afterwards needs `gh` or GitHub's web pages, which this session can't use, so both would have stayed public.
+
+**What is in place:**
+- **Release workflow:** `release.yml` runs on a `v*` tag. It tests and pushes the hub image, signs it, builds the box image around that exact digest, signs that too, and then makes the GitHub release.
+- **Your steps:** `docs/release.md` has them in order, starting with a rehearsal on `v0.0.0-test` and how to clean up after it.
+- **Hub digest:** you copy it from the release notes into `deploy/env.example` by hand; the workflow opens no pull request.
+- **Debian 13:** `deploy/README.md` now installs on it. I tried the package, SSH and Docker steps in a container, not on a real host.
+
+**Faults I found and fixed:**
+- **Restore:** `deploy/restore.sh` failed every time on a Linux host, and a live restore had by then stopped the hub and moved its data aside. Backup and restore now work on a Linux filesystem, and a failed copy leaves the old data in place.
+- **First tag:** any `v*` tag would have failed, because .NET refuses a version that starts with `v`.
+- **Box image check:** a failed check of the built box image would still have shown as green on GitHub.
+- **`box/check.sh`:** it had been failing on `main` since P5-07.
+
+A full box image build took 17 minutes here, and all pinned package versions are still available. It carried a stand-in for the hub image, so it does not prove that a box boots. Signing, the push to GHCR and the GitHub release itself stay untested until your rehearsal.
+
+## stderr
