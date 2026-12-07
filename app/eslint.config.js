@@ -6,7 +6,16 @@ import globals from "globals";
 import svelteConfig from "./svelte.config.js";
 
 export default [
-  { ignores: ["dist/", "dev-dist/", "node_modules/", "public/icon-*.png"] },
+  {
+    ignores: [
+      "dist/",
+      "dev-dist/",
+      "node_modules/",
+      "public/icon-*.png",
+      "e2e/test-results/",
+      "e2e/playwright-report/",
+    ],
+  },
   js.configs.recommended,
   ...ts.configs.recommended,
   ...svelte.configs.recommended,
@@ -27,6 +36,18 @@ export default [
     files: ["scripts/**", "*.config.js", "*.config.ts"],
     languageOptions: {
       globals: { ...globals.node },
+    },
+  },
+  {
+    // The end-to-end harness (P5-07), linted from the repository root (`npm run lint:e2e`): node
+    // code whose page.evaluate callbacks run in the browser.
+    files: ["e2e/**"],
+    languageOptions: {
+      globals: { ...globals.node },
+    },
+    rules: {
+      // Playwright reads a hook's fixtures off its destructured first parameter: `({}, testInfo)`.
+      "no-empty-pattern": "off",
     },
   },
   {

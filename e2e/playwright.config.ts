@@ -9,9 +9,10 @@
 // The browser is Chromium: Playwright's own download when installed (CI: `npx playwright
 // install --with-deps chromium`), else the channel run.mjs found (Edge or Chrome); the hub's
 // CSP has no `unsafe-inline`, which stops Playwright's helper scripts and not the app, so the
-// contexts bypass it. Danish, like the staff's browsers. The internet hub of P4-12 is
-// `https://internet:8443` with the harness's self-signed certificate: the browser resolves that
-// name to 127.0.0.1 (the compose stack publishes 8443 there) and accepts the certificate.
+// contexts bypass it. Danish, like the staff's browsers. The box and the internet hub are
+// `https://e2e.box.bcentral.localhost:8080` and `https://hub.bcentral.localhost:8443` (P5-07) with the
+// harness's self-signed certificate: a browser resolves *.localhost to 127.0.0.1, where the
+// compose stack publishes the ports, and the contexts accept the certificate.
 import { defineConfig } from "@playwright/test";
 
 const channel = process.env["E2E_BROWSER_CHANNEL"];
@@ -29,10 +30,9 @@ export default defineConfig({
   expect: { timeout: 20_000 },
   reporter: [["list"], ["html", { open: "never", outputFolder: "./playwright-report" }]],
   use: {
-    baseURL: `http://localhost:${process.env["E2E_HUB_PORT"] ?? "8080"}`,
+    baseURL: `https://e2e.box.bcentral.localhost:${process.env["E2E_HUB_PORT"] ?? "8080"}`,
     ...(channel === undefined || channel === "" ? {} : { channel }),
     headless: true,
-    launchOptions: { args: ["--host-resolver-rules=MAP internet 127.0.0.1"] },
     ignoreHTTPSErrors: true,
     viewport: { width: 1280, height: 720 },
     locale: "da-DK",

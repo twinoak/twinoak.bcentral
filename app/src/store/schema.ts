@@ -18,7 +18,9 @@ function compileRef<T>(ref: string): ValidateFunction<T> {
 
 export const validateEnvelope = compileRef<Envelope>(schema.$id);
 export const validateIncident = compileRef<Incident>(`${schema.$id}#/$defs/incident`);
-export const validateRegisterEntry = compileRef<RegisterEntry>(`${schema.$id}#/$defs/registerEntry`);
+export const validateRegisterEntry = compileRef<RegisterEntry>(
+  `${schema.$id}#/$defs/registerEntry`,
+);
 export const validateJournalEntry = compileRef<JournalEntry>(`${schema.$id}#/$defs/journalEntry`);
 
 export class ValidationError extends Error {

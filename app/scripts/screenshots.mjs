@@ -25,7 +25,7 @@
 // connected and the clock the box's. No hub serves the preview, so
 // every other capture shows the app as an enrolled device with the box away: "Not connected to the
 // box" in the bar, the MeshCore tab disabled with its reason, records working on the cache. The files
-// go to tasks/phase-2/reports/screens/ and are
+// go to docs/screens/ (P5-07; tasks/phase-2/reports/screens/ before) and are
 // committed, so the reviewer can look at every screen without running the app. On the way
 // every row of the seeded journal is measured at rest, hovered and focused (P3-04: a row's
 // height never changes under the pointer); a difference fails the run like a page error.
@@ -34,10 +34,13 @@
 // playwright-core drives the first Chromium it finds: Playwright's own download when one is
 // installed (`npx playwright install chromium`), else Edge, else Chrome — all Chromium, which
 // is what the app targets. The clock is fixed at the walkthrough's evening, so every relative
-// time on the screens ("open for 1 h 45 min", "25 min ago") is the same on every run.
+// time on the screens ("open for 1 h 45 min", "25 min ago") is the same on every run. So is what
+// else would differ (P5-07): the build's commit and time, the wizard's generated secrets and the
+// PDFs' dates are fixed below. What is left between two runs of one browser is an occasional PNG
+// off by a few bytes of rendering; CI uploads its own set and compares nothing.
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
@@ -45,7 +48,7 @@ import { build, preview } from "vite";
 
 const appDir = fileURLToPath(new URL("..", import.meta.url));
 const repoDir = join(appDir, "..");
-const outDir = join(repoDir, "tasks", "phase-2", "reports", "screens");
+const outDir = join(repoDir, "docs", "screens");
 const da = JSON.parse(readFileSync(join(appDir, "src", "i18n", "da.json"), "utf8"));
 
 const SIZES = [
@@ -440,6 +443,34 @@ async function launch() {
   throw lastError;
 }
 
+// The wizard's secrets (lib/generate.ts draws one Uint32 at a time from getRandomValues): a fixed
+// sequence for that one shape, the browser's own randomness for everything else (keys, ULIDs).
+function seedSecrets() {
+  const real = crypto.getRandomValues.bind(crypto);
+  let state = 20261028;
+  crypto.getRandomValues = (array) => {
+    if (!(array instanceof Uint32Array) || array.length !== 1) {
+      return real(array);
+    }
+    // mulberry32
+    state = (state + 0x6d2b79f5) | 0;
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+    array[0] = (mixed ^ (mixed >>> 14)) >>> 0;
+    return array;
+  };
+}
+
+// A PDF with its creation and modification dates set to NOW: the same number of bytes, so the
+// file's cross-reference table still holds.
+function writePdf(file, bytes) {
+  const stamp = NOW.replace(/\D/g, "").slice(0, 14);
+  const text = bytes
+    .toString("latin1")
+    .replace(/(\/(?:CreationDate|ModDate) \(D:)\d{14}/g, (_match, head) => head + stamp);
+  writeFileSync(file, Buffer.from(text, "latin1"));
+}
+
 function pdfPageCount(bytes) {
   const match = /\/Type\s*\/Pages\b[^>]*?\/Count\s+(\d+)/.exec(bytes.toString("latin1"));
   return match === null ? null : Number(match[1]);
@@ -452,7 +483,16 @@ async function run() {
   // The build, as `npm run build` does it (the icons first), then dist/ served at "/" the way
   // the hub and `npm run preview` serve it.
   execFileSync(process.execPath, [join(appDir, "scripts", "make-icon.mjs")], { stdio: "inherit" });
-  await build({ root: appDir, configFile: join(appDir, "vite.config.ts"), logLevel: "warn" });
+  await build({
+    root: appDir,
+    configFile: join(appDir, "vite.config.ts"),
+    logLevel: "warn",
+    // Settings → About shows both.
+    define: {
+      __APP_COMMIT__: JSON.stringify("0000000"),
+      __APP_BUILT_AT__: JSON.stringify(NOW),
+    },
+  });
   const server = await preview({
     root: appDir,
     configFile: join(appDir, "vite.config.ts"),
@@ -462,8 +502,13 @@ async function run() {
   const base = server.resolvedUrls.local[0];
   console.log(`serving ${base}`);
 
-  rmSync(outDir, { recursive: true, force: true });
+  // Every capture goes, so a renamed one leaves nothing behind; the folder's README stays.
   mkdirSync(outDir, { recursive: true });
+  for (const name of readdirSync(outDir)) {
+    if (/\.(png|pdf)$/.test(name)) {
+      rmSync(join(outDir, name));
+    }
+  }
 
   const { envelope, realId, drillId, phoneCallId } = seedEnvelope();
   const browser = await launch();
@@ -569,7 +614,8 @@ async function captureSize(browser, base, data, width, height) {
   };
   const pdf = async (name) => {
     const file = join(outDir, `${name}-A4.pdf`);
-    const bytes = await page.pdf({ path: file, format: "A4", margin: A4_MARGIN });
+    const bytes = await page.pdf({ format: "A4", margin: A4_MARGIN });
+    writePdf(file, bytes);
     written.push(file);
     console.log(`${file} (${pdfPageCount(bytes) ?? "?"} pages)`);
   };
@@ -1167,6 +1213,7 @@ async function captureBox(browser, base, width, height) {
     timezoneId: "Europe/Copenhagen",
     reducedMotion: "reduce",
   });
+  await context.addInitScript(seedSecrets);
   await context.addInitScript(() => {
     localStorage.setItem("bcentral.language", "da");
     Object.defineProperty(navigator.storage, "persist", { value: async () => true });
@@ -1186,11 +1233,11 @@ async function captureBox(browser, base, width, height) {
   const pdf = async (name) => {
     const file = join(outDir, `${name}-A6.pdf`);
     const bytes = await page.pdf({
-      path: file,
       width: "105mm",
       height: "148mm",
       margin: { top: "0", right: "0", bottom: "0", left: "0" },
     });
+    writePdf(file, bytes);
     written.push(file);
     console.log(`${file} (${pdfPageCount(bytes) ?? "?"} pages)`);
   };

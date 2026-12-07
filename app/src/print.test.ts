@@ -173,8 +173,8 @@ describe("the print pages (P2-05)", () => {
     expect(script).toContain("page.route(");
     expect(script).toContain("[1280, 720]");
     expect(script).toContain("[1440, 900]");
-    expect(script).toContain('"tasks", "phase-2", "reports", "screens"');
+    expect(script).toContain('join(repoDir, "docs", "screens")');
     expect(script).not.toMatch(/new Promise|Promise\.all/);
-    expect(existsSync(join(appDir, "..", "tasks", "phase-2", "reports", "screens"))).toBe(true);
+    expect(existsSync(join(appDir, "..", "docs", "screens"))).toBe(true);
   });
 });

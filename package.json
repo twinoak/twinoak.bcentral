@@ -9,7 +9,9 @@
   },
   "scripts": {
     "e2e": "node e2e/run.mjs",
-    "e2e:test": "playwright test --config e2e/playwright.config.ts"
+    "e2e:down": "node e2e/run.mjs down",
+    "e2e:test": "playwright test --config e2e/playwright.config.ts",
+    "hub:hashes": "node e2e/hashes.mjs hub/dev/.env"
   },
   "devDependencies": {
     "@playwright/test": "1.65.2"

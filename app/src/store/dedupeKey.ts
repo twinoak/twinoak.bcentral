@@ -6,7 +6,11 @@
 // Same pattern as $defs/publicKey in the contract.
 export const PUBLIC_KEY_PATTERN = /^[0-9a-f]{64}$/;
 
-export function dedupeInput(senderPublicKey: string, senderTimestamp: number, text: string): string {
+export function dedupeInput(
+  senderPublicKey: string,
+  senderTimestamp: number,
+  text: string,
+): string {
   if (!PUBLIC_KEY_PATTERN.test(senderPublicKey)) {
     throw new Error("dedupeKey: sender public key must be 64 lowercase hex characters");
   }

@@ -25,8 +25,19 @@ const INCIDENT = "01JB8ZK3QX9V2M4N6P8R0T2W4Z";
 const HANS = "01JB8ZK3QX9V2M4N6P8R0T2W50";
 const PETER = "01JB8ZK3QX9V2M4N6P8R0T2W70";
 
-function compose(store: JournalStore, body: string, counterpartyId = HANS, transport: "mesh" | "courier" | "phone" | "verbal" = "mesh") {
-  return composeMessage(store, { incidentId: INCIDENT, operator: "Thomas", counterpartyId, transport, body });
+function compose(
+  store: JournalStore,
+  body: string,
+  counterpartyId = HANS,
+  transport: "mesh" | "courier" | "phone" | "verbal" = "mesh",
+) {
+  return composeMessage(store, {
+    incidentId: INCIDENT,
+    operator: "Thomas",
+    counterpartyId,
+    transport,
+    body,
+  });
 }
 
 // A body of exactly `total` bytes of ASCII.
@@ -60,7 +71,9 @@ describe("the text as typed and the byte limit (text protocol v2)", () => {
   });
 
   it("a plain record's text is the body trimmed, with no prefix and no limit (P3-07)", () => {
-    expect(plainText("  Pumpe på vej med Peter på cykel \n")).toBe("Pumpe på vej med Peter på cykel");
+    expect(plainText("  Pumpe på vej med Peter på cykel \n")).toBe(
+      "Pumpe på vej med Peter på cykel",
+    );
     expect(plainText("x".repeat(500))).toBe("x".repeat(500));
     expect(() => plainText("   ")).toThrow(EmptyMessageError);
   });
@@ -132,7 +145,11 @@ describe("drill mode: the ØVELSE prefix (P1-05)", () => {
 
   it("a radio message in a drill incident is stored as 'ØVELSE …'; a real incident's as typed; a record by hand never has the prefix (P3-07)", async () => {
     const store = await openTestStore();
-    const drill = await store.createIncident({ name: "Øvelse 2. november", createdBy: "Thomas", drill: true });
+    const drill = await store.createIncident({
+      name: "Øvelse 2. november",
+      createdBy: "Thomas",
+      drill: true,
+    });
     const real = await store.createIncident({ name: "Strømsvigt", createdBy: "Thomas" });
     const first = await composeMessage(store, {
       incidentId: drill.id,
@@ -182,7 +199,13 @@ describe("drill mode: the ØVELSE prefix (P1-05)", () => {
     const drill = await store.createIncident({ name: "Øvelse", createdBy: "Thomas", drill: true });
     const body = bodyOfBytes(160);
     await expect(
-      composeMessage(store, { incidentId: drill.id, operator: "Thomas", counterpartyId: HANS, transport: "mesh", body }),
+      composeMessage(store, {
+        incidentId: drill.id,
+        operator: "Thomas",
+        counterpartyId: HANS,
+        transport: "mesh",
+        body,
+      }),
     ).rejects.toBeInstanceOf(MessageTooLongError);
     expect(await store.allEntries()).toEqual([]);
     const { message } = await composeMessage(store, {
@@ -298,7 +321,13 @@ describe("composeMessage", () => {
   it("an invalid input is rejected by the schema and stores nothing", async () => {
     const store = await openTestStore();
     await expect(
-      composeMessage(store, { incidentId: "not-a-ulid", operator: "Thomas", counterpartyId: HANS, transport: "mesh", body: "x" }),
+      composeMessage(store, {
+        incidentId: "not-a-ulid",
+        operator: "Thomas",
+        counterpartyId: HANS,
+        transport: "mesh",
+        body: "x",
+      }),
     ).rejects.toBeInstanceOf(ValidationError);
     expect(await store.allEntries()).toEqual([]);
     store.close();
@@ -308,7 +337,11 @@ describe("composeMessage", () => {
 describe("reply from the row (P1-02)", () => {
   const DEDUPE = "18d73efd29124c872895031fd9c2d8c286a29e476c6b7b52e32f35c384e87064";
 
-  async function incoming(store: JournalStore, text: string, transport: "mesh" | "courier" = "mesh") {
+  async function incoming(
+    store: JournalStore,
+    text: string,
+    transport: "mesh" | "courier" = "mesh",
+  ) {
     return await store.appendEntry({
       incidentId: INCIDENT,
       operator: "Thomas",
@@ -429,7 +462,12 @@ describe("status changes", () => {
       expect(await store.statusOf(message.id)).toBeNull();
     }
     // Nor does anything else have one: a note, an incoming message.
-    const note = await store.appendEntry({ incidentId: INCIDENT, operator: "Anne", type: "note", text: "n" });
+    const note = await store.appendEntry({
+      incidentId: INCIDENT,
+      operator: "Anne",
+      type: "note",
+      text: "n",
+    });
     await expect(appendStatusChange(store, note, "sent")).rejects.toBeInstanceOf(StatusChainError);
     store.close();
   });

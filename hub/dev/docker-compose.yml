@@ -1,54 +1,51 @@
-# The hub and the fake companion in Docker, for the acceptance of P4-06 and the e2e harness
-# of P4-07: a box-role hub on http://localhost:8080 serving the app, talking to the fake
-# companion over TCP. No TLS and no Caddy here (the box's own compose file is P4-08's):
-# BCENTRAL_PUBLIC_URL is the origin the browser opens, because the devices sign it at login.
+# One box for work on the app: the `hub` and `fake` services of the e2e stack
+# (e2e/docker-compose.e2e.yml, described there and only there), over plain HTTP on
+# http://localhost:8080 and with no peer. From the repository root:
 #
-#   STAFF=$(echo 'stab-kaffe-lygte-9-nord' | docker run --rm -i bcentral-hub:dev hash-password)
-#   ADMIN=$(echo 'admin-regn-kort-4-vest' | docker run --rm -i bcentral-hub:dev hash-password)
-#   BCENTRAL_STAFF_PASSWORD_HASH="$STAFF" BCENTRAL_ADMIN_PASSWORD_HASH="$ADMIN" \
-#     docker compose -f hub/dev/docker-compose.yml up --build
+#   docker compose -f hub/dev/docker-compose.yml build
+#   npm run hub:hashes
+#   docker compose -f hub/dev/docker-compose.yml up -d
+#   docker compose -f hub/dev/docker-compose.yml down -v
 #
-# The first device enrols with the admin password (`POST /auth/enroll {adminPassword, …}`) and
-# mints invitation codes for the rest; the fake companion knows three contacts (Hans, Peter,
-# Anne) with the keys 0x10…, 0x11…, 0x12… repeated 32 times, and takes `msg <text>` on its
-# stdin (`echo "msg Nr 4 tørt nu" | docker attach bcentral-dev-fake`) to inject an incoming
-# message; the attach closes the fake's stdin afterwards, so it is one line per container run.
+# `npm run hub:hashes` writes hub/dev/.env (ignored by git) with the hashes of the fixture passwords
+# in e2e/support.ts, as e2e/run.mjs does for its own stack (P4-21). BCENTRAL_PUBLIC_URL is the
+# origin the devices sign at login: set it to http://localhost:5173 when the app comes from
+# `npm run dev` with VITE_HUB_URL (app/README.md).
+#
+# The whole stack — this box over HTTPS, the internet hub it is paired with, the journal of the
+# walkthrough — is `E2E_KEEP=1 npm run e2e`, which leaves it running; `npm run e2e:down` takes it
+# down. The two use the same ports, so one at a time.
+#
+# The first device enrols with the admin password on the enrol card and lets the rest in with
+# codes. The fake companion's control port is 127.0.0.1:5001: one line per connection
+# (`msg Nr 4 tørt nu`, `down`, `up`, `sends`; hub/README.md).
+
+name: bcentral-dev
 
 services:
   hub:
-    build:
-      context: ../..
-      dockerfile: hub/Dockerfile
-    image: bcentral-hub:dev
+    extends:
+      file: ../../e2e/docker-compose.e2e.yml
+      service: hub
     container_name: bcentral-dev-hub
-    depends_on:
+    depends_on: !override
       - fake
-    ports:
-      - "8080:8080"
     environment:
-      BCENTRAL_ROLE: box
       BCENTRAL_NAME: dev
       BCENTRAL_PUBLIC_URL: ${BCENTRAL_PUBLIC_URL:-http://localhost:8080}
-      BCENTRAL_STAFF_PASSWORD_HASH: ${BCENTRAL_STAFF_PASSWORD_HASH:?run hash-password and export it}
-      BCENTRAL_ADMIN_PASSWORD_HASH: ${BCENTRAL_ADMIN_PASSWORD_HASH:?run hash-password and export it}
-      BCENTRAL_RADIO: tcp:fake:5000
-      BCENTRAL_RADIO_GAP_SECONDS: "1"
-      BCENTRAL_RADIO_ACK_MIN_SECONDS: "2"
-      BCENTRAL_RADIO_ACK_MAX_SECONDS: "5"
-    volumes:
+      ASPNETCORE_URLS: http://+:8080
+      # No certificate and no peer here.
+      ASPNETCORE_Kestrel__Certificates__Default__Path: !reset null
+      ASPNETCORE_Kestrel__Certificates__Default__KeyPath: !reset null
+      SSL_CERT_FILE: !reset null
+    volumes: !override
       - hub-dev-data:/data
 
   fake:
-    build:
-      context: ../..
-      dockerfile: hub/dev/Dockerfile.fake
-    image: bcentral-fake-companion:dev
+    extends:
+      file: ../../e2e/docker-compose.e2e.yml
+      service: fake
     container_name: bcentral-dev-fake
-    # stdin stays open as a pipe (no tty), so `docker attach` forwards a typed line as it is.
-    stdin_open: true
-    command: ["--bind", "0.0.0.0", "--port", "5000", "--ack-delay-ms", "800"]
-    expose:
-      - "5000"
 
 volumes:
   hub-dev-data:

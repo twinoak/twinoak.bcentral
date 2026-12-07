@@ -1,0 +1,35 @@
+# Playwright's Chromium for a job (P5-07), the one browser install app.yml and e2e.yml share. It ran
+# as `playwright install --with-deps chromium` in both and took between one and nine minutes, more
+# than the tests it was for. Here the download is cached under the version playwright-core names,
+# and the system packages are installed only when the browser does not start without them: the
+# runner image carries a Chrome, and with it the libraries Chromium needs.
+#
+# Run it after `npm ci` in the directory whose playwright-core drives the browser.
+
+name: Chromium
+description: Playwright's Chromium, cached, with its system packages when it needs them
+inputs:
+  working-directory:
+    description: The npm project whose playwright-core is used
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - id: version
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: echo "version=$(node -p 'require("playwright-core/package.json").version')" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: ~/.cache/ms-playwright
+        key: chromium-${{ runner.os }}-${{ runner.arch }}-${{ steps.version.outputs.version }}
+    - shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: |
+        npx playwright-core install chromium
+        starts='require("playwright-core").chromium.launch().then((browser) => browser.close())'
+        if ! node -e "$starts"; then
+          npx playwright-core install-deps chromium
+          node -e "$starts"
+        fi

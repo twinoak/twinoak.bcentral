@@ -9,6 +9,10 @@
 // third context, C, a laptop at home: the box pairs with the internet hub, the test plays the
 // box agent by writing the uplink flag into the box's status.json, and a note typed at the
 // table reaches C within 90 s of the uplink coming up — and one typed at home reaches the table.
+// D (P5-07) is the projector: a fourth context on #/board that nobody touches after it was let in,
+// asserted along the story (its chips, the assignments, the band while the box is away). Step 12c
+// is the two-hub failover: the box stops, B moves to the internet hub, and what B writes there is
+// on the box once it is back.
 //
 // The stack is e2e/docker-compose.e2e.yml, brought up by e2e/run.mjs (`npm run e2e`); this file
 // can also be run against a stack that is already up with `npm run e2e:test`. The helpers every
@@ -17,6 +21,7 @@ import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import {
   INTERNET_URL,
+  STAFF_PASSWORD,
   addNote,
   addRadioContact,
   changeIncidentState,
@@ -30,6 +35,7 @@ import {
   deviceIdOf,
   enrolAdmin,
   enrolWithCode,
+  expectBoard,
   expectPeerLine,
   expectRadio,
   expectSyncLive,
@@ -64,6 +70,7 @@ const DRILL_ORDER = "Meld status";
 const BY_COURIER = "Sluk hovedhanen i nr 12";
 const NOTE_TO_INTERNET = "Anne noterer: skal også nå internet-hubben";
 const NOTE_FROM_INTERNET = "Carl noterer hjemmefra: set på internet-hubben";
+const NOTE_FAILOVER = "Bo noterer via internet-hubben: boksen er slukket";
 
 // --- the walkthrough ----------------------------------------------------------------------
 
@@ -73,9 +80,12 @@ let contextA: BrowserContext;
 let contextB: BrowserContext;
 // C: a laptop at home, a client of the internet hub (P4-12).
 let contextC: BrowserContext;
+// D: the projector in the staff room, on #/board (P5-07).
+let contextD: BrowserContext;
 let a: Page;
 let b: Page;
 let c: Page;
+let d: Page;
 const pageErrors: string[] = [];
 // Timings worth reading in the report: how long each promised event took.
 const timings: string[] = [];
@@ -85,19 +95,23 @@ test.beforeAll(async ({ browser }, testInfo) => {
   contextA = await browser.newContext(options);
   contextB = await browser.newContext(options);
   contextC = await browser.newContext({ ...options, baseURL: INTERNET_URL });
+  contextD = await browser.newContext({ ...options, viewport: { width: 1920, height: 1080 } });
   for (const [context, operator] of [
     [contextA, "Anne"],
     [contextB, "Bo"],
     [contextC, "Carl"],
+    [contextD, "Tavlen"],
   ] as const) {
     await prepareContext(context, operator);
   }
   a = await contextA.newPage();
   b = await contextB.newPage();
   c = await contextC.newPage();
+  d = await contextD.newPage();
   a.on("pageerror", (error) => pageErrors.push(`A: ${error.message}`));
   b.on("pageerror", (error) => pageErrors.push(`B: ${error.message}`));
   c.on("pageerror", (error) => pageErrors.push(`C: ${error.message}`));
+  d.on("pageerror", (error) => pageErrors.push(`D: ${error.message}`));
 });
 
 test.afterEach(async ({}, testInfo) => {
@@ -108,6 +122,7 @@ test.afterEach(async ({}, testInfo) => {
     ["A", a],
     ["B", b],
     ["C", c],
+    ["D", d],
   ] as const) {
     const file = testInfo.outputPath(`${name}.png`);
     await page.screenshot({ path: file, fullPage: true });
@@ -123,6 +138,7 @@ test.afterAll(async () => {
   await contextA?.close();
   await contextB?.close();
   await contextC?.close();
+  await contextD?.close();
 });
 
 test("1. two contexts log in: A as the first device, B with A's invitation code", async () => {
@@ -150,6 +166,18 @@ test("1b. A opens the incident and binds the fake's three radios; B sees both", 
   }
 });
 
+test("1c. the projector's browser is let in with a code and shows the board, live", async () => {
+  await enrolWithCode(d, await mintInvitation(a), "E2E tavlen");
+  await d.goto("/#/board");
+  await expectBoard(d, "live");
+  await expect(d.locator("[data-board-incident]")).toHaveText(INCIDENT);
+  await expectRadio(d, "connected");
+  // The clock is the box's from the stream's first heartbeat (every 15 s).
+  await expect(d.locator('[data-board-clock="hub"]')).toBeVisible({ timeout: 30_000 });
+  // Three radios nobody has heard from yet.
+  await expect(d.locator("[data-board-quiet] [data-register-id]")).toHaveCount(RADIOS.length);
+});
+
 test("2. A sends to Hans: both see sent, then delivered", async () => {
   const started = Date.now();
   await sendMeshCore(a, "Hans", ORDER);
@@ -164,6 +192,8 @@ test("2. A sends to Hans: both see sent, then delivered", async () => {
   timings.push(
     `step 2: sent on A after ${sentA} ms, on B ${sentB} ms; delivered on A ${deliveredA} ms, on B ${deliveredB} ms`,
   );
+  const boardRow = d.locator("[data-board-latest] > li", { hasText: ORDER });
+  await expect(slot(boardRow, "delivered")).toHaveAttribute("data-shape", "filled");
   // The fake received the text as typed (no drill prefix, text-protocol.md v2).
   const sends = await fake("sends");
   expect(sends).toHaveLength(1);
@@ -183,6 +213,7 @@ test("3. the fake injects an incoming text: both show the incoming row within 2 
   const seenB = 2_000 - (deadline - Date.now());
   await expect(rowA).toHaveAttribute("data-type", "message_in");
   await expect(rowB).toHaveAttribute("data-type", "message_in");
+  await expect(d.locator("[data-board-latest] > li", { hasText: INCOMING })).toBeVisible();
   timings.push(`step 3: incoming row on A after ${seenA} ms, on B ${seenB} ms`);
 });
 
@@ -239,6 +270,10 @@ test("6. the hub container stopped: both say not connected, B adds a note; start
     await expect(chipLabel(page, "sync")).toHaveText(da["sync.offline"]!);
   }
   const noticed = Date.now() - stopped;
+  // The wall says so across its width, and keeps the journal as it was.
+  await expectBoard(d, "offline", 90_000);
+  await expect(d.locator("[data-board-band]")).toContainText(da["board.offlineBand"]!);
+  await expect(d.locator("[data-board-latest] > li", { hasText: ORDER })).toBeVisible();
   // The journal stays, and the MeshCore tab says why it cannot send.
   await expect(timelineRow(a, ORDER)).toBeVisible();
   await expect(a.locator("[data-send-disabled]")).toBeAttached();
@@ -251,6 +286,8 @@ test("6. the hub container stopped: both say not connected, B adds a note; start
   const arrived = Date.now() - started;
   await expectSyncLive(a, 60_000);
   await expectSyncLive(b, 60_000);
+  await expectBoard(d, "live", 60_000);
+  await expect(d.locator("[data-board-latest] > li", { hasText: NOTE_OFFLINE })).toBeVisible();
   timings.push(
     `step 6: both chips said not connected ${noticed} ms after the stop; B's offline note reached A ${arrived} ms after the start`,
   );
@@ -264,6 +301,7 @@ test("7. the fake drops the companion link: both chips disconnected; it returns:
   const dropped = Date.now();
   await expectRadio(a, "disconnected", 30_000);
   await expectRadio(b, "disconnected", 30_000);
+  await expectRadio(d, "disconnected", 30_000);
   const noticed = Date.now() - dropped;
   const up = await fake("up");
   expect(up[0]).toMatch(/^up: listening on/);
@@ -272,6 +310,7 @@ test("7. the fake drops the companion link: both chips disconnected; it returns:
   // while; it comes back without anyone touching the browser.
   await expectRadio(a, "connected", 90_000);
   await expectRadio(b, "connected", 90_000);
+  await expectRadio(d, "connected", 90_000);
   timings.push(
     `step 7: disconnected on both ${noticed} ms after the drop; connected again ${Date.now() - returned} ms after the return`,
   );
@@ -285,6 +324,8 @@ test("7b. a message given up while the radio is away goes by courier: off both l
   await sendMeshCore(a, "Peter", BY_COURIER);
   const card = a.locator("[data-undelivered]");
   await expect(card).toContainText(BY_COURIER);
+  const boardUndelivered = d.locator('[data-board-col="undelivered"]');
+  await expect(boardUndelivered).toContainText(BY_COURIER);
   // Give up by hand, with the reason, on the message's row.
   const row = timelineRow(a, BY_COURIER);
   await row.locator(".row-line").click();
@@ -308,12 +349,17 @@ test("7b. a message given up while the radio is away goes by courier: off both l
     await expect(page.locator("[data-undelivered]")).toBeVisible();
     await expect(page.locator("[data-undelivered]")).not.toContainText(BY_COURIER);
   }
+  await expect(boardUndelivered).not.toContainText(BY_COURIER);
   // The courier copy opened a point: Peter is assigned to it, and its close releases him.
   const point = a.locator('[data-points] li[data-state="open"]', { hasText: BY_COURIER });
   await point.locator("[data-assign]").click();
   await point.locator("[data-assign-form] select").selectOption({ label: "Peter" });
   await point.locator("[data-assign-form] button[type=submit]").click();
   await expect(point.locator("[data-assigned]")).toHaveCount(1);
+  // The wall shows who is on the point …
+  const boardPoint = d.locator("[data-board-points] > li", { hasText: BY_COURIER });
+  await expect(boardPoint.locator("[data-board-assigned] [data-assigned]")).toHaveCount(1);
+  await expect(boardPoint.locator("[data-board-assigned]")).toContainText("Peter");
   await point.getByRole("button", { name: da["journal.points.close"]!, exact: true }).click();
   await point.getByLabel(da["journal.manual.reason"]!).fill("Buddet er tilbage");
   await point.getByRole("button", { name: da["journal.points.close"]!, exact: true }).click();
@@ -322,6 +368,9 @@ test("7b. a message given up while the radio is away goes by courier: off both l
   const closed = a.locator("[data-closed-points] > li", { hasText: BY_COURIER });
   await expect(closed).toBeVisible();
   await expect(closed.locator("[data-assigned]")).toHaveCount(0);
+  // … and the closed point struck through, with nobody on it.
+  await expect(boardPoint).toHaveAttribute("data-closed", "true");
+  await expect(boardPoint.locator("[data-assigned]")).toHaveCount(0);
   await fake("up");
   await expectRadio(a, "connected", 90_000);
   await expectRadio(b, "connected", 90_000);
@@ -374,6 +423,7 @@ test("10. the box pairs with the internet hub; while the uplink is down nothing 
   await c.waitForTimeout(5_000);
   expect(await incidentNames(c)).toEqual([]);
   await expectPeerLine(a, da["sync.peer.waiting"]!);
+  await expect(d.locator('[data-chip="uplink"]')).toHaveAttribute("data-tint", "warn");
 });
 
 test("11. the uplink comes up: within 90 s the note typed on the box is on the internet hub's client", async () => {
@@ -401,6 +451,7 @@ test("11. the uplink comes up: within 90 s the note typed on the box is on the i
   }
   // The box's sync chip now says when the internet hub was last synced.
   await expectPeerLine(a, da["sync.peer.synced"]!.split("{")[0]!);
+  await expect(d.locator('[data-chip="uplink"]')).toHaveAttribute("data-tint", "neutral");
   timings.push(
     `step 11: the table's incident was on the internet hub ${crossed} ms after the uplink came up; the note on C's screen after ${shown} ms`,
   );
@@ -500,10 +551,13 @@ test("12b. every entry verifies on both hubs and in the export; a tampered expor
       };
       const incidentId = incidents.incidents.find((i) => i.name === incidentName)!.id;
       const open = indexedDB.open("bcentral", 3);
+      // IndexedDB has callbacks only, and a page.evaluate body can import no wrapper for them.
+      // eslint-disable-next-line no-restricted-syntax
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
         open.onsuccess = () => resolve(open.result);
         open.onerror = () => reject(open.error);
       });
+      // eslint-disable-next-line no-restricted-syntax
       const stored = await new Promise<{ privateKey: CryptoKey }>((resolve, reject) => {
         const request = db.transaction("meta").objectStore("meta").get("deviceKey");
         request.onsuccess = () => resolve(request.result as { privateKey: CryptoKey });
@@ -559,6 +613,61 @@ test("12b. every entry verifies on both hubs and in the export; a tampered expor
   });
   // Nothing of it reached any screen.
   await expect(timelineRow(a, "i A's navn")).toHaveCount(0);
+});
+
+// The two-hub failover (contract/sync-protocol.md "Client failover"; P5-07): the hub list came
+// with the pairing, the device rows and the password hashes with the peer rounds, so B's key and
+// the staff password are all the internet hub needs.
+test("12c. the box stops: B goes on via the internet hub; the box is back with B's note, and so is everyone", async () => {
+  // A client reads the hub list off /auth/me, once a round. B has been live on the stream since
+  // before the pairing; "Sync now" in the sync chip's popover is the round that tells it.
+  await chip(b, "sync").locator("button.chip").click();
+  await b.getByRole("button", { name: da["sync.now"]!, exact: true }).click();
+  await expect
+    .poll(() => b.evaluate(() => localStorage.getItem("bcentral.hubs")))
+    .toContain(INTERNET_URL);
+  await b.keyboard.press("Escape");
+  compose("stop", "hub");
+  const stopped = Date.now();
+  // The internet hub has never met B's browser: the staff password, once.
+  await expect(b.locator("[data-login-card]")).toBeVisible({ timeout: 90_000 });
+  await expect(b.locator("[data-login-card]")).toContainText(INTERNET_URL);
+  await b.locator("#login-password").fill(STAFF_PASSWORD);
+  await b.locator("#login-password").press("Enter");
+  await expect(b.locator("[data-login-card]")).toBeHidden();
+  await expectSyncLive(b);
+  await expect(chip(b, "sync")).toContainText(da["sync.via.internet"]!);
+  const moved = Date.now() - stopped;
+  // The radio is on the box, and the MeshCore tab cannot send from here.
+  await expect(chipLabel(b, "radio")).toHaveText(da["radio.status.elsewhere"]!);
+  await addNote(b, NOTE_FAILOVER);
+  await expect(timelineRow(b, NOTE_FAILOVER)).toBeVisible();
+  // C, at home on the internet hub, has it at once. A is asked for the password too and nobody
+  // types it; the wall, which has not had a round since the pairing, knows the box alone.
+  await expect(timelineRow(c, NOTE_FAILOVER)).toBeVisible();
+  await expect(a.locator("[data-login-card]")).toBeVisible();
+  await expect(timelineRow(a, NOTE_FAILOVER)).toHaveCount(0);
+  await expectBoard(d, "offline");
+
+  compose("start", "hub");
+  const started = Date.now();
+  // Everyone returns to the box by the 30 s probe, A and the wall with no password typed …
+  for (const page of [a, b]) {
+    await expect(chip(page, "sync")).toContainText(da["sync.via.box"]!, { timeout: 90_000 });
+    await expectSyncLive(page);
+    await expect(page.locator("[data-login-card]")).toHaveCount(0);
+  }
+  await expectBoard(d, "live", 90_000);
+  const returned = Date.now() - started;
+  // … and B's note is in the box's journal: on A and on the wall, which only ever read the box.
+  await a.goto("/#/journal");
+  await expect(timelineRow(a, NOTE_FAILOVER)).toBeVisible({ timeout: 90_000 });
+  await expect(d.locator("[data-board-latest] > li", { hasText: NOTE_FAILOVER })).toBeVisible({
+    timeout: 90_000,
+  });
+  timings.push(
+    `step 12c: B live via the internet hub ${moved} ms after the box stopped; all back on the box ${returned} ms after its start, B's note on A after ${Date.now() - started} ms`,
+  );
 });
 
 test("13. no page error on any screen", async () => {

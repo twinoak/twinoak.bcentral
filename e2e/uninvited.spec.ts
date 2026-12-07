@@ -4,14 +4,14 @@
 // device an admin revokes from the portal while it is logged in; and someone who types a
 // vouching code after its time is up. The scenario runs before the walkthrough (file order) on a
 // fresh stack and leaves it usable: it creates no incident and sends nothing on the radio; it
-// enrols an admin of its own on each hub and leaves one revoked device in the box's list.
+// enrols an admin of its own on the box and leaves one revoked device in the box's list.
 //
-// The internet hub of the stack runs with BCENTRAL_INVITATION_LIFETIME_SECONDS=20 (the knob can
-// only shorten the contract's five minutes), so the expiry is tested in seconds; the box keeps
-// the five minutes the walkthrough asserts.
+// U3 runs on a hub of its own, `short`, with BCENTRAL_INVITATION_LIFETIME_SECONDS=20 (the knob can
+// only shorten the contract's five minutes), so the expiry is tested in seconds; the box and the
+// internet hub keep the five minutes.
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import {
-  INTERNET_URL,
+  SHORT_URL,
   chipLabel,
   composeLogs,
   contextOptions,
@@ -25,7 +25,7 @@ import {
   typeCode,
 } from "./support";
 
-// The internet hub's code lifetime in the stack (docker-compose.e2e.yml).
+// The `short` hub's code lifetime in the stack (docker-compose.e2e.yml).
 const SHORT_LIFETIME_SECONDS = 20;
 // A well-formed id nobody holds, for the path parameters of the route walk.
 const NOBODY = "01JEJ00000000000000000N0B0";
@@ -52,8 +52,8 @@ let strangerContext: BrowserContext;
 let victimContext: BrowserContext;
 let homeContext: BrowserContext;
 let lateContext: BrowserContext;
-// The box's admin for this spec, the stranger, the device that gets revoked; at home, the admin
-// who mints a code on the internet hub and the one who types it too late.
+// The box's admin for this spec, the stranger, the device that gets revoked; on the `short` hub,
+// the admin who mints a code and the one who types it too late.
 let host: Page;
 let stranger: Page;
 let victim: Page;
@@ -67,8 +67,8 @@ test.beforeAll(async ({ browser }, testInfo) => {
   hostContext = await browser.newContext(options);
   strangerContext = await browser.newContext(options);
   victimContext = await browser.newContext(options);
-  homeContext = await browser.newContext({ ...options, baseURL: INTERNET_URL });
-  lateContext = await browser.newContext({ ...options, baseURL: INTERNET_URL });
+  homeContext = await browser.newContext({ ...options, baseURL: SHORT_URL });
+  lateContext = await browser.newContext({ ...options, baseURL: SHORT_URL });
   for (const [context, operator] of [
     [hostContext, "Vært"],
     [strangerContext, "Fremmed"],
@@ -224,23 +224,24 @@ test("U2. a device revoked from the portal loses its SSE within 5 s and its next
   const victimId = await deviceIdOf(victim);
   // The victim writes nothing yet opens a second, raw event stream from the test, so the hub's
   // own closing of it is what is measured (the app's stream is closed the same way).
-  await victim.evaluate(() => {
-    const started = performance.now();
-    (window as unknown as { __sseClosed: Promise<number> }).__sseClosed = fetch("/events", {
-      credentials: "include",
-    }).then(async (response) => {
-      if (response.status !== 200 || response.body === null) {
-        throw new Error(`events answered ${response.status}`);
+  await victim.evaluate(async () => {
+    const state = window as unknown as { __sse: string };
+    const response = await fetch("/events", { credentials: "include" });
+    if (response.status !== 200 || response.body === null) {
+      throw new Error(`events answered ${response.status}`);
+    }
+    state.__sse = "open";
+    const reader = response.body.getReader();
+    const drain = async () => {
+      while (!(await reader.read()).done) {
+        // Events and heartbeats; only the end counts.
       }
-      const reader = response.body.getReader();
-      for (;;) {
-        const { done } = await reader.read();
-        if (done) {
-          return performance.now() - started;
-        }
-      }
-    });
+      state.__sse = "closed";
+    };
+    void drain();
   });
+  const rawStream = () => victim.evaluate(() => (window as unknown as { __sse: string }).__sse);
+  expect(await rawStream()).toBe("open");
 
   // The admin revokes the device from the portal: Settings → Box, the devices card, two clicks.
   await host.goto("/#/box");
@@ -252,14 +253,8 @@ test("U2. a device revoked from the portal loses its SSE within 5 s and its next
   await expect(row).toHaveAttribute("data-revoked", "true");
 
   // The raw stream ends within 5 s of the revocation (the contract's "closed within 5 s").
-  const closed = await victim.evaluate(() =>
-    Promise.race([
-      (window as unknown as { __sseClosed: Promise<number> }).__sseClosed.then(() => "closed"),
-      new Promise<string>((resolve) => setTimeout(() => resolve("still open after 5 s"), 5_000)),
-    ]),
-  );
+  await expect.poll(rawStream, { timeout: 5_000, intervals: [100] }).toBe("closed");
   const closedAfter = Date.now() - revokedAt;
-  expect(closed).toBe("closed");
   timings.push(`U2: the revoked device's stream was closed ${closedAfter} ms after the revocation`);
 
   // The app follows: the hub's next answer is 401 device_revoked, the chip says not logged in,
@@ -299,7 +294,7 @@ test("U2. a device revoked from the portal loses its SSE within 5 s and its next
 test("U3. the vouching code stops working when its time is up", async () => {
   await enrolAdmin(home, "E2E uninvited (hjemme)");
   await expectSyncLive(home);
-  // The internet hub's code lives 20 s here: the popover's countdown starts at 0:20 or 0:19.
+  // This hub's code lives 20 s: the popover's countdown starts at 0:20 or 0:19.
   const code = await mintInvitation(home, /0:(19|20)/);
   const minted = Date.now();
   // Meanwhile the code works for someone who types it in time — proven by U2 on the box; here the

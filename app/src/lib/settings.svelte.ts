@@ -39,7 +39,9 @@ function isFontSize(value: unknown): value is FontSize {
 }
 
 function positiveInteger(value: unknown, fallback: number, max = Number.MAX_SAFE_INTEGER): number {
-  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= max ? value : fallback;
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= max
+    ? value
+    : fallback;
 }
 
 // Same pattern as $defs/ulid in contract/journal.schema.json.
