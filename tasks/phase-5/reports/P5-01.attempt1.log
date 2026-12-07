@@ -1,0 +1,19 @@
+﻿# P5-01 attempt 1 - exit 0 - 21 min - model default - session 70539582-6607-4e3f-84db-9a253db66bf3 - turns 196 - cost USD 12.846312999999997 - models used: claude-fable-5-2
+
+P5-01 is built and committed as `201c156` on `task/P5-01-sync-client-defects`, not merged. The tree is clean and the e2e stack is down.
+
+Verify results:
+- **App:** check, lint, test (758 passed) and build all exit 0.
+- **Hub:** `dotnet test` passed, 334 tests.
+- **e2e:** 21 passed, and `git grep -c "reload(" e2e/` finds nothing.
+
+The first e2e run failed F2 and U2. Removing the reloads exposed a second defect: the sync client kept the hub row it picked before login, so the app did not know it was on a box until a page load. I fixed that in the sync client and added it to the restart-path unit test.
+
+Things that differ from what the task file says:
+- **File names:** the task names `app/src/sync/client.ts` and `app/src/auth/*`, which do not exist. The work is in `app/src/sync/syncClient.svelte.ts` and `app/src/sync/auth.svelte.ts`.
+- **"Last seen" on the Devices line:** `/sync/devices` does not carry it by contract, so the line shows it only where a row has it, which is rare.
+- **Two clocks:** the board clock now reads the SSE heartbeat, but the journal's clock still uses the Date header, because the contract's "Time" section says so and `contract/` was out of scope.
+
+The last two are in the report as open questions, along with the follow-ups: `tasks/phase-5/reports/P5-01.md`.
+
+## stderr
