@@ -123,6 +123,7 @@ a peer. Tasks are written as the design settles; the first ones:
 | P4-19 | Box image on Raspberry Pi OS Trixie (kernel 6.18); AWUS036ACS (`rtw88_8821au`) supported beside AWUS036ACHM | P4-09, P4-11 |
 | P4-20 | CI hardening and secret hygiene, verified: hooks tested in CI, fixture rule as a test, actions pinned by SHA, gitleaks checksum, Pages deploy retired for plain app CI, repo-settings check | P4-17, P4-19 |
 | P4-21 | No password-hash literal in the tree: e2e hashes computed at start, a gitleaks rule and a test for the shape, the historical fingerprints ignored | P4-20 |
+| P4-22 | Radio tests do not race the wall clock: wide default ack window in the rig, tight windows only where expiry is under test, longer waits with better messages; ten green runs | P4-21 |
 
 **Phase 4 walkthrough:** a freshly flashed box set up from an iPad in ten minutes; then two laptops and the iPad on the box's wifi, no uplink: a radio message
 sent from the iPad arrives on a phone and shows `delivered` on all three screens within a second; a
