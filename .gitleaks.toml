@@ -11,14 +11,24 @@
 #   2. `dedupeKey` in the contract's examples is a SHA-256 of sender, time and text
 #      (contract/journal.schema.json), not a secret - allowed only under that exact field name.
 #   3. `key=0123456789ab` is the fake companion's placeholder radio key in P4-04's report.
+#   4. A password hash (`pbkdf2-sha256$600000$<salt>$<hash>`, the hub's own format) is never a
+#      literal in the tree, fixture or not: the e2e stack computes its hashes when it starts
+#      (e2e/run.mjs, P4-21), and the rule below refuses the next one before GitHub's secret
+#      scanning has to. `$$` is compose's escape for `$`, so the rule reads both spellings.
 #
-# Historical findings (fixture values that were renamed on 2026-12-07) are listed by
-# fingerprint in .gitleaksignore; nothing real has ever been committed.
+# Historical findings (fixture values that were renamed on 2026-12-07, and the e2e stack's
+# hash literals removed the same day) are listed by fingerprint in .gitleaksignore; nothing
+# real has ever been committed.
 
 title = "twinoak.bcentral"
 
 [extend]
 useDefault = true
+
+[[rules]]
+id = "bcentral-password-hash"
+description = "A password hash literal; the e2e stack computes its hashes at start"
+regex = '''pbkdf2-sha256\$\$?600000\$\$?[A-Za-z0-9+/=]{8,}'''
 
 [allowlist]
 description = "Fake fixture secrets say so; two documented non-secrets"

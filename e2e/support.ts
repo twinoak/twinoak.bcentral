@@ -32,8 +32,15 @@ export const COMPOSE = [
   "bcentral-e2e",
 ];
 export const CONTROL_PORT = Number(process.env["E2E_CONTROL_PORT"] ?? "5001");
-// The seeded admin password (docker-compose.e2e.yml); the first device is enrolled with it.
+// The stack's passwords, defined here once (P4-21): e2e/run.mjs hashes them with the hub image's
+// own `hash-password` when the stack starts and writes the hashes to e2e/.env, which
+// docker-compose.e2e.yml reads — no hash literal is in the tree. Diceware fixtures, the dev
+// passwords of hub/dev/docker-compose.yml, never real ones (tasks/CONVENTIONS.md, "Secrets").
+// The first device is enrolled with the admin password; the setup-mode box's login takes the
+// setup password, which is the staff password's twin as P4-18 seeded it.
+export const STAFF_PASSWORD = "stab-kaffe-lygte-9-nord";
 export const ADMIN_PASSWORD = "admin-regn-kort-4-vest";
+export const SETUP_PASSWORD = STAFF_PASSWORD;
 // The internet hub of docker-compose.e2e.yml (P4-12): its origin as the box pairs with it and
 // as a browser at home opens it (playwright.config.ts resolves the name to 127.0.0.1).
 export const INTERNET_URL = "https://internet:8443";

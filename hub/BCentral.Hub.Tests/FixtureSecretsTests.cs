@@ -1,3 +1,6 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 using Xunit;
 
@@ -10,9 +13,23 @@ namespace BCentral.Hub.Tests;
 // "not-real". The rule is a regex over lines, deterministic and language-blind on purpose: a value
 // that merely looks random is what gitleaks catches; this test catches a readable one that was
 // not marked.
+//
+// The second rule (P4-21): no password hash literal — the hub's own `pbkdf2-sha256$600000$…`
+// format, compose's `$$` spelling included — in any file of the tree, documentation (`*.md`)
+// excepted, where the format is explained with `…` in place of the values. A hash is a
+// credential-shaped string whatever it hashes; the e2e stack computes its hashes when it starts.
+// "The tree" is what git would let in: every tracked file and every untracked one that is not
+// ignored (`git ls-files --cached --others --exclude-standard`), so e2e/.env (`*.env`) is outside it
+// and a planted literal is found before it is staged. `.gitleaks.toml` holds the same regex as the
+// rule bcentral-password-hash, so the pre-commit hook refuses it too.
 public sealed class FixtureSecretsTests
 {
     private static readonly string Root = Path.GetFullPath(Path.Combine(Fixtures.ContractDirectory, ".."));
+
+    // The hub's format at its cost, with or without compose's `$$` escape, followed by at least
+    // eight characters of base64: the salt. The documentation's `pbkdf2-sha256$600000$…` and the
+    // tests' `pbkdf2-sha256$600000$` prefix do not match.
+    private static readonly Regex PasswordHash = new(@"pbkdf2-sha256\$\$?600000\$\$?[A-Za-z0-9+/=]{8,}", RegexOptions.Compiled);
 
     // The folders the task names; under app/src only the test files count.
     private static readonly (string Folder, string? Suffix)[] Folders =
@@ -151,5 +168,112 @@ public sealed class FixtureSecretsTests
     {
         Assert.False(Quoted.IsMatch(line), line);
         Assert.False(Bare.IsMatch(line), line);
+    }
+
+    // --- P4-21: no password hash literal in the tree ----------------------------------------------
+
+    // Every file git would let in, relative to the root with forward slashes.
+    private static List<string> TreeFiles()
+    {
+        var info = new ProcessStartInfo("git")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        foreach (var argument in new[] { "-C", Root, "ls-files", "-z", "--cached", "--others", "--exclude-standard" })
+        {
+            info.ArgumentList.Add(argument);
+        }
+        using var process = Process.Start(info);
+        Assert.NotNull(process);
+        var output = process.StandardOutput.ReadToEnd();
+        var error = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+        Assert.True(process.ExitCode == 0, $"git ls-files failed ({process.ExitCode}): {error}");
+        return output.Split('\0', StringSplitOptions.RemoveEmptyEntries).ToList();
+    }
+
+    // The offending places as file:line, never the value: the message must not become a literal.
+    private static List<string> PasswordHashLiterals(string root, IEnumerable<string> relativeFiles)
+    {
+        var found = new List<string>();
+        foreach (var relative in relativeFiles)
+        {
+            if (relative.EndsWith(".md", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            var file = Path.Combine(root, relative);
+            if (!File.Exists(file))
+            {
+                continue;
+            }
+            var lines = File.ReadAllLines(file);
+            for (var i = 0; i < lines.Length; i++)
+            {
+                if (PasswordHash.IsMatch(lines[i]))
+                {
+                    found.Add($"{relative}:{i + 1}");
+                }
+            }
+        }
+        return found;
+    }
+
+    // A literal built at run time, in the plain spelling or compose's: this file lies in the tree.
+    private static string PlantedHash(bool composeSpelling)
+    {
+        var separator = composeSpelling ? "$$" : "$";
+        var salt = Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes("a planted salt"))[..16]);
+        var digest = Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes("a planted hash")));
+        return "pbkdf2-sha256" + separator + "600000" + separator + salt + separator + digest;
+    }
+
+    [Fact]
+    public void No_password_hash_literal_in_the_tree()
+    {
+        var files = TreeFiles();
+        Assert.True(files.Count > 100, $"{files.Count} files in the tree");
+        Assert.Contains("e2e/docker-compose.e2e.yml", files);
+        var offending = PasswordHashLiterals(Root, files);
+        Assert.True(
+            offending.Count == 0,
+            "a password hash literal in the tree (tasks/CONVENTIONS.md, Secrets: hashes are computed where they are used):\n"
+            + string.Join("\n", offending.Select(place => $"  {place}")));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_planted_password_hash_literal_is_found_outside_the_documentation(bool composeSpelling)
+    {
+        var root = Directory.CreateTempSubdirectory("bcentral-hash-").FullName;
+        try
+        {
+            var literal = PlantedHash(composeSpelling);
+            Directory.CreateDirectory(Path.Combine(root, "e2e"));
+            File.WriteAllText(Path.Combine(root, "e2e", "planted.yml"), $"services:\n  hub:\n    environment:\n      BCENTRAL_STAFF_PASSWORD_HASH: {literal}\n");
+            File.WriteAllText(Path.Combine(root, "planted.env"), $"E2E_STAFF_HASH='{literal}'\n");
+            File.WriteAllText(Path.Combine(root, "planted.md"), $"The format is `{literal}`.\n");
+            File.WriteAllText(Path.Combine(root, "clean.txt"), "BCENTRAL_STAFF_PASSWORD_HASH=pbkdf2-sha256$600000$...\n");
+            var found = PasswordHashLiterals(root, ["e2e/planted.yml", "planted.env", "planted.md", "clean.txt", "missing.txt"]);
+            Assert.Equal(["e2e/planted.yml:4", "planted.env:1"], found);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("BCENTRAL_STAFF_PASSWORD_HASH=pbkdf2-sha256$600000$...")]
+    [InlineData("| `hash-password` | prints the `pbkdf2-sha256$600000$…` hash |")]
+    [InlineData("Assert.StartsWith(\"pbkdf2-sha256$600000$\", hash, StringComparison.Ordinal);")]
+    [InlineData("pattern: \"^pbkdf2-sha256\\\\$[0-9]{1,9}\\\\$[A-Za-z0-9+/]+={0,2}\\\\$[A-Za-z0-9+/]+={0,2}$\"")]
+    [InlineData("BCENTRAL_STAFF_PASSWORD_HASH: ${E2E_STAFF_HASH}")]
+    public void The_hash_rule_leaves_the_format_s_description_alone(string line)
+    {
+        Assert.False(PasswordHash.IsMatch(line), line);
     }
 }

@@ -472,6 +472,10 @@ grep_check "pre-commit: gitleaks over the staged changes with the repository's c
 grep_check "pre-push: gitleaks over every commit of the range" 'gitleaks git --redact --no-banner --config \.gitleaks\.toml --log-opts="\$range" \.' .githooks/pre-push
 absent_check "gitleaks: the allowlist has no path entries" '^\s*paths\s*=' .gitleaks.toml
 grep_check "gitleaks: the allowlist is the not-real shape" "'''not-real'''" .gitleaks.toml
+# P4-21: a password hash is never a literal; the e2e stack reads its hashes from e2e/.env.
+grep_check "gitleaks: the password-hash rule" '^id = "bcentral-password-hash"$' .gitleaks.toml
+absent_check "e2e compose: no password hash literal" 'pbkdf2-sha256\$\$?600000\$\$?[A-Za-z0-9+/=]{8,}' e2e/docker-compose.e2e.yml
+grep_check "e2e compose: the hashes come from e2e/.env" '^\s*BCENTRAL_SETUP_PASSWORD_HASH: \$\{E2E_SETUP_HASH\}$' e2e/docker-compose.e2e.yml
 # Every action pinned to a commit with the tag beside it; permissions at the top of every workflow;
 # gitleaks downloaded under its release name and checked against the release's checksums file.
 check "workflows: every uses: is a 40-hex commit with the tag in a comment" bash -c '! grep -hE "^\s*-?\s*uses:" .github/workflows/*.yml | grep -vE "uses: [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+$" | grep -q .'

@@ -102,6 +102,10 @@ Short, because they are read before every task.
   (`test-desec-token-not-real-0001`); gitleaks allows exactly that shape and nothing else,
   with no path exceptions, so a value that merely looks random fails the hook. Fake
   passphrases are diceware words (`korrekt-hest-batteri-7`) and come only from the seed data.
+- No password hash literal in the tree; hashes are computed where they are used (the e2e stack's
+  by `e2e/run.mjs` at start, with the hub's `hash-password`). A diceware fixture password may
+  stay in a fixture; its hash may not: `.gitleaks.toml`'s `bcentral-password-hash` rule and
+  `FixtureSecretsTests` refuse one, documentation's `pbkdf2-sha256$600000$…` excepted.
 - Three layers, all deterministic: `.githooks/pre-commit` (staged changes) and
   `.githooks/pre-push` (every commit leaving the machine, `--no-verify` included) run
   gitleaks with `.gitleaks.toml`; CI runs gitleaks over the whole history and fails the
