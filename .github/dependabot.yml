@@ -1,15 +1,34 @@
 # Weekly dependency proposals for every ecosystem the repository builds with (docs/security.md:
 # a human reviews the lockfile and dependency diffs before anything is deployed).
+#
+# The hub stays on .NET 10 LTS (docs/decisions.md, 2026-12-05; global.json pins the major), so
+# major bumps of the .NET images and the Microsoft.* packages are not proposed; minor and patch
+# updates within 10.x are. Dependabot ignores by semver range, which is what "LTS line" means.
 version: 2
 updates:
   - package-ecosystem: nuget
     directory: /hub
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: "Microsoft.Extensions.*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Microsoft.AspNetCore.*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Microsoft.Data.Sqlite*"
+        update-types: ["version-update:semver-major"]
+    groups:
+      dotnet-minor-and-patch:
+        patterns: ["Microsoft.*"]
+        update-types: ["minor", "patch"]
   - package-ecosystem: npm
     directory: /app
     schedule:
       interval: weekly
+    groups:
+      eslint-stack:
+        patterns: ["eslint", "eslint-*", "typescript-eslint", "@typescript-eslint/*", "svelte-eslint-parser"]
+        update-types: ["minor", "patch"]
   - package-ecosystem: npm
     directory: /contract
     schedule:
@@ -18,11 +37,23 @@ updates:
     directory: /hub
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: "dotnet/aspnet"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "dotnet/sdk"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: docker
     directory: /deploy
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: "dotnet/aspnet"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
