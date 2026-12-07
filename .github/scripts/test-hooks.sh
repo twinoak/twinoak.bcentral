@@ -6,12 +6,15 @@
 #   1. checks the hooks are POSIX sh (`shellcheck -s sh`) and carry the executable bit in the index;
 #   2. stages a file with a token-shaped value and asserts the pre-commit hook refuses the commit
 #      without printing the value; stages a value that says `not-real` and asserts the commit passes;
+#      stages a password hash literal (the hub's pbkdf2-sha256 format, the repository's own
+#      bcentral-password-hash rule, P4-21) and asserts the commit is refused the same way;
 #   3. commits a token-shaped value with --no-verify and asserts the pre-push hook refuses the push
 #      and the remote is unchanged; asserts a clean push passes before and after;
 #   4. with gitleaks taken off the PATH, asserts the pre-commit hook refuses to commit at all.
 #
-# The token-shaped value is derived at run time (a hash, base64url), so this file holds no
-# secret-shaped literal and passes the very hook it tests. Needs git, gitleaks, shellcheck, openssl.
+# The token-shaped value and the hash-shaped one are derived at run time (hashes, base64), so this
+# file holds no secret-shaped literal and passes the very hook it tests. Needs git, gitleaks,
+# openssl and shellcheck.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -96,6 +99,35 @@ if g commit -q -m "a value that says not-real" 2>&1; then
 else
 	fail "a staged value that says not-real was refused"
 fi
+# A password hash literal in the hub's own format: the salt and the hash are derived like the
+# token above, and the shape is assembled here so that no line of this file is one.
+salt=$(printf 'bcentral hook test: a salt' | openssl dgst -sha256 -binary | head -c 16 | openssl base64 -A)
+digest=$(printf 'bcentral hook test: a password hash' | openssl dgst -sha256 -binary | openssl base64 -A)
+HASHISH="pbkdf2-sha256\$600000\$${salt}\$${digest}"
+printf 'BCENTRAL_STAFF_PASSWORD_HASH=%s\n' "$HASHISH" > "$WORK/hook-test.txt"
+g add hook-test.txt
+if out=$(g commit -q -m "a password hash literal" 2>&1); then
+	fail "a staged password hash literal was committed"
+else
+	pass "a staged password hash literal is refused (exit $?)"
+	if printf '%s\n' "$out" | grep -qF -- "$digest"; then
+		fail "the refusal printed the hash"
+	else
+		pass "the refusal does not print the hash"
+	fi
+fi
+# The hook prints no finding (--redact, no --verbose), so which rule refused it is asked of
+# gitleaks directly, over the same file with the same configuration (captured first: under
+# pipefail the scanner's own exit 1 would count against a pipe into grep).
+if rule_out=$(gitleaks dir --config "$WORK/.gitleaks.toml" --redact --no-banner --verbose --exit-code 1 "$WORK/hook-test.txt" 2>&1); then
+	fail "gitleaks dir passed the password hash literal"
+elif printf '%s\n' "$rule_out" | grep -q 'RuleID: *bcentral-password-hash'; then
+	pass "the bcentral-password-hash rule is what refuses it"
+else
+	fail "gitleaks dir refused the literal under another rule"
+fi
+g reset -q hook-test.txt
+g checkout -q -- hook-test.txt
 
 echo "pre-push"
 if g push -q origin main 2>&1; then

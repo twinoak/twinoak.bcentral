@@ -143,9 +143,13 @@ and tests the hooks on every push by committing and pushing a token-shaped value
 repository, with Dependabot alerts and private vulnerability reporting, which
 `deploy/check-repo-settings.sh` reads back with `gh api`. A fourth check is a test, not a scanner:
 `FixtureSecretsTests` reads every value assigned to a `token`, `apiKey`, `secret`, `*_TOKEN` or
-`*_KEY` in the fixture and example folders and fails on one that does not say `not-real`. The
-supply chain of the build is pinned the same way: every GitHub action by commit, every base image
-by digest, with Dependabot proposing the moves.
+`*_KEY` in the fixture and example folders and fails on one that does not say `not-real`, and
+fails on a password hash literal (`pbkdf2-sha256$600000$…`) anywhere in the tree but the
+documentation (P4-21): a hash is a credential-shaped string whatever it hashes, so the e2e stack
+computes its hashes from its fixture passwords when it starts, and `.gitleaks.toml`'s
+`bcentral-password-hash` rule refuses the next one at the commit. The supply chain of the build is
+pinned the same way: every GitHub action by commit, every base image by digest, with Dependabot
+proposing the moves.
 
 ## What this does not do
 

@@ -1,8 +1,9 @@
 # Historical gitleaks findings, by fingerprint (commit:file:rule:line). Every one of them is a
 # fixture value invented by a build session and renamed to a self-evidently fake `not-real`
-# value on 2026-12-07 (see docs/decisions.md); nothing real has ever been committed. New
-# entries are a code-review decision, never a way past the hook. One fingerprint per line,
-# nothing after it.
+# value on 2026-12-07 (see docs/decisions.md), or one of the e2e stack's seven password-hash
+# literals (hashes of its fixture passwords, bcentral-password-hash) replaced the same day by
+# hashes computed at start (P4-21); nothing real has ever been committed. New entries are a
+# code-review decision, never a way past the hook. One fingerprint per line, nothing after it.
 7e3a707492e0f44aa480fac79f4ba2faf426f860:app/src/lib/boxConfig.test.ts:generic-api-key:35
 7e3a707492e0f44aa480fac79f4ba2faf426f860:app/src/lib/boxConfig.test.ts:generic-api-key:48
 7e3a707492e0f44aa480fac79f4ba2faf426f860:app/src/lib/wizard.test.ts:generic-api-key:165
@@ -20,3 +21,10 @@
 3961e22c68dfee46700f9b308bb4a2245b66d94f:box/check/adversarial.py:generic-api-key:33
 3961e22c68dfee46700f9b308bb4a2245b66d94f:box/check/adversarial.py:generic-api-key:34
 79a92a0f1dada31fe19a24d6c6a9ccfc175df3d6:contract/sync-api.openapi.yaml:generic-api-key:2890
+eefac68ff7a77b0f4fb92ed294f0fbddae3bdb4e:e2e/docker-compose.e2e.yml:bcentral-password-hash:38
+eefac68ff7a77b0f4fb92ed294f0fbddae3bdb4e:e2e/docker-compose.e2e.yml:bcentral-password-hash:39
+469efe5836236403ca6a5d9be7d467bf2b95437a:e2e/docker-compose.e2e.yml:bcentral-password-hash:75
+469efe5836236403ca6a5d9be7d467bf2b95437a:e2e/docker-compose.e2e.yml:bcentral-password-hash:76
+5cb395e4c2701adba17cacd74a00bdc76934183b:e2e/docker-compose.e2e.yml:bcentral-password-hash:106
+5cb395e4c2701adba17cacd74a00bdc76934183b:e2e/docker-compose.e2e.yml:bcentral-password-hash:107
+5cb395e4c2701adba17cacd74a00bdc76934183b:e2e/docker-compose.e2e.yml:bcentral-password-hash:108

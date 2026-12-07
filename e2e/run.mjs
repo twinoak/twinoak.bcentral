@@ -1,13 +1,15 @@
 // `npm run e2e` (P4-07): build the hub and the fake companion images from this checkout, write
-// the internet hub's self-signed certificate (P4-12), bring the stack of docker-compose.e2e.yml
-// up, wait for both hubs, run the Playwright walkthrough, take the stack down; the exit code is
-// the test run's. On a failure the containers' logs are kept in e2e/test-results/compose.log
-// beside Playwright's own artefacts.
+// the internet hub's self-signed certificate (P4-12) and the hashes of the stack's passwords
+// (P4-21), bring the stack of docker-compose.e2e.yml up, wait for both hubs, run the Playwright
+// walkthrough, take the stack down; the exit code is the test run's. On a failure the containers'
+// logs are kept in e2e/test-results/compose.log beside Playwright's own artefacts.
 //
 // The browser: Playwright's Chromium when it is installed (`npx playwright install chromium`;
 // CI does `--with-deps`), else Edge, else Chrome — all Chromium, which is what the app targets.
 // E2E_BROWSER_CHANNEL forces one (`msedge`, `chrome`, or an empty string for Playwright's own).
 // E2E_KEEP=1 leaves the stack running afterwards, for a look at the hub by hand.
+//
+// The passwords are imported from support.ts, a TypeScript file: node strips its types (22.18+).
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -15,6 +17,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
+import { ADMIN_PASSWORD, SETUP_PASSWORD, STAFF_PASSWORD } from "./support.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, "..");
@@ -96,6 +99,93 @@ function writeCertificate() {
   );
 }
 
+// The stack's password hashes (P4-21): the three fixture passwords of support.ts, hashed one by
+// one by the hub image's own `hash-password` (the password on its stdin, never an argument), and
+// written to e2e/.env — the compose project directory's own .env, which compose reads for
+// `${E2E_STAFF_HASH}` and the other two in docker-compose.e2e.yml; `*.env` is ignored by git, so no
+// hash literal is in the tree. Each value is single-quoted: a hash is `$`-separated fields, and
+// compose's .env parser expands `$name` in an unquoted or double-quoted value but leaves a
+// single-quoted one as it is. Returns the hashes by name, for the check after `up`.
+const HASH_NAMES = [
+  ["E2E_STAFF_HASH", STAFF_PASSWORD],
+  ["E2E_ADMIN_HASH", ADMIN_PASSWORD],
+  ["E2E_SETUP_HASH", SETUP_PASSWORD],
+];
+
+function writeHashes() {
+  const hashes = {};
+  for (const [name, password] of HASH_NAMES) {
+    const result = spawnSync("docker", ["run", "--rm", "-i", "bcentral-hub:e2e", "hash-password"], {
+      cwd: root,
+      input: `${password}\n`,
+      encoding: "utf8",
+      stdio: ["pipe", "pipe", "inherit"],
+    });
+    const hash = (result.stdout ?? "").trim();
+    if (
+      result.status !== 0 ||
+      !/^pbkdf2-sha256\$[0-9]+\$[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+$/.test(hash)
+    ) {
+      console.error(
+        `e2e: hash-password did not print a hash for ${name} (exit ${result.status ?? 1})`,
+      );
+      return { status: 1, hashes };
+    }
+    hashes[name] = hash;
+  }
+  const lines = HASH_NAMES.map(([name]) => `${name}='${hashes[name]}'`);
+  writeFileSync(
+    path.join(here, ".env"),
+    `# Written by e2e/run.mjs for each run (P4-21): the hashes of the fixture passwords in\n# e2e/support.ts, read by docker-compose.e2e.yml. Ignored by git (*.env); never real ones.\n${lines.join("\n")}\n`,
+  );
+  return { status: 0, hashes };
+}
+
+// The interpolation, proven (P4-21): every hash each hub got through its `${E2E_*_HASH}` is the
+// one written to e2e/.env, `$` for `$`. A wrongly quoted value would reach a hub mangled, and the
+// run would fail at its first login with less to go on than this.
+function checkHashes(hashes) {
+  const expected = [
+    [
+      "hub",
+      ["BCENTRAL_STAFF_PASSWORD_HASH", "BCENTRAL_ADMIN_PASSWORD_HASH"],
+      ["E2E_STAFF_HASH", "E2E_ADMIN_HASH"],
+    ],
+    [
+      "internet",
+      ["BCENTRAL_STAFF_PASSWORD_HASH", "BCENTRAL_ADMIN_PASSWORD_HASH"],
+      ["E2E_STAFF_HASH", "E2E_ADMIN_HASH"],
+    ],
+    [
+      "setup",
+      [
+        "BCENTRAL_STAFF_PASSWORD_HASH",
+        "BCENTRAL_ADMIN_PASSWORD_HASH",
+        "BCENTRAL_SETUP_PASSWORD_HASH",
+      ],
+      ["E2E_STAFF_HASH", "E2E_ADMIN_HASH", "E2E_SETUP_HASH"],
+    ],
+  ];
+  for (const [service, variables, names] of expected) {
+    const script = variables.map((variable) => `printf '%s\\n' "$${variable}"`).join(" && ");
+    const result = spawnSync("docker", [...compose, "exec", "-T", service, "sh", "-c", script], {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    const got = (result.stdout ?? "").split("\n").slice(0, variables.length);
+    const want = names.map((name) => hashes[name]);
+    if (result.status !== 0 || got.some((value, i) => value !== want[i])) {
+      console.error(
+        `e2e: the ${service} hub did not get the hashes of e2e/.env (${variables.join(", ")})`,
+      );
+      return { status: 1 };
+    }
+  }
+  console.log("e2e: the three hubs hold the hashes of e2e/.env");
+  return { status: 0 };
+}
+
 async function waitForHub(url, name) {
   for (let i = 0; i < 120; i++) {
     try {
@@ -144,9 +234,17 @@ async function main() {
   if (step("internet hub certificate", writeCertificate()) !== 0) {
     return 1;
   }
+  const written = writeHashes();
+  if (step("password hashes", written) !== 0) {
+    return 1;
+  }
   let code = 1;
   try {
     if (step("docker compose up", docker(["up", "-d"])) !== 0) {
+      return 1;
+    }
+    if (step("the hashes in the hubs", checkHashes(written.hashes)) !== 0) {
+      keepLogs();
       return 1;
     }
     if (!(await waitForHub(`http://localhost:${hubPort}/healthz`, "the box"))) {
