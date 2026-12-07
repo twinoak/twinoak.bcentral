@@ -9,6 +9,7 @@
   .\tasks\run-all.ps1 -Phase 4 -Only P4-08     # one task
   .\tasks\run-all.ps1 -Phase 4 -StopOnFailure  # stop at the first failure
   .\tasks\run-all.ps1 -Phase 4 -Retries 0      # no second attempt
+  .\tasks\run-all.ps1 -Phase 5 -Model claude-opus-5-5   # every task on that model (a task file's own "**Model:**" line otherwise decides)
 
 Per task: checks every id in the task file's "Depends on" line has a commit on main whose
 subject starts with that id (or a comma-joined list of ids) or is "Merge task/<id>-..."; starts
@@ -53,6 +54,15 @@ if (-not (Test-Path $tmpDir)) { New-Item -ItemType Directory -Path $tmpDir | Out
 $script:pendingRunLog = @()
 
 function Get-TaskId([System.IO.FileInfo]$file) { ($file.BaseName -split "-")[0..1] -join "-" }
+
+# A task file may name its model on a line "**Model:** claude-opus-5-5" (RUNBOOK: which tasks
+# may run on a smaller model). -Model on the command line overrides it; neither means the CLI's
+# default model.
+function Get-TaskModel([string]$taskFile) {
+  $line = Select-String -Path $taskFile -Pattern '^\*\*Model:\*\*\s*(\S+)' | Select-Object -First 1
+  if (-not $line) { return "" }
+  return $line.Matches[0].Groups[1].Value
+}
 
 function Get-Dependencies([string]$taskFile) {
   $line = Select-String -Path $taskFile -Pattern '^\*\*Depends on:\*\*' | Select-Object -First 1
@@ -175,7 +185,8 @@ function Invoke-Task([System.IO.FileInfo]$task, [string]$id, [int]$attempt, [str
   $tmpLog = Join-Path $tmpDir (Split-Path $log -Leaf)
   $errFile = "$tmpLog.stderr"
   $claudeArgs = @("-p", $prompt, "--permission-mode", "acceptEdits", "--output-format", "json", "--allowedTools") + $AllowedTools
-  if ($Model) { $claudeArgs += @("--model", $Model) }
+  $taskModel = if ($Model) { $Model } else { Get-TaskModel $task.FullName }
+  if ($taskModel) { $claudeArgs += @("--model", $taskModel) }
   $started = Get-Date
 
   $prev = $ErrorActionPreference
@@ -191,10 +202,11 @@ function Invoke-Task([System.IO.FileInfo]$task, [string]$id, [int]$attempt, [str
   $json = $null
   try { if ($raw.Trim().StartsWith("{")) { $json = $raw | ConvertFrom-Json } } catch { $json = $null }
   $text = $raw
-  $header = "# $id attempt $attempt - exit $exit - $minutes min"
+  $header = "# $id attempt $attempt - exit $exit - $minutes min - model $(if ($taskModel) { $taskModel } else { 'default' })"
   if ($json) {
     if ($null -ne $json.result) { $text = [string]$json.result }
     $header += " - session $($json.session_id) - turns $($json.num_turns) - cost USD $($json.total_cost_usd)"
+    if ($null -ne $json.modelUsage) { $header += " - models used: $(($json.modelUsage.PSObject.Properties | ForEach-Object { $_.Name }) -join ', ')" }
   }
   Set-Content -Path $tmpLog -Value @($header, "", $text, "", "## stderr", $stderr) -Encoding UTF8
   Write-Host $text
@@ -222,7 +234,7 @@ function Invoke-Task([System.IO.FileInfo]$task, [string]$id, [int]$attempt, [str
   }
   $landed = Invoke-Git @("merge-base", "--is-ancestor", $taskBranch, "main")
   if ($landed.code -ne 0) { return Fail "merge of $taskBranch did not land on main" $log $tmpLog $minutes }
-  return @{ ok = $true; why = "merged $taskBranch"; log = $log; tmpLog = $tmpLog; minutes = $minutes; credits = $false }
+  return @{ ok = $true; why = "merged $taskBranch ($(if ($taskModel) { $taskModel } else { 'default model' }))"; log = $log; tmpLog = $tmpLog; minutes = $minutes; credits = $false }
 }
 
 $tasks = Get-ChildItem -Path $phaseDir -Filter "P$Phase-*.md" | Sort-Object Name

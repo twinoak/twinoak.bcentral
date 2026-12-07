@@ -72,6 +72,28 @@ and each attempt's full session output is `tasks/phase-N/reports/<id>.attemptN.l
 in `tasks/phase-N/reports/`. The reviewer then goes through the merged tasks one by one;
 a bad merge is reverted, not amended.
 
+## Which model runs a task
+
+A task file may carry a line `**Model:** <model id>` right under its **Depends on** line;
+`run-all.ps1` passes it to the session (`-Model` on the command line overrides it, and no
+line means the CLI's default). The rule for choosing:
+
+- **Default (the strongest model)** for anything that touches the contract, authentication,
+  sync, signatures, the radio protocol, the box image or the agent, the hub's store, the
+  threat model — everything `docs/security.md` depends on, and every task whose report will
+  be read as a design decision.
+- **`claude-opus-5-5`** for work that is mechanical and fully specified by the task: a
+  dependency refresh with the verify suite as the judge, documentation and README updates,
+  CI and workflow edits with `actionlint` and the existing tests as the judge, screenshot
+  runs, i18n reviews, follow-up lists, a rename across the tree, a report that fills in
+  numbers.
+- **`claude-sonnet-5-5`** for the smallest of those (a one-file fix with a test that already
+  exists, a changelog, a table).
+
+A smaller model gets the same runbook, the same verify lines and the same review; the
+difference is cost, so a task that fails on a smaller model is retried by hand on the
+default one (`-Only <id> -Model <default>`), never by loosening its acceptance.
+
 ## Report template
 
 ```markdown
