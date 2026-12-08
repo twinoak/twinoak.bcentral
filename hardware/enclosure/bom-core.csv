@@ -1,0 +1,29 @@
+ref,qty,item,manufacturer_part,supplier,supplier_part,unit_eur,price_basis,notes
+C1,1,Raspberry Pi 5 8 GB,SC1432,TME,SC1432,161.07,TME DK net 2026-12-08,
+C2,1,Raspberry Pi 5 Active Cooler,SC1148,TME,SC1148,4.51,TME DK net 2026-12-08,
+C3,1,RTC battery ML2020 with J5 lead,SC1163,TME,SC1163,4.60,TME DK net 2026-12-08,
+C4,1,UPS board under the Pi: DFRobot FIT0992 (= Geekworm X1202) 4x18650 5.1 V/5 A pogo-pin,FIT0992,TME,DF-FIT0992,69.03,TME DK net 2026-12-08,Fuel gauge MAX17043-class at I2C 0x36 (the agent's existing reader); power-loss signal GPIO6 and charge control GPIO16 VERIFY
+C5,4,18650 cell unprotected flat-top 3500 mAh (one batch),LG INR18650-MJ1,TME,ACCU-INR18650-MJ1,6.91,TME DK net 2026-12-08 (2+),Buy 4 from one batch; unprotected cells are what the X1202 expects
+C6,1,NVMe board on top of the Pi: Geekworm X1001 (PCIe FFC; fits under the Active Cooler),X1001,geekworm.com,X1001,14.00,est.,Replaces the Pimoroni NVMe Base (it sits under the Pi where the UPS now is)
+C7,1,NVMe SSD 256 GB M.2 2230/2242,any,any,,30.00,est.,
+C8,2,Wifi adapter ALFA AWUS036ACS (RTL8811AU 0bda:0811),AWUS036ACS,alfa-network.eu,AWUS036ACS,21.00,est. net,Listed 24.95 incl. VAT; two are already ordered
+C9,2,USB 2.0 A-male/A-female extension 0.2 m (wifi adapters off the Pi's ports),Delock 87967,TME,DELOCK-87967,17.62,TME DK net 2026-12-08,Any short shielded USB 2.0 extension does (about 3 EUR)
+C10,1,MeshCore companion Heltec Mesh Node T096 868 MHz (nRF52840 + SX1262 + GNSS),T096,heltec.org,T096,14.00,est. (USD 15.90),
+C11,1,USB-A to right-angle USB-C cable 0.3 m (T096),CU0137,TME,CU0137,2.77,TME DK net 2026-12-08,
+C12,1,"Waveshare 5inch e-Paper HAT: 960x552 black/white raw panel + e-Paper Driver HAT, SPI",5inch e-Paper HAT,Waveshare,5inch e-Paper HAT,30.00,est. (US 25.99-34.99 USD),"Out of stock at Waveshare on 2026-12-08: check Berrybase, Botland and other EU resellers. Optional (the box works without it); the 2.9inch e-Paper Module (296x128, Berrybase EINKM-29, about 14 EUR) remains a supported fallback"
+C13,1,868 MHz antenna SMA (external),Linx ANT-868-CW-RCS-SMA,TME,ANT-868-CW-RCS-SMA,8.12,TME DK net 2026-12-08,Or ANT-868-CW-HWR-SMA; keep the T096 at 22 dBm (DK 500 mW ERP)
+C14,1,GNSS antenna active SMA magnetic 2 m,ESOL,TME,ANT.GPS.SMA-A/2M,10.50,TME DK net 2026-12-08,External GNSS needs the T096's resistor moved from the LDS antenna to the IPEX path VERIFY; active-antenna bias VERIFY
+C15,2,IPEX(U.FL) to SMA-female bulkhead pigtail 0.2 m (LoRa and GNSS),ONTECK,TME,IPEX-SMA-200,1.60,TME DK net 2026-12-08,
+C16,2,RP-SMA male to RP-SMA female bulkhead extension 1 m (wifi adapters to the wall),Delock 90443,TME,DELOCK-90443,11.60,TME DK net 2026-12-08,The ALFA antennas screw on outside; bulkhead nut and thread length VERIFY. In the Peli 1400 a 0.3 m extension is easier to route (coil the 1 m otherwise)
+C17,1,Presence pushbutton 16 mm IP67 momentary (to the Pi 5's J2 power-button header),EAO 92-443.600,TME,92-443.600,6.62,TME DK net 2026-12-08,
+C18,1,Panel LED holder 5 mm IP67,SIGNAL-CONSTRUCT SML1089,TME,SML1089,5.14,TME DK net 2026-12-08,
+C19,1,LED 5 mm green,HLMP-3507-D00B2,TME,HLMP-3507-D00B2,1.30,TME DK net 2026-12-08,330 ohm in series from GPIO13
+C20,1,USB-C panel feed-through M22 (power in),ONPOW USBC-02-BK,TME,USBC-02-BK,16.41,TME DK net 2026-12-08,5 V/5 A rating VERIFY; a short USB-C cable inside to the X1202
+C21,1,DC 5.5/2.1 panel socket (6-18 V in),NINIGI PC-GM2.1,TME,PC-GM2.1,3.13,TME DK net 2026-12-08,Wire to a DC5521 plug into the X1202
+C22,1,USB-A panel feed-through (backup stick),Amphenol USBAPSCC2205A,TME,USBAPSCC2205A,17.78,TME DK net 2026-12-08,To the Pi's free black USB 2 port; never a blue port
+C23,1,RJ45 panel feed-through IP67,Amphenol LTW RCM-5SPFFV-SCU7001,TME,RCM-5SPFFV-SCU7001,13.71,TME DK net 2026-12-08,Cheaper: RCP-5SPFFH-SSM7001 7.61
+C24,1,Raspberry Pi 27 W USB-C PSU EU,SC1408,TME,SC1408,10.58,TME DK net 2026-12-08,
+C25,8,Brass standoff M2.5 x 10 female-female,DREMEC TFF-M2.5X10/DR112,TME,TFF-M2.5X10/DR112,0.239,TME DK net 2026-12-08 (10+),Plus M2.5 x 6 screws
+C26,1,USB stick 32-64 GB USB 2.0 (backups),any,any,,6.00,est.,
+C27,1,"Wire, heat-shrink, cable ties, J2 2-pin header, 330 ohm, Dupont leads, USB-C 5 A cable 0.3 m",any,any,,12.00,est.,
+C28,1,Power bank USB-C PD 20 Ah class with pass-through charging (in the kit outside the box),any,any,,40.00,est.,

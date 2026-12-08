@@ -29,51 +29,150 @@ live on a whiteboard and on paper, on purpose: they are the least fragile things
 The rule for scope is simple — everything BCentral does must have a paper equivalent, because
 in a total failure BCentral is replaced by people on bicycles carrying notes.
 
+## How it fits together
+
+```mermaid
+flowchart LR
+    subgraph field["In the field"]
+        R1["Field radios<br/>(MeshCore, per street)"]
+        R2["Residents' own<br/>MeshCore radios"]
+    end
+
+    subgraph table["At the staff table"]
+        IPAD["iPad<br/>(Safari)"]
+        LAPTOP["Laptop<br/>(Windows / macOS)"]
+        BOARD["Projector<br/>#/board"]
+    end
+
+    subgraph box["The box — Raspberry Pi 5 in the kit, on UPS + power bank"]
+        AP["wlan-ap<br/>USB wifi adapter #1<br/>staff wifi, WPA2, 5 GHz<br/>client isolation"]
+        CADDY["Caddy<br/>HTTPS for &lt;short&gt;.box.bcentral.dk"]
+        HUB["Hub container<br/>journal of record · radio owner<br/>sync · live events (SSE)"]
+        AGENT["Box agent<br/>wifi · uplink · cert · UPS · status"]
+        UP["wlan-up<br/>USB wifi adapter #2<br/>client of any network"]
+        T096["Heltec T096<br/>MeshCore companion on USB<br/>+ GNSS clock"]
+    end
+
+    subgraph uplink["Whatever uplink exists (optional)"]
+        WLAN["A neighbour's / the clubhouse WLAN"]
+        ETH["Ethernet · phone tethering · LTE"]
+    end
+
+    subgraph internet["The internet (when there is one)"]
+        IHUB["Internet hub<br/>hub.bcentral.dk<br/>same container, no radio"]
+        LE["Let's Encrypt<br/>+ deSEC DNS (box.bcentral.dk)"]
+        HOME["Laptop taken home"]
+    end
+
+    IPAD -- "HTTPS" --> AP
+    LAPTOP -- "HTTPS" --> AP
+    BOARD -- "HTTPS" --> AP
+    AP --> CADDY --> HUB
+    HUB -- "USB serial" --> T096
+    T096 -. "LoRa 869 MHz mesh" .- R1
+    T096 -. "LoRa 869 MHz mesh" .- R2
+    AGENT --- HUB
+    HUB -- "NAT, internet only<br/>never the uplink's LAN" --> UP
+    UP --- WLAN
+    UP --- ETH
+    WLAN --> IHUB
+    ETH --> IHUB
+    HUB -- "peer sync, box initiates" --> IHUB
+    AGENT -- "DNS-01, renew" --> LE
+    HOME -- "HTTPS, failover" --> IHUB
+```
+
+**Normal day:** nothing runs. **Power cut, internet still up:** the box runs on its UPS and
+power bank, the staff join its wifi, and the journal mirrors to the internet hub every minute
+through whatever uplink the agent has. **Mobile network gone:** the uplink drops, and nothing
+at the table changes — the box *is* the network, the radio is in the box, every device keeps
+sending and receiving through it. When an uplink returns, the box catches the internet hub up
+by itself.
+
+### Why a separate box, and why two wifi adapters
+
+- **The radio has to be shared.** The staff is several people on a mix of iPads, Macs and
+  Windows laptops. iPads cannot talk to a USB radio at all, and a radio on one laptop is a
+  radio only that laptop can use. With the companion radio in the box, every browser at the
+  table sends and receives through the hub, and the hub is the one writer of radio facts, so
+  two operators' sends are ordered and never duplicated.
+- **The network has to exist without anyone's router.** The box brings its own staff wifi
+  (`wlan-ap`) and answers its own name locally, so the table works in a basement with nothing
+  else powered. No client needs internet, an app store or a driver.
+- **The AP radio is never the uplink.** A single wifi chip that is both access point and
+  client has to follow the upstream network's channel, drops the staff wifi when the uplink
+  roams, and mixes a trusted and an untrusted network on one interface. Two identical
+  single-antenna USB adapters (ALFA AWUS036ACS, in-tree `rtw88_8821au`) give one radio per
+  job, one driver, one spare in the kit, and fixed names by USB port: swap the plugs and the
+  roles swap, deterministically. The Pi's onboard wifi and Bluetooth are switched off.
+- **An uplink is a hostile network.** `wlan-up` joins whatever is there — a neighbour's
+  WLAN, a phone, LTE. The firewall lets the staff reach the internet through it and nothing
+  else: no forwarding into that network's private ranges, no inbound connections, and the
+  box's own traffic limited to DNS, NTP and HTTPS.
+- **HTTPS under a real name, with no uplink.** Browsers give device keys, service workers and
+  the clipboard only to a secure context. Each box has a real certificate for
+  `<short>.box.bcentral.dk`, issued and renewed on the box itself (its private key never
+  leaves it) whenever it has an uplink, and the box answers that name locally. The one rule
+  this adds: the box must be online at least once every 60 days.
+- **Power and time are the box's job too.** A UPS HAT bridges a power cut and shuts the box
+  down cleanly; the companion's GNSS keeps the clock honest with no internet, so journal times
+  are trustworthy at 03:00 in a blackout.
+
+The internet hub is the same container on a small Linux VM: a peer the boxes sync to, a home
+for the laptop taken home, and an off-site copy of the journal. It holds no radio, no DNS
+credentials and no box's private key. Details: [docs/architecture-v2.md](docs/architecture-v2.md),
+[docs/box-hardware.md](docs/box-hardware.md), [docs/security.md](docs/security.md).
+
+## Who gets in
+
+A browser at the table is an **enrolled device**: a key pair made in the browser (the private
+key cannot be read, not even by the app), let in by a six-digit code that any colleague already
+logged in can show — no admin needed, nothing installed. The staff password unlocks a device on
+each hub once; the admin password runs the box's portal and is the way back in when every device
+is gone. Setting up or wiping the box also needs a press on the box's own button. Every journal
+line is signed by the device that wrote it, so an export can be checked afterwards with
+`bcentral verify`. The full model is [docs/security.md](docs/security.md); what is attacked by
+tests is [docs/threat-model.md](docs/threat-model.md).
+
 ## Decisions so far
 
-- Licence: MIT
-- App: Vite + Svelte 5 + TypeScript PWA, offline-first, any browser (Chrome, Edge, Safari on iPad): since
-  phase 4 the browser is a client of the box and touches no radio
-- Hub: C#/ASP.NET Core, packaged in Docker
+- Licence: MIT; the enclosure designs in `hardware/` are CERN-OHL-P-2.0
+- App: Vite + Svelte 5 + TypeScript PWA, offline-first, any browser (Chrome, Edge, Safari on
+  iPad); since phase 4 the browser is a client of the box and touches no radio
+- Hub: C# / ASP.NET Core on .NET 10 LTS, SQLite, one Docker image for the box and the internet
+- Box: Raspberry Pi 5, Raspberry Pi OS Lite trixie (kernel 6.18), read-only root, flashable image
+- Domain: `bcentral.dk` (DNS at Simply.com, `box.bcentral.dk` delegated to deSEC)
 - Language: English throughout; the UI is translatable, Danish first
-- Full log in [docs/decisions.md](docs/decisions.md); what the users still have to decide in [docs/open-questions.md](docs/open-questions.md)
+- Full log in [docs/decisions.md](docs/decisions.md); what the users still have to decide in
+  [docs/open-questions.md](docs/open-questions.md)
 
 ## Status
 
-Phases 0–3 are merged and drilled once with the association. Phase 4 is built and merged
-(P4-00 … P4-22); its acceptance on the real box, domain and radio is pending, as the checklist in
-[docs/manual-acceptance.md](docs/manual-acceptance.md). Phase 5a, the review of phase 4, is under
-way ([spec/ROADMAP.md](spec/ROADMAP.md), [tasks/phase-5/](tasks/phase-5/)). Phase 4 is the box: a
-Raspberry Pi in the kit that is the staff wifi, the journal of record and the owner of the
-radio, so iPads and laptops alike send and receive through it — see
-[docs/architecture-v2.md](docs/architecture-v2.md). The hub runs (P4-02 … P4-05) and the app
-is its client (P4-06): login by device key and a code from a colleague, the journal synced both
-ways with live updates, radio messages sent through the box, the cached journal when the box is
-away. The box image (P4-08) and its agent (P4-09) exist, and the app is the box's portal too
-(P4-10): the first-boot wizard in setup mode, Settings → Box and the box status page in
-operational mode, the printable kit label. The box fetches its own certificate with `lego`
-(P4-11: `box.bcentral.dk` delegated to deSEC, a token per box that may write one TXT record,
-the private key never leaving the box), the internet hub has a documented, hardened deployment
-with encrypted off-host backups (`deploy/`), and pairing carries the association's passwords to
-both hubs. The box keeps the internet hub's journal complete by itself (P4-12): a sync round
-every minute while its uplink is up, at once when the uplink comes up, nothing while it is down;
-the "Last synced" chip says "Internet hub: 40 s ago" or "waiting for uplink". The board (P4-13)
-is the projector in the staff room: `#/board` on any enrolled browser shows the open points, the
-undelivered messages, the latest lines, the quiet radios and the radio and box state, live over
-the box's event stream, large, with nothing to click. Since P4-14 one operation (*indsats*) is
-open per hub at a time, radios are assigned to the points inside it and every message is tagged
-with its point by a rule that never guesses: an incoming radio message with its sender's current
-assignments, an outgoing one with the point the operator stood in; a point is a filter over the
-journal, and the board shows who is on each point. P4-18 closed the portal's loose ends: the
-wizard shows that the box's button was pressed before anyone types a password, enrols nobody
-(the first device comes in on `https://<name>` with the admin password), the certificate card
-has "Renew now", a pairing code minted for another box name is refused by name, and the box
-agent reports the networks it sees and 24 hours of its battery. The box image is built on
-Raspberry Pi OS trixie with kernel 6.18 (P4-19), so the ALFA AWUS036ACS (in-tree `rtw88_8821au`)
-is a supported adapter beside the AWUS036ACHM; every built image is mounted and checked in CI. The
-browser radio layer of phases 0–3 is retired to the branch `archive/browser-radio`.
-Start with [docs/brainstorm-2026-10-28.md](docs/brainstorm-2026-10-28.md), then [contract/](contract/),
-then [spec/ROADMAP.md](spec/ROADMAP.md) and [tasks/](tasks/).
+- **Phases 0–3** — the browser app — are merged and were drilled once with the association
+  (2026-11-22).
+- **Phase 4** — the box — is built and tested end to end without hardware (P4-00 … P4-22):
+  the hub with its radio logic and peer sync, the app as its client with device keys and
+  vouching, the flashable box image and agent, the setup portal, certificates on the box, the
+  internet hub's hardened deployment, the projector board, one operation at a time with radios
+  assigned to points, GNSS time, signed journal entries, a threat model with an adversarial
+  test suite, and the CI and secret hygiene for a public repository. The browser radio layer of
+  phases 0–3 is retired to the branch `archive/browser-radio`.
+- **Phase 5a** — the review of phase 4 — has run P5-00 … P5-10 (the reports are in
+  [tasks/phase-5/reports/](tasks/phase-5/reports/)); P5-11 (box updates from GitHub releases),
+  P5-12 (backups to a USB stick, a spare box taking over) and P5-13 (the panel display, LED
+  and power signal) are written and not yet run ([spec/ROADMAP.md](spec/ROADMAP.md)).
+- **Hardware**: the box's parts list and two enclosures, printed and Peli 1400, are in
+  [hardware/enclosure/](hardware/enclosure/) — a first pass, to be fitted against the real
+  parts.
+- **Next:** deployment on real hardware — the release images, the deSEC delegation, the
+  internet hub on a VM, the box flashed and walked through
+  [docs/manual-acceptance.md](docs/manual-acceptance.md) with a real radio, an iPad and the
+  sky. Phase 5b (more than one association, a second box, Discord, a radio relay) follows the
+  next drill.
+
+Start with [docs/architecture-v2.md](docs/architecture-v2.md), then [contract/](contract/), then
+[spec/ROADMAP.md](spec/ROADMAP.md) and [tasks/](tasks/). The history of the idea is
+[docs/brainstorm-2026-10-28.md](docs/brainstorm-2026-10-28.md).
 
 ## Working on this repository
 
@@ -103,10 +202,11 @@ fixture folders. Never bypass the hook; if a real credential lands anyway, rotat
 | --- | --- |
 | `app/` | the staff's browser app (offline-first PWA) |
 | `hub/` | the hub: journal of record, radio owner, peer sync — one container for the box and the internet |
-| `box/` | the Raspberry Pi image: networking, TLS, provisioning (phase 4) |
+| `box/` | the Raspberry Pi image and its agent: networking, TLS, power, time, provisioning |
 | `contract/` | the data format and protocols both sides build against |
-| `docs/` | brainstorms, spec, decisions |
-| `deploy/` | how to run a hub |
+| `docs/` | architecture, hardware, security, threat model, decisions, open questions, manual acceptance |
+| `hardware/` | the box's enclosures (printed, Peli 1400): parts lists with prices, STL/STEP/DXF, the CadQuery source — CERN-OHL-P-2.0 |
+| `deploy/` | the internet hub's deployment, and the admin scripts for adding and removing boxes |
 | `e2e/` | the end-to-end harness: a box hub, an internet hub, the fake companion, three laptops and the projector run the phase-4 walkthrough, the two-hub failover included (`npm run e2e` at the root) |
 | `spec/` | roadmap and phase plans |
 | `tasks/` | task files per phase, runbook, reports |
