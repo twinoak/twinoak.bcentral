@@ -1,13 +1,14 @@
 # P5-09 — Release candidate: a tag, both images, signatures
 
-**Depends on:** P5-05
+**Depends on:** P5-05, P5-11
 **Model:** claude-opus-5-5
 
 ## Goal
 
 `v1.0.0-rc.1` exists: the hub image on GHCR with its digest written into `deploy/`, the box
 image built by the *Box* workflow on the tag with `verify-image.txt` as its record, both
-signed with cosign, and a deployment README that installs on Debian 13.
+signed with cosign, the box's A/B update bundle and its signature bundle attached (P5-11), and a
+deployment README that installs on Debian 13.
 
 ## Read first
 
