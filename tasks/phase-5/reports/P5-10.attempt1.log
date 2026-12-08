@@ -1,0 +1,36 @@
+﻿# P5-10 attempt 1 - exit 0 - 27 min - model default - session 88cb7745-0cfe-4bbc-9d40-06af1be62a3e - turns 342 - cost USD 17.3284988 - models used: claude-fable-5-2
+
+P5-10 is built and committed as `1e5e144` on `task/P5-10-keys-and-the-verifier`, not merged. The tree is clean and nothing is left running: the e2e stack was taken down by its runner.
+
+## What was built
+
+- **Previous keys expire.** A replaced key carries `validUntil` (rotation plus seven days). A client's push signed with it is accepted up to that moment and refused with `key_rotated` afterwards, with an audit row. Exports verify against it for good.
+- **Re-enrolment names the device.** `POST /auth/invitations` takes an optional `forDeviceId`. A code minted without it cannot keep an id: the claim is refused with `code_not_for_device` and the code is not spent. The "Let someone in" card has a "For this device" pick and says whom the code is for.
+- **Verifier.** Entries signed by a since-revoked device are counted separately in the CLI and on the box status page. The CLI prints a "scoped export" line when every incident in the file is a drill.
+- **`bcentral signatures on|off`**, with a paragraph in `deploy/README.md`.
+- **Caching.** The verifier parses each device's keys once per run. The box keeps its last report in memory and re-runs only on request.
+
+Contract changes are listed in the report (`tasks/phase-5/reports/P5-10.md`); there are now 44 operations.
+
+## Verify
+
+| Command | Result |
+| --- | --- |
+| `dotnet format --verify-no-changes` | exit 0 |
+| `dotnet build -warnaserror` | exit 0 |
+| `dotnet test` | 405 passed, plus five repeat runs, all green |
+| `npm run test` (app) | 776 tests in 79 files passed |
+| `npm run e2e` | 24 passed, including the signatures step 12b |
+
+App check, lint, build and the contract lint also pass. I did not run `box/check.sh`, since no workflow, box or deploy script changed.
+
+## Decisions to review
+
+- **The seven-day limit applies to client sessions only.** A hub's push and the pages a peer round pulls are not judged by it. Otherwise a box offline for more than a week could never hand its journal to the internet hub. The task says "on ingest", so this is narrower than written; it is the first open question in the report.
+- **A code minted for a device decides the id** for whoever types it, whether or not the browser names that id. The voucher's pick is the whole proof; this is the second open question.
+- **The journal check moved to `POST /box/verify-journal`.** `GET` now answers the kept report and returns 404 until one has run since the hub started.
+- **A browser that lost its key and gets a plain code comes in as a new device**, and nothing on the enrol card says so. That is logged as a follow-up.
+
+All of these are also rows in `docs/decisions.md`.
+
+## stderr
