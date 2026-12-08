@@ -270,6 +270,7 @@ public sealed class TenantIsolationTests
                 (HttpMethod.Post, "/box/reboot", null, true),
                 (HttpMethod.Post, "/box/factory-reset", new JsonObject { ["confirm"] = "factory reset" }, true),
                 (HttpMethod.Get, "/box/verify-journal", null, false),
+                (HttpMethod.Post, "/box/verify-journal", null, false),
             })
             {
                 var response = await client.Send(method, path, body);
@@ -293,6 +294,9 @@ public sealed class TenantIsolationTests
         Assert.False(files.Exists(files.ApplyFlag));
         // The box's own admin still has its portal.
         Assert.Equal(HttpStatusCode.OK, (await admin.Get("/box/status")).StatusCode);
+        // B's POST ran nothing: the box holds no report until its own admin asks for one.
+        Assert.Equal(HttpStatusCode.NotFound, (await admin.Get("/box/verify-journal")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await admin.Post("/box/verify-journal")).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await admin.Get("/box/verify-journal")).StatusCode);
         AdversarialRig.AssertNoSecretIn(box.Logs, ["999999", "evil-passphrase-1", staffB.Cookie!, adminB.Cookie!, admin.Cookie!]);
     }

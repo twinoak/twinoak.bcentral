@@ -33,7 +33,8 @@
   let probeResult: boolean | null = $state(null);
   let copyError: string | null = $state(null);
   // "Verify journal" (P4-16): the box checks every entry's signature; the report is shown as
-  // one line, the devices, and the entries that do not verify.
+  // one line, the devices, and the entries that do not verify. The box keeps its last report
+  // (P5-10): the page shows that one with its time and the button runs a new check.
   let verifying = $state(false);
   let verification: JournalVerification | null = $state.raw(null);
   let verifyError: string | null = $state(null);
@@ -69,6 +70,16 @@
 
   onMount(() => {
     void boxPortal.refreshStatus();
+    // The report the box kept from its last check (P5-10), with its time: opening the page
+    // runs nothing. A box that has none, or a hub that does not answer, shows the button alone.
+    void boxPortal
+      .lastVerification()
+      .then((kept) => {
+        if (kept !== null && verification === null && !verifying) {
+          verification = kept;
+        }
+      })
+      .catch(() => undefined);
   });
 
   async function copy(block: StatusBlock) {
@@ -318,6 +329,13 @@
               failed: verification.failed,
               unsigned: verification.unsigned,
               unknown: verification.unknownDevices,
+            })}
+          </p>
+        {/if}
+        {#if verification.signedByRevoked > 0}
+          <p class="msg" role="status" data-verify-revoked={verification.signedByRevoked}>
+            <Icon name="warning" />{t("box.status.verify.revoked", {
+              n: verification.signedByRevoked,
             })}
           </p>
         {/if}

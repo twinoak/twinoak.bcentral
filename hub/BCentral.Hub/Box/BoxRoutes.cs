@@ -9,6 +9,31 @@ using BCentral.Hub.Http;
 
 namespace BCentral.Hub.Box;
 
+// The last report of POST /box/verify-journal (P5-10), kept in memory with the time it was made
+// (its `at`): the status page shows it without reading the whole journal again, and a new run
+// happens only when someone asks for one. The box's home association's; gone with the process.
+public sealed class JournalVerifications
+{
+    private readonly object gate = new();
+    private JsonObject? last;
+
+    public void Keep(JsonObject report)
+    {
+        lock (gate)
+        {
+            last = Fields.Clone(report);
+        }
+    }
+
+    public JsonObject? Last()
+    {
+        lock (gate)
+        {
+            return last is null ? null : Fields.Clone(last);
+        }
+    }
+}
+
 // /box/*: the portal's API (sync-api.openapi.yaml, box). The hub never touches the host: it
 // writes the desired configuration and request flags into its data directory, and the box agent
 // (box/agent) does the rest and answers through files. Every route is 501 not_a_box on an
@@ -36,7 +61,9 @@ public static class BoxRoutes
             .Operation("rebootBox", [(202, null), (401, "Error"), (403, "Error"), (501, "Error")]);
         app.MapPost("/box/factory-reset", FactoryReset)
             .Operation("factoryResetBox", [(202, null), (400, "Error"), (401, "Error"), (403, "Error"), (501, "Error")], body: "FactoryResetRequest");
-        app.MapGet("/box/verify-journal", VerifyJournal)
+        app.MapGet("/box/verify-journal", LastVerification)
+            .Operation("getJournalVerification", [(200, "JournalVerification"), (401, "Error"), (403, "Error"), (404, "Error"), (501, "Error")]);
+        app.MapPost("/box/verify-journal", VerifyJournal)
             .Operation("verifyJournal", [(200, "JournalVerification"), (401, "Error"), (403, "Error"), (501, "Error")]);
     }
 
@@ -50,8 +77,31 @@ public static class BoxRoutes
 
     // The box status page's "Verify journal" (P4-16): every entry of the association checked
     // against the devices the hub holds, the same check `bcentral verify` runs on an export.
-    // Staff or admin; read-only.
-    private static IResult VerifyJournal(HttpContext context, HubOptions options, HomeAssociation home, SqliteStore store, TimeProvider clock)
+    // Staff or admin; it writes nothing to the store. The run reads every entry, so it happens
+    // on request only (POST, P5-10) and its report is kept: GET answers the last one with its
+    // time (`at`), 404 while none has been made since the hub started.
+    private static IResult VerifyJournal(HttpContext context, HubOptions options, HomeAssociation home, SqliteStore store, TimeProvider clock, JournalVerifications verifications)
+    {
+        if (VerifyGuard(context, options, home) is { } refused)
+        {
+            return refused;
+        }
+        var associationId = home.AssociationId;
+        var report = JournalVerifier.Verify(store.AllEntries(associationId), store.AllDevices(associationId).Select(row => row.Device)).ToJson(clock.GetUtcNow());
+        verifications.Keep(report);
+        return Wire.Ok(report);
+    }
+
+    private static IResult LastVerification(HttpContext context, HubOptions options, HomeAssociation home, JournalVerifications verifications)
+    {
+        if (VerifyGuard(context, options, home) is { } refused)
+        {
+            return refused;
+        }
+        return verifications.Last() is { } report ? Wire.Ok(report) : Errors.NotFound();
+    }
+
+    private static IResult? VerifyGuard(HttpContext context, HubOptions options, HomeAssociation home)
     {
         var (session, error) = Guard.StaffOrAdmin(context);
         if (error is not null)
@@ -62,13 +112,7 @@ public static class BoxRoutes
         {
             return foreign;
         }
-        if (!options.IsBox)
-        {
-            return Errors.NotABox();
-        }
-        var associationId = session!.AssociationId;
-        var report = JournalVerifier.Verify(store.AllEntries(associationId), store.AllDevices(associationId).Select(row => row.Device));
-        return Wire.Ok(report.ToJson(clock.GetUtcNow()));
+        return options.IsBox ? null : Errors.NotABox();
     }
 
     // Staff, admin or the wizard's setup session (the wizard polls presence).

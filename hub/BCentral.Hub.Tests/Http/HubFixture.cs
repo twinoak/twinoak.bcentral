@@ -450,9 +450,10 @@ public sealed class HubClient
         return body;
     }
 
-    public async Task<string> Invite()
+    // `forDeviceId`: a code that lets that enrolled device back in under its id (P5-10).
+    public async Task<string> Invite(string? forDeviceId = null)
     {
-        var response = await Post("/auth/invitations");
+        var response = await Post("/auth/invitations", forDeviceId is null ? null : new JsonObject { ["forDeviceId"] = forDeviceId });
         var body = await Json(response);
         if (response.StatusCode != HttpStatusCode.Created)
         {

@@ -78,6 +78,7 @@ public static class HubHost
         // into a file the agent feeds to chrony.
         builder.Services.AddSingleton<BoxFiles>();
         builder.Services.AddSingleton<BoxStatusReader>();
+        builder.Services.AddSingleton<JournalVerifications>();
         builder.Services.AddHostedService<BoxStatusWatcher>();
         builder.Services.AddSingleton<CompanionClockWriter>();
         // The internet hub's clockTrust follows its host's NTP state (P5-04); the tests register

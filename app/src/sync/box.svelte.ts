@@ -108,8 +108,12 @@ export interface BoxPortal {
   syncPeerNow(peerId: string): Promise<Peer>;
   // GET <origin>/healthz on another hub (the "test internet" button): true when it answers.
   probe(origin: string): Promise<boolean>;
-  // GET /box/verify-journal (P4-16): every entry's signature checked on the box.
+  // POST /box/verify-journal (P4-16): every entry's signature checked on the box, now. The box
+  // keeps the report (P5-10).
   verifyJournal(): Promise<JournalVerification>;
+  // GET /box/verify-journal (P5-10): the report the box kept from its last check, with its
+  // time; null when it has run none since it started.
+  lastVerification(): Promise<JournalVerification | null>;
 }
 
 export function isPresence(value: unknown): value is Presence {
@@ -264,6 +268,19 @@ export function createBoxPortal(deps: BoxPortalDeps): BoxPortal {
     }
   }
 
+  async function lastVerification(): Promise<JournalVerification | null> {
+    try {
+      return (await require().get("/box/verify-journal")) as JournalVerification;
+    } catch (error) {
+      const translated = translateBoxError(error);
+      if (translated.status === 404) {
+        // No check has run since the hub started.
+        return null;
+      }
+      throw translated;
+    }
+  }
+
   return {
     status: () => status,
     statusAt: () => statusAt,
@@ -310,7 +327,8 @@ export function createBoxPortal(deps: BoxPortalDeps): BoxPortal {
     },
     pair: (url, code) => call<Peer>((client) => client.post("/peers/pair", { url, code })),
     syncPeerNow: (peerId) => call<Peer>((client) => client.post(`/peers/${peerId}/sync-now`)),
-    verifyJournal: () => call<JournalVerification>((client) => client.get("/box/verify-journal")),
+    verifyJournal: () => call<JournalVerification>((client) => client.post("/box/verify-journal")),
+    lastVerification,
     probe: async (origin) => {
       try {
         const response = await (deps.fetch ?? fetch)(`${origin.replace(/\/+$/, "")}/healthz`, {

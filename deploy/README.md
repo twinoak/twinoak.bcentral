@@ -237,6 +237,11 @@ The first device enrols on `https://hub.<domain>` with the admin password ("Enro
 and lets the others in with codes; the box's pairing (below) brings the association's passwords
 over, so after the first box has paired the hashes in `hub.env` are history.
 
+Signed entries are required from the first start. To take in an old journal whose entries carry
+no signatures, `sudo bcentral signatures off` lets them in and `sudo bcentral signatures on`
+refuses them again; the flag reaches the boxes with their next sync round and each change is a
+row in the audit log (`docs/security.md`, "The flag").
+
 ### 6. Backups
 
 `bcentral backup` takes a consistent copy of the store inside the container (hub/README.md);

@@ -219,12 +219,24 @@ paths:
 
         **Re-enrolment** (P4-16, key rotation): a body that names `deviceId` with a staff
         invitation or the admin password asks to keep that device's id with a new key — a
-        browser whose key store was lost but whose id survived. The proof is the same as for a
-        new device and must open the device's own association; the device must be enrolled here
-        (else 403 `device_not_enrolled`), not revoked (403 `device_revoked`) and of the role the
-        proof gives (403 `role_not_claimable`). The key it had goes to `Device.previousKeys`, so
-        the entries it signed still verify; the new key signs from now on. Audited as `enrolled`
-        with the detail `re-enrolled`.
+        browser whose key store was lost but whose id survived. The proof must open the
+        device's own association; the device must be enrolled here (else 403
+        `device_not_enrolled`), not revoked (403 `device_revoked`) and of the role the proof
+        gives (403 `role_not_claimable`). The key it had goes to `Device.previousKeys` with
+        `validUntil` = now + 7 days (P5-10), so the entries it signed still verify, and a
+        client may push what it signed for a week more; the new key signs from now on. Audited
+        as `enrolled` with the detail `re-enrolled`, the row naming the device and its voucher.
+
+        **An invitation keeps an id only for the device it names** (P5-10,
+        `docs/open-questions.md` 3.9): the voucher mints the code with `forDeviceId`
+        (`POST /auth/invitations`), and that code decides the id — the newcomer becomes that
+        device with a new key whether its body names the id (a browser that kept it) or leaves
+        `deviceId` out (one that lost it with the key). A body that names a known device the
+        code was **not** minted for — a code minted for nobody, or for another device — is 403
+        `code_not_for_device`; the code is neither spent nor counted as a wrong guess, and the
+        same code without `deviceId` enrols what it was minted for. Six digits read out across
+        a table do not take over an enrolled device's id. The admin password re-enrols an admin
+        device by itself, as before.
       security: []
       parameters:
         - $ref: "#/components/parameters/csrfHeader"
@@ -262,7 +274,9 @@ paths:
             bootstrap), `csrf_header_missing`, `role_not_claimable` (a body that names a
             role, or a re-enrolment whose proof gives another role), `name_mismatch` (a hub
             pairing code minted for another box name), `device_not_enrolled` and
-            `device_revoked` (a re-enrolment of an id the hub does not know, or has revoked).
+            `device_revoked` (a re-enrolment of an id the hub does not know, or has revoked),
+            `code_not_for_device` (a re-enrolment with an invitation that was not minted for
+            the device the body names).
           content:
             application/json:
               schema:
@@ -406,8 +420,23 @@ paths:
         met; a code that is used or dies frees its place at once). A careless voucher cannot widen the guessing space: ten open six-digit codes
         and five guesses each is the most there is. Pairing codes are the CLI's and are not
         counted.
+
+        **For a device** (P5-10): the body may name `forDeviceId` — the voucher picked an
+        enrolled device from the devices list ("for this device: …"). The code then lets that
+        device back in under its id with a new key (`POST /auth/enroll`, "Re-enrolment"); a code
+        minted without it enrols a new device and keeps no id. The named device must be of the
+        caller's association (else 404), not revoked (403 `device_revoked`) and of role `staff`
+        (403 `role_not_claimable`: an invitation gives no other role). The audit row
+        (`invitation_minted`) names both: the voucher in `deviceId`, the device in `detail`
+        (`for device <id>`). No body, or `{}`, is a code for a newcomer.
       parameters:
         - $ref: "#/components/parameters/csrfHeader"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InvitationRequest"
       responses:
         "201":
           description: The code.
@@ -415,10 +444,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Invitation"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "429":
           $ref: "#/components/responses/TooManyRequests"
 
@@ -744,7 +777,13 @@ paths:
           (every association does since P4-16). The signature is judged right after the
           device is found and before the questions of who pushes, so an entry that claims
           another device's id and carries a signature that device never made is
-          `bad_signature`, whoever pushes it.
+          `bad_signature`, whoever pushes it;
+        - from a **staff or admin** session, a signature that verifies only against one of
+          `Device.previousKeys` whose `validUntil` has passed on this hub's clock →
+          `key_rotated` (P5-10: seven days after the re-enrolment; audited like every
+          rejection, `entry_rejected`). A **hub** session's push is not held to `validUntil`:
+          the hub that took the entry from its client was, and a previous key verifies what it
+          signed for ever.
 
         Anything that names another tenant's id is `unknown_incident` / `unknown_device` in the
         rejected list — never a 403 and never a hint of what exists. Bodies above 1 MiB → 413.
@@ -1567,15 +1606,43 @@ paths:
   /box/verify-journal:
     get:
       tags: [box]
+      operationId: getJournalVerification
+      summary: The last journal verification
+      description: |
+        The report of the last `POST /box/verify-journal`, with the time it was made (`at`):
+        the status page shows it without the box reading its whole journal again (P5-10). The
+        box keeps one report, in memory: 404 `not_found` while none has been made since the hub
+        started. Staff or admin; 501 `not_a_box` on the internet hub.
+      responses:
+        "200":
+          description: The last report.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JournalVerification"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "501":
+          $ref: "#/components/responses/NotABox"
+    post:
+      tags: [box]
       operationId: verifyJournal
       summary: Check every entry's signature
       description: |
-        The box status page's "Verify journal" (P4-16): every entry the hub holds for the
+        The box status page's "Verify journal" (P4-16; a POST since P5-10, because the run
+        reads the whole journal and happens on request only): every entry the hub holds for the
         caller's association is checked against the keys of the device it names (the device's
-        current key and `previousKeys`), as `bcentral verify` does on an export — plus the
-        gap-free `deviceSeq` run per device. Read-only; staff or admin. The report names ids and
-        reasons, never a text or a signature. 501 `not_a_box` on the internet hub (there the
-        CLI's `verify --store` is the same check).
+        current key and `previousKeys`, whatever their `validUntil`), as `bcentral verify` does
+        on an export — plus the gap-free `deviceSeq` run per device. Nothing in the store
+        changes; the report is kept for `GET /box/verify-journal`. Staff or admin. The report
+        names ids and reasons, never a text or a signature. 501 `not_a_box` on the internet hub
+        (there the CLI's `verify --store` is the same check).
+      parameters:
+        - $ref: "#/components/parameters/csrfHeader"
       responses:
         "200":
           description: The report.
@@ -1751,6 +1818,11 @@ components:
       # the journal schema since P4-16, where an export's `devices` carry it.
       $ref: "./journal.schema.json#/$defs/devicePublicKey"
 
+    PreviousKey:
+      # A key a re-enrolment replaced, with its validUntil (P5-10); defined in the journal schema,
+      # where an export's `devices` carry it.
+      $ref: "./journal.schema.json#/$defs/previousKey"
+
     Role:
       type: string
       enum: [staff, admin, hub]
@@ -1888,7 +1960,7 @@ components:
           $ref: "#/components/schemas/DevicePublicKey"
         deviceId:
           $ref: "#/components/schemas/Ulid"
-          description: With a pairing code (P5-02) — the box's own `hubId`, the id it is enrolled under; it need not be known here. With an invitation or the admin password, a re-enrolment (P4-16) — keep this known device's id with the new key; the old key goes to `previousKeys`. Absent for a new browser.
+          description: With a pairing code (P5-02) — the box's own `hubId`, the id it is enrolled under; it need not be known here. With an invitation or the admin password, a re-enrolment (P4-16) — keep this known device's id with the new key; the old key goes to `previousKeys`. An invitation must have been minted for that device (`forDeviceId`, P5-10), else 403 `code_not_for_device`. Absent for a new browser, and for one that lost its id (the invitation's `forDeviceId` then decides).
       required: [deviceName, publicKey]
       additionalProperties: false
       anyOf:
@@ -1956,7 +2028,19 @@ components:
           description: 5 minutes after minting.
         role:
           const: staff
+        forDeviceId:
+          $ref: "#/components/schemas/Ulid"
+          description: The device the code was minted for (P5-10); absent on a newcomer's code.
       required: [code, expiresAt, role]
+      additionalProperties: false
+
+    InvitationRequest:
+      type: object
+      description: The optional body of `POST /auth/invitations` (P5-10). Empty, or absent, for a newcomer's code.
+      properties:
+        forDeviceId:
+          $ref: "#/components/schemas/Ulid"
+          description: An enrolled, unrevoked staff device of the caller's association — the one this code lets back in under its id with a new key.
       additionalProperties: false
 
     HubLink:
@@ -2043,9 +2127,12 @@ components:
           $ref: "#/components/schemas/DevicePublicKey"
         previousKeys:
           type: array
-          description: Keys replaced by a re-enrolment (P4-16); old entries still verify against them.
+          description: |
+            Keys replaced by a re-enrolment (P4-16), each with `validUntil` = the rotation + 7
+            days (P5-10). Old entries verify against them for ever; a client's push of an entry
+            that verifies only against one of them is `key_rotated` after its `validUntil`.
           items:
-            $ref: "#/components/schemas/DevicePublicKey"
+            $ref: "#/components/schemas/PreviousKey"
         enrolledAt:
           type: string
           format: date-time
@@ -2123,6 +2210,7 @@ components:
             - peer_sync_failed
             - entry_rejected
             - factory_reset
+            - signatures_changed
         deviceId:
           $ref: "#/components/schemas/Ulid"
         voucherDeviceId:
@@ -2133,7 +2221,7 @@ components:
           type: string
         detail:
           type: string
-          description: The reason code of a failure, the peer's hubId, …; never a secret.
+          description: The reason code of a failure, the peer's hubId, `for device <id>` on an invitation minted for a device, `on by cli` / `off by cli` on `signatures_changed` (P5-10), …; never a secret.
       required: [id, at, event]
       additionalProperties: false
 
@@ -2279,6 +2367,7 @@ components:
             - device_revoked
             - bad_signature
             - signature_required
+            - key_rotated
         pointer:
           type: string
           description: The JSON pointer of the failing field for `invalid_schema`.
@@ -2303,7 +2392,7 @@ components:
           $ref: "#/components/schemas/PasswordHash"
         requireSignatures:
           type: boolean
-          description: Whether an unsigned entry is refused `signature_required` on ingest. On for every association; turning it off is an operator's act on one hub's store that then travels like a password change.
+          description: Whether an unsigned entry is refused `signature_required` on ingest. On for every association; turning it off is an operator's act on one hub (`bcentral signatures off`, P5-10; audited `signatures_changed`) that then travels like a password change.
         updatedAt:
           type: string
           format: date-time
@@ -3391,10 +3480,11 @@ components:
     JournalVerification:
       type: object
       description: |
-        What `GET /box/verify-journal` and `bcentral verify` report: the counts, the entries
+        What `POST /box/verify-journal` and `bcentral verify` report: the counts, the entries
         that fail and why, the gaps in each device's `deviceSeq` run, and a line per device.
         `ok` is true when every entry carries a signature that verifies against a known
-        device's key.
+        device's key. `at` is when the check ran — `GET /box/verify-journal` answers the last
+        report, so it may be old.
       properties:
         at:
           type: string
@@ -3419,6 +3509,14 @@ components:
           type: integer
           minimum: 0
           description: Devices named by entries for which the verifier holds no key.
+        signedByRevoked:
+          type: integer
+          minimum: 0
+          description: |
+            Entries among `verified` whose device has **since been revoked** (P5-10,
+            `docs/open-questions.md` 3.10). They verify — a revocation keeps the key, and what
+            the device signed before stands — and they do not make `ok` false; the count is
+            there for the reader who wants to look at what a revoked device wrote.
         failures:
           type: array
           items:
@@ -3431,7 +3529,7 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/DeviceVerification"
-      required: [at, ok, entries, verified, failed, unsigned, unknownDevices, failures, gaps, devices]
+      required: [at, ok, entries, verified, failed, unsigned, unknownDevices, signedByRevoked, failures, gaps, devices]
       additionalProperties: false
 
     VerificationFailure:

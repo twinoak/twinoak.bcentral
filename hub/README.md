@@ -66,7 +66,12 @@ the CLI commands are `dotnet run --project BCentral.Hub -- <command>`:
 | `box revoke <short>` | the lost box's hub device revoked (as `DELETE /admin/devices/{id}` would: the running hub answers its next call 401 `device_revoked`, closes its streams at the next heartbeat) and its peer row removed, so its name leaves the CORS allowlist and `/auth/me`'s `hubs`; `deploy/box-remove.sh` calls it (P4-11) |
 | `box list` | the paired boxes with their hub device, state and last-seen; the pending pairing codes; the revoked boxes |
 | `verify <export.json>` | P4-16: every entry's signature in an export checked against the devices the file carries (`-` reads stdin; `--data` adds this hub's devices); one line per device, one per failing entry (id, device, `deviceSeq`, reason — never a text or a signature), one per gap in a device's `deviceSeq` run, then the verdict; exit 0 when every entry verifies against a known device, 1 otherwise |
-| `verify --store` | the same check over this hub's own journal and devices (what `GET /box/verify-journal` answers on a box) |
+| `verify --store` | the same check over this hub's own journal and devices (what `POST /box/verify-journal` answers on a box) |
+| `signatures on\|off` | P5-10: the association's `requireSignatures` flag — `off` lets unsigned entries in (an old journal to take over), `on` refuses them again; stamped so the peers take it at the next round, an audit row `signatures_changed`; exit 2 on anything but `on` or `off`, 1 before the hub's first start |
+
+`verify` ends its verdict with `; N signed by a since-revoked device` when there are any (they
+verify and are counted apart, P5-10) and prints a `scoped` line first when every incident in the
+file is a drill: a scoped export, not the whole journal.
 
 Options: `--data <dir>` (`BCENTRAL_DATA`, default `./data`), `--backups <dir>`, `--contract <dir>`
 (`BCENTRAL_CONTRACT`, `/contract`, or the repository's `contract/`).
@@ -84,13 +89,28 @@ entry's bytes — and `Auth/DeviceKeys` is its view for the login signature. The
 them like any device's. On ingest (`Sync/Ownership`, used by `POST /sync/entries` and by the peer
 round's pull) the order is: unknown device → the signature (`bad_signature`, or
 `signature_required` while the association's `require_signatures` flag is on — migration 0003
-turned it on everywhere, a new association starts with it on, `SqliteStore.SetRequireSignatures`
-turns it off for an operator who must) → `not_your_device` → `device_revoked` → `hub_only`. A
-re-enrolment (`POST /auth/enroll` with `deviceId`) keeps the device's id and moves its key to
-`previousKeys` (`Devices.Rotated`), so old entries verify against the ring of keys
-(`DeviceKeyRing`); a revocation keeps the key too. `Core/Journal/JournalVerifier` is the check after
-the fact — the CLI's `verify` and `GET /box/verify-journal` — over an export's `devices` or the
-store's; its report names ids, never a text or a signature.
+turned it on everywhere, a new association starts with it on, the CLI's `signatures on|off`
+switches it for an operator who must) → `not_your_device` → `device_revoked` → `hub_only`. A
+re-enrolment keeps the device's id and moves its key to `previousKeys` (`Devices.Rotated`), so old
+entries verify against the ring of keys (`DeviceKeyRing`); a revocation keeps the key too.
+
+Since P5-10 a previous key carries `validUntil`, the rotation plus `Signing.PreviousKeyLifetime`
+(seven days). `Signatures.Judge` takes the moment it judges at: a signature by a previous key
+past its `validUntil` is `key_rotated` (audited like every refusal). `Ownership` passes the clock
+for a client's session and nothing for a hub's — a peer's push and the pages a round pulls were
+accepted by a hub already, and a box that was offline for a fortnight must still be able to hand
+its journal over — and the verifier passes nothing: reading is never limited. A staff code keeps
+an id only for the device it was minted for (`POST /auth/invitations` with `forDeviceId`,
+migration 0005's `invitations.for_device_id`): such a code makes whoever enrols with it that
+device, and any other code that claims a known id is 403 `code_not_for_device` without being
+spent. The admin-password enrolment keeps an admin device's id as before.
+
+`Core/Journal/JournalVerifier` is the check after the fact — the CLI's `verify` and
+`POST /box/verify-journal` — over an export's `devices` or the store's; its report names ids,
+never a text or a signature, and counts the verified entries of revoked devices apart
+(`signedByRevoked`). It parses a device's keys once per run, at the device's first entry
+(`Rings`). The box route keeps the last report in memory (`JournalVerifications`): `GET` answers
+it with its `at`, 404 until one has run since the hub started; only `POST` reads the store.
 
 ## Pairing and the passwords (P4-11)
 

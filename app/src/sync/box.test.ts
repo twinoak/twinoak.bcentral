@@ -244,7 +244,13 @@ describe("the box portal", () => {
     expect(pushed.accepted).toBe(2);
     expect(pushed.rejected).toEqual([]);
 
+    // The box has kept no report yet (P5-10): the page shows the button alone.
+    expect(await portal.lastVerification()).toBeNull();
     const ok = await portal.verifyJournal();
+    expect(box.requestsTo("/box/verify-journal").map((request) => request.method)).toEqual([
+      "GET",
+      "POST",
+    ]);
     expect(ok.ok).toBe(true);
     expect(ok).toMatchObject({
       entries: 1,
@@ -252,6 +258,7 @@ describe("the box portal", () => {
       failed: 0,
       unsigned: 0,
       unknownDevices: 0,
+      signedByRevoked: 0,
     });
     expect(ok.devices).toEqual([
       {
@@ -278,7 +285,10 @@ describe("the box portal", () => {
       false,
     );
     box.hold({ ...note, id: "01JEJ0000000000000000TAMP3", deviceSeq: 4, text: "rettet" }, false);
+    // The kept report is the last check's, with its time: reading it runs nothing.
+    expect(await portal.lastVerification()).toEqual(ok);
     const failed = await portal.verifyJournal();
+    expect(await portal.lastVerification()).toEqual(failed);
     expect(failed.ok).toBe(false);
     expect(failed).toMatchObject({ entries: 3, verified: 1, failed: 1, unsigned: 1 });
     expect(failed.failures.map((f) => [f.id, f.reason])).toEqual([
@@ -294,6 +304,51 @@ describe("the box portal", () => {
       .catch((error: unknown) => error);
     expect((elsewhere as BoxActionError).code).toBe("session_required");
     expect((elsewhere as BoxActionError).status).toBe(401);
+  });
+
+  it("a previous key signs new entries until its validUntil, verifies for ever, and a since-revoked device's entries are counted (P5-10)", async () => {
+    const rig = await boxRig({ mode: "operational" });
+    const { auth, box, store } = rig;
+    await auth.start();
+    await auth.enrolWithAdminPassword(ADMIN_PASSWORD, "Admin laptop");
+    const incident = await store.createIncident({ name: "Strømsvigt", createdBy: "Thomas" });
+    const write = async (text: string) =>
+      await store.appendEntry({ incidentId: incident.id, operator: "Thomas", type: "note", text });
+    const push = async (entry: Awaited<ReturnType<typeof write>>) =>
+      (await rig.client(box.origin).post("/sync/entries", {
+        format: "bcentral-journal",
+        version: 1,
+        deviceId: rig.deviceId(),
+        exportedAt: "2026-12-05T10:00:00Z",
+        incidents: [incident],
+        register: [],
+        entries: [entry],
+      })) as { accepted: number; rejected: { id: string; reason: string }[] };
+    // The hub's row moves to another key (a re-enrolment elsewhere); this store still signs
+    // with the one that is now a previous key.
+    const device = box.devices.get(rig.deviceId())!;
+    const replaced = device.publicKey;
+    device.publicKey = { kty: "EC", crv: "P-256", x: "n".repeat(43), y: "k".repeat(43) };
+    device.previousKeys = [{ ...replaced, validUntil: new Date(rig.now()).toISOString() }];
+    // At validUntil itself the entry is still taken.
+    const inTime = await write("inden for de syv dage");
+    expect((await push(inTime)).rejected).toEqual([]);
+    expect(box.entries.has(inTime.id)).toBe(true);
+    // A millisecond past it the same key is refused by name, and the entry is not held.
+    device.previousKeys = [{ ...replaced, validUntil: new Date(rig.now() - 1).toISOString() }];
+    const late = await write("efter de syv dage");
+    expect((await push(late)).rejected).toEqual([
+      { id: late.id, kind: "entry", reason: "key_rotated" },
+    ]);
+    expect(box.entries.has(late.id)).toBe(false);
+    // The verifier does not read validUntil: what the old key signed verifies for ever.
+    const report = await box.verifyJournal();
+    expect(report).toMatchObject({ ok: true, entries: 1, verified: 1, signedByRevoked: 0 });
+    // The device is revoked afterwards: its entries stay valid and are counted on their own.
+    device.revoked = true;
+    const after = await box.verifyJournal();
+    expect(after).toMatchObject({ ok: true, entries: 1, verified: 1, signedByRevoked: 1 });
+    expect(after.devices[0]?.revoked).toBe(true);
   });
 
   it("translates the two client errors and anything else into one error with a code", () => {

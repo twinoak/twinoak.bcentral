@@ -5,7 +5,7 @@
 // portal reads plus an index signature; a block that is absent means the hardware is not
 // fitted, never an error.
 
-import type { DevicePublicKey } from "../store/types.ts";
+import type { DevicePublicKey, PreviousDevicePublicKey } from "../store/types.ts";
 
 export type UplinkKind = "none" | "wifi" | "ethernet" | "tether" | "lte";
 export type CertificateProvider = "desec" | "cloudflare" | "manual";
@@ -239,7 +239,7 @@ export interface Device {
   // The device's enrolment key, and the keys a re-enrolment replaced (P4-16): what its entries'
   // signatures verify against.
   publicKey: DevicePublicKey;
-  previousKeys?: DevicePublicKey[];
+  previousKeys?: PreviousDevicePublicKey[];
   enrolledAt: string;
   enrolledBy: { kind: "invitation" | "pairing" | "setup" | "admin"; deviceId?: string };
   enrolledOnHub: string;
@@ -251,8 +251,10 @@ export interface Device {
   sessions?: number;
 }
 
-// What GET /box/verify-journal answers (P4-16, contract JournalVerification): every entry of the
-// association checked against the devices' keys, as `bcentral verify` does on an export.
+// What /box/verify-journal answers (P4-16, contract JournalVerification): every entry of the
+// association checked against the devices' keys, as `bcentral verify` does on an export. POST
+// runs the check, GET answers the last report the box kept (P5-10). `signedByRevoked` counts the
+// entries that verify and whose device has since been revoked: they stay valid, and are named.
 export type VerificationReason = "bad_signature" | "unsigned" | "unknown_device";
 
 export interface VerificationFailure {
@@ -289,6 +291,7 @@ export interface JournalVerification {
   failed: number;
   unsigned: number;
   unknownDevices: number;
+  signedByRevoked: number;
   failures: VerificationFailure[];
   gaps: SequenceGap[];
   devices: DeviceVerification[];

@@ -307,7 +307,7 @@ describe("the sync client", () => {
     expect(rig.sync.phase()).toBe("loggedOut");
     expect(rig.auth.phase()).toBe("enrol");
     const id = rig.deviceId();
-    rig.box.mintInvitation("555555", new Date(Date.now() + 300_000).toISOString());
+    rig.box.mintInvitation("555555", new Date(Date.now() + 300_000).toISOString(), id);
     const reEnrolledAt = Date.now();
     expect(await rig.auth.enrol("555555", "Test browser (again)")).toBe(true);
     await vi.advanceTimersByTimeAsync(999);
@@ -619,7 +619,7 @@ describe("the sync client", () => {
     await rig.settle();
     expect(rig.box.requestsTo("/sync/devices")).toHaveLength(1);
     // A hub-side change to the row (a re-enrolment moved the key) is pulled on the next round.
-    me.previousKeys = [me.publicKey];
+    me.previousKeys = [{ ...me.publicKey, validUntil: "2026-12-12T10:10:00Z" }];
     me.publicKey = { kty: "EC", crv: "P-256", x: "n".repeat(43), y: "k".repeat(43) };
     // Later than the fake's enrolment stamp (2026-12-05T10:00:00Z), so the pull sees it.
     me.updatedAt = "2026-12-05T10:10:00Z";

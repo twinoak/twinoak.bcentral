@@ -16,6 +16,12 @@ public static class Signing
     public const int CoordinateBytes = 32;
     public const string SignatureField = "signature";
 
+    // A key a re-enrolment replaced stays in the device row's previousKeys with `validUntil` =
+    // the rotation + this (P5-10, docs/open-questions.md 3.8): a browser that wrote offline
+    // before its key moved has a week to push; a stolen key does not write for ever.
+    public const string ValidUntilField = "validUntil";
+    public static readonly TimeSpan PreviousKeyLifetime = TimeSpan.FromDays(7);
+
     // The JWK as the hub stores it: kty, crv, x, y and nothing else.
     public static JsonObject ToJwk(ECDsa key)
     {
@@ -184,10 +190,15 @@ public static class Base64Url
 }
 
 // The keys of one device as a verifier holds them: the current key first, then the ones earlier
-// enrolments used (Device.previousKeys), each parsed once. Disposable: the ECDsa handles.
+// enrolments used (Device.previousKeys, each with the `validUntil` its rotation gave it, P5-10),
+// each parsed once. Disposable: the ECDsa handles.
 public sealed class DeviceKeyRing : IDisposable
 {
+    // A key a re-enrolment replaced, and until when a client may still push what it signed.
+    public sealed record PreviousKey(ECDsa Key, DateTimeOffset? ValidUntil);
+
     private readonly List<ECDsa> keys = [];
+    private readonly List<PreviousKey> previousKeys = [];
 
     public DeviceKeyRing(JsonObject device)
     {
@@ -197,15 +208,21 @@ public sealed class DeviceKeyRing : IDisposable
         Revoked = Fields.Boolean(device, "revoked") ?? false;
         if (device["publicKey"] is JsonObject current)
         {
-            Add(current);
+            Current = Signing.FromJwk(current);
+            if (Current is not null)
+            {
+                keys.Add(Current);
+            }
         }
         if (device["previousKeys"] is JsonArray previous)
         {
             foreach (var node in previous)
             {
-                if (node is JsonObject jwk)
+                if (node is JsonObject jwk && Signing.FromJwk(jwk) is { } key)
                 {
-                    Add(jwk);
+                    keys.Add(key);
+                    var until = Fields.String(jwk, Signing.ValidUntilField);
+                    previousKeys.Add(new PreviousKey(key, until is not null && Timestamps.TryParse(until, out var at) ? at : null));
                 }
             }
         }
@@ -215,16 +232,11 @@ public sealed class DeviceKeyRing : IDisposable
     public string Name { get; }
     public string Role { get; }
     public bool Revoked { get; }
+    // The key the device signs with now; null when the row's key is not a P-256 point.
+    public ECDsa? Current { get; }
+    public IReadOnlyList<PreviousKey> Previous => previousKeys;
+    // Every key, current first: what a verification after the fact checks against.
     public IReadOnlyList<ECDsa> Keys => keys;
-
-    private void Add(JsonObject jwk)
-    {
-        var key = Signing.FromJwk(jwk);
-        if (key is not null)
-        {
-            keys.Add(key);
-        }
-    }
 
     public void Dispose()
     {
@@ -237,17 +249,43 @@ public sealed class DeviceKeyRing : IDisposable
 
 // The signature rule on ingest (sync-protocol.md "Signatures"; the HTTP layer's Ownership calls
 // it after the device is known): an entry whose signature does not verify against the claimed
-// device's keys is bad_signature; an unsigned entry is signature_required while the association
-// requires signatures, and accepted otherwise. Null: the entry passes.
+// device's keys is bad_signature; one that verifies only against a key a re-enrolment replaced
+// is key_rotated once that key's validUntil has passed (P5-10: seven days after the rotation);
+// an unsigned entry is signature_required while the association requires signatures, and
+// accepted otherwise. Null: the entry passes.
 public static class Signatures
 {
-    public static string? Judge(JsonObject entry, DeviceKeyRing device, bool required)
+    // `now` is the hub's clock when the entry comes from a client (a staff or admin session):
+    // the moment a previous key's validUntil is held against. Null — a hub's push, a peer's
+    // page — asks nothing of validUntil: the hub that first took the entry judged it, and a
+    // previous key verifies what it signed for ever (validUntil is a rule for a client's push,
+    // not a verification rule).
+    public static string? Judge(JsonObject entry, DeviceKeyRing device, bool required, DateTimeOffset? now = null)
     {
         var signature = Fields.String(entry, Signing.SignatureField);
         if (signature is null)
         {
             return required ? RejectReasons.SignatureRequired : null;
         }
-        return Signing.VerifyEntry(entry, device.Keys) ? null : RejectReasons.BadSignature;
+        var bytes = Signing.EntryBytes(entry);
+        if (device.Current is not null && Signing.Verify(device.Current, bytes, signature))
+        {
+            return null;
+        }
+        foreach (var previous in device.Previous)
+        {
+            if (!Signing.Verify(previous.Key, bytes, signature))
+            {
+                continue;
+            }
+            if (now is null)
+            {
+                return null;
+            }
+            // A previous key without a readable validUntil is one whose time cannot be shown to
+            // hold: refused, as an expired one is.
+            return previous.ValidUntil is { } until && now.Value <= until ? null : RejectReasons.KeyRotated;
+        }
+        return RejectReasons.BadSignature;
     }
 }

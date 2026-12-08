@@ -254,11 +254,12 @@ public static class SyncRoutes
             return Errors.InvalidBody("", "The body must be the export envelope.");
         }
         var associationId = session!.AssociationId;
-        using var rule = new Ownership(session, store.AllDevices(associationId), store.Association(associationId)?.RequireSignatures ?? true);
+        var now = clock.GetUtcNow();
+        using var rule = new Ownership(session, store.AllDevices(associationId), store.Association(associationId)?.RequireSignatures ?? true, now);
         PushResult result;
         try
         {
-            result = Union.Import(store, associationId, envelope, rule.Judge, session.IsHub ? null : clock.GetUtcNow());
+            result = Union.Import(store, associationId, envelope, rule.Judge, session.IsHub ? null : now);
         }
         catch (InvalidEnvelopeError invalid)
         {

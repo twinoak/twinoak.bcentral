@@ -83,11 +83,30 @@ Entries the hub itself creates (radio facts) are signed by the hub's key, the on
 and syncs as its own device. The export carries the signatures and the devices' keys, so a
 journal can be shown afterwards to be the work of those devices and nothing else: `bcentral
 verify <export.json>` on any machine with the hub binary, or "Verify journal" on the box status
-page for the box's own store. A device whose key store is lost re-enrols under its old id with a
-new key; the old key stays on its device row as a previous key, so what it signed still
-verifies, and a revoked device's key is kept for the same reason. What this does not prove: who
-sat at the keyboard (the operator name is typed), or when (the timestamp is the device's clock,
-`clockTrust` says how far to trust it).
+page for the box's own store. A revoked device's key is kept, so what it signed still verifies;
+the verifier counts those entries on their own ("signed by a since-revoked device") beside ok,
+failed, unsigned and unknown, in the CLI and on the page, and says "scoped export" when every
+incident in the file is a drill, so a partial file is not read as the whole journal. The box
+keeps its last report with its time and checks again only when asked. What this does not prove:
+who sat at the keyboard (the operator name is typed), or when (the timestamp is the device's
+clock, `clockTrust` says how far to trust it).
+
+**A lost key** (P5-10). A device whose key store is lost (a cleared browser) re-enrols under its
+old id with a new key only with a code that was **minted for it**: on "Let someone in" the voucher
+picks the device under "For this device", and the audit row names both the voucher and the device.
+A code minted for nobody lets a new device in and cannot take over an id, whatever id the newcomer
+claims (`code_not_for_device`; the app then joins as a new device). The old key stays on the
+device row as a previous key with a `validUntil` seven days after the rotation: a browser that
+wrote offline before its key moved has a week to push what it wrote, after which a client's push
+signed with that key is refused (`key_rotated`, audited), so a stolen key does not write for
+ever. Reading is not limited: an export verifies against a previous key for good. The seven days
+bind what a browser pushes; what a hub offers its peer was accepted by a hub already and is not
+judged again.
+
+**The flag.** Whether unsigned entries are refused is the association's `requireSignatures`, on
+by default and synced between the hubs. `bcentral signatures off` on a hub turns it off for an
+operator who must take in an old, unsigned journal, `bcentral signatures on` turns it back on;
+each is an audit row (`signatures_changed`).
 
 ## On the box
 

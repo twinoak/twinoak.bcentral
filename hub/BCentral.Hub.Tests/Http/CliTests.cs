@@ -188,6 +188,89 @@ public sealed class CliTests : IDisposable
         Assert.Equal(2, Cli.Run(["verify"], new StringWriter(), new StringWriter(), new StringReader("")));
     }
 
+    // `bcentral signatures on|off` (P5-10): the association's requireSignatures flag from the
+    // command line, obeyed by the running hub on the next push, stamped so it travels, audited.
+    [Fact]
+    public async Task Signatures_off_lets_an_unsigned_entry_in_and_on_refuses_it_again()
+    {
+        using var hub = new HubFixture(HubOptions.RoleInternet, name: "hub");
+        var client = hub.NewClient();
+        await client.EnrollWithAdminPassword("Thomas' laptop");
+        var envelope = client.OwnWalkthrough();
+        var unsigned = (JsonObject)envelope["entries"]!.AsArray().First(e => Fields.String((JsonObject)e!, "id") == client.Id(Fixtures.W.Note))!;
+        unsigned.Remove("signature");
+        var refused = await HubClient.Json(await client.Post("/sync/entries", envelope));
+        Assert.Contains(refused["rejected"]!.AsArray(), r => Fields.String((JsonObject)r!, "id") == client.Id(Fixtures.W.Note) && Fields.String((JsonObject)r!, "reason") == "signature_required");
+        var before = hub.Store.Association(hub.HomeAssociationId)!;
+        Assert.True(before.RequireSignatures);
+
+        var stdout = new StringWriter();
+        Assert.Equal(0, Cli.Run(["signatures", "off", "--data", hub.DataDirectory, "--contract", Fixtures.ContractDirectory], stdout, new StringWriter(), new StringReader("")));
+        Assert.StartsWith("signatures off: association " + hub.HomeAssociationId, stdout.ToString(), StringComparison.Ordinal);
+        var off = hub.Store.Association(hub.HomeAssociationId)!;
+        Assert.False(off.RequireSignatures);
+        // Stamped: the version is newer than the one the peers hold, so it reaches them.
+        Assert.True(string.CompareOrdinal(off.UpdatedAt, before.UpdatedAt) > 0);
+        Assert.Equal(before.StaffPasswordHash, off.StaffPasswordHash);
+        var taken = await HubClient.Json(await client.Post("/sync/entries", envelope));
+        Assert.DoesNotContain(taken["rejected"]!.AsArray(), r => Fields.String((JsonObject)r!, "id") == client.Id(Fixtures.W.Note));
+        Assert.NotNull(hub.Store.Entry(hub.HomeAssociationId, client.Id(Fixtures.W.Note)));
+
+        stdout = new StringWriter();
+        Assert.Equal(0, Cli.Run(["signatures", "on", "--data", hub.DataDirectory, "--contract", Fixtures.ContractDirectory], stdout, new StringWriter(), new StringReader("")));
+        Assert.StartsWith("signatures on: association " + hub.HomeAssociationId, stdout.ToString(), StringComparison.Ordinal);
+        Assert.True(hub.Store.Association(hub.HomeAssociationId)!.RequireSignatures);
+        var audit = (await HubClient.Json(await client.Get("/admin/audit?limit=50")))["rows"]!.AsArray().Select(r => (JsonObject)r!).ToList();
+        Assert.Contains(audit, r => Fields.String(r, "event") == AuditEvents.SignaturesChanged && Fields.String(r, "detail") == "off by cli");
+        Assert.Contains(audit, r => Fields.String(r, "event") == AuditEvents.SignaturesChanged && Fields.String(r, "detail") == "on by cli");
+
+        // Usage: the word must be on or off; a store that never served has no association row.
+        Assert.Equal(2, Cli.Run(["signatures"], new StringWriter(), new StringWriter(), new StringReader("")));
+        Assert.Equal(2, Cli.Run(["signatures", "maybe", "--data", hub.DataDirectory], new StringWriter(), new StringWriter(), new StringReader("")));
+        var stderr = new StringWriter();
+        Assert.Equal(1, Cli.Run(["signatures", "off", "--data", temp.Directory, "--contract", Fixtures.ContractDirectory], new StringWriter(), stderr, new StringReader("")));
+        Assert.Contains("start the hub once", stderr.ToString(), StringComparison.Ordinal);
+    }
+
+    // `bcentral verify` on the app's export of a drill (P5-10; P4-16's follow-up): the devices'
+    // entries in other incidents are not in the file, so the report says "scoped export" beside
+    // the gaps; an export with a real incident in it does not.
+    [Fact]
+    public void Verify_says_scoped_export_when_every_incident_in_the_file_is_a_drill()
+    {
+        var fixture = SignatureTests.SignedFixture();
+        using var key = Signing.FromPrivateJwk((JsonObject)fixture["privateKey"]!);
+        var export = SignatureTests.SignedWalkthrough(key);
+        export["devices"] = new JsonArray(SignatureTests.WalkthroughDevice((JsonObject)fixture["publicKey"]!));
+
+        var stdout = new StringWriter();
+        Assert.Equal(0, Cli.Run(["verify", "-", "--contract", Fixtures.ContractDirectory], stdout, new StringWriter(), new StringReader(Fields.Serialize(export))));
+        Assert.DoesNotContain("scoped export", stdout.ToString(), StringComparison.Ordinal);
+
+        // The same journal as a drill, with the first four entries left out (they belong to
+        // another incident of the same device): the gap is there, and so is the line.
+        var drill = Fields.Clone(export);
+        ((JsonObject)drill["incidents"]![0]!)["drill"] = true;
+        var entries = drill["entries"]!.AsArray();
+        for (var i = 0; i < 4; i++)
+        {
+            entries.RemoveAt(0);
+        }
+        stdout = new StringWriter();
+        Assert.Equal(0, Cli.Run(["verify", "-", "--contract", Fixtures.ContractDirectory], stdout, new StringWriter(), new StringReader(Fields.Serialize(drill))));
+        var lines = stdout.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => line.TrimEnd('\r')).ToList();
+        Assert.Contains(lines, line => line.StartsWith("gap     device " + Fixtures.Device + ": deviceSeq 0 is followed by 5", StringComparison.Ordinal));
+        Assert.StartsWith("scoped  scoped export: every incident in this file is a drill", lines[^2], StringComparison.Ordinal);
+        Assert.StartsWith("ok      9 entries", lines[^1], StringComparison.Ordinal);
+
+        // No incident in the file says nothing about its scope.
+        var bare = Fields.Clone(drill);
+        bare["incidents"] = new JsonArray();
+        stdout = new StringWriter();
+        Cli.Run(["verify", "-", "--contract", Fixtures.ContractDirectory], stdout, new StringWriter(), new StringReader(Fields.Serialize(bare)));
+        Assert.DoesNotContain("scoped export", stdout.ToString(), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Help_and_unknown_commands()
     {

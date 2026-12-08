@@ -17,6 +17,8 @@ public static class RejectReasons
     public const string DeviceRevoked = "device_revoked";
     public const string BadSignature = "bad_signature";
     public const string SignatureRequired = "signature_required";
+    // P5-10: signed with a key a re-enrolment replaced, pushed after that key's validUntil.
+    public const string KeyRotated = "key_rotated";
 }
 
 public static class RejectKinds
@@ -70,7 +72,7 @@ public static class Union
 {
     // `ownership` is the HTTP layer's rule (P4-03): given an entry that passed the schema,
     // return a reject reason (not_your_device, unknown_device, hub_only, device_revoked,
-    // bad_signature, signature_required) or null to let it through. Null: no rule, every
+    // bad_signature, signature_required, key_rotated) or null to let it through. Null: no rule, every
     // valid entry is taken — what a trusted import (the CLI, the tests) does.
     //
     // `stamp` is the hub's clock when the envelope is a client's (a staff or admin session,

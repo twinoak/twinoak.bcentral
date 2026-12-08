@@ -142,7 +142,9 @@ public static class Bodies
 {
     public sealed record Read(JsonNode? Node, IResult? Error);
 
-    public static async Task<Read> Json(HttpContext context)
+    // `optional`: a route whose body may be left out (POST /auth/invitations) reads an empty
+    // one as no node and no error.
+    public static async Task<Read> Json(HttpContext context, bool optional = false)
     {
         var max = context.Items.TryGetValue(RequestGuard.BodyLimitKey, out var limit) && limit is int value ? value : Limits.DefaultBodyBytes;
         var buffer = new MemoryStream();
@@ -162,7 +164,7 @@ public static class Bodies
         }
         if (buffer.Length == 0)
         {
-            return new Read(null, Errors.InvalidBody("", "A JSON body is required."));
+            return new Read(null, optional ? null : Errors.InvalidBody("", "A JSON body is required."));
         }
         try
         {

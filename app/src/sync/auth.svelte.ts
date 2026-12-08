@@ -85,6 +85,8 @@ export interface AuthDeps {
 export interface Invitation {
   code: string;
   expiresAt: string;
+  // The device the code was minted for (P5-10): whoever enrols with it becomes that device.
+  forDeviceId?: string;
 }
 
 export interface Auth {
@@ -118,7 +120,8 @@ export interface Auth {
   setupLogin(setupPassword: string): Promise<Me>;
   // The password card's one action, for hub(); true when logged in.
   loginWithPassword(password: string): Promise<boolean>;
-  createInvitation(origin: string): Promise<Invitation>;
+  // POST /auth/invitations; with `forDeviceId` the code re-enrols that device under its id.
+  createInvitation(origin: string, forDeviceId?: string): Promise<Invitation>;
   logout(): Promise<void>;
   // Called when a request answered 401 on `origin`: the session is gone; the next
   // ensureSession makes a new one (or shows the card).
@@ -333,6 +336,11 @@ export function createAuth(deps: AuthDeps): Auth {
   // in the proof's association; if it does not know the id (another hub, a reset box) the
   // enrolment is done again as a new device. A browser that still holds its key enrols with it
   // (the id the hub minted is for this key); a browser with no id and no key gets both.
+  //
+  // A code keeps an id only for the device it was minted for (P5-10): "Let someone in" with
+  // "for this device" picked. A code made for nobody answers `code_not_for_device` to the claim
+  // and is not spent; the enrolment is done again without the claim, and the hub decides — a
+  // new device, or the device the code names.
   async function postEnrol(
     origin: string,
     proof: Record<string, unknown>,
@@ -356,11 +364,11 @@ export function createAuth(deps: AuthDeps): Auth {
       if (
         keepId === null ||
         !(error instanceof HubRequestError) ||
-        error.code !== "device_not_enrolled"
+        (error.code !== "device_not_enrolled" && error.code !== "code_not_for_device")
       ) {
         throw error;
       }
-      // The hub does not know the old id: a new device, then.
+      // The hub does not know the old id, or the code does not keep it: the hub decides.
       answer = (await client.post("/auth/enroll", body)) as typeof answer;
     }
     deps.setEnrolled(answer.deviceId, origin, deviceName);
@@ -448,9 +456,16 @@ export function createAuth(deps: AuthDeps): Auth {
     return true;
   }
 
-  async function createInvitation(origin: string): Promise<Invitation> {
-    const answer = (await deps.client(origin).post("/auth/invitations")) as Invitation;
-    return { code: answer.code, expiresAt: answer.expiresAt };
+  async function createInvitation(origin: string, forDeviceId?: string): Promise<Invitation> {
+    const client = deps.client(origin);
+    const answer = (await (forDeviceId === undefined
+      ? client.post("/auth/invitations")
+      : client.post("/auth/invitations", { forDeviceId }))) as Invitation;
+    return {
+      code: answer.code,
+      expiresAt: answer.expiresAt,
+      ...(answer.forDeviceId !== undefined ? { forDeviceId: answer.forDeviceId } : {}),
+    };
   }
 
   async function logout(): Promise<void> {

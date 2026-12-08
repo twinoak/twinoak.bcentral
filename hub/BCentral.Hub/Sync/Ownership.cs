@@ -13,7 +13,10 @@ namespace BCentral.Hub.Sync;
 //     check the signature against, and nothing says whether the device exists elsewhere)
 //   - the signature does not verify against the device's keys (its current key and the ones a
 //     re-enrolment replaced) → bad_signature; no signature while the association requires one →
-//     signature_required (P4-16: the integrity check comes before the questions of who pushes)
+//     signature_required (P4-16: the integrity check comes before the questions of who pushes);
+//     from a staff or admin session, a signature that verifies only against a replaced key
+//     whose validUntil has passed → key_rotated (P5-10) — a hub's push and a peer's page are
+//     not asked: the hub that first took the entry judged it
 //   - a staff or admin session pushes only its own device's entries → not_your_device
 //   - a revoked device's entries, whatever their timestamp → device_revoked
 //   - a radio fact (a mesh message_in; sent / delivered / given_up) from a device that is not a
@@ -23,13 +26,17 @@ public sealed class Ownership : IDisposable
 {
     private readonly Session session;
     private readonly bool requireSignatures;
+    private readonly DateTimeOffset? previousKeysJudgedAt;
     private readonly Dictionary<string, JsonObject> devices;
     private readonly Dictionary<string, DeviceKeyRing> rings = new(StringComparer.Ordinal);
 
-    public Ownership(Session session, IReadOnlyList<DeviceRow> devices, bool requireSignatures)
+    // `now` is this hub's clock: what a previous key's validUntil is held against when the
+    // session is a client's.
+    public Ownership(Session session, IReadOnlyList<DeviceRow> devices, bool requireSignatures, DateTimeOffset now)
     {
         this.session = session;
         this.requireSignatures = requireSignatures;
+        previousKeysJudgedAt = session.IsHub ? null : now;
         this.devices = devices.ToDictionary(d => Fields.RequireString(d.Device, "deviceId"), d => d.Device, StringComparer.Ordinal);
     }
 
@@ -40,7 +47,7 @@ public sealed class Ownership : IDisposable
         {
             return RejectReasons.UnknownDevice;
         }
-        var signature = Signatures.Judge(entry, Ring(deviceId, device), requireSignatures);
+        var signature = Signatures.Judge(entry, Ring(deviceId, device), requireSignatures, previousKeysJudgedAt);
         if (signature is not null)
         {
             return signature;

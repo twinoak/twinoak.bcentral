@@ -26,11 +26,15 @@ public static class JournalVerifier
         int Failed,
         int Unsigned,
         int UnknownDevices,
+        int SignedByRevoked,
         IReadOnlyList<Failure> Failures,
         IReadOnlyList<Gap> Gaps,
         IReadOnlyList<DeviceReport> Devices)
     {
-        // Every entry carries a signature that verifies against a known device's key.
+        // Every entry carries a signature that verifies against a known device's key. An entry
+        // of a since-revoked device is among the verified ones (docs/open-questions.md 3.10: the
+        // key is kept, what it signed before still verifies) and is counted in SignedByRevoked
+        // beside them; it does not make the journal fail.
         public bool Ok => Failed == 0 && Unsigned == 0 && UnknownDevices == 0;
 
         public JsonObject ToJson(DateTimeOffset at)
@@ -44,6 +48,7 @@ public static class JournalVerifier
                 ["failed"] = Failed,
                 ["unsigned"] = Unsigned,
                 ["unknownDevices"] = UnknownDevices,
+                ["signedByRevoked"] = SignedByRevoked,
                 ["failures"] = new JsonArray(Failures.Select(f => (JsonNode)new JsonObject
                 {
                     ["id"] = f.Id,
@@ -74,7 +79,10 @@ public static class JournalVerifier
         }
 
         // The CLI's lines: one per device, then the failures, then the gaps, then the verdict.
-        public IEnumerable<string> Lines()
+        // `scopedExport`: the file holds drills only (the app's export of a drill), so a gap in
+        // a device's run may be an entry of another incident and not a missing one — said in a
+        // line of its own before the verdict (P5-10; P4-16's follow-up).
+        public IEnumerable<string> Lines(bool scopedExport = false)
         {
             foreach (var device in Devices)
             {
@@ -90,45 +98,75 @@ public static class JournalVerifier
             {
                 yield return $"gap     device {gap.DeviceId}: deviceSeq {gap.AfterSeq} is followed by {gap.BeforeSeq}";
             }
+            if (scopedExport)
+            {
+                yield return "scoped  scoped export: every incident in this file is a drill, so a gap above may be an entry of another incident and not a missing one";
+            }
             yield return Ok
-                ? $"ok      {Entries} entries, every signature verifies against a known device"
-                : $"FAILED  {Entries} entries: {Failed} bad signature(s), {Unsigned} unsigned, {UnknownDevices} from unknown device(s)";
+                ? $"ok      {Entries} entries, every signature verifies against a known device; {SignedByRevoked} signed by a since-revoked device"
+                : $"FAILED  {Entries} entries: {Failed} bad signature(s), {Unsigned} unsigned, {UnknownDevices} from unknown device(s); {SignedByRevoked} signed by a since-revoked device";
         }
     }
 
     // `devices` are Device objects (the contract's shape, or the envelope's smaller one): deviceId,
     // name, role, publicKey, previousKeys, revoked. A device named by an entry and missing here is
     // reported as such; a later entry in the list wins over an earlier one with the same id.
+    //
+    // A device's keys are parsed once per run, when the first of its entries is met (P5-10): a
+    // device that wrote nothing here costs nothing, and one that wrote ten thousand entries
+    // costs one key import per key. A previous key verifies whatever its validUntil says —
+    // that is a rule for a client's push, not for a verification.
     public static Report Verify(IEnumerable<JsonObject> entries, IEnumerable<JsonObject> devices)
     {
-        var rings = new Dictionary<string, DeviceKeyRing>(StringComparer.Ordinal);
-        try
+        var rows = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
+        foreach (var device in devices)
         {
-            foreach (var device in devices)
+            if (Fields.String(device, "deviceId") is { } id)
             {
-                var id = Fields.String(device, "deviceId");
-                if (id is null)
-                {
-                    continue;
-                }
-                if (rings.TryGetValue(id, out var held))
-                {
-                    held.Dispose();
-                }
-                rings[id] = new DeviceKeyRing(device);
+                rows[id] = device;
             }
-            return Verify(entries, rings);
         }
-        finally
+        using var rings = new Rings(rows);
+        return Verify(entries, rings);
+    }
+
+    // The key rings of one run: each parsed at its first use, kept until the run ends.
+    private sealed class Rings : IDisposable
+    {
+        private readonly IReadOnlyDictionary<string, JsonObject> rows;
+        private readonly Dictionary<string, DeviceKeyRing?> parsed = new(StringComparer.Ordinal);
+
+        public Rings(IReadOnlyDictionary<string, JsonObject> rows)
         {
-            foreach (var ring in rings.Values)
+            this.rows = rows;
+        }
+
+        // Null for a device the verifier holds no usable key of.
+        public DeviceKeyRing? Of(string deviceId)
+        {
+            if (!parsed.TryGetValue(deviceId, out var ring))
             {
-                ring.Dispose();
+                ring = rows.TryGetValue(deviceId, out var row) ? new DeviceKeyRing(row) : null;
+                if (ring is not null && ring.Keys.Count == 0)
+                {
+                    ring.Dispose();
+                    ring = null;
+                }
+                parsed[deviceId] = ring;
+            }
+            return ring;
+        }
+
+        public void Dispose()
+        {
+            foreach (var ring in parsed.Values)
+            {
+                ring?.Dispose();
             }
         }
     }
 
-    private static Report Verify(IEnumerable<JsonObject> entries, IReadOnlyDictionary<string, DeviceKeyRing> rings)
+    private static Report Verify(IEnumerable<JsonObject> entries, Rings rings)
     {
         var failures = new List<Failure>();
         var perDevice = new Dictionary<string, Counts>(StringComparer.Ordinal);
@@ -136,6 +174,7 @@ public static class JournalVerifier
         var total = 0;
         var verified = 0;
         var unsigned = 0;
+        var signedByRevoked = 0;
         var unknownDevices = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var entry in entries)
@@ -155,7 +194,8 @@ public static class JournalVerifier
             sequences[deviceId].Add(seq);
 
             var signature = Fields.String(entry, Signing.SignatureField);
-            if (!rings.TryGetValue(deviceId, out var ring) || ring.Keys.Count == 0)
+            var ring = rings.Of(deviceId);
+            if (ring is null)
             {
                 unknownDevices.Add(deviceId);
                 counts.Failed++;
@@ -173,6 +213,12 @@ public static class JournalVerifier
             {
                 verified++;
                 counts.Verified++;
+                if (ring.Revoked)
+                {
+                    // Counted as verified — the signature is the device's — and counted again
+                    // here: the device has since been revoked, and a reader may want to look.
+                    signedByRevoked++;
+                }
             }
             else
             {
@@ -199,7 +245,8 @@ public static class JournalVerifier
             .OrderBy(d => d.Key, StringComparer.Ordinal)
             .Select(d =>
             {
-                var known = rings.TryGetValue(d.Key, out var ring) && ring.Keys.Count > 0;
+                var ring = rings.Of(d.Key);
+                var known = ring is not null;
                 return new DeviceReport(
                     d.Key,
                     known ? ring!.Name : d.Key,
@@ -215,7 +262,7 @@ public static class JournalVerifier
             .ToList();
 
         var failed = failures.Count(f => f.Reason == ReasonBadSignature);
-        return new Report(total, verified, failed, unsigned, unknownDevices.Count, failures, gaps, devices);
+        return new Report(total, verified, failed, unsigned, unknownDevices.Count, signedByRevoked, failures, gaps, devices);
     }
 
     private sealed class Counts

@@ -201,6 +201,7 @@ internal static class Sql
 
     // The flag is association data and travels by newest updatedAt (POST /sync/association,
     // P5-02), so setting it stamps the row like a password change does.
+    // The row count says whether there was an association to set it on (`bcentral signatures`).
     public const string AssociationSetRequireSignatures = "UPDATE associations SET require_signatures = @require_signatures, updated_at = @now WHERE association_id = @association_id";
 
     // Equal updatedAt on both hubs: each keeps its own hashes, and the requirement is on if
@@ -229,14 +230,14 @@ internal static class Sql
     // --- invitations (P4-03) ----------------------------------------------------------------
 
     public const string InvitationInsert = """
-        INSERT INTO invitations (association_id, id, code, role, name, voucher_device_id, created_at, expires_at)
-        VALUES (@association_id, @id, @code, @role, @name, @voucher_device_id, @created_at, @expires_at)
+        INSERT INTO invitations (association_id, id, code, role, name, voucher_device_id, for_device_id, created_at, expires_at)
+        VALUES (@association_id, @id, @code, @role, @name, @voucher_device_id, @for_device_id, @created_at, @expires_at)
         """;
 
     // An enrol body names a code and no tenant: the recent codes (open, used, dead or expired
     // within a day) are read hub-wide and compared in constant time; the match selects the
     // tenant and its state decides between enrolment, 410 and a wrong guess (HubWideStatements).
-    public const string InvitationsRecentAnyTenant = "SELECT association_id, id, code, role, name, voucher_device_id, expires_at, wrong_guesses, used_at, dead FROM invitations WHERE expires_at > @since";
+    public const string InvitationsRecentAnyTenant = "SELECT association_id, id, code, role, name, voucher_device_id, expires_at, wrong_guesses, used_at, dead, for_device_id FROM invitations WHERE expires_at > @since";
 
     public const string InvitationMarkUsed = "UPDATE invitations SET used_at = @used_at WHERE association_id = @association_id AND id = @id";
 

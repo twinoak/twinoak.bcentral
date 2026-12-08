@@ -80,7 +80,9 @@ public sealed class Invitations
         return Math.Max(1, (int)Math.Ceiling((until.Value - now).TotalSeconds));
     }
 
-    public (string Code, DateTimeOffset ExpiresAt) MintStaff(string associationId, string voucherDeviceId)
+    // `forDeviceId`: the device the voucher picked from the devices list (P5-10) — the code then
+    // lets that device back in under its id with a new key, and no other code does.
+    public (string Code, DateTimeOffset ExpiresAt) MintStaff(string associationId, string voucherDeviceId, string? forDeviceId = null)
     {
         var now = clock.GetUtcNow();
         var expiresAt = now + staffLifetime;
@@ -91,7 +93,7 @@ public sealed class Invitations
             code = RandomNumberGenerator.GetInt32(1_000_000).ToString("D6", System.Globalization.CultureInfo.InvariantCulture);
         }
         while (open.Contains(code));
-        store.CreateInvitation(associationId, code, Roles.Staff, null, voucherDeviceId, now, expiresAt);
+        store.CreateInvitation(associationId, code, Roles.Staff, null, voucherDeviceId, now, expiresAt, forDeviceId);
         return (code, expiresAt);
     }
 

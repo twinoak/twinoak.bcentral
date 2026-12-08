@@ -23,6 +23,8 @@ public static class ErrorCodes
     public const string CodeUsed = "code_used";
     public const string CodeExpired = "code_expired";
     public const string RoleNotClaimable = "role_not_claimable";
+    // P5-10: a re-enrolment with an invitation that was not minted for the device it names.
+    public const string CodeNotForDevice = "code_not_for_device";
     public const string PublicKeyInUse = "public_key_in_use";
     public const string PresenceRequired = "presence_required";
     public const string CsrfHeaderMissing = "csrf_header_missing";

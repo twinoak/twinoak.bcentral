@@ -17,6 +17,8 @@ public sealed record SessionRow(string DeviceId, DateTimeOffset ExpiresAt, JsonO
 public sealed record AssociationRow(string? StaffPasswordHash, string? AdminPasswordHash, bool RequireSignatures, string UpdatedAt);
 
 // One open enrolment code (invitation or pairing), read hub-wide for the constant-time compare.
+// ForDeviceId: the device a staff invitation was minted for (P5-10) — the only code that
+// re-enrols a device under its id; null for a newcomer's code and for every pairing code.
 public sealed record InvitationRow(
     string AssociationId,
     string Id,
@@ -27,7 +29,8 @@ public sealed record InvitationRow(
     DateTimeOffset ExpiresAt,
     long WrongGuesses,
     bool Used,
-    bool Dead);
+    bool Dead,
+    string? ForDeviceId = null);
 
 // One open code as the caps count it (P5-02): who minted it and when it stops counting.
 public sealed record OpenInvitation(string? VoucherDeviceId, DateTimeOffset ExpiresAt);
