@@ -644,7 +644,7 @@ describe("signed entries (P4-16)", () => {
         name: "Thomas' laptop",
         role: "staff",
         publicKey: key,
-        previousKeys: [older],
+        previousKeys: [{ ...older, validUntil: "2026-12-12T10:00:00.000Z" }],
         revoked: false,
       },
     ]);
@@ -653,7 +653,11 @@ describe("signed entries (P4-16)", () => {
       walkthrough.deviceId,
       "01JEJ00000000000000000B0X1",
     ]);
-    expect(devices[0]?.previousKeys).toEqual([older]);
+    // The previous key comes with the moment a hub stops taking new entries signed with it
+    // (P5-10); the export carries it as the hub gave it.
+    expect(devices[0]?.previousKeys).toEqual([
+      { ...older, validUntil: "2026-12-12T10:00:00.000Z" },
+    ]);
     const exported = await store.exportEnvelope();
     expect(validateEnvelope(exported)).toBe(true);
     expect(exported.devices).toEqual(devices);

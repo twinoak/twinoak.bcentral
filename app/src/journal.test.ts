@@ -1167,7 +1167,18 @@ describe("the journal screen", () => {
     expect(page).toContain("data-verify-journal");
     expect(page).toContain('data-verify-result="ok"');
     expect(page).toContain('data-verify-result="failed"');
-    expect(read("sync/box.svelte.ts")).toContain('client.get("/box/verify-journal")');
+    // P5-10: the button runs the check (POST), the page opens on the report the box kept (GET)
+    // and names the entries of since-revoked devices; "Let someone in" can name a device.
+    expect(read("sync/box.svelte.ts")).toContain('client.post("/box/verify-journal")');
+    expect(read("sync/box.svelte.ts")).toContain('get("/box/verify-journal")');
+    expect(page).toMatch(/boxPortal\s*\.lastVerification\(\)/);
+    expect(page).toContain("data-verify-revoked");
+    const invite = read("components/InvitationPopover.svelte");
+    expect(invite).toContain("invitableDevices(sync.devices(), settings.deviceId)");
+    expect(invite).toContain("data-invitation-for-device");
+    expect(read("sync/auth.svelte.ts")).toContain(
+      'client.post("/auth/invitations", { forDeviceId })',
+    );
     const en = JSON.parse(read("i18n/en.json")) as Record<string, string>;
     const da = JSON.parse(read("i18n/da.json")) as Record<string, string>;
     for (const key of [
@@ -1177,6 +1188,11 @@ describe("the journal screen", () => {
       "box.status.verify.reason.bad_signature",
       "box.status.verify.reason.unsigned",
       "box.status.verify.reason.unknown_device",
+      "box.status.verify.revoked",
+      "invite.forDevice",
+      "invite.forDevice.new",
+      "invite.forDevice.help",
+      "invite.forDevice.named",
     ]) {
       expect(en[key], key).toBeDefined();
       expect(da[key], key).toBeDefined();

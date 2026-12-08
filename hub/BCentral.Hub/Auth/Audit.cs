@@ -20,6 +20,11 @@ public static class AuditEvents
     public const string PeerSyncFailed = "peer_sync_failed";
     public const string EntryRejected = "entry_rejected";
     public const string FactoryReset = "factory_reset";
+    // P5-10: `bcentral signatures on|off` on this hub's store; the detail is `on` or `off`.
+    public const string SignaturesChanged = "signatures_changed";
+
+    // The detail of an invitation minted for a device (P5-10): "for device <deviceId>".
+    public const string ForDevice = "for device ";
 }
 
 public sealed class Audit

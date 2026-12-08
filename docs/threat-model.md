@@ -71,7 +71,7 @@ passphrase, the box as a device on two networks, and the hub's own signing key.
 | a staff session writing `sent`, `delivered` or `given_up` | `hub_only`; a point's `closed` is the device's own | `Adversarial.OwnershipTests.A_staff_session_pushing_a_mesh_status_change_is_hub_only` |
 | an entry into another tenant's incident, or into none | `unknown_incident`, the same word for both | `Adversarial.OwnershipTests.A_foreign_incidentId_is_unknown_incident` |
 | a `deviceSeq` already held under another id | `device_seq_conflict`: the first version stays | `Adversarial.OwnershipTests.A_deviceSeq_duplicate_is_device_seq_conflict_and_a_gap_is_taken_and_reported` |
-| a gap in a device's `deviceSeq` run | **not refused**: the contract makes the numbering gap-free so a reader can see what is missing; the verifier (`GET /box/verify-journal`, `bcentral verify`) reports every gap | the same test, second half |
+| a gap in a device's `deviceSeq` run | **not refused**: the contract makes the numbering gap-free so a reader can see what is missing; the verifier (`POST /box/verify-journal`, `bcentral verify`) reports every gap | the same test, second half |
 | a hub-role session pushing for a device of the other association | `unknown_device`: the device is not of this tenant; B's rows untouched | `Adversarial.OwnershipTests.A_hub_role_session_pushing_for_a_device_of_the_other_association_is_unknown_device` |
 
 ### Auth
@@ -103,6 +103,9 @@ passphrase, the box as a device on two networks, and the hub's own signing key.
 | an unsigned entry while `requireSignatures` is on; an empty or malformed signature; 86 random base64url characters | `signature_required`; `invalid_schema` (the schema's pattern); `bad_signature` | `Adversarial.SignatureTests.An_unsigned_entry_with_requireSignatures_on_is_signature_required` |
 | a hub-signed `message_in` claimed by a non-hub device, with the hub's signature kept or re-signed | `bad_signature` (the signature covers `deviceId`), then `hub_only` | `Adversarial.SignatureTests.A_hub_signed_message_in_claimed_by_a_non_hub_device_is_refused` |
 | `bcentral verify` on a tampered export: one byte, a stripped signature, a swapped key, an entry added | exit 1, the failing entry named, never its text | `Adversarial.SignatureTests.Verify_on_a_tampered_export_exits_non_zero`; `e2e 12b` |
+| a key that was rotated away (stolen with the old browser profile) signs new entries | accepted from a client for seven days after the rotation (`validUntil` on the previous key), then `key_rotated` and an audit row; the verifier still reads old entries against it (P5-10) | `Http.SignedEntriesTests.A_previous_key_is_accepted_on_day_six_and_refused_key_rotated_on_day_eight`; `SignatureTests.A_previous_key_passes_the_ingest_rule_until_validUntil_and_is_key_rotated_after` |
+| someone with a vouching code claims an enrolled device's id to take over its entries | a code keeps an id only for the device it was minted for: 403 `code_not_for_device`, the code not spent, an audit row with the claimed id and the voucher (P5-10) | `Http.SignedEntriesTests.A_code_keeps_an_id_only_for_the_device_it_was_minted_for` |
+| a device revoked after it wrote: its entries pass as plain "ok" | they still verify, and the verifier counts them apart (`signedByRevoked`; "signed by a since-revoked device" in the CLI and the portal) (P5-10) | `SignatureTests.The_verifier_counts_the_entries_signed_by_a_since_revoked_device` |
 
 ### Limits and robustness
 

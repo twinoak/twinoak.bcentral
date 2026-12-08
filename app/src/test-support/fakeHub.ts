@@ -18,8 +18,9 @@ import type { StreamLike } from "../sync/syncClient.svelte.ts";
 export interface FakeDevice {
   deviceId: string;
   publicKey: JsonWebKey;
-  // The keys a re-enrolment replaced (P4-16): old entries verify against them.
-  previousKeys?: JsonWebKey[];
+  // The keys a re-enrolment replaced (P4-16): old entries verify against them. Each carries
+  // `validUntil` (P5-10): a client's push signed with it is key_rotated after that.
+  previousKeys?: (JsonWebKey & { validUntil: string })[];
   role: "staff" | "admin";
   revoked: boolean;
   enrolledBy?: "invitation" | "setup" | "admin" | "pairing";
@@ -27,6 +28,16 @@ export interface FakeDevice {
 }
 
 const DEVICE_UPDATED_AT = "2026-12-05T10:00:00Z";
+
+// A previous key takes new entries for seven days after the rotation (P5-10).
+export const PREVIOUS_KEY_LIFETIME_MS = 7 * 24 * 60 * 60_000;
+
+// A code; `forDeviceId` when it was minted for a device that is to keep its id (P5-10).
+interface FakeInvitation {
+  expiresAt: string;
+  used: boolean;
+  forDeviceId?: string;
+}
 
 interface Request {
   method: string;
@@ -112,7 +123,9 @@ export class FakeHub {
   readonly entries = new Map<string, JournalEntry>();
   readonly incidents = new Map<string, Incident>();
   readonly register = new Map<string, RegisterEntry>();
-  readonly invitations = new Map<string, { expiresAt: string; used: boolean }>();
+  readonly invitations = new Map<string, FakeInvitation>();
+  // The last journal verification this hub ran (P5-10): GET answers it, POST runs a new one.
+  lastVerification: JournalVerification | null = null;
   readonly nonces = new Set<string>();
   readonly requests: Request[] = [];
   readonly streams = new Set<FakeEventSource>();
@@ -176,28 +189,32 @@ export class FakeHub {
     };
   }
 
-  // The keys an entry of `device` may be signed with: the current one, then the previous.
-  private static keysOf(device: FakeDevice): JsonWebKey[] {
-    return [device.publicKey, ...(device.previousKeys ?? [])];
-  }
-
   // The ingest rule's signature step (P4-16), as the hub judges it: an unsigned entry is
   // signature_required (every fake association requires signatures), a signature that verifies
-  // against none of the device's keys is bad_signature, else null.
-  private async judgeSignature(entry: JournalEntry, device: FakeDevice): Promise<string | null> {
+  // against none of the device's keys is bad_signature, else null. With `at` (a client's push,
+  // P5-10) a signature by a previous key past its validUntil is key_rotated; without it (the
+  // verifier) a previous key verifies for ever.
+  private async judgeSignature(
+    entry: JournalEntry,
+    device: FakeDevice,
+    at: number | null = null,
+  ): Promise<string | null> {
     if (entry.signature === undefined) {
       return "signature_required";
     }
     const message = entrySigningMessage(entry as unknown as Record<string, unknown>);
-    for (const jwk of FakeHub.keysOf(device)) {
-      if (await verify(jwk, message, entry.signature)) {
-        return null;
+    if (await verify(device.publicKey, message, entry.signature)) {
+      return null;
+    }
+    for (const previous of device.previousKeys ?? []) {
+      if (await verify(previous, message, entry.signature)) {
+        return at === null || at <= Date.parse(previous.validUntil) ? null : "key_rotated";
       }
     }
     return "bad_signature";
   }
 
-  // GET /box/verify-journal as the hub computes it: every held entry against the devices.
+  // POST /box/verify-journal as the hub computes it: every held entry against the devices.
   async verifyJournal(): Promise<JournalVerification> {
     const failures: VerificationFailure[] = [];
     const perDevice = new Map<
@@ -207,6 +224,7 @@ export class FakeHub {
     const unknown = new Set<string>();
     let verified = 0;
     let unsigned = 0;
+    let signedByRevoked = 0;
     const seqs = new Map<string, number[]>();
     for (const entry of this.entries.values()) {
       const counts = perDevice.get(entry.deviceId) ?? {
@@ -245,6 +263,9 @@ export class FakeHub {
       } else {
         verified += 1;
         counts.verified += 1;
+        if (device.revoked) {
+          signedByRevoked += 1;
+        }
       }
     }
     const gaps: JournalVerification["gaps"] = [];
@@ -266,6 +287,7 @@ export class FakeHub {
       failed,
       unsigned,
       unknownDevices: unknown.size,
+      signedByRevoked,
       failures,
       gaps,
       devices: [...perDevice.entries()]
@@ -349,8 +371,12 @@ export class FakeHub {
     this.devices.set(device.deviceId, device);
   }
 
-  mintInvitation(code: string, expiresAt: string): void {
-    this.invitations.set(code, { expiresAt, used: false });
+  mintInvitation(code: string, expiresAt: string, forDeviceId?: string): void {
+    this.invitations.set(code, {
+      expiresAt,
+      used: false,
+      ...(forDeviceId !== undefined ? { forDeviceId } : {}),
+    });
   }
 
   // The peer round (contract/sync-protocol.md "One round between hubs"), mocked: the union of
@@ -572,7 +598,7 @@ export class FakeHub {
       // The two proofs (P4-10, P4-18): a code or the admin password; a setup session is none.
       let role: "staff" | "admin" = "staff";
       let enrolledBy: FakeDevice["enrolledBy"] = "invitation";
-      let invitation: { expiresAt: string; used: boolean } | undefined;
+      let invitation: FakeInvitation | undefined;
       if (request.code !== undefined) {
         invitation = this.invitations.get(request.code);
         if (invitation === undefined) {
@@ -602,8 +628,13 @@ export class FakeHub {
         }
       }
       // A re-enrolment (P4-16): the known device keeps its id, its key goes to previousKeys.
-      if (request.deviceId !== undefined) {
-        const held = this.devices.get(request.deviceId);
+      // A code decides the id (P5-10): one minted for a device makes the newcomer that device,
+      // one minted for nobody (or for another) cannot keep an id — code_not_for_device, and
+      // the code is not spent.
+      const named = invitation?.forDeviceId;
+      const claimed = request.deviceId ?? named;
+      if (claimed !== undefined) {
+        const held = this.devices.get(claimed);
         if (held === undefined) {
           return this.error(403, "device_not_enrolled", "No device with this id is enrolled here.");
         }
@@ -613,10 +644,19 @@ export class FakeHub {
         if (held.role !== role) {
           return this.error(403, "role_not_claimable", "The proof gives another role.");
         }
+        if (invitation !== undefined && named !== claimed) {
+          return this.error(403, "code_not_for_device", "This code was not made for this device.");
+        }
         if (invitation !== undefined) {
           invitation.used = true;
         }
-        held.previousKeys = [...(held.previousKeys ?? []), held.publicKey];
+        held.previousKeys = [
+          ...(held.previousKeys ?? []),
+          {
+            ...held.publicKey,
+            validUntil: new Date(this.now() + PREVIOUS_KEY_LIFETIME_MS).toISOString(),
+          },
+        ];
         held.publicKey = request.publicKey;
         held.updatedAt = new Date(this.now()).toISOString();
         this.deviceNames.set(held.deviceId, request.deviceName);
@@ -706,10 +746,37 @@ export class FakeHub {
       return this.error(401, "session_required", "Log in.");
     }
     if (path === "/auth/invitations" && method === "POST") {
+      // An optional body names the device the code is for (P5-10): a staff device, not revoked.
+      const forDeviceId = (body as { forDeviceId?: string } | null)?.forDeviceId;
+      if (forDeviceId !== undefined) {
+        const target = this.devices.get(forDeviceId);
+        if (target === undefined) {
+          return this.error(404, "not_found", "No such device.");
+        }
+        if (target.revoked) {
+          return this.error(403, "device_revoked", "This device has been revoked.");
+        }
+        if (target.role !== "staff") {
+          return this.error(403, "role_not_claimable", "A code gives the staff role.");
+        }
+      }
       const code = String(100000 + (++this.counter % 900000));
       const expiresAt = new Date(this.now() + 5 * 60_000).toISOString();
-      this.invitations.set(code, { expiresAt, used: false });
-      return { status: 201, body: { code, expiresAt, role: "staff" } };
+      this.mintInvitation(code, expiresAt, forDeviceId);
+      this.auditKinds.push(
+        forDeviceId === undefined
+          ? "invitation_minted"
+          : `invitation_minted for device ${forDeviceId}`,
+      );
+      return {
+        status: 201,
+        body: {
+          code,
+          expiresAt,
+          role: "staff",
+          ...(forDeviceId !== undefined ? { forDeviceId } : {}),
+        },
+      };
     }
     if (path === "/sync/summary") {
       return { status: 200, body: this.summary() };
@@ -783,7 +850,7 @@ export class FakeHub {
           rejected.push({ id: entry.id, kind: "entry", reason: "unknown_device" });
           continue;
         }
-        const verdict = await this.judgeSignature(entry, named);
+        const verdict = await this.judgeSignature(entry, named, this.now());
         if (verdict !== null) {
           rejected.push({ id: entry.id, kind: "entry", reason: verdict });
           continue;
@@ -929,11 +996,18 @@ export class FakeHub {
     if (path === "/box/status") {
       return { status: 200, body: this.status() };
     }
-    if (path === "/box/verify-journal" && method === "GET") {
+    // The verification (P5-10): POST runs it and keeps the report, GET answers the kept one.
+    if (path === "/box/verify-journal" && (method === "GET" || method === "POST")) {
       if (device === undefined) {
         return this.error(401, "session_required", "A device session is required here.");
       }
-      return { status: 200, body: await this.verifyJournal() };
+      if (method === "POST") {
+        this.lastVerification = await this.verifyJournal();
+      }
+      if (this.lastVerification === null) {
+        return this.error(404, "not_found", "No verification has run since the hub started.");
+      }
+      return { status: 200, body: this.lastVerification };
     }
     if (!adminOrSetup) {
       return this.error(403, "admin_role_required", "An admin session is required here.");

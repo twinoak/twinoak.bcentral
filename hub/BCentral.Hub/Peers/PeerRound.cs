@@ -191,8 +191,10 @@ public sealed class PeerRound
             peerDevices[Fields.RequireString(watermark, "deviceId")] = Fields.RequireInteger(watermark, "maxSeq");
         }
         // The peer's entries pass the same rules as a push from a hub session: the device must be
-        // known here (the devices were pulled first), its signature must verify (P4-16).
-        using var rule = new Ownership(new Session(associationId, peerHubId, Roles.Hub, peerName, "", clock.GetUtcNow()), store.AllDevices(associationId), store.Association(associationId)?.RequireSignatures ?? true);
+        // known here (the devices were pulled first), its signature must verify (P4-16) — against
+        // the device's current key or any it had: a hub's entries are not held to a previous
+        // key's validUntil (P5-10), the peer that took them from the client was.
+        using var rule = new Ownership(new Session(associationId, peerHubId, Roles.Hub, peerName, "", clock.GetUtcNow()), store.AllDevices(associationId), store.Association(associationId)?.RequireSignatures ?? true, clock.GetUtcNow());
         foreach (var (deviceId, maxSeq) in peerDevices.OrderBy(d => d.Key, StringComparer.Ordinal))
         {
             if (deviceId == hub.HubId)

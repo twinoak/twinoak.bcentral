@@ -64,19 +64,20 @@ public sealed partial class SqliteStore
     }
 
     // The flag of sync-protocol.md "Signatures": while on, an unsigned entry is refused
-    // (signature_required). On for every association (migration 0003, the insert); the store
-    // method exists for a test, and for an operator who must take an unsigned client's entries.
-    // The flag is association data (P5-02): the change is stamped and reaches the paired hubs
-    // with the password hashes, newest wins.
-    public void SetRequireSignatures(string associationId, bool required, DateTimeOffset now)
+    // (signature_required). On for every association (migration 0003, the insert); an operator
+    // who must take an unsigned client's entries turns it off with `bcentral signatures off`
+    // (P5-10), which calls this. The flag is association data (P5-02): the change is stamped and
+    // reaches the paired hubs with the password hashes, newest wins. False: the store holds no
+    // such association (a hub that never started), and nothing was set.
+    public bool SetRequireSignatures(string associationId, bool required, DateTimeOffset now)
     {
         using var connection = Connect();
-        Execute(connection, null, Sql.AssociationSetRequireSignatures, p =>
+        return Execute(connection, null, Sql.AssociationSetRequireSignatures, p =>
         {
             Tenant(p, associationId);
             p.AddWithValue("@require_signatures", required ? 1 : 0);
             p.AddWithValue("@now", Timestamps.Wire(now));
-        });
+        }) > 0;
     }
 
     // The hub's own facts under a key of the caller's (peer login identities, P4-12's cursors).
@@ -401,7 +402,7 @@ public sealed partial class SqliteStore
         return result;
     }
 
-    public string CreateInvitation(string associationId, string code, string role, string? name, string? voucherDeviceId, DateTimeOffset now, DateTimeOffset expiresAt)
+    public string CreateInvitation(string associationId, string code, string role, string? name, string? voucherDeviceId, DateTimeOffset now, DateTimeOffset expiresAt, string? forDeviceId = null)
     {
         var id = Ulids.New();
         using var connection = Connect();
@@ -413,6 +414,7 @@ public sealed partial class SqliteStore
             p.AddWithValue("@role", role);
             p.AddWithValue("@name", Nullable(name));
             p.AddWithValue("@voucher_device_id", Nullable(voucherDeviceId));
+            p.AddWithValue("@for_device_id", Nullable(forDeviceId));
             p.AddWithValue("@created_at", Timestamps.Wire(now));
             p.AddWithValue("@expires_at", Timestamps.Sortable(expiresAt));
         });
@@ -441,7 +443,8 @@ public sealed partial class SqliteStore
                 Timestamps.Parse(rows.GetString(6)),
                 rows.GetInt64(7),
                 !rows.IsDBNull(8),
-                rows.GetInt64(9) != 0));
+                rows.GetInt64(9) != 0,
+                rows.IsDBNull(10) ? null : rows.GetString(10)));
         }
         return result;
     }

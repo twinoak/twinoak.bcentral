@@ -3,7 +3,10 @@
 Version 1, 2026-12-05 (P4-01); the first-device rule, `GET /box/presence`,
 `POST /box/certificate/renew` and `name_mismatch` since 2026-12-06 (P4-18); the hub's stamp on
 incidents and register entries, the invitation caps, `POST /sync/association`, pairing under
-the box's own id and the association check since 2026-12-07 (P5-02). The words behind
+the box's own id and the association check since 2026-12-07 (P5-02); previous keys that
+expire (`key_rotated`), invitations that name a device (`forDeviceId`, `code_not_for_device`),
+the verifier's `signedByRevoked` and the cached `GET /box/verify-journal` since 2026-12-08
+(P5-10). The words behind
 `sync-api.openapi.yaml`: how a journal gets
 from every device to every other device, who may write what, and what a client does when
 the hub is away. The shapes and status codes are in the OpenAPI file; the journal's shapes
@@ -62,7 +65,10 @@ of two proofs to `POST /auth/enroll`:
    `invitations_paused` with `Retry-After` — the seconds until the first of the counting codes
    expires (the later of the two when both caps are met). A code stops counting when it is
    used, killed or expired. Six digits against five guesses a code is only as good as the
-   number of codes open at once, and nobody at a table needs more than three;
+   number of codes open at once, and nobody at a table needs more than three. A code is for
+   a **newcomer** unless the voucher minted it **for a device** (`forDeviceId`, P5-10 —
+   "Signatures" below, key rotation): only such a code lets an enrolled device back in under
+   its id;
 2. the **admin password** — the way the association's **first** device comes in, and the
    bootstrap when no enrolled device is left (`docs/security.md`, "Enrol this device");
    audited as enrolled by admin.
@@ -186,32 +192,66 @@ every implementation signs the same bytes:
   **hub's own key** for the radio facts the hub writes (signed in the transaction that stores
   them; the key is the one `GET /.well-known/bcentral-hub.json` publishes and the hub's own
   device row of role `hub` carries, so every peer verifies them). **Key rotation**: a device
-  whose key store is lost re-enrols with `deviceId` in the enrol body and keeps its id; the hub
-  moves the old key to the device row's `previousKeys`, so the entries it signed still verify,
-  and the new key signs from now on. Revocation keeps the key: what a revoked device signed
-  before still verifies; only its logins and new entries are refused.
+  whose key store is lost re-enrols and keeps its id; the hub moves the old key to the device
+  row's `previousKeys`, so the entries it signed still verify, and the new key signs from now
+  on. Revocation keeps the key: what a revoked device signed before still verifies; only its
+  logins and new entries are refused.
+- **Who may rotate a key** (P5-10; P4-16 took any invitation code with the id in the body):
+  the proof must **name the device**. A staff invitation does when the voucher minted it for
+  that device — `POST /auth/invitations {forDeviceId}`, a pick from the devices list on the
+  "Let someone in" card — and such a code decides the id: the newcomer becomes that device
+  whether its enrol body carries `deviceId` (a browser that kept its id) or not (one that lost
+  it with the key). A code minted for nobody keeps no id: an enrol body that names a known
+  device with it is refused 403 `code_not_for_device`, the code stays open, and the same code
+  without `deviceId` enrols a new device. The audit names both devices twice: the voucher and
+  the device on the mint (`invitation_minted`, detail `for device <id>`), and again on the
+  enrolment (`enrolled`, `deviceId` and `voucherDeviceId`, detail `invitation re-enrolled`).
+  The admin password re-enrols an admin device without a voucher, as it enrols the first one.
+- **A previous key expires for writing, never for reading** (P5-10): each entry of
+  `previousKeys` carries `validUntil` = the rotation's time + **7 days**, set by the hub that
+  took the re-enrolment and synced with the device row. Until then a client may still push
+  what that key signed — the browser that wrote offline before its key was moved elsewhere
+  has a week to reach a hub. After it, an entry a **client** (a `staff` or `admin` session)
+  pushes that verifies only against that key is rejected `key_rotated` (audited, like every
+  rejection): a stolen key does not write for ever. `validUntil` is an ingest rule for a
+  client's push and nothing else: a **hub's** push and a peer's `GET /sync/since` page are not
+  held to it (the hub that took the entry from its client was, and a box that was without
+  uplink for a month must still be able to hand its journal over), and every verification
+  after the fact — `bcentral verify`, the box's check — takes a previous key for what it
+  signed, for ever.
 - **Verification on ingest** — `POST /sync/entries` and a peer's `GET /sync/since` page alike,
   through the same rule: once the device is known (else `unknown_device`), an entry whose
   signature does not verify against the device's current or previous keys is rejected
-  `bad_signature`, and an unsigned entry `signature_required` while the association's
+  `bad_signature` (and a client's push that verifies only against an expired previous key
+  `key_rotated`, above), and an unsigned entry `signature_required` while the association's
   `requireSignatures` flag is on — which it is for every association (the migration turned it
   on; a new association starts with it on). The signature is judged **before** the questions
   of who pushes (`not_your_device`, `device_revoked`, `hub_only`): an entry that claims another
   device's id and carries a signature that device never made is `bad_signature`, whoever
   pushes it; a relayed entry with the right device's own signature is still `not_your_device`
-  from a staff session. The flag off (a store method, no route) lets unsigned entries through;
-  a signature that is there must verify whatever the flag says. The flag is association data
-  and travels with the password hashes (`POST /sync/association`), so a box paired to an
-  internet hub cannot be the one hub of the association that takes unsigned entries.
+  from a staff session. The flag is switched by the hub's CLI and by nothing else —
+  `bcentral signatures off` (and `on`), P5-10; there is no route — and off lets unsigned
+  entries through; a signature that is there must verify whatever the flag says. The flag is
+  association data and travels with the password hashes (`POST /sync/association`), so a box
+  paired to an internet hub cannot be the one hub of the association that takes unsigned
+  entries: the command on either hub is the association's switch after the next round, and
+  is audited (`signatures_changed`).
 - **Verification after the fact**: the export envelope may carry `devices` — the devices the
   app last pulled from `GET /sync/devices`, in the schema's smaller `device` shape (id, name,
   role, current key, previous keys, revoked) — so anyone holding the file checks it with
   `bcentral verify <export.json>` (the hub project's CLI; `--data` adds the hub's own devices,
   `verify --store` checks the hub's own journal). A box also offers the check on its status
-  page (`GET /box/verify-journal`, the same verifier). The report counts verified, failed,
-  unsigned and unknown-device entries, names each failing entry by id, device and `deviceSeq`
-  (never a text or a signature), and lists the gaps in each device's `deviceSeq` run — what the
-  gap-free numbering was for. A push ignores an envelope's `devices`.
+  page (the same verifier): `POST /box/verify-journal` runs it — on request only, it reads the
+  whole journal — and `GET /box/verify-journal` answers the last report with the time it was
+  made (P5-10). The report counts verified, failed, unsigned and unknown-device entries, names
+  each failing entry by id, device and `deviceSeq` (never a text or a signature), and lists the
+  gaps in each device's `deviceSeq` run — what the gap-free numbering was for. Beside those it
+  counts the entries **signed by a since-revoked device** (`signedByRevoked`, P5-10): they
+  verify and stay among the verified — the key is kept — and the count tells a reader how
+  much of the journal a device that was later revoked wrote. The CLI says **scoped export**
+  when every incident in the file is a drill (the app's export of a drill): the devices'
+  entries in other incidents are not in the file, so a gap there is not a missing entry. A
+  push ignores an envelope's `devices`.
 
 Incidents, register entries and devices are not signed (they are mutable; phase 5 if wanted).
 
@@ -523,8 +563,8 @@ YAML; `message` is English for logs; `details` carries the facts (`bytes` and `m
 | --- | --- |
 | 400 | the body does not validate (`invalid_body`, `invalid_field`) — a control character in a text field, or a `pointIds` id that is not a point of the message's incident (`pointer` `/pointIds`), included — or the text is too long |
 | 401 | no session, expired session, revoked device; login failures (`password_required`, `bad_signature`, `bad_nonce`, `stale_time`, `bad_password`) |
-| 403 | the role may not (`admin_role_required`, `hub_role_required`), the CSRF header is missing, the device is not enrolled or is revoked at login, the presence window is closed, a wrong code, a pairing code minted for another box name (`name_mismatch`) |
-| 404 | no such id **in this tenant**; `GET /box/config` and `POST /box/apply` on a fresh box with nothing saved; `GET /box/presence` anywhere but a box in setup mode |
+| 403 | the role may not (`admin_role_required`, `hub_role_required`), the CSRF header is missing, the device is not enrolled or is revoked at login, the presence window is closed, a wrong code, a pairing code minted for another box name (`name_mismatch`), a re-enrolment with an invitation not minted for that device (`code_not_for_device`) |
+| 404 | no such id **in this tenant**; `GET /box/config` and `POST /box/apply` on a fresh box with nothing saved; `GET /box/presence` anywhere but a box in setup mode; `GET /box/verify-journal` before the first run since the hub started |
 | 409 | the state does not allow it (`transmitting`, `delivered_is_final`, `wrong_status`, `already_queued`, `not_queued`, `recipient_has_no_radio`, `contact_not_loadable`, `incident_closed`, `already_paired`, `association_mismatch`, `not_initiator`, `sync_running`, `apply_running`, `renewal_running`) |
 | 410 | a code that was used or has expired |
 | 413 | the body is too large: 1 MiB on `/sync/entries`, 16 KiB elsewhere |

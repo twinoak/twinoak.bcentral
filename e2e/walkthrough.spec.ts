@@ -471,20 +471,34 @@ test("12. a note typed at home is on both screens at the table within 90 s", asy
 // Signed entries (P4-16): what the two browsers and the box wrote verifies on both hubs and in
 // A's export; the CLI catches one changed byte; an entry claiming another device's id is refused.
 test("12b. every entry verifies on both hubs and in the export; a tampered export fails; a claimed device id is bad_signature", async () => {
-  // The box checks its own journal for the portal (GET /box/verify-journal): every entry of A, B
-  // and the box's radio facts carries a signature that verifies.
+  // The box checks its own journal for the portal (POST /box/verify-journal runs the check,
+  // P5-10): every entry of A, B and the box's radio facts carries a signature that verifies.
   await a.goto("/#/journal");
   await expectSyncLive(a);
   const report = (await a.evaluate(async () => {
-    const response = await fetch("/box/verify-journal", { credentials: "include" });
+    const response = await fetch("/box/verify-journal", {
+      method: "POST",
+      credentials: "include",
+      headers: { "X-BCentral-Request": "1" },
+    });
     return (await response.json()) as unknown;
   })) as {
+    at: string;
     ok: boolean;
     entries: number;
     verified: number;
+    signedByRevoked: number;
     failures: unknown[];
     devices: { deviceId: string; role: string; entries: number; verified: number }[];
   };
+  // The box kept the report: GET answers the same one, with its time, and runs nothing.
+  const kept = (await a.evaluate(async () => {
+    const response = await fetch("/box/verify-journal", { credentials: "include" });
+    return (await response.json()) as unknown;
+  })) as { at: string; entries: number };
+  expect(kept.at).toBe(report.at);
+  expect(kept.entries).toBe(report.entries);
+  expect(report.signedByRevoked).toBe(0);
   expect(report.failures).toEqual([]);
   expect(report.ok).toBe(true);
   expect(report.entries).toBeGreaterThanOrEqual(10);

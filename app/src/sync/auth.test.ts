@@ -3,8 +3,14 @@
 // memory that verify the signature for real.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ADMIN_PASSWORD, FakeHub, STAFF_PASSWORD } from "../test-support/fakeHub.ts";
+import {
+  ADMIN_PASSWORD,
+  FakeHub,
+  PREVIOUS_KEY_LIFETIME_MS,
+  STAFF_PASSWORD,
+} from "../test-support/fakeHub.ts";
 import { BOX, CODE, NET, syncRig, type SyncRig } from "../test-support/syncRig.ts";
+import type { HubRequestError } from "./hubClient.ts";
 
 const START = Date.parse("2026-10-28T19:00:00Z");
 
@@ -142,13 +148,17 @@ describe("the login gate", () => {
     await rig.store.deleteMeta("deviceKey");
     rig.box.sessions.clear();
     expect(await rig.auth.ensureSession(BOX)).toBe("enrol");
-    rig.box.mintInvitation("555555", new Date(START + 300_000).toISOString());
+    // The code was minted for this device (P5-10: "for this device" on the voucher's card).
+    rig.box.mintInvitation("555555", new Date(START + 300_000).toISOString(), id);
     expect(await rig.auth.enrol("555555", "Test browser (again)")).toBe(true);
-    // The same id, a new key, the old one kept for the entries it signed.
+    // The same id, a new key, the old one kept for the entries it signed — and good for new
+    // entries for seven days more.
     expect(rig.deviceId()).toBe(id);
     const device = rig.box.devices.get(id)!;
     expect(device.publicKey).not.toEqual(oldKey);
-    expect(device.previousKeys).toEqual([oldKey]);
+    expect(device.previousKeys).toEqual([
+      { ...oldKey, validUntil: new Date(START + PREVIOUS_KEY_LIFETIME_MS).toISOString() },
+    ]);
     expect(rig.box.auditKinds).toContain("enrolled:invitation re-enrolled");
     const enrol = rig.box.requestsTo("/auth/enroll").at(-1)!.body as { deviceId?: string };
     expect(enrol.deviceId).toBe(id);
@@ -180,6 +190,56 @@ describe("the login gate", () => {
       (fresh.box.requestsTo("/auth/enroll").at(-1)!.body as { deviceId?: string }).deviceId,
     ).toBeUndefined();
     fresh.store.close();
+  });
+
+  it("a code keeps an id only for the device it was minted for (P5-10): a code for nobody lets the browser in as a new device, a code for a device makes the newcomer that device", async () => {
+    await rig.auth.start();
+    await rig.enrol();
+    const id = rig.deviceId();
+    const oldKey = rig.box.devices.get(id)!.publicKey;
+    // The key is lost, the id is kept; the code at hand was made for "a new device".
+    await rig.store.deleteMeta("deviceKey");
+    rig.box.sessions.clear();
+    expect(await rig.auth.ensureSession(BOX)).toBe("enrol");
+    rig.box.mintInvitation("555555", new Date(START + 300_000).toISOString());
+    expect(await rig.auth.enrol("555555", "Test browser (again)")).toBe(true);
+    // The claim was refused without spending the code; the same code let a new device in.
+    const attempts = rig.box
+      .requestsTo("/auth/enroll")
+      .slice(-2)
+      .map((r) => (r.body as { deviceId?: string }).deviceId);
+    expect(attempts).toEqual([id, undefined]);
+    const newId = rig.deviceId();
+    expect(newId).not.toBe(id);
+    expect(rig.box.invitations.get("555555")?.used).toBe(true);
+    // The old device is as it was: its key, no previous key, nothing audited as a re-enrolment.
+    expect(rig.box.devices.get(id)?.publicKey).toEqual(oldKey);
+    expect(rig.box.devices.get(id)?.previousKeys).toBeUndefined();
+    expect(rig.box.auditKinds).not.toContain("enrolled:invitation re-enrolled");
+
+    // The logged-in device mints a code for the old device: the answer names it, the hub's
+    // audit row too, and a browser with neither key nor id that types it becomes that device.
+    const invitation = await rig.auth.createInvitation(BOX, id);
+    expect(invitation.forDeviceId).toBe(id);
+    expect(rig.box.requestsTo("/auth/invitations").at(-1)?.body).toEqual({ forDeviceId: id });
+    expect(rig.box.auditKinds).toContain(`invitation_minted for device ${id}`);
+    const newcomer = await syncRig();
+    newcomer.box.enrolDevice({ ...rig.box.devices.get(id)! });
+    newcomer.box.mintInvitation(invitation.code, invitation.expiresAt, id);
+    await newcomer.auth.start();
+    expect(await newcomer.auth.enrol(invitation.code, "Back again")).toBe(true);
+    expect(newcomer.deviceId()).toBe(id);
+    expect(newcomer.box.devices.get(id)?.previousKeys).toHaveLength(1);
+    newcomer.store.close();
+
+    // A code cannot be minted for a device the hub does not know, a revoked one, or an admin's.
+    const refused = async (forDeviceId: string) =>
+      await rig.auth.createInvitation(BOX, forDeviceId).catch((error: unknown) => error);
+    expect(((await refused("01JEJ00000000000000000N0NE")) as HubRequestError).code).toBe(
+      "not_found",
+    );
+    rig.box.devices.get(id)!.revoked = true;
+    expect(((await refused(id)) as HubRequestError).code).toBe("device_revoked");
   });
 
   it("one way out of every card (P5-01): a code, a re-enrolment, the staff password and the admin password each tell the app once; a refusal and the sync client's own session check tell nobody", async () => {

@@ -4,7 +4,8 @@
 // (a hub pairing code for the box of that name), `box revoke <short>` (the lost box's hub device
 // revoked, as DELETE /admin/devices/{id} would, and its peer row removed), `box list`, and
 // `verify <export.json>` (every signature of an export checked against the devices in it, P4-16;
-// `verify --store` checks the hub's own journal).
+// `verify --store` checks the hub's own journal), and `signatures on|off` (the association's
+// requireSignatures flag, P5-10).
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -70,6 +71,8 @@ internal static class Cli
                     return Boxes.Run(args, stdout, stderr);
                 case "verify":
                     return Verify.Run(args, stdout, stderr, stdin);
+                case "signatures":
+                    return SignatureSwitch.Run(args, stdout, stderr);
                 default:
                     stderr.WriteLine($"unknown command '{args[0]}'");
                     stderr.Write(Usage());
@@ -105,6 +108,8 @@ internal static class Cli
               verify <export.json>   check every entry's signature against the devices in the export (- reads stdin);
                                      with --data the hub's own devices are consulted too; exit 0 when every entry verifies
               verify --store         the same check over this hub's own journal and devices
+              signatures on|off      whether this association's hubs refuse an unsigned entry (on from the start);
+                                     off lets a client that cannot sign push, and reaches the paired hubs in their next round
 
             options
               --data <dir>       the data directory (default: $BCENTRAL_DATA, else ./data); holds bcentral.sqlite
@@ -350,16 +355,58 @@ internal static class Verify
             devices.AddRange(carried.OfType<JsonObject>());
         }
         stderr.WriteLine($"{target}: exported by device {Fields.String(envelope, "deviceId")} at {Fields.String(envelope, "exportedAt")}, {entries.Count} entries, {devices.Count} device keys to check against");
-        return Print(JournalVerifier.Verify(entries, devices), stdout);
+        return Print(JournalVerifier.Verify(entries, devices), stdout, IsScoped(envelope));
     }
 
-    private static int Print(JournalVerifier.Report report, TextWriter stdout)
+    // An export whose incidents are all drills is the app's export of a drill (P1-05): the
+    // devices' other entries — the real incidents' — are not in the file, and their numbers
+    // show as gaps. No incident at all says nothing about scope.
+    private static bool IsScoped(JsonObject envelope)
     {
-        foreach (var line in report.Lines())
+        var incidents = envelope["incidents"]!.AsArray().OfType<JsonObject>().ToList();
+        return incidents.Count > 0 && incidents.All(incident => Fields.Boolean(incident, "drill") == true);
+    }
+
+    private static int Print(JournalVerifier.Report report, TextWriter stdout, bool scopedExport = false)
+    {
+        foreach (var line in report.Lines(scopedExport))
         {
             stdout.WriteLine(line);
         }
         return report.Ok ? 0 : 1;
+    }
+}
+
+// `bcentral signatures on|off` (P5-10; P4-16 left the switch as a store call): whether the
+// association refuses an unsigned entry (`signature_required`). On from the start; `off` is for
+// an operator who must take the entries of a client that cannot sign. The change is stamped
+// like a password change, so a running hub obeys it on the next push and the paired hubs take
+// it in their next round (POST /sync/association: the newest version wins) — it is the
+// association's switch, not this hub's. A signature that is present must verify either way.
+// Audited as `signatures_changed`.
+internal static class SignatureSwitch
+{
+    public static int Run(string[] args, TextWriter stdout, TextWriter stderr)
+    {
+        if (args.Length < 2 || args[1] is not ("on" or "off"))
+        {
+            stderr.WriteLine("usage: bcentral signatures on|off   [--data <dir>] [--contract <dir>]");
+            return 2;
+        }
+        var required = args[1] == "on";
+        var store = Cli.OpenStore(Cli.Options.Parse(args.Skip(2)));
+        var home = store.HomeAssociationId(Environment.GetEnvironmentVariable("BCENTRAL_ASSOCIATION_ID"));
+        var now = DateTimeOffset.UtcNow;
+        if (!store.SetRequireSignatures(home, required, now))
+        {
+            stderr.WriteLine($"association {home} has no row in this store yet; start the hub once, then run this again");
+            return 1;
+        }
+        store.AppendAudit(home, AuditEvents.SignaturesChanged, now, detail: (required ? "on" : "off") + " by cli");
+        stdout.WriteLine(required
+            ? $"signatures on: association {home} refuses an unsigned entry (signature_required); the paired hubs follow in their next round"
+            : $"signatures off: association {home} takes unsigned entries; a signature that is present must still verify; the paired hubs follow in their next round");
+        return 0;
     }
 }
 

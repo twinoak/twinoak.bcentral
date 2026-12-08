@@ -161,8 +161,11 @@ as a routine, say every hour: the print view prints only what is new since the l
 the device it names — so the journal can be shown afterwards to be the work of the devices at the
 table and nothing else. The export file carries the signatures and the devices' keys: anyone with
 the hub program can check it (`bcentral verify <export.json>`), and the box status page has
-**Verify journal** for the box's own copy. Nothing to do at the table; a device whose browser lost
-its storage simply joins again with a code and keeps its identity.
+**Verify journal** for the box's own copy (the box keeps its last result and the page shows it
+with its time; the button checks again). Nothing to do at the table. A device whose browser lost
+its storage joins again with a code: to keep its identity and its lines, whoever lets it in picks
+it under **For this device** on **Let someone in**; with a code for "a new device" it comes in as
+a new device, and its old lines stay under the old name.
 
 **Away from the table.** The laptop taken home keeps running the app installed from the box and
 reaches the internet hub instead (the chip says "via internet hub"): the journal syncs, records,

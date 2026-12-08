@@ -24,7 +24,7 @@ public static class AuthRoutes
         app.MapGet("/auth/me", Me)
             .Operation("getMe", [(200, "Me")]);
         app.MapPost("/auth/invitations", CreateInvitation)
-            .Operation("createInvitation", [(201, "Invitation"), (401, "Error"), (403, "Error"), (429, "Error")]);
+            .Operation("createInvitation", [(201, "Invitation"), (400, "Error"), (401, "Error"), (403, "Error"), (404, "Error"), (429, "Error")], body: "InvitationRequest");
     }
 
     private static IResult Challenge(HttpContext context, Nonces nonces, TimeProvider clock)
@@ -146,8 +146,14 @@ public static class AuthRoutes
         // of the association. A box that pairs again with the id and the key this hub already
         // holds (a new code after its peer row was removed, or its own row arrived by sync
         // first) is the same device and is taken as it is, not as a key in use.
+        //
+        // A staff invitation that names a device (P5-10: the voucher picked it from the devices
+        // list, `forDeviceId`) decides the id: the newcomer is that device with a new key,
+        // whether its body claims the id (a browser that kept it) or not (one that lost it with
+        // the key). An invitation that names none keeps no id.
         var thumbprint = DeviceKeys.Thumbprint(publicKey);
-        var claimed = Fields.String(body, "deviceId");
+        var named = invitation?.ForDeviceId;
+        var claimed = Fields.String(body, "deviceId") ?? named;
         var claimedRow = claimed is null ? null : store.Device(associationId, claimed);
         var keyHolder = store.DeviceByPublicKey(associationId, thumbprint);
         var samePairing = role == Roles.Hub && claimedRow is not null && keyHolder is not null && Fields.RequireString(keyHolder, "deviceId") == claimed;
@@ -160,7 +166,10 @@ public static class AuthRoutes
         // let it into that device's association. The device keeps its id, the key it had goes to
         // previousKeys so its old entries still verify, and the new key signs from now on. The
         // claimed device must exist here — a hub's may be new — not be revoked, and have the role
-        // the proof gives.
+        // the proof gives; and an invitation must have been minted for it (P5-10,
+        // docs/open-questions.md 3.9): six digits read out across a table do not take over an
+        // enrolled device's id unless the voucher named that device. The admin password still
+        // re-enrols an admin device by itself — it is more than a code.
         JsonObject? known = null;
         if (claimed is not null)
         {
@@ -189,6 +198,12 @@ public static class AuthRoutes
             {
                 audit.Write(context, associationId, AuditEvents.EnrolFailed, claimed, detail: ErrorCodes.RoleNotClaimable);
                 return Errors.Forbidden(ErrorCodes.RoleNotClaimable, "The proof gives another role than this device has.");
+            }
+            else if (invitation is not null && role != Roles.Hub && claimed != named)
+            {
+                // The code stays open: the same code enrols this browser as a new device.
+                audit.Write(context, associationId, AuditEvents.EnrolFailed, claimed, voucherDeviceId, detail: ErrorCodes.CodeNotForDevice);
+                return Errors.Forbidden(ErrorCodes.CodeNotForDevice, "This code was not minted for this device; enrol without deviceId for a new one, or ask for a code that names it.");
             }
             known = row?.Device;
         }
@@ -386,12 +401,47 @@ public static class AuthRoutes
         return Wire.Ok(MeRoutes.Build(context, resolution.Session));
     }
 
-    private static IResult CreateInvitation(HttpContext context, Invitations invitations, Audit audit)
+    // The body is optional: none, or {} — a code for a newcomer; {forDeviceId} — a code that lets
+    // that enrolled staff device back in under its id (P5-10). The device is one of the caller's
+    // association (else 404), not revoked (403 device_revoked) and of role staff, the role every
+    // invitation gives (403 role_not_claimable).
+    private static async Task<IResult> CreateInvitation(HttpContext context, Invitations invitations, Audit audit, SqliteStore store, OpenApiContract contract)
     {
         var (session, error) = Guard.StaffOrAdmin(context);
         if (error is not null)
         {
             return error;
+        }
+        var read = await Bodies.Json(context, optional: true);
+        if (read.Error is not null)
+        {
+            return read.Error;
+        }
+        string? forDeviceId = null;
+        if (read.Node is not null || context.Request.ContentLength > 0)
+        {
+            var failure = contract.Check("InvitationRequest", read.Node);
+            if (failure is not null)
+            {
+                return Errors.InvalidBody(failure.Pointer, failure.Message);
+            }
+            forDeviceId = Fields.String((JsonObject)read.Node!, "forDeviceId");
+        }
+        if (forDeviceId is not null)
+        {
+            var named = store.Device(session!.AssociationId, forDeviceId);
+            if (named is null)
+            {
+                return Errors.NotFound();
+            }
+            if (Devices.IsRevoked(named.Device))
+            {
+                return Errors.Forbidden(ErrorCodes.DeviceRevoked, "This device has been revoked.");
+            }
+            if (Devices.Role(named.Device) != Roles.Staff)
+            {
+                return Errors.Forbidden(ErrorCodes.RoleNotClaimable, "An invitation gives the staff role; this device has another.");
+            }
         }
         var paused = invitations.PausedForSeconds();
         if (paused is not null)
@@ -405,9 +455,15 @@ public static class AuthRoutes
         {
             return Errors.TooMany(ErrorCodes.InvitationsPaused, "Too many open invitation codes; use one, or wait for one to expire.", capped.Value);
         }
-        var (code, expiresAt) = invitations.MintStaff(session.AssociationId, session.DeviceId);
-        audit.Write(context, session.AssociationId, AuditEvents.InvitationMinted, session.DeviceId, role: Roles.Staff);
-        return Wire.Ok(new JsonObject { ["code"] = code, ["expiresAt"] = Timestamps.Wire(expiresAt), ["role"] = Roles.Staff }, 201);
+        var (code, expiresAt) = invitations.MintStaff(session.AssociationId, session.DeviceId, forDeviceId);
+        // The row names both devices: the voucher in deviceId, the device it vouched for in detail.
+        audit.Write(context, session.AssociationId, AuditEvents.InvitationMinted, session.DeviceId, role: Roles.Staff, detail: forDeviceId is null ? null : AuditEvents.ForDevice + forDeviceId);
+        var invitation = new JsonObject { ["code"] = code, ["expiresAt"] = Timestamps.Wire(expiresAt), ["role"] = Roles.Staff };
+        if (forDeviceId is not null)
+        {
+            invitation["forDeviceId"] = forDeviceId;
+        }
+        return Wire.Ok(invitation, 201);
     }
 }
 

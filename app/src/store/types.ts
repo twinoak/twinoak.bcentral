@@ -128,6 +128,13 @@ export interface DevicePublicKey {
   y: string;
 }
 
+// A key a re-enrolment replaced (P5-10, contract: $defs/previousKey): the key and the moment
+// until which a hub still takes a new entry signed with it (the rotation plus seven days). A
+// reader of an export verifies against it for ever.
+export interface PreviousDevicePublicKey extends DevicePublicKey {
+  validUntil: string;
+}
+
 // A device as an export carries it (P4-16, contract: $defs/device): what a reader needs to verify
 // the entries that name it — its current key and the keys earlier enrolments used, its name and
 // role for the report, whether it was revoked. The store keeps the hub's device list in this
@@ -137,7 +144,7 @@ export interface ExportDevice {
   name: string;
   role: "staff" | "admin" | "hub";
   publicKey: DevicePublicKey;
-  previousKeys?: DevicePublicKey[];
+  previousKeys?: PreviousDevicePublicKey[];
   revoked?: boolean;
 }
 
