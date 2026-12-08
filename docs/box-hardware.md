@@ -1,8 +1,10 @@
 # The box — hardware
 
-Decided 2026-12-05; the wifi adapters and the OS line revised 2026-12-07 (P4-19). What goes in
-the kit, why, and the settings that follow from it. `box/` (P4-08, P4-19) builds the image
-against this list.
+Decided 2026-12-05; the wifi adapters and the OS line revised 2026-12-07 (P4-19); the UPS, the
+NVMe board, the enclosure and the panel revised 2026-12-08. What goes in the kit, why, and the
+settings that follow from it. `box/` (P4-08, P4-19) builds the image against this list. The
+full parts list with part numbers and prices, and the two enclosures (printed, Peli 1400), are
+in [`hardware/enclosure/`](../hardware/enclosure/README.md).
 
 ## Bill of materials
 
@@ -10,8 +12,8 @@ against this list.
 | --- | --- | --- |
 | Computer | Raspberry Pi 5, 8 GB | Runs Docker, the hub, TLS and two radios without strain; PCIe for NVMe |
 | OS | Raspberry Pi OS Lite 64-bit, **Debian 13 "trixie", kernel 6.18 LTS** (the Lite image released 2026-10-06; `box/build.sh` builds it from pi-gen's `arm64` branch) | The in-tree `rtw88_8821au` driver for the primary adapter exists from kernel 6.13 and is good from 6.14; Bookworm's 6.12 (P4-08) has none. Both wifi drivers are modules in Raspberry Pi's 6.18 kernel configuration (`CONFIG_RTW88_8821AU=m`, `CONFIG_MT76x0U=m`), checked in `box/verify-image.sh` on every built image |
-| Storage | NVMe SSD (256 GB) on a base **under** the Pi (Pimoroni NVMe Base or equivalent on the PCIe ribbon) | SD-card death on power loss is designed out; under the Pi so the GPIO header stays free for the UPS HAT (the official M.2 HAT+ does not pass GPIO through and three HATs cannot stack) |
-| UPS | DFRobot Raspberry Pi UPS HAT + 10 Ah flat LiPo | Rides through power glitches and the switch to a power bank or generator. **10 Ah at 3.7 V is ~37 Wh: 6–8 hours for this stack, not a night.** The pass-through USB-C PD power bank (20 Ah class) or a 12 V LiFePO4 + buck is the real supply; the HAT is the bridge. Must deliver 5 V/5 A; verify. |
+| Storage | NVMe SSD (256 GB, M.2 2230/2242) on a **Geekworm X1001** board **on top** of the Pi, over the Active Cooler, on the PCIe ribbon | SD-card death on power loss is designed out. On top because the UPS is now under the Pi; the X1001 uses no GPIO |
+| UPS | **DFRobot FIT0992** (= **Geekworm X1202**) under the Pi on pogo pins, **4 × 18650** unprotected cells (LG INR18650-MJ1, one batch); 5.1 V/5 A out; in: USB-C 5 V/5 A or 6–18 V DC | 4 × 3.5 Ah × 3.6 V ≈ 50 Wh: **about 8 hours** at typical load, against 6–7 h with the old 10 Ah HAT. Uses no 40-pin header pin except its signals; the fuel gauge at I2C 0x36 is what the agent already reads; power-loss detect on a GPIO (P5-13, pin VERIFY). A power bank or a 12 V LiFePO4 on the DC input carries it further |
 | Staff wifi (AP) — **primary** | [ALFA AWUS036ACS](https://alfa-network.eu/awus036acs) (Realtek **RTL8811AU**, USB id **`0bda:0811`**, one RP-SMA antenna, 2.4/5 GHz, 1T1R, USB 2.0), mounted inside the enclosure, antenna connector to a bulkhead feedthrough. **2× ordered 2026-12-05.** | In-tree `rtw88_8821au` (kernel 6.14+; the box runs 6.18) with hostapd AP mode on 5 GHz; firmware `rtw88/rtw8821a_fw.bin` from `firmware-realtek`; smaller and cheaper than the ACHM; ~0.3 A |
 | Staff wifi (AP) — **equal alternative** | [ALFA AWUS036ACHM](https://alfa-network.eu/awus036achm) (MediaTek **MT7610U**, USB id **`0e8d:7610`**, one RP-SMA antenna, 2.4/5 GHz, 1T1R, USB 2.0), same mounting | In-tree `mt76x0u` with full hostapd support; firmware `mediatek/mt7610u.bin` from `firmware-mediatek` (trixie split it out of `firmware-misc-nonfree`); ~0.35 A. Alternative for 2.4 GHz only: AWUS036NHA (Atheros AR9271, `ath9k_htc`) — not configured |
 | Uplink wifi (STA) | A second adapter of either model, same mounting | Two of one model means one spare on the shelf; the two models may also be mixed — the udev rule names by port, not by chipset, and the AP configuration is the same for both drivers |
@@ -19,7 +21,9 @@ against this list.
 | LoRa | A MeshCore **companion** on USB inside the box: **Heltec Mesh Node T096** (nRF52840 + SX1262 + GNSS, USB-C, native CDC) with companion firmware; U.FL→SMA pigtail to the 868 MHz feedthrough, GNSS patch inside; mounted so the USB-C port carries no load (TwinOak's own mount). Alternative: RAK4631 on a WisBlock base. | The hub speaks the companion protocol over USB CDC (`docs/architecture-v2.md`, P4-04). **Not** the RAK6421 + RAK13302 HAT: that is a bare SX1262 on SPI made for `meshtasticd`; MeshCore has no Linux-native node, so using it would mean porting the whole MeshCore stack. Its 1 W PA buys nothing legally in DK (869.4–869.65 MHz: 500 mW ERP; the standard is 22 dBm). |
 | RTC battery | The Pi 5's RTC coin cell (ML2020 on the J5 connector) | The box must keep time through a power cut; see also the GNSS note below |
 | Cooling | Active cooler for the Pi 5 | Closed enclosure, continuous load |
-| Enclosure | With three antenna feedthroughs (868 MHz, wifi AP, wifi uplink), the LED visible, ports labelled | Antennas apart; the two wifi antennas never side by side on the same band |
+| GNSS antenna | External active antenna (SMA, magnetic) on the enclosure; the T096's GNSS path switched from its built-in antenna to the IPEX port (a resistor, VERIFY) | The built-in antenna sees nothing under a metal panel |
+| Panel | Presence button (16 mm, on the Pi 5's **J2** header), a status LED on GPIO13, an optional **Waveshare 5inch e-Paper HAT** (960 × 552, SPI, full refresh 1.8 s; the 2.9" module as the fallback) | The display shows status and, on a button press, the staff wifi as a QR code (P5-13); it keeps its picture with the power off |
+| Enclosure | Printed tray and lid, or a Peli 1400 with the 1400PF panel frame and an aluminium top panel (`hardware/enclosure/`): four antenna feedthroughs (wifi AP, LoRa 868, GNSS, wifi uplink), power in (USB-C and DC), Ethernet, the backup USB-A | The two wifi antennas on opposite sides of the box, never side by side |
 | Power bank | USB-C PD, 20 Ah class, pass-through charging | 1–2 days of this stack; also the UPS for the UPS |
 
 ### The chipset check at delivery
@@ -43,14 +47,15 @@ reason for the 6.18 kernel requirement above.
 ## Settings that follow
 
 - `config.txt`: `dtoverlay=disable-wifi`, `dtoverlay=disable-bt`, `usb_max_current_enable=1`
-  (a UPS HAT on GPIO negotiates no PD, so the Pi would otherwise cap USB at 600 mA; with the
+  (a UPS on the pogo pins negotiates no PD, so the Pi would otherwise cap USB at 600 mA; with the
   flag 1.6 A — two wifi adapters + the companion ≈ 0.85 A), PCIe enabled for the NVMe,
   `dtparam=watchdog=on`.
 - udev: the two wifi adapters are named by **USB port path**, not by MAC, chipset or order:
   `wlan-ap` and `wlan-up`. The ports are labelled inside the enclosure accordingly; swapping
   the plugs swaps the roles, deterministically, whichever of the two models is in the port.
-- Ports: the two wifi adapters in the **USB 3 ports** (blue), the T096 in a **USB 2 port**
-  (black). The known USB 3 interference in the 2.4 GHz band comes from SuperSpeed signalling,
+- Ports: the two wifi adapters in the **USB 3 ports** (blue), each on a 0.2 m extension (two
+  ALFA dongles do not fit the stacked ports side by side), the T096 in a **USB 2 port**
+  (black), the backup stick's panel socket in the other black port (P5-12). The known USB 3 interference in the 2.4 GHz band comes from SuperSpeed signalling,
   which only happens when a USB 3 device is active — both adapters are USB 2.0 devices, so
   nothing in this box signals SuperSpeed. The rule that follows: **never plug a USB 3 device
   (stick, SSD) into the box while it is operating.** The udev port paths for `wlan-ap` /
@@ -62,9 +67,13 @@ reason for the 6.18 kernel requirement above.
   (`box/hostapd/`, the agent's renderer; a test holds it). Uplink on whatever the existing WLAN uses.
 - The companion appears as `/dev/ttyACM*`; a udev rule names it `/dev/meshcore` by vendor id so
   the hub's `BCENTRAL_RADIO=serial:/dev/meshcore` never changes.
-- **Presence button**: the Pi 5's onboard power button is the "I am holding the box" proof for
-  setup and factory reset (`docs/security.md`); the enclosure gets a hole over it or an
-  external momentary button on the Pi 5's **J2** 2-pin header (the same signal), labelled.
+- **Presence button**: the Pi 5's power button is the "I am holding the box" proof for setup and
+  factory reset (`docs/security.md`); the enclosure carries a 16 mm momentary button wired to
+  the Pi 5's **J2** 2-pin header (the same signal), labelled. It also switches the box on after
+  a battery shutdown.
+- **Panel LED and display** (P5-13): `dtoverlay=gpio-led` on GPIO13 for the panel LED, driven
+  with the ACT LED's pattern; `dtparam=spi=on` and the Waveshare pins (DC 25, RST 17, BUSY 24,
+  PWR 18, CE0) for the display. The GPIO table is in `hardware/enclosure/BOM.md`.
   `logind` ignores it as a power key; what the firmware does on a second or a long press is
   verified on the real Pi (P4-08) and written into the wizard's text.
 
@@ -78,8 +87,9 @@ reason for the 6.18 kernel requirement above.
 | Active cooler | 0.3 W | 0.5 W |
 | **Total** | **~5.5 W** | **~11 W** |
 
-37 Wh (UPS HAT pack) ≈ 6–7 h; 74 Wh (20 Ah bank) ≈ 13 h; both together ≈ 20 h at typical
-load. For "a night and a day", a second bank or a 12 V LiFePO4 pack.
+50 Wh (the X1202's four cells) ≈ 8 h after conversion losses; 74 Wh (20 Ah bank) ≈ 13 h; both
+together ≈ 21 h at typical load. For "a night and a day", a second bank or a 12 V LiFePO4 pack
+on the DC input.
 
 ## Time without an uplink
 
@@ -94,7 +104,9 @@ otherwise; the RTC battery is therefore what makes the GNSS clock usable after a
 
 ## Open
 
-- Verify the DFRobot HAT's real continuous output under the Pi 5's 5 V/5 A requirement.
+- Verify the X1202's power-loss and charge-control pins and its output under the Pi 5's
+  5 V/5 A requirement with both wifi adapters transmitting (P5-13).
+- The fit checklist in `hardware/enclosure/BOM.md` before any aluminium is cut.
 - Whether the companion board should be one of TwinOak's own (RAK4630 adapter) for a cleaner
   internal mount, or a stock WisBlock base for zero fabrication.
 - The AWUS036ACS on 5 GHz AP mode with `rtw88_8821au` is in-tree and reported working, but

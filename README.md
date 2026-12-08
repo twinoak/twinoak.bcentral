@@ -136,7 +136,7 @@ tests is [docs/threat-model.md](docs/threat-model.md).
 
 ## Decisions so far
 
-- Licence: MIT
+- Licence: MIT; the enclosure designs in `hardware/` are CERN-OHL-P-2.0
 - App: Vite + Svelte 5 + TypeScript PWA, offline-first, any browser (Chrome, Edge, Safari on
   iPad); since phase 4 the browser is a client of the box and touches no radio
 - Hub: C# / ASP.NET Core on .NET 10 LTS, SQLite, one Docker image for the box and the internet
@@ -199,6 +199,7 @@ fixture folders. Never bypass the hook; if a real credential lands anyway, rotat
 | `box/` | the Raspberry Pi image and its agent: networking, TLS, power, time, provisioning |
 | `contract/` | the data format and protocols both sides build against |
 | `docs/` | architecture, hardware, security, threat model, decisions, open questions |
+| `hardware/` | the box's enclosures (printed, Peli 1400): parts lists with prices, STL/STEP/DXF, the CadQuery source — CERN-OHL-P-2.0 |
 | `deploy/` | the internet hub's deployment, and the admin scripts for adding and removing boxes |
 | `e2e/` | the end-to-end harness: a box hub, an internet hub, the fake companion and three browsers run the phase-4 walkthrough (`npm run e2e` at the root) |
 | `spec/` | roadmap and phase plans |
