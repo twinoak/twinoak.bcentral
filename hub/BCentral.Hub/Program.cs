@@ -56,6 +56,29 @@ internal static class Cli
                         stdout.WriteLine(path);
                         return 0;
                     }
+                case "backup-info":
+                    {
+                        // P5-12: what the journal holds, for the agent's hourly decision.
+                        var store = OpenStore(Options.Parse(args.Skip(1)));
+                        var home = store.HomeAssociationId(Environment.GetEnvironmentVariable("BCENTRAL_ASSOCIATION_ID"));
+                        stdout.WriteLine(Fields.Serialize(BCentral.Hub.Box.StickBackup.Info(store, home)));
+                        return 0;
+                    }
+                case "backup-set":
+                    {
+                        // P5-12: the files of one copy for the stick, into a directory.
+                        if (args.Length < 2 || args[1].StartsWith("--", StringComparison.Ordinal))
+                        {
+                            stderr.WriteLine("usage: bcentral backup-set <directory>   [--data <dir>] [--contract <dir>]");
+                            return 2;
+                        }
+                        var store = OpenStore(Options.Parse(args.Skip(2)));
+                        var home = store.HomeAssociationId(Environment.GetEnvironmentVariable("BCENTRAL_ASSOCIATION_ID"));
+                        stdout.WriteLine(Fields.Serialize(BCentral.Hub.Box.StickBackup.WriteSet(store, home, args[1], DateTimeOffset.UtcNow)));
+                        return 0;
+                    }
+                case "takeover":
+                    return TakeoverCommand.Run(args, stdout, stderr);
                 case "identity":
                     {
                         var store = OpenStore(Options.Parse(args.Skip(1)));
@@ -109,6 +132,14 @@ internal static class Cli
 
             commands
               backup                 copy the store to <backups>/bcentral-<yyyyMMdd-HHmmss>.sqlite and print the path
+              backup-info            print what the journal holds as one JSON line: counts, every device's highest
+                                     deviceSeq and the change marker (the box agent's hourly question)
+              backup-set <dir>       write the files of one stick backup into <dir>: store.sqlite (integrity-checked),
+                                     journal-export.json (the export's envelope, for `verify`) and info.json
+              takeover --backup-at <time> [--name <box>]
+                                     on a store restored from a backup, the hub not running: mint a new hubId and
+                                     signing key, revoke the old hub device and keep its key for one announcement
+                                     to the internet hub; prints {previousHubId, hubId}
               identity               print this hub's deviceId (minted on first start)
               hash-password          read a password from stdin and print its PBKDF2 hash for BCENTRAL_*_PASSWORD_HASH
               box add <short>        print a one-time pairing code (24 h) for the box named <short>; run on the internet hub
@@ -415,6 +446,55 @@ internal static class SignatureSwitch
         stdout.WriteLine(required
             ? $"signatures on: association {home} refuses an unsigned entry (signature_required); the paired hubs follow in their next round"
             : $"signatures off: association {home} takes unsigned entries; a signature that is present must still verify; the paired hubs follow in their next round");
+        return 0;
+    }
+}
+
+// `bcentral takeover --backup-at <time> [--name <box>]` (P5-12): run by the box agent on the
+// store it has just restored onto a spare box, before the hub starts. The rotation itself is
+// Takeover.Run; a second run for the same copy changes nothing.
+internal static class TakeoverCommand
+{
+    public static int Run(string[] args, TextWriter stdout, TextWriter stderr)
+    {
+        string? backupAt = null;
+        string? name = null;
+        var rest = new List<string>();
+        for (var i = 1; i < args.Length; i++)
+        {
+            if (args[i] is "--backup-at" or "--name")
+            {
+                if (i + 1 >= args.Length)
+                {
+                    stderr.WriteLine($"{args[i]} needs a value");
+                    return 2;
+                }
+                if (args[i] == "--backup-at")
+                {
+                    backupAt = args[i + 1];
+                }
+                else
+                {
+                    name = args[i + 1];
+                }
+                i++;
+            }
+            else
+            {
+                rest.Add(args[i]);
+            }
+        }
+        if (backupAt is null || !Timestamps.TryParse(backupAt, out var copyTime))
+        {
+            stderr.WriteLine("usage: bcentral takeover --backup-at <time> [--name <box>]   [--data <dir>] [--contract <dir>]");
+            return 2;
+        }
+        var store = Cli.OpenStore(Cli.Options.Parse(rest));
+        var home = store.HomeAssociationId(Environment.GetEnvironmentVariable("BCENTRAL_ASSOCIATION_ID"));
+        var hubName = name ?? Environment.GetEnvironmentVariable("BCENTRAL_NAME") ?? "box";
+        var result = BCentral.Hub.Box.Takeover.Run(store, home, hubName, DateTimeOffset.UtcNow, Timestamps.Wire(copyTime));
+        stdout.WriteLine(Fields.Serialize(new JsonObject { ["previousHubId"] = result.PreviousHubId, ["hubId"] = result.HubId }));
+        stderr.WriteLine($"hub {result.PreviousHubId} is taken over by {result.HubId} from the backup of {Timestamps.Wire(copyTime)}; the old hub device is revoked here, and the internet hub hears of it in the next round");
         return 0;
     }
 }

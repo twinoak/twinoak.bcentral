@@ -97,6 +97,19 @@ describe("the configuration's rules", () => {
     expect(checkAll(later, false, false)).toEqual({ certToken: "certToken" });
   });
 
+  it("the blocks no form edits — the update repository, the backup key's public half and the retention — go from the read to the save untouched (P5-12)", () => {
+    const backups = { recipient: `age1${"q".repeat(58)}`, keepDays: 14 };
+    const updates = { repository: "twinoak/twinoak.bcentral" };
+    const read = draftsFrom({ ...toBoxConfig(example), backups, updates });
+    read.ssid = "BCentral-GVF-2";
+    const saved = toBoxConfig(read);
+    expect(saved.backups).toEqual(backups);
+    expect(saved.updates).toEqual(updates);
+    expect(saved.wifi.ssid).toBe("BCentral-GVF-2");
+    // A configuration without them gains neither.
+    expect(Object.keys(toBoxConfig(draftsFrom(toBoxConfig(example))))).not.toContain("backups");
+  });
+
   it("every pattern is the contract's, character for character", () => {
     const contract = readFileSync(
       new URL("../../../contract/sync-api.openapi.yaml", import.meta.url),

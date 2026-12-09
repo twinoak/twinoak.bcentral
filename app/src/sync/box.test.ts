@@ -194,6 +194,62 @@ describe("the box portal", () => {
     expect((running as BoxActionError).code).toBe("update_running");
   });
 
+  it("reads the stick and its copies, adopts and forgets a stick, asks for a copy; no takeover on a running box (P5-12)", async () => {
+    const rig = await boxRig({ mode: "operational" });
+    const { auth, portal, box } = rig;
+    await auth.start();
+    await auth.enrolWithAdminPassword(ADMIN_PASSWORD, "Admin laptop");
+    // The agent has published nothing yet: null, not an error.
+    expect(await portal.backups()).toBeNull();
+    box.boxBackups = {
+      recipient: null,
+      known: false,
+      stick: {
+        state: "new",
+        reason: null,
+        label: "BACKUP",
+        filesystem: "exfat",
+        sizeBytes: 32_000_000_000,
+        freeBytes: 31_000_000_000,
+        boxName: null,
+        adoptedAt: null,
+      },
+      copies: [],
+      last: null,
+      newestGoodAt: null,
+      nextCheckAt: null,
+      running: false,
+      keep: { hours: 48, days: 30, weeks: 52, beforeUpdateDays: 90 },
+    };
+    expect((await portal.backups())?.stick?.state).toBe("new");
+    // No backup key, and no stick the box uses: each refusal keeps its code.
+    const noKey = await portal.backUpNow().catch((error: unknown) => error);
+    expect((noKey as BoxActionError).code).toBe("no_backup_key");
+    box.boxBackups = { ...box.boxBackups, recipient: `age1${"q".repeat(58)}` };
+    const noStick = await portal.backUpNow().catch((error: unknown) => error);
+    expect((noStick as BoxActionError).code).toBe("no_stick");
+    expect((noStick as BoxActionError).status).toBe(409);
+
+    const adopted = await portal.setBackupStick("use");
+    expect(adopted.known).toBe(true);
+    expect(adopted.stick?.state).toBe("adopted");
+    const again = await portal.setBackupStick("use").catch((error: unknown) => error);
+    expect((again as BoxActionError).code).toBe("stick_refused");
+    await portal.backUpNow();
+    expect(box.backupNows).toBe(1);
+    const forgotten = await portal.setBackupStick("forget");
+    expect(forgotten.known).toBe(false);
+    expect(box.stickActions).toEqual(["use", "use", "forget"]);
+
+    // A restore into a running box is not offered: the route is not there.
+    expect(await portal.takeoverOffer()).toBeNull();
+    const refused = await portal
+      .takeOver("20261208T181500Z-activity", "gvf", "AAAA")
+      .catch((error: unknown) => error);
+    expect((refused as BoxActionError).status).toBe(404);
+    expect(box.takeovers).toHaveLength(0);
+  });
+
   it("lists and revokes devices, changes a password, reboots, and factory-resets only with the button", async () => {
     const rig = await boxRig({ mode: "operational" });
     const { auth, portal, box } = rig;

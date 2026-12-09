@@ -61,6 +61,9 @@ the CLI commands are `dotnet run --project BCentral.Hub -- <command>`:
 | `serve` (default) | the server; configured by the environment |
 | `identity` | the hub's `deviceId` (minted on first start) |
 | `backup` | a dated copy under `<data>/backups/` |
+| `backup-info` | P5-12: what the journal holds, as one JSON line — the association, the counts, every device's highest `deviceSeq`, the newest `updatedAt` of the register and the incidents, the hub version and the store's schema. The box agent compares it with the newest copy on the stick ("has the journal changed?") and runs it on a decrypted copy before a takeover; a store a newer version wrote is refused here, exit 1, unchanged |
+| `backup-set <dir>` | P5-12: the hub's part of one stick backup written into `<dir>`: `store.sqlite` (SQLite's backup API, `integrity_check`), `journal-export.json` (the signed envelope `verify` reads) and `info.json` (what `backup-info` prints, for the manifest). The agent encrypts them |
+| `takeover --backup-at <time> [--name <box>]` | P5-12: run by the box agent on a restored store before the hub starts on it: a new `hubId` and signing key, the old hub device revoked and kept as a known device, the succession recorded for the peers (`POST /peers/succession` at the next round), an audit row `taken over by <new hubId> from backup <time>`. The new hub's own entries start at `deviceSeq` 1 |
 | `hash-password` | a PBKDF2-HMAC-SHA256 hash (600 000 iterations) of the password read from stdin, for `BCENTRAL_*_PASSWORD_HASH` |
 | `box add <short>` | a one-time pairing code for the box `<short>` (24 hours); run on the internet hub |
 | `box revoke <short>` | the lost box's hub device revoked (as `DELETE /admin/devices/{id}` would: the running hub answers its next call 401 `device_revoked`, closes its streams at the next heartbeat) and its peer row removed, so its name leaves the CORS allowlist and `/auth/me`'s `hubs`; `deploy/box-remove.sh` calls it (P4-11) |
@@ -416,7 +419,8 @@ takes a consistent copy of the whole store through SQLite's online backup (the e
 `sqlite3 .backup`) and writes it as `bcentral-<yyyyMMdd-HHmmss>.sqlite` under the backups
 directory (`/data/backups` in the image). On the internet hub `deploy/backup.sh` runs it nightly,
 encrypts the file with `age` and ships it off the host (`deploy/README.md`, "Backups"); on the box
-the data partition is the copy. The copy holds the hub's private key and the password hashes:
+the agent copies it to a USB stick, encrypted the same way (P5-12: `backup-set`, `box/README.md`,
+"Backups to a USB stick"; `docs/restore.md`). The copy holds the hub's private key and the password hashes:
 handle it as the hub itself.
 
 To restore:

@@ -19,6 +19,7 @@ import {
 } from "./hubClient.ts";
 import type {
   ApplyResult,
+  BoxBackups,
   BoxConfig,
   BoxStatus,
   BoxUpdates,
@@ -29,6 +30,7 @@ import type {
   JournalVerification,
   Peer,
   Presence,
+  TakeoverOffer,
 } from "./boxTypes.ts";
 
 // How often the status is read when no stream carries it (setup mode); the agent writes it
@@ -123,6 +125,19 @@ export interface BoxPortal {
   // POST /box/updates/install: the box downloads, verifies and writes the release and reboots
   // into it. `confirmOpenOperation` is the typed sentence, asked for while an operation is open.
   installUpdate(tag: string, confirmOpenOperation: string | null): Promise<void>;
+  // GET /box/backups (P5-12): the stick in the port, this box's copies on it, the last outcome;
+  // null before the agent has published its first look (404).
+  backups(): Promise<BoxBackups | null>;
+  // POST /box/backups/now: a copy now; the outcome lands in the status.
+  backUpNow(): Promise<void>;
+  // POST /box/backups/stick: adopt the stick in the port, or forget the one the box uses.
+  setBackupStick(action: "use" | "forget"): Promise<BoxBackups>;
+  // GET /box/backups/takeover (setup mode, the button pressed, no session): the copies on the
+  // stick and the box's one-time recipient. Null when the box does not offer one (404, 403).
+  takeoverOffer(): Promise<TakeoverOffer | null>;
+  // POST /box/backups/takeover: `encryptedKey` is the backup key, encrypted in this browser to
+  // the offer's recipient (lib/backupKey.ts), base64. A refusal names the file (BoxActionError).
+  takeOver(copy: string, boxName: string, encryptedKey: string): Promise<void>;
 }
 
 export function isPresence(value: unknown): value is Presence {
@@ -303,6 +318,32 @@ export function createBoxPortal(deps: BoxPortalDeps): BoxPortal {
     }
   }
 
+  async function backups(): Promise<BoxBackups | null> {
+    try {
+      return (await require().get("/box/backups")) as BoxBackups;
+    } catch (error) {
+      const translated = translateBoxError(error);
+      if (translated.status === 404) {
+        // The agent has not looked at the USB port yet.
+        return null;
+      }
+      throw translated;
+    }
+  }
+
+  async function takeoverOffer(): Promise<TakeoverOffer | null> {
+    try {
+      return (await require().get("/box/backups/takeover")) as TakeoverOffer;
+    } catch (error) {
+      const translated = translateBoxError(error);
+      if (translated.status === 404 || translated.status === 403) {
+        // Not a box in setup mode, or the button has not been pressed.
+        return null;
+      }
+      throw translated;
+    }
+  }
+
   return {
     status: () => status,
     statusAt: () => statusAt,
@@ -361,6 +402,18 @@ export function createBoxPortal(deps: BoxPortalDeps): BoxPortal {
           "/box/updates/install",
           confirmOpenOperation === null ? { tag } : { tag, confirmOpenOperation },
         ),
+      );
+    },
+    backups,
+    backUpNow: async () => {
+      await call<null>((client) => client.post("/box/backups/now"));
+    },
+    setBackupStick: (action) =>
+      call<BoxBackups>((client) => client.post("/box/backups/stick", { action })),
+    takeoverOffer,
+    takeOver: async (copy, boxName, encryptedKey) => {
+      await call<null>((client) =>
+        client.post("/box/backups/takeover", { copy, boxName, encryptedKey }),
       );
     },
     probe: async (origin) => {

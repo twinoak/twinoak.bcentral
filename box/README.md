@@ -40,8 +40,8 @@ the settings that follow from them), `docs/security.md` ("On the box"),
 ## What a box does on its own
 
 **First boot** (`box-firstboot`, `box-data`, `box-hub-image`, `box-hub`): grows the `data`
-partition to the disk, pins the machine id, creates `/data/box.env` with the setup passphrase from
-the kit label, loads the hub image from the archive baked into the root (no internet needed),
+partition to the disk, pins the machine id, creates `/data/box.env` with the setup passphrase (the
+one on the admin card), loads the hub image from the archive baked into the root (no internet needed),
 hashes the setup passphrase for the hub and starts it in setup mode. `box-hostapd` brings up
 `BCentral-setup` on `wlan-ap`; dnsmasq hands out `192.168.4.0/24`; Caddy proxies
 `http://192.168.4.1` to the hub. Everything else is the portal's (P4-10) through the agent (below).
@@ -201,6 +201,56 @@ root is never grown, the `data` partition behind it is (`box-firstboot`).
 key in `/data/ssh/authorized_keys`, generates the host key under `/data/ssh/host`, and opens port 22
 on `wlan-ap` only (`--eth0` adds the Ethernet port when it is not the uplink); never on an uplink.
 No password works anywhere: the `box` user has none, `sudo` is by that key.
+
+**Backups to a USB stick (P5-12)** (`box-backup`, `box-backup.timer`, `agent/box_backup.py`;
+`docs/restore.md` is the restore, step by step). A stick with one FAT32 or exFAT partition
+stays in the black USB port. The box writes to it only after an admin pressed *Use this stick for
+backups*: the agent then writes `BCENTRAL-BACKUP/stick.json` (box, association, date) and keeps
+the filesystem's id in `/data/box/backup-stick.json`; another box's stick, a stick with several
+partitions or another filesystem is shown with the reason and never written. Nothing auto-mounts
+(no udisks): the agent mounts the stick at `/run/bcentral/stick` with
+`nodev,nosuid,noexec` and its own uid for the length of one run, syncs and unmounts.
+
+`box-backup.timer` runs `box-backup run` 5 minutes after boot and every hour. A run decides in
+this order and logs the decision on one line: no stick known or present → `no_stick`; no backup
+key → `no_key`; the newest good copy older than 7 days → a `weekly` copy; the journal's change
+marker (the hub's `backup-info`: every device's highest `deviceSeq`, the newest `updatedAt` of the
+register and the incidents) different from the newest copy's → an `activity` copy; else
+nothing. Between runs the agent remembers the newest copy in `/data/box/backup-state.json`, so
+an idle hour mounts nothing. *Back up now* is a `manual` copy; `box-update` takes a
+`before-update` copy when a stick is there (its failure does not stop the update).
+
+One copy is `BCENTRAL-BACKUP/<box>/<UTC time>-<reason>/`:
+
+| File | What |
+| --- | --- |
+| `store.sqlite.age` | the hub's store through SQLite's backup API (`bcentral backup-set`), `integrity_check` before encryption: the journal, the register, the devices and sessions, the password hashes, the peers, the hub's identity and signing key |
+| `journal-export.json.age` | the association's export, the same signed envelope as the app's: `bcentral verify` checks it on any laptop |
+| `box.age` | a tar of the rest a spare needs: `hub/box.json`, `box/applied.json`, `box/agent.env`, `box/backup-stick.json`, `box.env`, `cert/`, `lego/`, `ssh/authorized_keys` (the constant `BOX_FILES`; a test fails when a path under `/data` is neither there, nor in the store, nor on the `NOT_NEEDED` list with its reason) |
+| `manifest.json` | not encrypted: version, box, association, time, reason, the counts, every device's `maxSeq`, the hub version and schema, each file's size and SHA-256 |
+| `.done` | written last, after every file was read back from the stick (unmounted and mounted again) and its hash compared; a folder without it is an interrupted copy and is deleted by the next run |
+
+Every file but the manifest is encrypted with `age` to `backups.recipient`, the public half of the
+association's backup key; the box has no private half and cannot read its own copies. After a good
+copy the old ones are thinned: every copy of the last `keepHours` (48), one a day for `keepDays`
+(30), one a week for `keepWeeks` (52), a `before-update` copy for 90 days, never the newest good
+one; if the next copy still does not fit, the oldest go first, and then the run says `stick_full`.
+The status carries a `backup` block (the stick, the last run, the newest good copy, the next
+check, the count), and `/data/hub/backups.json` is the list the portal shows.
+
+**Takeover.** Only in setup mode, only with the presence window open. The hub writes
+`takeover-offer.flag`; the agent mints a one-time `age` key pair (ten minutes), lists the stick's
+copies and answers with its recipient. The browser sends the backup key encrypted to it; the
+agent decrypts it into memory, then checks before it writes anything: the copy is complete and
+this stick's, every hash is the manifest's, every file decrypts, the store passes
+`integrity_check`, the tar holds listed paths only, and the hub (`backup-info` on the decrypted
+store) can open it and names the manifest's association. Any failure is answered with the file's
+name and nothing is changed. Then, at the next tick: `bcentral takeover` rotates the hub identity
+in the checked store (a new `hubId` and key, the old hub device revoked, the succession kept for
+the internet hub), the hub is stopped, `/data` gets the tar's files and the store, the stick
+becomes this box's, the configuration is applied (hostname, wifi, uplink, certificate → operational
+mode) and the hub starts. A failure after the hub was stopped can leave a spare half restored:
+flash or factory-reset it and take over again (`docs/restore.md`).
 
 **Factory reset** (`box-factory-reset --yes`): stops the hub, wipes `/data`, reboots into setup
 mode. Wired to the portal: the hub writes `/data/hub/factory-reset.flag` (admin, typed confirmation,

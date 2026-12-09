@@ -112,6 +112,7 @@ class Paths:
         self.check_flag = hub + "/update-check.flag"
         self.store = hub + "/bcentral.sqlite"
         self.slot_tool = lib + "/box-slot"
+        self.backup_tool = lib + "/agent/box-backup"
         self.cosign = lib + "/cosign"
 
 
@@ -917,6 +918,11 @@ class Installer:
         if backup.code != 0:
             raise UpdateError("backup", f"the hub's store was not backed up: {backup.first_line}")
         box.log(f"{tag}: store backed up to {backup.out.strip()}")
+        # A copy on the USB stick too, when the box has one (P5-12): `before-update`, kept 90
+        # days. A box without a stick updates all the same — the local backup above is the way
+        # back — and a copy that could not be written is said, not fatal.
+        stick = self.system.run([paths.backup_tool, "run", "--reason", "before-update"], timeout=3600)
+        box.log(f"{tag}: the copy to the backup stick " + ("was taken or was not due" if stick.code == 0 else f"failed: {stick.first_line}"))
         box.write_json(paths.state, {"tag": tag, "version": manifest["version"], "fromVersion": running,
                                      "fromSlot": box.slot("current"), "toSlot": target, "at": iso(self.system.now())})
         self.progress("rebooting")

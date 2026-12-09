@@ -168,6 +168,27 @@
     "checkedAt": "2025-12-06T05:26:40Z",
     "at": "2025-12-06T05:46:40Z"
   },
+  "backup": {
+    "stick": {
+      "present": true,
+      "known": true,
+      "label": "BACKUP",
+      "freeBytes": 31000000000
+    },
+    "last": {
+      "at": "2025-12-06T05:36:40Z",
+      "result": "nothing",
+      "reason": null,
+      "copy": null,
+      "sizeBytes": null,
+      "message": "nothing: the journal is as the newest copy has it"
+    },
+    "newestGoodAt": "2025-12-06T03:46:40Z",
+    "nextCheckAt": "2025-12-06T06:36:40Z",
+    "copies": 1,
+    "running": false,
+    "at": "2025-12-06T05:46:40Z"
+  },
   "lastApply": {
     "at": "2025-12-06T05:36:40Z",
     "items": [

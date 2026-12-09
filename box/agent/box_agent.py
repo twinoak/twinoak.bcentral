@@ -51,6 +51,7 @@ except ImportError:  # not Linux: the tests run the agent against a fake system
 import box_agent_config as config
 import box_agent_parse as parse
 import box_agent_render as render
+import box_backup as backup
 import box_update as update
 
 # --- where things are (the hub's /data is the host's /data/hub) ---------------------------------
@@ -319,6 +320,13 @@ class Agent:
         # Updates from the repository's releases (P5-11, box_update.py): the list, the hub's
         # requests, the trial's outcome. The download and the write are box-update.service's.
         self.updates = update.Updates(system, log=self.log)
+        # Backups to the USB stick and the takeover from one (P5-12, box_backup.py): the stick in
+        # the port, the hub's requests, the restore. The copies themselves are box-backup.service's.
+        self.backups = backup.Backups(
+            system, log=self.log,
+            mode=lambda: self.env(MODE_ENV).get("BOX_MODE", "setup"),
+            presence_open=lambda now: self.presence(now)["open"],
+            apply_restored=lambda: self.apply(self.read_json(APPLIED_JSON), "takeover"))
 
     # --- files ---------------------------------------------------------------------------------
 
@@ -665,6 +673,7 @@ class Agent:
             ("radio", lambda: {"devicePresent": self.system.exists(MESHCORE_DEVICE), "at": parse.iso(now)}),
             ("cert", lambda: self.cert_block(now, cfg)),
             ("update", lambda: self.updates.block(now)),
+            ("backup", lambda: self.backups.block(now)),
         )
         for name, read in blocks:
             try:
@@ -1012,6 +1021,10 @@ class Agent:
             self.updates.start()
         except Exception as error:  # an update's leftovers never keep the agent from starting
             self.log(f"updates: not settled: {error}")
+        try:
+            self.backups.start()
+        except Exception as error:  # a stick that misbehaves never keeps the agent from starting
+            self.log(f"backups: not read: {error}")
         self.write_status(self.system.now())
 
     def tick(self, now: float) -> None:
@@ -1057,6 +1070,8 @@ class Agent:
             self.reconcile(now)
         self.feed_gnss(now)
         if self.updates.tick(now):
+            self.write_status(now)
+        if self.backups.tick(now):
             self.write_status(now)
         if now - self.last_status_at >= STATUS_SECONDS:
             self.write_status(now)

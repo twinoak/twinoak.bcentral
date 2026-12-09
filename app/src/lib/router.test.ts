@@ -25,7 +25,7 @@ describe("hash routing", () => {
       "portal",
       "box",
       "boxStatus",
-      "label",
+      "cards",
       "board",
     ] as const) {
       expect(parseHash(hashFor(route))).toBe(route);
@@ -33,7 +33,7 @@ describe("hash routing", () => {
     expect(hashFor("printRegister")).toBe("#/register/print");
     // The box portal (P4-10).
     expect(hashFor("boxStatus")).toBe("#/box/status");
-    expect(hashFor("label")).toBe("#/box/label");
+    expect(hashFor("cards")).toBe("#/box/cards");
     expect(parseHash("#/box")).toBe("box");
   });
 

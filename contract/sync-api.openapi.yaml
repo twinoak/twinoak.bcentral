@@ -312,7 +312,7 @@ paths:
         and whenever its session expired, never again within a live session; the hub says so
         with 401 `password_required`. Role `hub` never sends a password.
 
-        In **setup mode** the body is `{setupPassword}` alone (the kit label's setup password;
+        In **setup mode** the body is `{setupPassword}` alone (the admin card's setup password;
         there is no device yet), accepted only while the presence window is open, and the
         answer sets the `bcentral_setup` cookie instead.
 
@@ -1338,6 +1338,52 @@ paths:
         "409":
           $ref: "#/components/responses/Conflict"
 
+  /peers/succession:
+    post:
+      tags: [peers]
+      operationId: succeedHub
+      summary: A spare box names itself the successor of the box it took over from
+      description: |
+        The internet hub's side of a takeover (P5-12; sync-protocol.md, "Box lifecycle"). A
+        spare box restored from a dead box's backup has minted a **new** `hubId` and signing
+        key; the one proof that it is the association's box is the dead box's key, which came
+        with the backup. With that key it logs in here once — a **hub session of the box it
+        replaces** — and names its successor. The hub enrols `deviceId` as a hub device
+        (`enrolledBy: {kind: takeover, deviceId: <the old hub>}`), moves the old box's peer row
+        (its name, its address) to it, and **revokes the old hub device**: its sessions end with
+        this answer and its key is refused from now on. The audit row is `hub_taken_over` on the
+        old device, detail `taken over by <new hubId> from backup <time>`. What the old hub
+        signed still verifies, and its entries are still accepted **from a hub session** (the
+        copy the spare was restored from may hold entries this hub never got), never from the
+        old box itself.
+
+        403 `hub_role_required` for any other session; 403 `role_not_claimable` when
+        `deviceId` is a device already (on any association of this hub); 409
+        `public_key_in_use`.
+      parameters:
+        - $ref: "#/components/parameters/csrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SuccessionRequest"
+      responses:
+        "201":
+          description: The successor is a hub device here; the old one is revoked.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnrollResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
   # ---- box ------------------------------------------------------------------------------------
   /box/status:
     get:
@@ -1731,6 +1777,221 @@ paths:
                 $ref: "#/components/schemas/Error"
         "504":
           description: "`agent_timeout`: the agent did not answer within 30 s."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /box/backups:
+    get:
+      tags: [box]
+      operationId: getBoxBackups
+      summary: The backup stick and its copies
+      description: |
+        Settings → Box → Backups (P5-12). The list is the **agent's**: the USB stick as it sees
+        it (`adopted`, `new`, `foreign` or `unusable` with the reason), the copies on it — read
+        from their unencrypted manifests the last time the stick was mounted, so no key is
+        needed and nothing is mounted for this request — the last outcome, and when the box
+        next looks. A box writes only to a stick an admin has told it to use
+        (`POST /box/backups/stick`), and only when it holds a backup key
+        (`BoxConfig.backups.recipient`). Admin role, the caller's home association. 404
+        `not_found` until the agent has published a list; 501 `not_a_box` on the internet hub
+        (its backups are `deploy/backup.sh`).
+      responses:
+        "200":
+          description: The stick, the copies, the last outcome.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BoxBackups"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "501":
+          $ref: "#/components/responses/NotABox"
+
+  /box/backups/now:
+    post:
+      tags: [box]
+      operationId: backUpBoxNow
+      summary: Take a backup now
+      description: |
+        The Backups card's "Back up now": the hub hands the agent the request and answers 202;
+        the agent mounts the stick, writes a `manual` copy, reads it back, unmounts, and the
+        outcome arrives as `BoxStatus.backup.last` (the `box` event), then `GET /box/backups`
+        lists the copy. Admin role. 409 `backup_running` while a copy is being written, 409
+        `no_backup_key` on a box without `backups.recipient`, 409 `no_stick` when no stick this
+        box has adopted is plugged in, 404 `not_found` before the agent has published a list.
+      parameters:
+        - $ref: "#/components/parameters/csrfHeader"
+      responses:
+        "202":
+          description: The agent has been asked.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: "`backup_running`, `no_backup_key`, `no_stick`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "501":
+          $ref: "#/components/responses/NotABox"
+
+  /box/backups/stick:
+    post:
+      tags: [box]
+      operationId: setBackupStick
+      summary: Use this stick for backups, or forget it
+      description: |
+        `use`: the stick that is plugged in becomes this box's backup stick — the agent mounts
+        it, writes `BCENTRAL-BACKUP/stick.json` (box, association, date) and unmounts; from then
+        on the box recognises the stick by that file, whichever port it is in, and the first
+        copy follows within minutes. Only a `new` stick can be used: one FAT32 or exFAT
+        partition, no `stick.json` of another box. `forget`: the box stops using its stick; the
+        copies on it stay, and `stick.json` is removed when the stick is present. The agent
+        answers within 30 s; its refusal is 409 `stick_refused` with its reason (409 `no_stick`
+        when nothing is plugged in). Admin role. The answer is the list as it now reads.
+      parameters:
+        - $ref: "#/components/parameters/csrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BackupStickRequest"
+      responses:
+        "200":
+          description: Done; the list as it now reads.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BoxBackups"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "`stick_refused`, `no_stick`, `backup_running`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "501":
+          $ref: "#/components/responses/NotABox"
+        "504":
+          description: "`agent_timeout`: the agent did not answer within 30 s."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /box/backups/takeover:
+    get:
+      tags: [box]
+      operationId: getTakeoverOffer
+      summary: What a spare box could take over from
+      description: |
+        A spare box — flashed or factory-reset, **in setup mode** — with a backup stick plugged
+        in (P5-12): the copies on the stick, from their manifests (box name, time, counts; no
+        key needed), and a **one-time `age` recipient** the agent mints for this takeover. The
+        setup portal is plain HTTP on a wifi whose passphrase is printed, so the backup key
+        never crosses it in the clear: the browser encrypts the key from the admin card to this
+        recipient and posts the ciphertext. The agent keeps the matching identity in memory for
+        ten minutes and for one use.
+
+        **No session**: a box that was never set up has no admin. Served in setup mode and only
+        while the presence window is open (403 `presence_required`); everywhere else — an
+        operational box, the internet hub — 404 `not_found`. A restore into a running box does
+        not exist.
+      security: []
+      responses:
+        "200":
+          description: The stick, its copies (newest first) and the one-time recipient.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TakeoverOffer"
+        "403":
+          description: "`presence_required`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "504":
+          description: "`agent_timeout`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    post:
+      tags: [box]
+      operationId: takeOverFromBackup
+      summary: Make this spare box the association's box, from a copy on the stick
+      description: |
+        `copy` is one of the offer's copies; `encryptedKey` is the backup key
+        (`AGE-SECRET-KEY-1…`, from the admin card) encrypted with `age` to the offer's one-time
+        recipient, base64. The hub passes the ciphertext to the agent unread; the key is never
+        in the hub's store or in a log. The agent, as root, deterministically:
+
+        1. decrypts every file of the copy and checks it against the manifest's SHA-256, checks
+           the store with `integrity_check` and that this hub version can open it. **Any failure
+           refuses** — 409 `takeover_refused`, the `message` naming the file — **and nothing has
+           been written**. A wrong key, a changed byte, a copy of another association than the
+           stick's, a store from a newer version: all refused here;
+        2. answers (this route's **202**), then puts `/data` back: the store, `box.json`,
+           `box.env`, the certificate with its key and the ACME account, the SSH key;
+        3. rotates the hub's identity (`bcentral takeover`): a new `hubId` and signing key, the
+           old hub device revoked, its key kept for one announcement to the internet hub
+           (`POST /peers/succession`);
+        4. applies the restored configuration and switches to operational mode: the same wifi,
+           name and certificate, every enrolled device and session as the copy held them.
+
+        Progress and the outcome are `BoxStatus.backup.takeover` while the setup portal still
+        answers, and `BoxStatus.takeover` on the box afterwards. No session; setup mode and the
+        presence window as for the GET; 409 `backup_running` while a request is with the agent;
+        504 `agent_timeout`.
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/csrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TakeoverRequest"
+      responses:
+        "202":
+          description: The copy checked out; the box is restoring it and will restart as the association's box.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          description: "`presence_required`, `csrf_header_missing`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: "`takeover_refused` (the message names the file), `backup_running`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "504":
+          description: "`agent_timeout`."
           content:
             application/json:
               schema:
@@ -2274,15 +2535,16 @@ components:
           properties:
             kind:
               type: string
-              enum: [invitation, pairing, setup, admin]
+              enum: [invitation, pairing, setup, admin, takeover]
               description: |
                 `invitation` a staff code, `pairing` a hub pairing code, `admin` the admin
                 password (the first device of an association and the bootstrap), `setup` the
                 hub's own device row, made by the hub itself at its first start (no browser is
-                enrolled this way since P4-18).
+                enrolled this way since P4-18), `takeover` the hub device of a spare box that
+                took over from a backup (P5-12).
             deviceId:
               $ref: "#/components/schemas/Ulid"
-              description: The voucher's device for `invitation`; absent otherwise.
+              description: The voucher's device for `invitation`; the hub that was taken over for `takeover`; absent otherwise.
           required: [kind]
           additionalProperties: false
         enrolledOnHub:
@@ -2344,6 +2606,7 @@ components:
             - entry_rejected
             - factory_reset
             - signatures_changed
+            - hub_taken_over
         deviceId:
           $ref: "#/components/schemas/Ulid"
         voucherDeviceId:
@@ -3155,6 +3418,35 @@ components:
             repository:
               $ref: "#/components/schemas/UpdateRepository"
           additionalProperties: false
+        backups:
+          type: object
+          description: |
+            Backups to the USB stick (P5-12). `recipient` is the public half of the
+            association's **backup key** — an `age` key pair the portal makes in the browser;
+            the private half is printed on the admin card, shown once and never sent to the
+            box. Without a recipient the box takes no backup. The three numbers thin the
+            copies by age (docs/open-questions.md 3.22): every copy of the last `keepHours`
+            hours, one a day for `keepDays` days, one a week for `keepWeeks` weeks; a
+            `before-update` copy is kept 90 days, and the newest good copy is never deleted.
+          properties:
+            recipient:
+              $ref: "#/components/schemas/AgeRecipient"
+            keepHours:
+              type: integer
+              minimum: 1
+              maximum: 8760
+              default: 48
+            keepDays:
+              type: integer
+              minimum: 0
+              maximum: 3650
+              default: 30
+            keepWeeks:
+              type: integer
+              minimum: 0
+              maximum: 520
+              default: 52
+          additionalProperties: false
       required: [association, wifi, uplink, certificate, timezone]
       additionalProperties: false
 
@@ -3525,6 +3817,10 @@ components:
           additionalProperties: false
         update:
           $ref: "#/components/schemas/BoxUpdateStatus"
+        backup:
+          $ref: "#/components/schemas/BackupStatus"
+        takeover:
+          $ref: "#/components/schemas/TakeoverStatus"
         peers:
           type: array
           items:
@@ -3801,6 +4097,322 @@ components:
             Typed by the admin, exactly, when an operation is open: the box will be away for
             minutes, and the radio and the staff wifi with it. Not needed otherwise.
       required: [tag]
+      additionalProperties: false
+
+    # ---- backups to the USB stick (P5-12) ----------------------------------------------------
+    AgeRecipient:
+      type: string
+      maxLength: 62
+      pattern: "^age1[02-9ac-hj-np-z]{58}(?![\\s\\S])"
+      description: An `age` X25519 recipient (a public key) — `age1…`, 62 characters of bech32.
+
+    BackupReason:
+      type: string
+      enum: [weekly, activity, manual, before-update]
+      description: |
+        Why a copy was taken. `weekly`: the newest good copy was older than 7 days (also the
+        first copy on a stick, and the copy minutes after a box was switched on again after a
+        long time off). `activity`: the journal changed since the newest copy (an entry, an
+        incident, a register change) — looked at once an hour. `manual`: "Back up now".
+        `before-update`: the agent, before it installs an update (P5-11).
+
+    BackupCopyId:
+      type: string
+      maxLength: 40
+      pattern: "^[0-9]{8}T[0-9]{6}Z-(weekly|activity|manual|before-update)(?![\\s\\S])"
+      description: "A copy's folder name on the stick: its UTC time and its reason, `20261209T181500Z-activity`."
+
+    BackupStick:
+      type: object
+      description: |
+        The USB stick as the agent sees it. `adopted`: this box's backup stick (its
+        `BCENTRAL-BACKUP/stick.json` names this association and box name). `new`: usable and
+        nobody's — it can be adopted. `foreign`: adopted by another box or association; shown,
+        never written. `unusable`: see `reason`.
+      properties:
+        state:
+          type: string
+          enum: [adopted, new, foreign, unusable]
+        reason:
+          type: ["string", "null"]
+          enum: [filesystem, partitions, unreadable, null]
+          description: |
+            Why it is `unusable`: `filesystem` (not FAT32 or exFAT), `partitions` (more than
+            one, or none), `unreadable` (it could not be mounted). Null otherwise.
+        label:
+          type: ["string", "null"]
+        filesystem:
+          type: ["string", "null"]
+          description: "`vfat` or `exfat` for a usable stick; what the stick carries otherwise."
+        sizeBytes:
+          type: ["integer", "null"]
+        freeBytes:
+          type: ["integer", "null"]
+          description: As of the last time the stick was mounted; null before the first.
+        boxName:
+          type: ["string", "null"]
+          description: The box name in the stick's `stick.json`; null on a stick without one.
+        adoptedAt:
+          type: ["string", "null"]
+          format: date-time
+      required: [state, reason, label, filesystem, sizeBytes, freeBytes, boxName, adoptedAt]
+      additionalProperties: false
+
+    BackupCopy:
+      type: object
+      description: One complete copy on the stick, from its unencrypted `manifest.json`.
+      properties:
+        id:
+          $ref: "#/components/schemas/BackupCopyId"
+        at:
+          type: string
+          format: date-time
+        reason:
+          $ref: "#/components/schemas/BackupReason"
+        boxName:
+          type: string
+        sizeBytes:
+          type: integer
+          minimum: 0
+        entries:
+          type: integer
+          minimum: 0
+        incidents:
+          type: integer
+          minimum: 0
+        register:
+          type: integer
+          minimum: 0
+        hubVersion:
+          type: ["string", "null"]
+        schemaVersion:
+          type: ["integer", "null"]
+          description: The store schema of the copy; a hub that knows an older one refuses it.
+      required: [id, at, reason, boxName, sizeBytes, entries, incidents, register, hubVersion, schemaVersion]
+      additionalProperties: false
+
+    BackupOutcome:
+      type: object
+      description: |
+        How the last run of the backup ended. `ok`: a copy was written, read back and its
+        hashes compared. `nothing`: no copy was due. `no_stick`: no adopted stick is plugged
+        in. `no_key`: the box has no backup key. `stick_full`: the stick has no room even
+        after the copies beyond the retention rules were deleted. `failed`: `message` says why.
+      properties:
+        at:
+          type: string
+          format: date-time
+        result:
+          type: string
+          enum: [ok, nothing, no_stick, no_key, stick_full, failed]
+        reason:
+          type: ["string", "null"]
+          enum: [weekly, activity, manual, before-update, null]
+        copy:
+          type: ["string", "null"]
+          description: The id of the copy written, on `ok`.
+        sizeBytes:
+          type: ["integer", "null"]
+        message:
+          type: ["string", "null"]
+          description: The decision or the failure in the agent's words (English).
+      required: [at, result, reason, copy, sizeBytes, message]
+      additionalProperties: false
+
+    BoxBackups:
+      type: object
+      description: What `GET /box/backups` answers (P5-12).
+      properties:
+        recipient:
+          type: ["string", "null"]
+          description: The backup key's public half as the box holds it (`BoxConfig.backups.recipient`, applied); null on a box without one.
+        known:
+          type: boolean
+          description: Whether this box has adopted a stick (it then warns when the stick is absent).
+        stick:
+          oneOf:
+            - $ref: "#/components/schemas/BackupStick"
+            - type: "null"
+          description: The stick that is plugged in; null when there is none.
+        copies:
+          type: array
+          maxItems: 2000
+          description: This box's copies on its stick, newest first, as of the last time it was mounted.
+          items:
+            $ref: "#/components/schemas/BackupCopy"
+        last:
+          oneOf:
+            - $ref: "#/components/schemas/BackupOutcome"
+            - type: "null"
+        newestGoodAt:
+          type: ["string", "null"]
+          format: date-time
+        nextCheckAt:
+          type: ["string", "null"]
+          format: date-time
+        running:
+          type: boolean
+        keep:
+          type: object
+          description: The retention in force (`BoxConfig.backups`, with the defaults).
+          properties:
+            hours:
+              type: integer
+            days:
+              type: integer
+            weeks:
+              type: integer
+            beforeUpdateDays:
+              type: integer
+          required: [hours, days, weeks, beforeUpdateDays]
+          additionalProperties: false
+      required: [recipient, known, stick, copies, last, newestGoodAt, nextCheckAt, running, keep]
+      additionalProperties: false
+
+    BackupStatus:
+      type: object
+      description: |
+        The `backup` block of `BoxStatus`, as the agent writes it (P5-12). The status chips warn
+        when `stick.known` and not `stick.present`, and when `newestGoodAt` is older than 8
+        days. `takeover` is there on a spare box while it takes over from a copy.
+      properties:
+        stick:
+          type: object
+          properties:
+            present:
+              type: boolean
+              description: A stick this box has adopted is plugged in.
+            known:
+              type: boolean
+              description: This box has adopted a stick.
+            label:
+              type: ["string", "null"]
+            freeBytes:
+              type: ["integer", "null"]
+          required: [present, known, label, freeBytes]
+          additionalProperties: false
+        last:
+          oneOf:
+            - $ref: "#/components/schemas/BackupOutcome"
+            - type: "null"
+        newestGoodAt:
+          type: ["string", "null"]
+          format: date-time
+        nextCheckAt:
+          type: ["string", "null"]
+          format: date-time
+        copies:
+          type: integer
+          minimum: 0
+        running:
+          type: boolean
+        takeover:
+          type: ["object", "null"]
+          properties:
+            state:
+              type: string
+              enum: [verifying, restoring, done, failed]
+            copy:
+              type: ["string", "null"]
+            message:
+              type: ["string", "null"]
+          required: [state, copy, message]
+          additionalProperties: false
+        at:
+          type: string
+          format: date-time
+      required: [stick, last, newestGoodAt, nextCheckAt, copies, running]
+      additionalProperties: false
+
+    TakeoverStatus:
+      type: object
+      description: |
+        The hub's own block of `BoxStatus` on a box that **took over from a backup** (P5-12);
+        absent on every other box. `backupAt` is the copy's time: what was written on the old
+        box after it is not in this journal unless the internet hub had it (the round fetches
+        that) — the staff re-enter the rest. `announced`: every paired internet hub knows this
+        box as the successor and has revoked the old one. `oldBoxSeenAt`: an entry the old box
+        wrote after the takeover reached this hub — the old box is still running and must be
+        factory-reset before it is used again.
+      properties:
+        at:
+          type: ["string", "null"]
+          format: date-time
+        backupAt:
+          type: ["string", "null"]
+          format: date-time
+        previousHubId:
+          $ref: "#/components/schemas/Ulid"
+        announced:
+          type: boolean
+        oldBoxSeenAt:
+          type: ["string", "null"]
+          format: date-time
+      required: [at, backupAt, previousHubId, announced, oldBoxSeenAt]
+      additionalProperties: false
+
+    BackupStickRequest:
+      type: object
+      properties:
+        action:
+          type: string
+          enum: [use, forget]
+      required: [action]
+      additionalProperties: false
+
+    TakeoverOffer:
+      type: object
+      properties:
+        recipient:
+          $ref: "#/components/schemas/AgeRecipient"
+          description: The agent's one-time recipient for this takeover; the backup key is encrypted to it in the browser.
+        stick:
+          oneOf:
+            - $ref: "#/components/schemas/BackupStick"
+            - type: "null"
+        copies:
+          type: array
+          maxItems: 2000
+          description: Every complete copy on the stick, of whichever box, newest first.
+          items:
+            $ref: "#/components/schemas/BackupCopy"
+      required: [recipient, stick, copies]
+      additionalProperties: false
+
+    TakeoverRequest:
+      type: object
+      properties:
+        copy:
+          $ref: "#/components/schemas/BackupCopyId"
+        boxName:
+          $ref: "#/components/schemas/BoxName"
+          description: The copy's box, as the offer listed it (a stick may hold more than one box's copies).
+        encryptedKey:
+          type: string
+          minLength: 16
+          maxLength: 4096
+          pattern: "^[A-Za-z0-9+/]+={0,2}(?![\\s\\S])"
+          description: The backup key encrypted with `age` to the offer's recipient (the binary format), base64.
+      required: [copy, boxName, encryptedKey]
+      additionalProperties: false
+
+    SuccessionRequest:
+      type: object
+      properties:
+        deviceId:
+          $ref: "#/components/schemas/Ulid"
+          description: The successor's new `hubId`.
+        deviceName:
+          type: string
+          minLength: 1
+          maxLength: 64
+        publicKey:
+          $ref: "#/components/schemas/DevicePublicKey"
+        backupAt:
+          type: string
+          format: date-time
+          description: The time of the copy the successor was restored from (for the audit row).
+      required: [deviceId, deviceName, publicKey, backupAt]
       additionalProperties: false
 
     FactoryResetRequest:

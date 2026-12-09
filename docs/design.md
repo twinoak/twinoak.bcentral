@@ -354,7 +354,7 @@ from the text above, and why; the reports under `tasks/phase-2/reports/` have th
   five numbered steps as a line of chips (the current one accent, the ones done grey with a
   check), Back and Next under the fields, every fault under its field as it is typed, the
   generated secrets (the wifi passphrase, the two passwords) as read-only monospaced fields
-  with "Generate again" and "Print the kit label", one warn line saying they are shown once.
+  with "Generate again" and "Print the two cards" (the kit card and the admin card, P5-12), one warn line saying they are shown once.
   Apply lists the agent's per-item result as rows with a chip whose word carries the outcome
   (applied ok, unchanged grey, failed danger with the agent's reason, needs a reboot warn), then
   the done screen with the uplink, the certificate and the mode as a definition list. The kit

@@ -66,6 +66,7 @@ public static class BoxRoutes
         app.MapPost("/box/verify-journal", VerifyJournal)
             .Operation("verifyJournal", [(200, "JournalVerification"), (401, "Error"), (403, "Error"), (501, "Error")]);
         BoxUpdateRoutes.Map(app);
+        BoxBackupRoutes.Map(app);
     }
 
     // The box belongs to its home association: a session of another tenant (a store that holds two

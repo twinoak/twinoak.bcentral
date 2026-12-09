@@ -51,6 +51,12 @@ public sealed class BoxStatusReader
             .OrderBy(p => Fields.RequireString(p, "pairedAt"), StringComparer.Ordinal)
             .Select(p => (JsonNode)p)
             .ToArray());
+        // A box that took over from a backup (P5-12) says so for as long as it lives: which copy,
+        // whether the internet hub knows the successor, whether the old box was seen since.
+        if (Takeover.Status(store, home.AssociationId) is { } takeover)
+        {
+            status["takeover"] = takeover;
+        }
         return status;
     }
 }

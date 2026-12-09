@@ -96,7 +96,7 @@ publicKey}`) and is an admin; it mints invitation codes for the staff devices
 | `BCENTRAL_APP` | `/app` in the image | the Vite build to serve; the checkout's `app/dist` when running from source |
 | `BCENTRAL_STAFF_PASSWORD_HASH` | — | the staff password's hash, **first-start bootstrap only**: after the first start the hashes live in the store, `POST /admin/password` changes them without a restart, and a box that pairs pushes the association's hashes (P4-11), so the passwords set in the wizard log in here too |
 | `BCENTRAL_ADMIN_PASSWORD_HASH` | — | the admin password's hash, likewise |
-| `BCENTRAL_SETUP_PASSWORD_HASH` | — | the kit label's setup password, checked by the setup-mode login on a box |
+| `BCENTRAL_SETUP_PASSWORD_HASH` | — | the admin card's setup password, checked by the setup-mode login on a box |
 | `BCENTRAL_ASSOCIATION_ID` | minted on first start | the association (tenant) this hub serves in phase 4; a ULID. Set it on both hubs of one association, or let the first hub mint it and copy it |
 | `BCENTRAL_TRUSTED_PROXIES` | none | comma-separated addresses or networks whose `X-Forwarded-For` / `X-Forwarded-Proto` are believed (Caddy on the compose network in `docker-compose.yml`: `172.31.0.0/24`); without it the connection's own address is the client's |
 | `BCENTRAL_IMAGE_VERSION` | — | the box image's version, shown in `GET /version` (P4-08 sets it) |

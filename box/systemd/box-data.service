@@ -1,5 +1,5 @@
 # The data partition's layout, every boot, before anything writes there: the directories, their
-# owners, /data/box.env with the kit label's setup passphrase (first boot only), the mode file.
+# owners, /data/box.env with the admin card's setup passphrase (first boot only), the mode file.
 # Before the journal flush so the persistent journal lands on /data from the first boot.
 [Unit]
 Description=BCentral box: data partition layout

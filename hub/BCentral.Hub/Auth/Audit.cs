@@ -22,6 +22,10 @@ public static class AuditEvents
     public const string FactoryReset = "factory_reset";
     // P5-10: `bcentral signatures on|off` on this hub's store; the detail is `on` or `off`.
     public const string SignaturesChanged = "signatures_changed";
+    // P5-12: a spare box took over from a backup. The row's device is the hub that was taken
+    // over, the detail "taken over by <new hubId> from backup <time>"; written on the spare by
+    // `bcentral takeover` and on the internet hub by POST /peers/succession.
+    public const string HubTakenOver = "hub_taken_over";
 
     // The detail of an invitation minted for a device (P5-10): "for device <deviceId>".
     public const string ForDevice = "for device ";

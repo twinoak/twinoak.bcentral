@@ -58,6 +58,14 @@ public static class ErrorCodes
     public const string OperationOpen = "operation_open";
     public const string CannotInstall = "cannot_install";
     public const string NoUplink = "no_uplink";
+    // P5-12, backups to the USB stick: no adopted stick is plugged in, a backup or a stick
+    // request is under way, the box has no backup key, the agent refused the stick (another
+    // box's, not usable), the agent refused the takeover (the message names the file).
+    public const string NoStick = "no_stick";
+    public const string BackupRunning = "backup_running";
+    public const string NoBackupKey = "no_backup_key";
+    public const string StickRefused = "stick_refused";
+    public const string TakeoverRefused = "takeover_refused";
     public const string SetupMode = "setup_mode";
     public const string NoRadioHere = "no_radio_here";
     public const string StoreUnavailable = "store_unavailable";

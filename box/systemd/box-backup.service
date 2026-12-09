@@ -1,0 +1,15 @@
+# One run of the backup to the USB stick (P5-12, box/agent/box_backup.py): no stick, nothing; the
+# newest good copy older than seven days, a weekly copy; the journal changed since the newest
+# copy, an activity copy. The stick is mounted for the run only (nodev,nosuid,noexec), synced and
+# unmounted before the unit ends. Started by box-backup.timer, by the agent for the portal's
+# "Back up now", and by box-update before an update. The outcome is one line in the journal and
+# the `backup` block of status.json.
+[Unit]
+Description=BCentral box: back up to the USB stick
+After=box-data.service box-hub.service
+RequiresMountsFor=/data
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/bcentral/agent/box-backup run
+TimeoutStartSec=2h

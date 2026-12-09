@@ -17,7 +17,14 @@ public static class PeerClient
 {
     // Logs in on `url` as the device this hub is on the peer (Peering.LoginDeviceKey: its own
     // hubId since P5-02). The signed origin is the peer's public origin, which is the url the box paired with.
-    public static async Task<(string? Cookie, string? Error)> Login(HttpClient client, string url, string loginDeviceId, HubIdentityInfo hub, TimeProvider clock, CancellationToken cancel)
+    public static Task<(string? Cookie, string? Error)> Login(HttpClient client, string url, string loginDeviceId, HubIdentityInfo hub, TimeProvider clock, CancellationToken cancel)
+    {
+        return Login(client, url, loginDeviceId, hub.Key, clock, cancel);
+    }
+
+    // The same login with a given key (P5-12: a spare box logs in once as the box it took over
+    // from, with that box's key, to announce itself as the successor).
+    public static async Task<(string? Cookie, string? Error)> Login(HttpClient client, string url, string loginDeviceId, System.Security.Cryptography.ECDsa key, TimeProvider clock, CancellationToken cancel)
     {
         try
         {
@@ -33,7 +40,7 @@ public static class PeerClient
                 ["deviceId"] = loginDeviceId,
                 ["unixTime"] = unixTime,
                 ["nonce"] = nonce,
-                ["signature"] = DeviceKeys.Sign(hub.Key, DeviceKeys.LoginMessage(nonce, url, unixTime)),
+                ["signature"] = DeviceKeys.Sign(key, DeviceKeys.LoginMessage(nonce, url, unixTime)),
             };
             using var login = await Post(client, url + "/auth/login", body, null, cancel);
             if (login.StatusCode != HttpStatusCode.OK)

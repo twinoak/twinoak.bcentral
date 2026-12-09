@@ -26,6 +26,8 @@ export interface BoxConfig {
   ssh?: { enabled: boolean; authorizedKey?: string };
   // Where the box reads its releases (P5-11): "<owner>/<name>" on GitHub.
   updates?: { repository?: string };
+  // Backups to the USB stick (P5-12): the backup key's public half and the retention.
+  backups?: { recipient?: string; keepHours?: number; keepDays?: number; keepWeeks?: number };
 }
 
 export type ApplyItemName =
@@ -231,7 +233,90 @@ export interface BoxStatus {
   radio?: RadioBlock;
   cert?: CertBlock;
   update?: BoxUpdateStatus;
+  backup?: BackupStatus;
+  takeover?: TakeoverStatus;
   peers?: Peer[];
+}
+
+// Backups to the USB stick and the takeover from one (P5-12; contract BackupStick, BackupCopy,
+// BackupOutcome, BoxBackups, BackupStatus, TakeoverStatus, TakeoverOffer).
+export type BackupReason = "weekly" | "activity" | "manual" | "before-update";
+export type BackupStickState = "adopted" | "new" | "foreign" | "unusable";
+
+export interface BackupStick {
+  state: BackupStickState;
+  reason: "filesystem" | "partitions" | "unreadable" | null;
+  label: string | null;
+  filesystem: string | null;
+  sizeBytes: number | null;
+  freeBytes: number | null;
+  boxName: string | null;
+  adoptedAt: string | null;
+}
+
+export interface BackupCopy {
+  id: string;
+  at: string;
+  reason: BackupReason;
+  boxName: string;
+  sizeBytes: number;
+  entries: number;
+  incidents: number;
+  register: number;
+  hubVersion: string | null;
+  schemaVersion: number | null;
+}
+
+export type BackupResult = "ok" | "nothing" | "no_stick" | "no_key" | "stick_full" | "failed";
+
+export interface BackupOutcome {
+  at: string;
+  result: BackupResult;
+  reason: BackupReason | null;
+  copy: string | null;
+  sizeBytes: number | null;
+  message: string | null;
+}
+
+export interface BoxBackups {
+  recipient: string | null;
+  known: boolean;
+  stick: BackupStick | null;
+  copies: BackupCopy[];
+  last: BackupOutcome | null;
+  newestGoodAt: string | null;
+  nextCheckAt: string | null;
+  running: boolean;
+  keep: { hours: number; days: number; weeks: number; beforeUpdateDays: number };
+}
+
+export type TakeoverState = "verifying" | "restoring" | "done" | "failed";
+
+export interface BackupStatus {
+  stick: { present: boolean; known: boolean; label: string | null; freeBytes: number | null };
+  last: BackupOutcome | null;
+  newestGoodAt: string | null;
+  nextCheckAt: string | null;
+  copies: number;
+  running: boolean;
+  takeover?: { state: TakeoverState; copy: string | null; message: string | null } | null;
+  at?: string;
+}
+
+// The hub's own block on a box that took over from a backup; absent on every other box.
+export interface TakeoverStatus {
+  at: string | null;
+  backupAt: string | null;
+  previousHubId: string;
+  announced: boolean;
+  oldBoxSeenAt: string | null;
+}
+
+export interface TakeoverOffer {
+  // The agent's one-time age recipient: the backup key is encrypted to it in the browser.
+  recipient: string;
+  stick: BackupStick | null;
+  copies: BackupCopy[];
 }
 
 // The box's own updates (P5-11; contract BoxUpdateStatus, BoxRelease, BoxUpdateOutcome,

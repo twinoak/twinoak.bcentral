@@ -6,7 +6,10 @@
 // certificate's state and the switch to operational mode; and the two ways an apply fails.
 
 import { afterEach, describe, expect, it } from "vitest";
+import { Decrypter } from "age-encryption";
+import { AGE_IDENTITY, AGE_RECIPIENT, generateBackupKey } from "./backupKey.ts";
 import { PASSPHRASE_PATTERN } from "./boxConfig.ts";
+import { cards as printedCards } from "./cards.svelte.ts";
 import { WIZARD_STEPS } from "./wizard.svelte.ts";
 import { boxRig, type BoxRig } from "../test-support/boxRig.ts";
 import { NET } from "../test-support/syncRig.ts";
@@ -183,10 +186,17 @@ describe("the setup wizard (P4-10, P4-18)", () => {
     expect(wizard.faults()).toEqual({ pairingCode: "pairingCode" });
     wizard.pairing.code = "";
     expect(wizard.canProceed()).toBe(true);
-    const label = wizard.label();
-    expect(label.ssid).toBe("BCentral-GVF");
-    expect(label.setupPassword).toBe("bcentral-setup");
-    expect(label.staffPassword).toBe(wizard.drafts.staffPassword);
+    // The backup key (P5-12) was made on the way into the step; the cards carry everything.
+    await rig.until(() => wizard.backupKey() !== null);
+    const key = wizard.backupKey()!;
+    expect(key.identity).toMatch(AGE_IDENTITY);
+    expect(key.recipient).toMatch(AGE_RECIPIENT);
+    const cards = wizard.cards();
+    expect(cards.ssid).toBe("BCentral-GVF");
+    expect(cards.setupPassword).toBe("bcentral-setup");
+    expect(cards.staffPassword).toBe(wizard.drafts.staffPassword);
+    expect(cards.adminPassword).toBe(wizard.drafts.adminPassword);
+    expect(cards.backupKey).toBe(key.identity);
 
     await wizard.apply();
     expect(wizard.step()).toBe("done");
@@ -206,7 +216,11 @@ describe("the setup wizard (P4-10, P4-18)", () => {
       certificate: { provider: "desec", token: "test-desec-token-not-real-0001" },
       timezone: "Europe/Copenhagen",
       ssh: { enabled: false },
+      // Only the public half goes to the box; the private half is on the cards alone.
+      backups: { recipient: key.recipient },
     });
+    expect(JSON.stringify(box.requests)).not.toContain("AGE-SECRET-KEY");
+    expect(printedCards()).toEqual(wizard.cards());
     expect(box.applyCalls).toBe(1);
     const result = wizard.applyResult();
     expect(result?.items.map((item) => item.item)).toEqual([
@@ -276,6 +290,126 @@ describe("the setup wizard (P4-10, P4-18)", () => {
     expect(second.wizard.modeSwitched()).toBe(false);
     second.box.reachable = false;
     await second.until(() => second.wizard.modeSwitched());
+  });
+
+  it("a spare box takes over from a stick (P5-12): the copies offered, the newest chosen, the key encrypted to the box's one-time recipient, a refusal named, and done once the box has left setup mode", async () => {
+    rig = await boxRig();
+    const { wizard, box } = rig;
+    const takeover = wizard.takeover;
+    const cardKey = await generateBackupKey();
+    const oneTime = await generateBackupKey();
+    const copy = (id: string, at: string) => ({
+      id,
+      at,
+      reason: "activity",
+      boxName: "gvf",
+      sizeBytes: 2_400_000,
+      entries: 41,
+      incidents: 2,
+      register: 12,
+      hubVersion: "1.0.0",
+      schemaVersion: 7,
+    });
+    await wizard.start();
+    box.pressButton();
+    await rig.until(() => wizard.presenceOpen() === true);
+    expect(await wizard.login("bcentral-setup")).toBe(true);
+
+    // No stick in the port: the step says so and offers nothing to take.
+    await takeover.open();
+    expect(wizard.step()).toBe("takeover");
+    expect(takeover.phase()).toBe("choosing");
+    expect(takeover.offer()).toBeNull();
+    expect(await takeover.submit(cardKey.identity)).toBe(false);
+    takeover.cancel();
+    expect(wizard.step()).toBe("welcome");
+
+    box.takeoverOffer = {
+      recipient: oneTime.recipient,
+      stick: null,
+      copies: [
+        copy("20261208T181500Z-activity", "2026-12-08T18:15:00Z"),
+        copy("20261201T030000Z-weekly", "2026-12-01T03:00:00Z"),
+      ],
+    };
+    await takeover.open();
+    expect(takeover.offer()?.copies).toHaveLength(2);
+    expect(takeover.copy()?.id).toBe("20261208T181500Z-activity");
+    expect(takeover.boxUrl()).toBe("https://gvf.box.bcentral.dk");
+
+    // Not a backup key: refused here, nothing sent.
+    expect(await takeover.submit("bcentral-setup")).toBe(false);
+    expect(takeover.error()?.code).toBe("backup_key_invalid");
+    expect(box.takeovers).toHaveLength(0);
+
+    // The box refuses (a wrong key, a changed byte): the file is named, the step stays.
+    box.takeoverRefusal = "store.sqlite.age";
+    expect(await takeover.submit(cardKey.identity)).toBe(false);
+    expect(takeover.error()?.code).toBe("takeover_refused");
+    expect(takeover.phase()).toBe("choosing");
+    box.takeoverRefusal = null;
+
+    // The older copy picked, the key typed in lower case with spaces as read off the card.
+    takeover.choose(takeover.offer()!.copies[1]!);
+    const typed = `  ${cardKey.identity.toLowerCase().replace(/(.{8})/g, "$1 ")}\n`;
+    expect(await takeover.submit(typed)).toBe(true);
+    expect(takeover.phase()).toBe("running");
+    const sent = box.takeovers.at(-1)!;
+    expect(sent.copy).toBe("20261201T030000Z-weekly");
+    expect(sent.boxName).toBe("gvf");
+    // Only ciphertext crossed the setup wifi; the one-time key opens it to the card's line.
+    expect(JSON.stringify(box.requests)).not.toContain(cardKey.identity);
+    const decrypter = new Decrypter();
+    decrypter.addIdentity(oneTime.identity);
+    const bytes = Uint8Array.from(atob(sent.encryptedKey), (char) => char.charCodeAt(0));
+    expect(await decrypter.decrypt(bytes, "text")).toBe(`${cardKey.identity}\n`);
+
+    // The restored box leaves setup mode (and the session with it): done.
+    box.setupSessions.clear();
+    box.mode = "operational";
+    await rig.until(() => takeover.phase() === "done");
+    expect(wizard.modeSwitched()).toBe(true);
+  });
+
+  it("a takeover the box gives up on after accepting it says why (P5-12)", async () => {
+    rig = await boxRig();
+    const { wizard, box } = rig;
+    const key = await generateBackupKey();
+    await wizard.start();
+    box.pressButton();
+    await rig.until(() => wizard.presenceOpen() === true);
+    expect(await wizard.login("bcentral-setup")).toBe(true);
+    box.takeoverOffer = {
+      recipient: (await generateBackupKey()).recipient,
+      stick: null,
+      copies: [
+        {
+          id: "20261208T181500Z-activity",
+          at: "2026-12-08T18:15:00Z",
+          reason: "activity",
+          boxName: "gvf",
+          sizeBytes: 1,
+          entries: 1,
+          incidents: 0,
+          register: 0,
+          hubVersion: null,
+          schemaVersion: null,
+        },
+      ],
+    };
+    await wizard.takeover.open();
+    expect(await wizard.takeover.submit(key.identity)).toBe(true);
+    box.boxStatus = {
+      ...box.boxStatus,
+      backup: {
+        ...(box.boxStatus?.["backup"] as object),
+        running: false,
+        takeover: { state: "failed", copy: null, message: "the stick was pulled out" },
+      },
+    };
+    await rig.until(() => wizard.takeover.phase() === "failed");
+    expect(wizard.takeover.message()).toBe("the stick was pulled out");
+    expect(wizard.modeSwitched()).toBe(false);
   });
 
   it("with a pairing code the apply waits for the uplink, then pairs; a refused code can be retried", async () => {

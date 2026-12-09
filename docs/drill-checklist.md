@@ -18,8 +18,12 @@ says the same in the staff's words.
       meanwhile, but not the box's radio.
 - [ ] **The internet hub answers** (`https://hub.bcentral.dk/healthz`) and Settings → Box → Peers
       shows the last sync as recent.
-- [ ] **The kit label is current**: the staff password, the admin password, the wifi passphrase and
-      the box's address on it are the ones in use (a password change prints a new label).
+- [ ] **Both cards are current** (each is dated): the kit card in the kit — the staff password, the
+      wifi passphrase and the box's address on it are the ones in use — and the admin card in its
+      sealed envelope, away from the kit — the admin password and the backup key are the ones in
+      use (a password change prints the card it changed; a new backup key prints the admin card).
+- [ ] **The backup stick is in the box's black USB port**, and Settings → Box → Backups shows a
+      good copy from the last 8 days (no backup chip in the top bar).
 - [ ] **The companion radio is charged and paired**, and the register holds every field radio.
 - [ ] **Paper**: the whiteboard, the register printout and the "first 30 minutes" sheet are in the
       kit (`README.md`, "What it is not").

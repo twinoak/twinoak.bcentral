@@ -3,7 +3,7 @@
 // "#/print" (the journal's print view, P1-04), "#/handover" (the shift handover, P1-08),
 // "#/styleguide" (the design language's style guide, P2-01; not in the navigation), "#/portal"
 // (the setup wizard, P4-10; the only screen in setup mode), "#/box" (Settings → Box), "#/box/status"
-// (the box status page), "#/box/label" (the printable kit label) and "#/board" (the projector
+// (the box status page), "#/box/cards" (the printable kit and admin cards) and "#/board" (the projector
 // view, P4-13; it alone may carry a query, `#/board?size=xl`) are routes; anything else —
 // "#/", no hash, an unknown one — is the journal (P2-02: there is no
 // home page; the journal is where the work is). "#/send" (P0-05's stand-in screen, absorbed
@@ -23,13 +23,13 @@ export type Route =
   | "portal"
   | "box"
   | "boxStatus"
-  | "label"
+  | "cards"
   | "board";
 
 const PRINT_REGISTER_HASH = "#/register/print";
-// The box portal (P4-10): Settings → Box, the box status page, the printable kit label.
+// The box portal (P4-10): Settings → Box, the box status page, the two printable cards (P5-12).
 const BOX_STATUS_HASH = "#/box/status";
-const LABEL_HASH = "#/box/label";
+const CARDS_HASH = "#/box/cards";
 const BOARD_HASH = "#/board";
 
 export function parseHash(hash: string): Route {
@@ -69,8 +69,8 @@ export function parseHash(hash: string): Route {
   if (hash === BOX_STATUS_HASH) {
     return "boxStatus";
   }
-  if (hash === LABEL_HASH) {
-    return "label";
+  if (hash === CARDS_HASH) {
+    return "cards";
   }
   return "journal";
 }
@@ -82,8 +82,8 @@ export function hashFor(route: Route): string {
   if (route === "boxStatus") {
     return BOX_STATUS_HASH;
   }
-  if (route === "label") {
-    return LABEL_HASH;
+  if (route === "cards") {
+    return CARDS_HASH;
   }
   if (route === "board") {
     return BOARD_HASH;

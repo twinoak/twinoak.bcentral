@@ -26,7 +26,11 @@ PATTERNS = {
     "certificate.email": r"^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?![\s\S])",
     "UpdateRepository": r"^[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9._-]{1,100}(?![\s\S])",
     "ssh.authorizedKey": r"^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/]+={0,3}( [^\x00-\x1F\x7F ]{1,64})?$",
+    "AgeRecipient": r"^age1[02-9ac-hj-np-z]{58}(?![\s\S])",
 }
+# BoxConfig.backups: the contract's minimum and maximum of each number, and its default.
+BACKUP_KEEP_RANGES = {"keepHours": (1, 8760), "keepDays": (0, 3650), "keepWeeks": (0, 520)}
+BACKUP_KEEP_DEFAULTS = {"keepHours": 48, "keepDays": 30, "keepWeeks": 52}
 UPLINK_KINDS = ("none", "wifi", "ethernet", "tether", "lte")
 CERT_PROVIDERS = ("desec", "cloudflare", "manual")
 SSID_MAX_BYTES = 32
@@ -110,7 +114,7 @@ def validate(config) -> dict:
     _require_object(
         config,
         "",
-        ("association", "wifi", "uplink", "certificate", "timezone", "ssh", "updates"),
+        ("association", "wifi", "uplink", "certificate", "timezone", "ssh", "updates", "backups"),
         ("association", "wifi", "uplink", "certificate", "timezone"),
     )
 
@@ -172,4 +176,16 @@ def validate(config) -> dict:
         _require_object(updates, "/updates", ("repository",), ())
         if "repository" in updates:
             _require_pattern(updates["repository"], "/updates/repository", PATTERNS["UpdateRepository"], "a GitHub repository (owner/name)")
+    if "backups" in config:
+        # Backups to the USB stick (P5-12): the public half of the association's backup key — the
+        # only half the box ever holds — and the three numbers that thin the copies by age.
+        backups = config["backups"]
+        _require_object(backups, "/backups", ("recipient", "keepHours", "keepDays", "keepWeeks"), ())
+        if "recipient" in backups:
+            _require_pattern(backups["recipient"], "/backups/recipient", PATTERNS["AgeRecipient"], "an age recipient (age1…)")
+        for key, (low, high) in BACKUP_KEEP_RANGES.items():
+            if key in backups:
+                value = backups[key]
+                if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+                    raise _fail(f"/backups/{key}", f"must be a whole number from {low} to {high}")
     return config

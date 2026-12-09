@@ -1,0 +1,13 @@
+# The backup's clock (P5-12): five minutes after boot — a box that is switched on once a month
+# gets its weekly copy minutes later — and every hour after that. The run itself decides whether
+# anything is copied (box-backup.service).
+[Unit]
+Description=BCentral box: hourly look at the backup stick
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=1h
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

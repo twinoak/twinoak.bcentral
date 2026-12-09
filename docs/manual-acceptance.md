@@ -43,13 +43,14 @@ off until it is turned on under Settings → Box; "on the workstation" is the ad
 The wizard is run **without a pairing code**; section 4 says why.
 
 - [ ] [P4-10] The whole path with a clock: join `BCentral-setup`, wizard, apply, join the staff
-      wifi, print the label. Record: minutes (ten is the goal), iPad model, iPadOS version.
+      wifi, print the two cards. Record: minutes (ten is the goal), iPad model, iPadOS version.
 - [ ] [P4-18] Press the box's button while the welcome step is open. Record: seconds until the step
       says the button was pressed, and whether the password field was disabled until then.
 - [ ] [P4-10] Safari on plain `http://192.168.4.1`. Record: anything it blocked or warned about.
 - [ ] [P4-10] The move from `BCentral-setup` to the staff SSID. Record: whether the iPad needed
       help to switch, and what the wizard said meanwhile.
-- [ ] [P4-10] Print the kit label from the iPad. Record: printer, readable or not.
+- [ ] [P4-10, P5-12] Print the two cards from the iPad. Record: printer, readable or not, and
+      whether each card fits one A6 page.
 - [ ] [P4-18] Open `https://test.box.bcentral.dk` and use "Enrol this device" with the admin
       password. Record: minutes from apply until the certificate was there, the result.
 - [ ] [P4-18] Let a laptop in with a code from the first device. Record: the result.

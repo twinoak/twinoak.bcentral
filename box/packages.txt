@@ -28,6 +28,9 @@ python3
 # The agent reads the certificate with openssl and the NVMe's health with nvme (box/agent).
 openssl
 nvme-cli
+# The backups to the USB stick are encrypted with age to the association's backup key, and a
+# takeover's one-time key is made with age-keygen (P5-12; box/agent/box_backup.py).
+age
 openssh-server
 sudo
 usbutils

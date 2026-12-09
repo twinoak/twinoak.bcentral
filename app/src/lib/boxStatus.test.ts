@@ -12,6 +12,7 @@ import { setLanguage } from "../i18n/index.svelte.ts";
 import type { BoxStatus, CertBlock } from "../sync/boxTypes.ts";
 import {
   BLOCK_IDS,
+  backupWarning,
   blockText,
   certChip,
   certState,
@@ -46,6 +47,97 @@ function rows(status: BoxStatus, id: string): Record<string, string> {
   const block = statusBlocks(status).find((item) => item.id === id);
   return Object.fromEntries((block?.rows ?? []).map((row) => [row.key, row.value]));
 }
+
+describe("the backup block and its warning (P5-12)", () => {
+  const at = Date.parse("2026-12-09T12:00:00Z");
+  const backup = golden.backup!;
+
+  it("the golden's backup block reads the stick, the copies and the last run", () => {
+    const backupRows = rows(golden, "backup");
+    expect(backupRows["backupStick"]).toBe("In the port, used for backups");
+    expect(backupRows["backupCopies"]).toBe(String(backup.copies));
+    expect(Object.keys(backupRows)).not.toContain("takeoverAt");
+    const taken = rows(
+      {
+        ...golden,
+        takeover: {
+          at: "2026-12-09T10:00:00Z",
+          backupAt: "2026-12-08T18:15:00Z",
+          previousHubId: "01JEXAMP1E0000000000000000",
+          announced: false,
+          oldBoxSeenAt: null,
+        },
+      },
+      "backup",
+    );
+    expect(taken["takeoverPrevious"]).toBe("01JEXAMP1E0000000000000000");
+    expect(taken["takeoverAnnounced"]).toBe("no");
+  });
+
+  it("warns for a known stick that is absent, a newest good copy older than 8 days, and an old box that is back", () => {
+    const known = { present: true, known: true, label: "BACKUP", freeBytes: 1_000_000 };
+    const fine = { ...backup, stick: known, newestGoodAt: "2026-12-05T12:00:00Z" };
+    expect(backupWarning(null, at)).toBeNull();
+    expect(backupWarning(bare, at)).toBeNull();
+    expect(backupWarning({ ...bare, backup: fine }, at)).toBeNull();
+    expect(
+      backupWarning({ ...bare, backup: { ...fine, stick: { ...known, present: false } } }, at),
+    ).toBe("stickAbsent");
+    // Never given a stick: the card says so, the bar does not.
+    expect(
+      backupWarning(
+        { ...bare, backup: { ...fine, stick: { ...known, known: false }, newestGoodAt: null } },
+        at,
+      ),
+    ).toBeNull();
+    expect(
+      backupWarning({ ...bare, backup: { ...fine, newestGoodAt: "2026-12-01T12:00:01Z" } }, at),
+    ).toBeNull();
+    expect(
+      backupWarning({ ...bare, backup: { ...fine, newestGoodAt: "2026-12-01T11:59:59Z" } }, at),
+    ).toBe("stale");
+    // Adopted a moment ago, nothing tried yet: quiet. Tried and failed with no copy: stale.
+    expect(
+      backupWarning({ ...bare, backup: { ...fine, newestGoodAt: null, last: null } }, at),
+    ).toBeNull();
+    expect(
+      backupWarning(
+        {
+          ...bare,
+          backup: {
+            ...fine,
+            newestGoodAt: null,
+            last: {
+              at: "2026-12-09T11:00:00Z",
+              result: "stick_full",
+              reason: "weekly",
+              copy: null,
+              sizeBytes: null,
+              message: null,
+            },
+          },
+        },
+        at,
+      ),
+    ).toBe("stale");
+    expect(
+      backupWarning(
+        {
+          ...bare,
+          backup: fine,
+          takeover: {
+            at: "2026-12-09T10:00:00Z",
+            backupAt: "2026-12-08T18:15:00Z",
+            previousHubId: "01JEXAMP1E0000000000000000",
+            announced: true,
+            oldBoxSeenAt: "2026-12-09T11:30:00Z",
+          },
+        },
+        at,
+      ),
+    ).toBe("oldBox");
+  });
+});
 
 describe("the status blocks", () => {
   it("the agent's full golden fills every block with its unit and its time", () => {

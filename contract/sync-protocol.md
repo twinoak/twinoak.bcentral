@@ -78,7 +78,7 @@ There is no third proof. The setup wizard enrols nobody: it runs on `http://192.
 a browser has no `SubtleCrypto` and so no key store, and a key made there would belong to the
 wrong origin anyway (P4-10 found it; P4-18 dropped the "setup session" proof). The first
 browser to open `https://<name>` chooses "Enrol this device" and types the admin password from
-the kit label; from then on vouching takes over.
+the admin card; from then on vouching takes over.
 
 A hub is enrolled on another hub the same way, with a **pairing code** (16 base32 characters,
 24 hours, single use) minted by the internet hub's CLI for one box name (`bcentral box add
@@ -150,6 +150,12 @@ P4-17):
   refused, and the operator is told to export and re-enrol;
 - an entry from a **revoked** device is `device_revoked`, whatever its timestamp: the unsynced
   tail of a lost box is lost by design;
+- one exception (P5-12): a hub that was **taken over** — revoked, and named in `enrolledBy`
+  (`kind: takeover`) by a hub device that is not itself revoked — keeps its entries
+  acceptable from a `hub` session, signature verified against its revoked row as always. That
+  is how the journal in a backup copy reaches a hub that lacked part of it, and how what the
+  dead box synced after the copy reaches its successor. From a client they stay refused, and a
+  hub revoked without a successor (a lost box) is covered by the line above;
 - the **single-writer rule** below: `hub_only`.
 
 Another association's incident id, device id or entry id is simply unknown to this tenant:
@@ -471,6 +477,19 @@ anyone). A round interrupted after a pull and before the push leaves both stores
 the next round finishes it. Entries from a hub whose device the other side has revoked are
 refused from the moment of revocation (`device_revoked`), whatever their timestamps.
 
+**Succession (P5-12).** A box restored from a backup copy runs under a new hub identity (see
+*Backups and takeover* below) and holds the dead box's key for one purpose. Before its first
+round with each internet hub it logs in **as the old hub device** and calls
+`POST /peers/succession {deviceId, deviceName, publicKey, backupAt}`: the internet hub enrols
+the successor as a hub device (`enrolledBy: {kind: takeover, deviceId: <old hub>}`), moves the
+box's peer row to it, revokes the old device, drops its sessions and writes the audit row
+`hub_taken_over` (`taken over by <new hubId> from backup <time>`). The answer is the
+`EnrollResponse` of any enrolment. The call is the old hub's alone (403 `hub_role_required`
+otherwise) and is safe to repeat: a successor that lost the answer logs in as itself and finds
+it done. When every internet hub has answered, the successor deletes the old key. From then on
+the old box's key is refused there (`device_revoked` at login), so a dead box that comes back
+cannot sync.
+
 ## Box lifecycle
 
 What a box serves, and to whom, in each state:
@@ -478,7 +497,7 @@ What a box serves, and to whom, in each state:
 | State | Reached by | Network | Hub serves | Session |
 | --- | --- | --- | --- | --- |
 | **flashed** | the image written to the NVMe | — | — | — |
-| **first boot / setup** | power on with no configuration | AP `BCentral-setup` (passphrase on the kit label), plain HTTP on `192.168.4.1` | `/auth/*`, `/box/*`, `POST /peers/pair`, `/healthz`, `/version`, `/.well-known/bcentral-hub.json`; `GET /box/presence` **without a session** (the window alone, so the wizard shows "the button was pressed" before the password is typed; 404 in every other state); every other route 503 `setup_mode`; no PWA, no sync, no radio | `bcentral_setup` (HttpOnly, SameSite=Strict, no `Secure` — impossible over HTTP), set by `POST /auth/login {setupPassword}` **only while the presence window is open** (a press on the box's button within the last 10 minutes); accepted only on those routes, never as an enrolment proof; every setup session is dropped when the mode switches |
+| **first boot / setup** | power on with no configuration | AP `BCentral-setup` (passphrase on the admin card), plain HTTP on `192.168.4.1` | `/auth/*`, `/box/*`, `POST /peers/pair`, `/healthz`, `/version`, `/.well-known/bcentral-hub.json`; `GET /box/presence` **without a session** (the window alone, so the wizard shows "the button was pressed" before the password is typed; 404 in every other state); every other route 503 `setup_mode`; no PWA, no sync, no radio | `bcentral_setup` (HttpOnly, SameSite=Strict, no `Secure` — impossible over HTTP), set by `POST /auth/login {setupPassword}` **only while the presence window is open** (a press on the box's button within the last 10 minutes); accepted only on those routes, never as an enrolment proof; every setup session is dropped when the mode switches |
 | **configured** | the wizard's `PUT /box/config` + `POST /box/apply` | staff AP up with the chosen SSID; uplink coming up | as setup, plus the agent's apply results in `/box/status` | setup |
 | **certificate fetched** | `lego` on the box, over the uplink, DNS-01 with the box's own token | as configured | as setup | setup |
 | **operational** | the agent sees a certificate for `boxName` under `/data/cert` and switches Caddy and the SSID | staff AP, HTTPS under `<boxName>.box.<domain>`, local DNS answers the name | **everything**: the PWA, sync, events, radio, peers, the portal under Settings → Box (with `POST /box/certificate/renew`, admin) | `__Host-bcentral` (Secure, HttpOnly, SameSite=Strict); **the wizard enrolled nobody**: the first browser on `https://<boxName>.box.<domain>` enrols with the admin password ("Enrol this device"), then vouches the rest in with codes |
@@ -493,7 +512,7 @@ Rules that follow from the table:
 - **The first device.** The wizard configures the box and enrols no device: a browser on
   `http://192.168.4.1` has no key store, and the key would belong to the wrong origin. Once the
   box is operational, the first browser to open `https://<boxName>.box.<domain>` enrols with
-  the admin password from the kit label ("Enrol this device"), is an admin, and lets the rest
+  the admin password from the admin card ("Enrol this device"), is an admin, and lets the rest
   in with codes; the same bootstrap is the way back in when every enrolled device is gone. The
   devices list shows that device as let in by the admin password.
 - The certificate is the box's own; it is renewed whenever the box has an uplink (the daily
@@ -525,6 +544,35 @@ Rules that follow from the table:
   association, and 501 on a hub that is not a box. A hub never opens a store with a migration
   it does not know: it exits with one line and changes nothing, which is what ends the trial of
   an older version on newer data.
+- **Backups and takeover (P5-12).** A box copies its data to a USB stick an admin has told it
+  to use: the store, the journal export and the box's own configuration, each encrypted with
+  `age` to the association's backup key, whose public half is `BoxConfig.backups.recipient`
+  and whose private half exists only on the printed admin card — the box cannot read its own
+  copies. `GET /box/backups` is what the agent last saw (the stick, the copies, the last
+  outcome, the next check); `POST /box/backups/now` asks for a copy now (202; 409 `no_stick`,
+  `no_backup_key` or `backup_running`); `POST /box/backups/stick {action: use|forget}` adopts
+  the stick in the port or forgets it, and the agent's refusal is the route's 409
+  (`stick_refused`, `no_stick`). The agent decides hourly: no stick, nothing; newest good copy
+  older than 7 days, a `weekly` copy; the journal changed since the newest copy, an `activity`
+  copy; and a `before-update` copy precedes every update. `BoxStatus.backup` follows it over
+  the `box` event. All three routes are the admin's, 501 on a hub that is not a box.
+  **Takeover** is offered only by a box **in setup mode with the presence window open**, and
+  to nobody else (404 in every other state, 403 `presence_required` while the window is
+  closed): `GET /box/backups/takeover` lists the copies on the stick in the port and hands out
+  a one-time `age` recipient the agent has just made; `POST /box/backups/takeover {copy,
+  boxName, encryptedKey}` carries the backup key encrypted **in the browser** to that
+  recipient (base64 of the `age` file), because the setup wifi is plain HTTP and its
+  passphrase is printed on a card. The hub passes the ciphertext to the agent unread and
+  never logs or stores it. The agent verifies everything before it changes anything — the key
+  decrypts every file, every SHA-256 is the manifest's, the store passes its integrity check
+  and this hub version can open it — and answers 409 `takeover_refused` naming the file when
+  one does not; then it restores `/data`, has the hub rotate its identity (a new `hubId` and
+  key numbered from 1; the dead box's hub device revoked locally, with the successor's row
+  naming it), and becomes operational. No client device is revoked: every enrolled device,
+  session and key in the copy is recognised at once. `BoxStatus.takeover` says from which copy
+  the box was restored, whether every internet hub knows the successor (`announced`), and
+  `oldBoxSeenAt` when an entry of the old box written after the takeover has arrived — the
+  old box is running somewhere and must be switched off.
 - Lost box: on the internet hub, `bcentral box revoke <short>` or `DELETE /admin/devices/{id}`
   of the box's hub device — the row with the box's own `hubId`, the one its entries carry —
   revokes it like any device — its sessions die, nothing it signs is accepted from that moment, the
@@ -584,8 +632,8 @@ YAML; `message` is English for logs; `details` carries the facts (`bytes` and `m
 | 400 | the body does not validate (`invalid_body`, `invalid_field`) — a control character in a text field, or a `pointIds` id that is not a point of the message's incident (`pointer` `/pointIds`), included — or the text is too long |
 | 401 | no session, expired session, revoked device; login failures (`password_required`, `bad_signature`, `bad_nonce`, `stale_time`, `bad_password`) |
 | 403 | the role may not (`admin_role_required`, `hub_role_required`), the CSRF header is missing, the device is not enrolled or is revoked at login, the presence window is closed, a wrong code, a pairing code minted for another box name (`name_mismatch`), a re-enrolment with an invitation not minted for that device (`code_not_for_device`) |
-| 404 | no such id **in this tenant**; `GET /box/config` and `POST /box/apply` on a fresh box with nothing saved; `GET /box/presence` anywhere but a box in setup mode; `GET /box/verify-journal` before the first run since the hub started; `GET /box/updates` before the box has read its releases, and an install of a tag the list does not have |
-| 409 | the state does not allow it (`transmitting`, `delivered_is_final`, `wrong_status`, `already_queued`, `not_queued`, `recipient_has_no_radio`, `contact_not_loadable`, `incident_closed`, `already_paired`, `association_mismatch`, `not_initiator`, `sync_running`, `apply_running`, `renewal_running`, `update_running`, `operation_open`, `cannot_install`) |
+| 404 | no such id **in this tenant**; `GET /box/config` and `POST /box/apply` on a fresh box with nothing saved; `GET /box/presence` anywhere but a box in setup mode; `GET /box/verify-journal` before the first run since the hub started; `GET /box/updates` before the box has read its releases, and an install of a tag the list does not have; `GET /box/backups` before the agent has published its first look at the USB port; the takeover routes anywhere but a box in setup mode |
+| 409 | the state does not allow it (`transmitting`, `delivered_is_final`, `wrong_status`, `already_queued`, `not_queued`, `recipient_has_no_radio`, `contact_not_loadable`, `incident_closed`, `already_paired`, `association_mismatch`, `not_initiator`, `sync_running`, `apply_running`, `renewal_running`, `update_running`, `operation_open`, `cannot_install`, `no_stick`, `no_backup_key`, `backup_running`, `stick_refused`, `takeover_refused`) |
 | 410 | a code that was used or has expired |
 | 413 | the body is too large: 1 MiB on `/sync/entries`, 16 KiB elsewhere |
 | 429 | a rate limit, with `Retry-After`: `rate_limited` (per device, per IP), `locked_out` (failed logins), `invitations_paused` (ten wrong guesses, or the cap on open codes: three per device, ten per association) |

@@ -101,7 +101,7 @@ typed it, not authentication. Per-association accounts on the internet hub are p
 
 **Delivered as a flashable image** for the Raspberry Pi 5 (`bcentral-box-<version>.img.xz`,
 built by CI with pi-gen, written with Raspberry Pi Imager). First boot brings up a setup wifi
-(`BCentral-setup`, passphrase on the kit label) and a **portal** at `http://192.168.4.1` — the
+(`BCentral-setup`, passphrase on the admin card) and a **portal** at `http://192.168.4.1` — the
 same web app in setup mode — where the association's name, the staff wifi, the uplink, the
 staff password and the internet-hub pairing are set. The wizard watches the box's button live
 (a press within ten minutes is the proof of holding the box) and **enrols no device**: a
@@ -109,7 +109,7 @@ browser on `http://192.168.4.1` has no key store. The box then obtains its certi
 switches to operational mode: HTTPS under its name, PWA served, portal reachable under
 Settings → Box for later changes (uplink, peers, certificate renewal, reboot, factory reset).
 The **first device** is the first browser to open `https://<name>`: it chooses "Enrol this
-device" and types the admin password from the kit label; every later device is vouched in
+device" and types the admin password from the admin card; every later device is vouched in
 with a code (`docs/security.md`, "Two passwords"). A host-side **box agent** applies what the
 portal saves (hostapd, dnsmasq, NetworkManager, Caddy) and writes `/data/status.json`; the hub
 container itself never touches the host.

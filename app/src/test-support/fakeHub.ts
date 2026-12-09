@@ -112,6 +112,15 @@ export class FakeHub {
   // The box's updates (P5-11): the list the agent published (without `operationOpen`), whether
   // an operation is open, and what the admin asked for.
   boxUpdates: Record<string, unknown> | null = null;
+  // Backups to the USB stick (P5-12): the list GET /box/backups answers (null: the agent has
+  // published none), what the admin asked for, and — in setup mode — the takeover the agent
+  // offers (null: no stick), every takeover asked for, and the file a refusal names.
+  boxBackups: Record<string, unknown> | null = null;
+  backupNows = 0;
+  readonly stickActions: string[] = [];
+  takeoverOffer: Record<string, unknown> | null = null;
+  readonly takeovers: { copy: string; boxName: string; encryptedKey: string }[] = [];
+  takeoverRefusal: string | null = null;
   operationOpen = false;
   updateChecks = 0;
   readonly updateInstalls: { tag: string; confirmed: boolean }[] = [];
@@ -524,6 +533,40 @@ export class FakeHub {
         return this.error(404, "not_found", "No such id in this association.");
       }
       return { status: 200, body: this.status()["presence"] };
+    }
+    // The takeover from a stick (P5-12): setup mode and the button, no session.
+    if (path === "/box/backups/takeover") {
+      if (this.role !== "box" || this.mode !== "setup") {
+        return this.error(404, "not_found", "No such id in this association.");
+      }
+      if (!(this.status()["presence"] as { open: boolean }).open) {
+        return this.error(403, "presence_required", "Press the box's button.");
+      }
+      if (method === "GET") {
+        return this.takeoverOffer === null
+          ? this.error(404, "no_stick", "No stick with copies is plugged in.")
+          : { status: 200, body: this.takeoverOffer };
+      }
+      const asked = body as { copy: string; boxName: string; encryptedKey: string };
+      this.takeovers.push(asked);
+      if (this.takeoverRefusal !== null) {
+        return this.error(409, "takeover_refused", `${this.takeoverRefusal}: refused`, {
+          file: this.takeoverRefusal,
+        });
+      }
+      this.boxStatus = {
+        ...this.status(),
+        backup: {
+          stick: { present: true, known: false, label: "BACKUP", freeBytes: null },
+          last: null,
+          newestGoodAt: null,
+          nextCheckAt: null,
+          copies: 0,
+          running: true,
+          takeover: { state: "restoring", copy: asked.copy, message: null },
+        },
+      };
+      return { status: 202, body: null };
     }
     if (path === "/auth/me") {
       if (setupSession) {
@@ -1146,6 +1189,52 @@ export class FakeHub {
       }
       this.updateInstalls.push({ tag: release.tag, confirmed });
       return { status: 202, body: null };
+    }
+    if (path.startsWith("/box/backups")) {
+      if (device?.role !== "admin") {
+        return this.error(401, "session_required", "A device session is required here.");
+      }
+      if (this.boxBackups === null) {
+        return this.error(404, "not_found", "The box has published no list yet.");
+      }
+      const stick = this.boxBackups["stick"] as { state: string } | null;
+      if (path === "/box/backups" && method === "GET") {
+        return { status: 200, body: this.boxBackups };
+      }
+      if (path === "/box/backups/now" && method === "POST") {
+        if (this.boxBackups["recipient"] === null) {
+          return this.error(409, "no_backup_key", "This box has no backup key yet.");
+        }
+        if (stick === null || this.boxBackups["known"] !== true) {
+          return this.error(409, "no_stick", "No stick that this box uses is plugged in.");
+        }
+        this.backupNows += 1;
+        return { status: 202, body: null };
+      }
+      if (path === "/box/backups/stick" && method === "POST") {
+        const action = (body as { action: string }).action;
+        this.stickActions.push(action);
+        if (action === "use") {
+          if (stick === null) {
+            return this.error(409, "no_stick", "No stick is plugged in.");
+          }
+          if (stick.state !== "new") {
+            return this.error(409, "stick_refused", "The stick is not one to adopt.");
+          }
+          this.boxBackups = {
+            ...this.boxBackups,
+            known: true,
+            stick: { ...stick, state: "adopted" },
+          };
+        } else {
+          this.boxBackups = {
+            ...this.boxBackups,
+            known: false,
+            stick: stick === null ? null : { ...stick, state: "foreign" },
+          };
+        }
+        return { status: 200, body: this.boxBackups };
+      }
     }
     if (path === "/box/factory-reset" && method === "POST") {
       if (device?.role !== "admin") {

@@ -4,6 +4,7 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  backupChipModel,
   certChipModel,
   clockChip,
   peerLine,
@@ -359,14 +360,37 @@ describe("the update chip", () => {
   });
 });
 
+describe("the backup chip (P5-12)", () => {
+  it("is hidden while there is nothing to say and off a box; warns for an absent stick and an old copy, danger for an old box that is back", () => {
+    expect(backupChipModel(boxFine).visible).toBe(false);
+    expect(backupChipModel({ ...boxFine, backup: null }).visible).toBe(false);
+    const absent = backupChipModel({ ...boxFine, backup: "stickAbsent" });
+    expect(absent).toMatchObject({ visible: true, tint: "warn" });
+    expect(absent.label).toEqual({ key: "chip.backup.stickAbsent" });
+    expect(absent.sentences).toEqual([{ key: "popover.backup.stickAbsent" }]);
+    expect(absent.action?.kind).toBe("openBoxStatus");
+    expect(backupChipModel({ ...boxFine, backup: "stale" })).toMatchObject({
+      visible: true,
+      tint: "warn",
+      label: { key: "chip.backup.stale" },
+    });
+    expect(backupChipModel({ ...boxFine, backup: "oldBox" })).toMatchObject({
+      visible: true,
+      tint: "danger",
+    });
+    expect(backupChipModel({ ...boxFine, onBox: false, backup: "stale" }).visible).toBe(false);
+  });
+});
+
 describe("the cluster", () => {
-  it("lists the seven chips in the bar's order; the calm state on a box shows sync, radio, uplink and clock only", () => {
+  it("lists the eight chips in the bar's order; the calm state on a box shows sync, radio, uplink and clock only", () => {
     const chips = statusChips(allFine);
     expect(chips.map((chip) => chip.id)).toEqual([
       "sync",
       "radio",
       "uplink",
       "cert",
+      "backup",
       "clock",
       "storage",
       "update",

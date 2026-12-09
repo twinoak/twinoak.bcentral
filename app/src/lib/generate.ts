@@ -1,6 +1,6 @@
 // Generated secrets (P4-10, docs/security.md "Two passwords, two roles"): the staff wifi
 // passphrase and the two passwords are generated, never chosen, shown once and printed on the
-// kit label. Four words off a fixed list of plain ASCII words plus a number, joined with
+// kit card. Four words off a fixed list of plain ASCII words plus a number, joined with
 // hyphens — "korrekt-hest-batteri-lygte-7" — so they are typed from paper without ambiguity
 // (no æ ø å, no l/1/I/0/O confusion) and fit every rule at once: the contract's Passphrase
 // (8–63 printable ASCII) and the passwords' 12–128. The randomness is the browser's
