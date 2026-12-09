@@ -1,6 +1,6 @@
 // The box status as the staff read it (P4-10; contract BoxStatus, the agent's blocks of
-// P4-09): one pure rule over the status object — nine blocks (network, power, time, storage,
-// backup, system, radio, certificate, peers), each with its time of measurement and its rows as
+// P4-09): one pure rule over the status object — ten blocks (network, power, time, storage,
+// backup, system, display, radio, certificate, peers), each with its time of measurement and its rows as
 // display strings with their unit; a block whose source the agent did not report reads "not
 // fitted", never an error. Also the chips the bar gets on a box (uplink, certificate, backup), the
 // certificate's state after the wizard, and the 24-hour power sparkline's path. Texts go
@@ -25,6 +25,7 @@ export type BlockId =
   | "storage"
   | "backup"
   | "system"
+  | "display"
   | "radio"
   | "certificate"
   | "peers";
@@ -36,6 +37,7 @@ export const BLOCK_IDS: readonly BlockId[] = [
   "storage",
   "backup",
   "system",
+  "display",
   "radio",
   "certificate",
   "peers",
@@ -45,7 +47,19 @@ export interface StatusRow {
   // The row's word (box.status.row.<key>) and its value with the unit, as shown.
   key: string;
   value: string;
+  // A fact that is wrong on a box (P5-20: swap switched on, the panel's last failure): the
+  // page shows the row as a warning.
+  warn?: boolean;
 }
+
+// The GNSS receiver's state as the firmware reports it (P5-17, `time.gnssFixReason`).
+export const GNSS_FIX_REASONS = [
+  "fix",
+  "searching",
+  "receiver_off",
+  "no_receiver",
+  "not_reported",
+] as const;
 
 export interface StatusTable {
   key: string;
@@ -199,6 +213,18 @@ function networkBlock(status: BoxStatus): StatusBlock {
     });
     rows.push({ key: "uplinkPublicIp", value: text(uplink.publicIp) });
     rows.push({ key: "uplinkSince", value: formatDateTime(uplink.since) });
+    // How often the agent's once-a-minute look had to put the uplink back (P5-05), and what it
+    // did the last time, in the agent's words with its time.
+    if (uplink.reconcileCount !== undefined) {
+      rows.push({ key: "uplinkReconcileCount", value: String(uplink.reconcileCount) });
+      rows.push({
+        key: "uplinkReconcileReason",
+        value:
+          uplink.reconcileReason === null || uplink.reconcileReason === undefined
+            ? t("box.status.none")
+            : `${formatDateTime(uplink.reconciledAt)} · ${uplink.reconcileReason}`,
+      });
+    }
   }
   return block("network", uplink?.at ?? ap?.at ?? interfaces?.[0]?.at, rows, tables);
 }
@@ -249,6 +275,14 @@ function timeBlock(status: BoxStatus): StatusBlock {
         time.companionOffsetSeconds === null || time.companionOffsetSeconds === undefined
           ? t("box.status.none")
           : number(time.companionOffsetSeconds, "s", 3),
+    },
+    {
+      // The firmware's word on its receiver (P5-17), as a sentence; null: no reading.
+      key: "timeGnssFixReason",
+      value:
+        time.gnssFixReason === null || time.gnssFixReason === undefined
+          ? t("box.gnss.reason.none")
+          : t(`box.gnss.reason.${time.gnssFixReason}`),
     },
     { key: "timeGnssFedAt", value: formatDateTime(time.gnssFedAt) },
     { key: "timeGnssOffset", value: number(time.gnssOffsetMs, "ms", 3) },
@@ -341,7 +375,39 @@ function systemBlock(status: BoxStatus): StatusBlock {
     { key: "watchdog", value: yesNo(system.watchdog) },
     { key: "overlayRoot", value: yesNo(system.overlayRoot) },
   ];
+  // The box runs without swap (P5-05): a size above 0 is an image that came out wrong, said
+  // as a warning; 0 or absent says nothing.
+  if (system.swapBytes !== undefined && system.swapBytes > 0) {
+    rows.push({
+      key: "swap",
+      value: t("box.status.swapOn", { size: formatBytes(system.swapBytes, locale) }),
+      warn: true,
+    });
+  }
   return block("system", system.at, rows);
+}
+
+// The e-paper panel (P5-13): the model, what is on the glass, when it was drawn, what a press
+// of the button shows of the wifi, and the panel's last failure as a warning while it is set.
+function displayBlock(status: BoxStatus): StatusBlock {
+  const display = status.display;
+  if (display === undefined) {
+    return notFitted("display");
+  }
+  const rows: StatusRow[] = [
+    { key: "displayModel", value: t(`box.display.model.${display.model}`) },
+    {
+      key: "displayScreen",
+      value:
+        display.screen === null ? t("box.status.none") : t(`box.display.screen.${display.screen}`),
+    },
+    { key: "displayDrawnAt", value: formatDateTime(display.lastDrawnAt) },
+    { key: "displayQr", value: t(`box.display.qr.${display.qr}`) },
+  ];
+  if (display.error !== null && display.error !== undefined && display.error !== "") {
+    rows.push({ key: "displayError", value: display.error, warn: true });
+  }
+  return block("display", display.at, rows);
 }
 
 // Backups to the USB stick (P5-12): the stick, the last run, the newest good copy, and — on a
@@ -520,7 +586,7 @@ export function peerOutcomeText(peer: Peer): string {
   return t("box.peers.failed", { error: peer.lastAttempt.error ?? "" });
 }
 
-// The nine blocks, in the page's order, from the status; every block "not fitted" from null.
+// The ten blocks, in the page's order, from the status; every block "not fitted" from null.
 export function statusBlocks(status: BoxStatus | null): StatusBlock[] {
   if (status === null) {
     return BLOCK_IDS.map(notFitted);
@@ -532,6 +598,7 @@ export function statusBlocks(status: BoxStatus | null): StatusBlock[] {
     storageBlock(status),
     backupBlock(status),
     systemBlock(status),
+    displayBlock(status),
     radioBlock(status),
     certificateBlock(status),
     peersBlock(status),

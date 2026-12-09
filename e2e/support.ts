@@ -98,12 +98,15 @@ export function pairingCode(): string {
 // The box agent is the test: status.json under the box's /data with the uplink flag, written
 // whole and renamed into place as the agent does (contract BoxStatus; sync-protocol.md "One
 // round between hubs": the round runs while `uplink.up` is true, never while it is false).
-export function setUplink(up: boolean): void {
+// `blocks` are more of the agent's blocks for the same file (P5-20: the `time` block, which the
+// hub puts its GNSS reason into).
+export function setUplink(up: boolean, blocks: Record<string, unknown> = {}): void {
   const status = JSON.stringify({
     mode: "operational",
     at: new Date().toISOString(),
     presence: { open: false, until: null },
     uplink: { kind: "ethernet", up, interface: "eth0", at: new Date().toISOString() },
+    ...blocks,
   });
   compose(
     "exec",

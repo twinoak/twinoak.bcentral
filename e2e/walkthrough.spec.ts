@@ -394,7 +394,7 @@ test("7. the fake drops the companion link: both chips disconnected; it returns:
 // protocol version when it connects, so each change of the fake is followed by a dropped link;
 // a fix is `true` only at the second reading that sees it (the firmware's settle time), which
 // is the hub's next minute.
-test("7a. the companion's GNSS: a fix reads true with the reason fix; a searching receiver reads false, searching", async () => {
+test("7a. the companion's GNSS: a fix reads true with the reason fix; a searching receiver reads false, searching — on the hub's API and on the status page's GNSS row", async () => {
   test.setTimeout(300_000);
   type Clock = { gnssFix: boolean | null; gnssFixReason: string } | null;
   const companionClock = () =>
@@ -417,12 +417,26 @@ test("7a. the companion's GNSS: a fix reads true with the reason fix; a searchin
     gnssFixReason: "not_reported",
   });
 
+  // The status page's GNSS row (P5-20) is the hub's reason put into the agent's `time` block:
+  // the test plays the agent and writes one (the uplink stays down, as step 1a left it).
+  setUplink(false, {
+    time: { source: "rtc", stratum: 10, gnssFix: null, at: new Date().toISOString() },
+  });
+  const gnssRow = a.locator('[data-status-row="timeGnssFixReason"]');
+  const expectGnssRow = async (reason: string) => {
+    // A fresh load reads GET /box/status, with the hub's reading of the moment.
+    await a.goto("/#/box/status");
+    await a.reload();
+    await expect(gnssRow).toHaveText(da[`box.gnss.reason.${reason}`]!, { timeout: 30_000 });
+  };
+
   await relink("fix");
   const asked = Date.now();
   // Reported, not yet settled: the reason is there at the first reading.
   await expect
     .poll(async () => (await companionClock())?.gnssFixReason, { timeout: 60_000 })
     .toBe("fix");
+  await expectGnssRow("fix");
   await expect.poll(companionClock, { timeout: 150_000, intervals: [2_000] }).toMatchObject({
     gnssFix: true,
     gnssFixReason: "fix",
@@ -434,6 +448,8 @@ test("7a. the companion's GNSS: a fix reads true with the reason fix; a searchin
     gnssFix: false,
     gnssFixReason: "searching",
   });
+  await expectGnssRow("searching");
+  await a.goto("/#/journal");
 
   // Back to the firmware the rest of the walkthrough runs against.
   await relink("unknown");

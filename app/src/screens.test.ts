@@ -287,6 +287,37 @@ describe("the other screens (P2-04)", () => {
     }
   });
 
+  it("the box's captures are taken and committed at both sizes; the kit label's are gone (P5-20)", () => {
+    // The update card (P5-11), the two cards (P5-12), the backups card, the takeover step, the
+    // power and display cards, the first screen with a stick, a box after a takeover.
+    const captures = [
+      "box-status",
+      "box-settings",
+      "box-updates",
+      "box-backups",
+      "box-backups-refused",
+      "box-display",
+      "box-power",
+      "box-takeover",
+      "cards",
+      "wizard-welcome",
+      "wizard-welcome-stick",
+      "wizard-takeover",
+      "wizard-done",
+    ];
+    const script = readFileSync(join(srcDir, "..", "scripts", "screenshots.mjs"), "utf8");
+    const screens = join(srcDir, "..", "..", "docs", "screens");
+    const files = readdirSync(screens);
+    for (const name of captures) {
+      expect(script, name).toMatch(new RegExp(`Shot\\("${name}"|shot\\("${name}"`));
+      for (const size of ["1280x720", "1440x900"]) {
+        expect(files, `${name}-${size}.png`).toContain(`${name}-${size}.png`);
+      }
+    }
+    expect(files.filter((file) => file.startsWith("label-"))).toEqual([]);
+    expect(files).toContain("cards-A6.pdf");
+  });
+
   it("the transition sheet is gone (P2-05) and the alias block with it", () => {
     expect(existsSync(join(srcDir, "styles/transition.css"))).toBe(false);
     expect(read("app.css")).not.toContain("transition.css");

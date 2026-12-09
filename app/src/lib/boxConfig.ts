@@ -48,6 +48,46 @@ export const DISPLAY_MODELS: readonly DisplayModel[] = [
   "waveshare-5in",
   "waveshare-2in9-v2",
 ];
+// BoxConfig.display.rotation (P5-18): as drawn, or half a turn.
+export const DISPLAY_ROTATIONS: readonly DisplayRotation[] = [0, 180];
+
+// The UPS (P5-13, P5-20): the one choice Settings → Box → Power offers. The Geekworm X1202 and
+// the DFRobot FIT0992 hold GPIO 6 high while their input has power; "other or none" is no pin
+// (`null`: mains or battery is told from the charge's trend). A pin set by hand that is neither
+// is `custom`: shown, never offered as a number, and kept as it is.
+export const UPS_LOSS_GPIO = 6;
+export type UpsChoice = "signal" | "none" | "custom";
+
+export function upsChoice(power: BoxConfig["power"]): UpsChoice {
+  const pin = power?.lossGpio;
+  // Without the block (or the field) the image's default applies: GPIO 6.
+  if (pin === undefined || pin === UPS_LOSS_GPIO) {
+    return "signal";
+  }
+  return pin === null ? "none" : "custom";
+}
+
+// The pin set by hand, or null when the configuration holds one of the two choices.
+export function customGpio(power: BoxConfig["power"]): number | null {
+  return upsChoice(power) === "custom" ? (power?.lossGpio ?? null) : null;
+}
+
+// The power block with the operator's choice; `custom` puts back the pin that was read.
+export function withUps(
+  power: BoxConfig["power"],
+  choice: UpsChoice,
+  readCustom: number | null,
+): BoxConfig["power"] {
+  switch (choice) {
+    case "signal":
+      return { ...power, lossGpio: UPS_LOSS_GPIO };
+    case "none":
+      return { ...power, lossGpio: null };
+    default:
+      return readCustom === null ? power : { ...power, lossGpio: readCustom };
+  }
+}
+
 export const DEFAULT_TIMEZONE = "Europe/Copenhagen";
 export const DEFAULT_DOMAIN = "bcentral.dk";
 
@@ -183,13 +223,12 @@ export interface ConfigDrafts {
   // The e-paper panel (P5-13): the model fitted and whether a press shows the wifi's QR code.
   displayModel: DisplayModel;
   displayShowWifiQr: boolean;
-  // Which way up the panel sits (P5-18): no form edits it yet, so it is carried from the read
-  // to the save like the kept blocks — an Apply of any card must not turn the picture back.
+  // Which way up the panel sits (P5-18), chosen on Settings → Box → Display since P5-20.
   displayRotation: DisplayRotation;
-  // The blocks no form edits (the update repository, P5-11; the backup key's public half and
-  // the retention, P5-12; the UPS's power-loss pin, P5-13), carried from the read to the save
-  // so that an Apply of any card does not drop them: PUT /box/config replaces the whole
-  // configuration.
+  // The blocks no field binds to (the update repository, P5-11; the backup key's public half
+  // and the retention, P5-12; the UPS's power-loss pin, P5-13 — set through `withUps` by the
+  // Power card since P5-20), carried from the read to the save so that an Apply of any card
+  // does not drop them: PUT /box/config replaces the whole configuration.
   kept: Pick<BoxConfig, "updates" | "backups" | "power">;
 }
 

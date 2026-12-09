@@ -56,6 +56,7 @@
   const scan = $derived(wizard.wifiScan());
   const applyPhase = $derived(wizard.applyPhase());
   const certState = $derived(wizard.certState());
+  const stick = $derived(wizard.stick());
 
   onMount(() => {
     void wizard.start();
@@ -98,8 +99,9 @@
   const chosen = $derived(takeover.copy());
   const takeoverError = $derived(takeover.error());
 
-  function copyTime(copy: BackupCopy): string {
-    return new Date(copy.at).toLocaleString(language(), {
+  function copyTime(copy: Pick<BackupCopy, "at"> | { newestAt: string }): string {
+    const at = "at" in copy ? copy.at : copy.newestAt;
+    return new Date(at).toLocaleString(language(), {
       dateStyle: "medium",
       timeStyle: "short",
     });
@@ -181,6 +183,38 @@
           <p class="msg" role="status" data-presence="unknown">
             <Icon name="update" />{t("box.wizard.welcome.waitingBox")}
           </p>
+        {/if}
+        {#if stick.kind !== "unknown"}
+          <!-- The USB stick, before the takeover step is opened (P5-20): an adopted stick, how
+               many copies it holds and the newest one's time. -->
+          <div class="stick-line">
+            <p
+              class="msg"
+              class:msg-ok={stick.kind === "copies"}
+              class:msg-warn={stick.kind === "refused" || stick.kind === "unusable"}
+              role="status"
+              data-wizard-stick={stick.kind}
+            >
+              <Icon name={stick.kind === "refused" ? "warning" : "storage"} />{stick.kind ===
+              "copies"
+                ? t("box.wizard.welcome.stick.copies", {
+                    n: stick.count,
+                    at: copyTime(stick),
+                    box: stick.boxName,
+                  })
+                : t(`box.wizard.welcome.stick.${stick.kind}`)}
+            </p>
+            {#if presenceOpen === true}
+              <button
+                type="button"
+                class="btn btn-compact"
+                onclick={() => void wizard.readStick()}
+                data-wizard-stick-read
+              >
+                <Icon name="retry" />{t("box.wizard.welcome.stick.read")}
+              </button>
+            {/if}
+          </div>
         {/if}
         {#if !wizard.loggedIn()}
           <div class="field">
@@ -358,6 +392,7 @@
               class="btn"
               disabled={takeoverPhase === "sending"}
               onclick={() => takeover.cancel()}
+              data-takeover-back
             >
               {t("box.wizard.back")}
             </button>
@@ -872,6 +907,13 @@
     display: flex;
     flex-direction: column;
     gap: var(--s-3);
+  }
+
+  .stick-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s-2) var(--s-3);
   }
 
   .step h3 {

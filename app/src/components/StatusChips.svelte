@@ -100,6 +100,7 @@
         stats: sync.stats(),
         peer: peerLine,
         reloadForHub: hubReload.needed(),
+        boxSwitched: boxPortal.switched(),
       },
       radio: {
         availability: hubRadio.availability(),

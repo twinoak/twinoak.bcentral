@@ -138,6 +138,15 @@ describe("the sync chip", () => {
     expect(syncChip({ ...syncLive, phase: "syncing" }).action).toBeNull();
     expect(syncChip({ ...syncLive, phase: "syncing" }).label).toEqual({ key: "sync.syncing" });
     expect(syncChip({ ...syncLive, phase: "setup" }).tint).toBe("warn");
+    expect(syncChip({ ...syncLive, phase: "setup" }).label).toEqual({ key: "sync.setup" });
+  });
+
+  it("the wizard's done screen: once the box has switched the bar no longer says in setup (P5-20)", () => {
+    const done = syncChip({ ...syncLive, phase: "setup", boxSwitched: true });
+    expect(done.label).toEqual({ key: "sync.switched" });
+    expect(done.tint).toBe("neutral");
+    expect(done.sentences).toEqual([{ key: "popover.sync.switched" }]);
+    expect(done.action).toBeNull();
   });
 
   // The box's own round with the internet hub (P4-12).
