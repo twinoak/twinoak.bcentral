@@ -1,0 +1,28 @@
+﻿# P5-16 attempt 1 - exit 0 - 47 min - model default - session 2c82f36a-40c3-4e46-b5ae-1698d5953180 - turns 427 - cost USD 29.001446199999993 - models used: claude-fable-5-2
+
+P5-16 is done and committed as `330ed05` on `task/P5-16-sync-client-second-round`; nothing is merged or pushed, and the tree is clean.
+
+**One finding you should read first:** the app did not start under the hub's CSP in a real browser. Ajv compiles schemas with `new Function`, which `script-src 'self'` refuses, so the page stayed blank. Every earlier e2e context bypassed CSP, which is why nobody saw it. I fixed it without loosening the CSP: the journal validators are now compiled at build time by a Vite plugin in `app/vite.config.ts`, and a test in `schema.test.ts` keeps schema compilation out of the browser.
+
+**Verify, final run:**
+- **App:** check 0 errors, lint clean, 83 files / 832 tests passed.
+- **Hub:** format clean, build with 0 warnings, 427 tests passed.
+- **e2e:** 25 passed in 3.4 min. Step 12c's log shows the CSP refusal before the reload, the internet hub answering 200 after it, and B live via the internet hub 1062 ms after the box stopped.
+- **Contract lint:** valid.
+
+Everything in Scope is built.
+
+**Contract change:** the push answer gained a required `stamped` list (`StampedObject`) in `sync-api.openapi.yaml`, and `sync-protocol.md` describes it and the reload behaviour.
+
+**Things that differ from what you might expect:**
+- The client finds out its page may not reach a hub by asking the browser: one credential-less GET to each announced hub's identity document per page load. The report asks whether that is acceptable.
+- Reload first replaces the service worker's cached `index.html`, because the cached copy carries the old CSP header.
+- The band sits between the bar and the page, so the shell test's "nothing between bar and main" rule now allows exactly the notices.
+- Only e2e context B runs with CSP enforced; the others still bypass it.
+- The board's self-reload is covered by unit tests only.
+
+Both are in the report's follow-ups, along with inline `style` use in several components that `style-src 'self'` may refuse (not checked).
+
+The report is `tasks/phase-5/reports/P5-16.md`, with the rejected-list and reload-notice screenshots from `docs/screens/`. The e2e stack is down; the two containers still running (`mm82full`, `meshmaster-db-1`) are not from this run.
+
+## stderr
