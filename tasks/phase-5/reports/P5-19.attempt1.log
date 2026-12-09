@@ -1,0 +1,37 @@
+﻿# P5-19 attempt 1 - exit 0 - 50 min - model default - session 080961db-2de6-46ac-a4dc-543581a9e0d7 - turns 330 - cost USD 28.839790999999995 - models used: claude-fable-5-2
+
+P5-19 is built and committed as `6d0d5bd` on `task/P5-19-updates-and-backups-second-round`; nothing is merged or pushed, and the tree is clean. All four verify commands pass, but everything ran against fakes, fixtures and containers only ÔÇö no real stick, scan, power cut or release.
+
+| Verify command | Result |
+| --- | --- |
+| `box/check.sh` | exit 0, all passed (the agent's 296 tests inside it) |
+| `dotnet format --verify-no-changes` | exit 0 |
+| `dotnet build -warnaserror` | exit 0, 0 warnings |
+| `dotnet test` | 444 passed, 0 failed |
+| `npm run check` (app) | 0 errors, 0 warnings |
+| `npm run test` (app) | exit 0 |
+| `npm run e2e` | 26 passed |
+
+The e2e run was started in the background and waited for with a foreground poll, as in earlier tasks.
+
+What the six scope items came to:
+
+- **Audit log:** the hub writes `box_update_started`, `box_update_committed` and `box_update_rolled_back` once per update record, with no journal entry.
+- **Reason codes:** one table of 26 codes in the agent, held equal to the contract's enum by a test. The trust root has its own code and names the host. The portal shows the box's sentence for a code it has no translation for, instead of the key.
+- **SuperSpeed:** a stick at 5000 Mbit/s or more is refused and never mounted; the portal says to move it to a black port, in English and Danish.
+- **Staged takeover:** a cut before the marker leaves the box as it was, and a cut at or after it leaves the box fully restored. The test stopped at 29 points and brought the box back two ways; no stop gave a third state. The table is in the report.
+- **Old box on wifi:** scanned for every five minutes for 14 days after a takeover; a sighting raises the existing "Old box is back" chip and shows the access point's address.
+- **Docs:** `docs/restore.md`, `docs/security.md` and `docs/box-hardware.md` are updated, and `docs/manual-acceptance.md` has nine new `[P5-19]` lines, all pending.
+
+Things you should know before merging:
+
+- **A failed download is logged as `box_update_rolled_back`.** I counted every started update that was not kept as rolled back, with the code telling them apart; the report asks whether you want a fourth event instead.
+- **The power-cut test does not model lost unsynced writes.** It ends a process on a running kernel, so only the three manual power-pull lines test the real disk.
+- **The scan fixtures are hand-written** after `iw`'s format, and the old box is recognised by network name alone, so a neighbour's access point with the same name would raise the chip.
+- **The trust-root code is read from cosign's error text**, since cosign has no exit code for it.
+- **The new hub audit test was not run in the 2-CPU container loop.** It waits on the status watcher's poll and passed in the three full local runs it was part of.
+- **23 of the 26 reason codes have no translation yet**, so the portal shows the box's English sentence for them, also in Danish, until P5-21.
+
+The `meshmaster-db-1` container still running is another project's; I left it alone. The report is `tasks/phase-5/reports/P5-19.md`.
+
+## stderr
