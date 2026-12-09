@@ -176,6 +176,17 @@ left without a task is in `tasks/phase-5/FOLLOWUPS.md`. Same folder, same comman
 | P5-21 | Strings, second pass: plural forms in `t()`, the six unclear English strings, one name for each of the two cards, Danish for everything phase 5 added, the update reasons translated, the display in Danish or English | P5-16, P5-20 | Opus |
 | P5-22 | CI and dependencies: one Node version, Dependabot on every pinned image, the image job checks its disk, a run-log push builds nothing and is still scanned | — | Opus |
 
+### Third round — what the second round's reports left (planned 2026-12-09)
+
+P5-14 … P5-22 ran on 2026-12-09, all green on GitHub. Their reports' follow-ups are three
+tasks; the assumptions are rows 4.29–4.38 of `docs/open-questions.md`.
+
+| Task | Delivers | Depends on | Model |
+|---|---|---|---|
+| P5-23 | The whole app under the hub's real Content-Security-Policy: no test bypasses the header, any refusal by the browser fails the run, every screen opened under it, inline styles gone, the setup portal's header, and one smoke spec in WebKit and Firefox | — | default |
+| P5-24 | Defects from the second round: the update's audit row written once and complete (a test that failed on GitHub's runner), `box_update_failed`, one sign for clock offsets, `syncing` under the lock, refused entries not offered again and kept across a reload, the old box recognised by its BSSID, `provision.sh`'s port 80 through `box-apt` | — | default |
+| P5-25 | Leftovers: the wizard shows the TXT record, the takeover step's header, the Hubs table at 1280 px, `previousBoxName`, every count with two forms, the screenshots redone in full, tags on the digest pins, the list of routes that answer without a session held against the contract | P5-23, P5-24 | Opus |
+
 ## Phase 5b — more than one association (after the hardware acceptance and the next drill)
 
 Accounts and data separation on the internet hub; a second box at one table (the single-writer

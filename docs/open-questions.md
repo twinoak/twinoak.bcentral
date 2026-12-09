@@ -134,6 +134,19 @@ only the real box answers (they are lines in `docs/manual-acceptance.md`).
 | 4.26 | Which display goes in the box: the Waveshare 5", the 4.26", or the LilyGo T5 4.7" already in the drawer? (maintainer, 2026-12-09) | Drivers for the Waveshare 5" and 2.9" | **Undecided; nothing in this round depends on it.** A T5 is a small computer of its own and needs a firmware and a serial link — a task of its own when chosen |
 | 4.27 | Should a push that only adds a line to the run log start CI? (2026-12-09: `run-all.ps1` pushes after every outcome) | Four workflows per run-log commit | **No build or test for a push that changes only `RUN-LOG.md` and attempt logs; the secret scan still runs on every push** (P5-22) |
 | 4.28 | One Node version (P5-09) | The hub image builds the app on 26, CI tests on 22 | **26 everywhere, from one `.node-version` file**; if a tool does not run on 26, the highest version on which everything does (P5-22) |
+| 4.29 | An update that never reached the trial boot (refused, a failed download, a bad signature): which audit event? (P5-19) | `box_update_rolled_back` with the reason code | **A fourth event, `box_update_failed`**; rolled back is only a trial boot that was undone (P5-24) |
+| 4.30 | `time.gnssOffsetMs` and `companionOffsetSeconds` have opposite signs for the same fact (P5-18) | The first copies chrony's sign, the second is positive when the companion is ahead | **One convention: positive means the other clock is ahead of the box's**, in both fields (P5-24) |
+| 4.31 | The old box is recognised on the wifi by its SSID alone; a neighbour's network with the same name would raise the warning (P5-19) | SSID | **By the BSSID carried in the backup's manifest**; the SSID alone raises nothing (P5-24) |
+| 4.32 | `receiver_off` covers a GNSS receiver switched off and one asleep between two periodic acquisitions (P5-17) | One word | **Kept**: the kit does not use periodic mode |
+| 4.33 | The pairing card offers a second way out for a box with a journal: the internet hub takes the box's id by hand, which deletes the internet hub's store (P5-15) | Offered on the card | **Off the card**, in `docs/manual-acceptance.md` only: "export, factory reset, pair first" is the way the portal names (P5-25) |
+| 4.34 | The chip for a backup stick in a blue port: for everyone at the table, or admins only? (P5-19) | Everyone | **Kept**: whoever sits at the box can move the stick |
+| 4.35 | One request without credentials to every announced hub at every page load, to learn whether the page's CSP lets it through (P5-16) | Done at every load | **Kept**: a few hundred bytes, and it is what makes the Reload notice appear before a failover is needed |
+| 4.36 | The e2e harness runs Chromium only; the iPads run Safari (P5-16) | Chromium | **One smoke spec in WebKit and Firefox under the hub's real header**; the full suite stays on Chromium (P5-23) |
+| 4.37 | After an adoption the box's newer password hashes replace the internet hub's (P5-15; P4-11's rule, the newest wins) | The wizard's passwords become the association's on the internet hub | **Kept for the first box**: that is how the association's passwords get there. A second box joining an association that has passwords is phase 5b's question |
+| 4.38 | Dependabot proposed vite 8 alone, which does not install beside the Svelte plugin (#31, 2026-12-09) | One pull request per package | **vite, its plugins and vitest are one group** in `.github/dependabot.yml` (done by hand, 2026-12-09) |
+
+Rows 4.29–4.38 were added the same evening from the second round's own reports; their tasks are
+P5-23 … P5-25.
 
 Left where they are, with no task (each is a line in `tasks/phase-5/FOLLOWUPS.md`): the peer
 pull's watermark with a second box (phase 5b), keeping the verification report across a hub

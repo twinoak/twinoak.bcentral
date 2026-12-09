@@ -36,6 +36,10 @@ updates:
       eslint-stack:
         patterns: ["eslint", "eslint-*", "typescript-eslint", "@typescript-eslint/*", "svelte-eslint-parser"]
         update-types: ["minor", "patch"]
+      # vite, its plugins and vitest move together, majors included: a major of one alone does
+      # not install (#31, 2026-12-09: vite 8 beside @sveltejs/vite-plugin-svelte 6).
+      vite-stack:
+        patterns: ["vite", "vite-plugin-*", "@sveltejs/vite-plugin-svelte", "vitest", "@vitest/*"]
   - package-ecosystem: npm
     directory: /contract
     schedule:
