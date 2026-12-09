@@ -45,7 +45,14 @@ public sealed record PushResult(
     // The incidents and register entries stored under the hub's own stamp (a client's push,
     // P5-02): what the client sent as updatedAt and what the hub wrote instead.
     public IReadOnlyList<StampedObject> Stamped { get; init; } = [];
+
+    // Every incident and register entry of a client's push that the hub holds afterwards —
+    // accepted or known — with the stamp it holds it under (P5-16: the answer's `stamped`, so
+    // the client's copy takes the hub's stamp). Empty for a hub's push: its stamps are kept.
+    public IReadOnlyList<HeldObject> Held { get; init; } = [];
 }
+
+public sealed record HeldObject(string Kind, string Id, string UpdatedAt);
 
 public sealed record StampedObject(string Kind, string Id, string ClientUpdatedAt, string HubUpdatedAt);
 
@@ -94,6 +101,7 @@ public static class Union
         var acceptedRegister = new List<JsonObject>();
         var acceptedEntries = new List<JsonObject>();
         var stamped = new List<StampedObject>();
+        var held = new List<HeldObject>();
 
         foreach (var incident in Objects(envelope, "incidents", RejectKinds.Incident, rejected))
         {
@@ -110,10 +118,15 @@ public static class Union
                         if (stamp is not null)
                         {
                             stamped.Add(Stamped(RejectKinds.Incident, incident, upsert.Stored!));
+                            held.Add(Held(RejectKinds.Incident, upsert.Stored!));
                         }
                         break;
                     case UpsertOutcome.Known:
                         known++;
+                        if (stamp is not null)
+                        {
+                            held.Add(Held(RejectKinds.Incident, upsert.Stored!));
+                        }
                         break;
                     case UpsertOutcome.DrillChanged:
                         rejected.Add(new RejectedObject(Fields.RequireString(incident, "id"), RejectKinds.Incident, RejectReasons.InvalidSchema, "/drill"));
@@ -141,10 +154,15 @@ public static class Union
                         if (stamp is not null)
                         {
                             stamped.Add(Stamped(RejectKinds.Register, entry, upsert.Stored!));
+                            held.Add(Held(RejectKinds.Register, upsert.Stored!));
                         }
                         break;
                     case UpsertOutcome.Known:
                         known++;
+                        if (stamp is not null)
+                        {
+                            held.Add(Held(RejectKinds.Register, upsert.Stored!));
+                        }
                         break;
                     default:
                         throw new InvalidOperationException("a register entry has no drill flag");
@@ -195,7 +213,12 @@ public static class Union
             }
         }
 
-        return new PushResult(accepted, known, rejected, acceptedIncidents, acceptedRegister, acceptedEntries) { Stamped = stamped };
+        return new PushResult(accepted, known, rejected, acceptedIncidents, acceptedRegister, acceptedEntries) { Stamped = stamped, Held = held };
+    }
+
+    private static HeldObject Held(string kind, JsonObject stored)
+    {
+        return new HeldObject(kind, Fields.RequireString(stored, "id"), Fields.RequireString(stored, "updatedAt"));
     }
 
     private static StampedObject Stamped(string kind, JsonObject sent, JsonObject stored)

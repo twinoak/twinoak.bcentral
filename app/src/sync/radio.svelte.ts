@@ -53,6 +53,9 @@ export interface SendAllResult {
 export interface HubRadioDeps {
   // The active hub's client, or null while none is reachable.
   client: () => HubClient | null;
+  // Whether the active hub wants a login first (P5-16: the sync client stopped at the password
+  // or the enrol card). The radio is then not known, whatever the last state said.
+  loggedOut?: () => boolean;
   store: () => Promise<JournalStore>;
   // The sync client's flush (P5-01): what was written here a moment ago is pushed, and the
   // push waited for, before the hub is asked to act on it. Absent, nothing is waited for.
@@ -313,10 +316,12 @@ export function createHubRadio(deps: HubRadioDeps): HubRadio {
   }
 
   return {
-    // With no hub to ask there is no radio, whatever the last answer was.
-    availability: () => (deps.client() === null ? "offline" : availability),
-    state: () => state,
-    queue: () => state?.queue ?? null,
+    // With no hub to ask there is no radio, whatever the last answer was; and without a session
+    // on the hub nothing is known of its radio (P5-16): the last state seen is not shown.
+    availability: () =>
+      deps.client() === null ? "offline" : deps.loggedOut?.() === true ? "loggedOut" : availability,
+    state: () => (deps.loggedOut?.() === true ? null : state),
+    queue: () => (deps.loggedOut?.() === true ? null : (state?.queue ?? null)),
     radioHubUrl: () => radioHubUrl,
     elapsedMs: (nowMs) =>
       state === null || state.lastHeardAt === null

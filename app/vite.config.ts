@@ -1,5 +1,10 @@
 import { execSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import Ajv2020 from "ajv/dist/2020.js";
+import standalone from "ajv/dist/standalone/index.js";
+import addFormats from "ajv-formats";
+import type { Plugin } from "vite";
 import { defineConfig } from "vitest/config";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { VitePWA } from "vite-plugin-pwa";
@@ -53,6 +58,64 @@ function hubProxy(
   );
 }
 
+// The contract's validators as a module (P5-16; src/store/schema.ts imports it): ajv compiles
+// contract/journal.schema.json here, when Vite builds, serves or tests the app, and hands over
+// the validators as source. The browser gets functions, not a compiler: ajv compiles by making
+// a function out of a string, which the hub's Content-Security-Policy (`script-src 'self'`,
+// no `unsafe-eval`) forbids.
+//
+// ajv writes the helpers it needs as `require("…")`; each becomes an import of the file. What
+// an import of a CommonJS file gives differs — Node hands over `module.exports` as the
+// default, a bundle the namespace itself — so `commonJs` takes whichever is the `exports`.
+const VALIDATORS_ID = "virtual:journal-validators";
+const VALIDATORS_RESOLVED = `\0${VALIDATORS_ID}`;
+const SCHEMA_PATH = fileURLToPath(new URL("../contract/journal.schema.json", import.meta.url));
+
+function validatorsSource(): string {
+  const schema = JSON.parse(readFileSync(SCHEMA_PATH, "utf8")) as { $id: string };
+  const ajv = new Ajv2020({ allErrors: true, code: { source: true, esm: true } });
+  addFormats(ajv);
+  ajv.addSchema(schema);
+  const standaloneCode =
+    (standalone as unknown as { default?: typeof standalone }).default ?? standalone;
+  const code = standaloneCode(ajv, {
+    validateEnvelope: schema.$id,
+    validateIncident: `${schema.$id}#/$defs/incident`,
+    validateRegisterEntry: `${schema.$id}#/$defs/registerEntry`,
+    validateJournalEntry: `${schema.$id}#/$defs/journalEntry`,
+  });
+  const imports: string[] = [];
+  const body = code.replace(/require\("([^"]+)"\)/g, (_match, name: string) => {
+    const local = `required${imports.length}`;
+    const file = name.endsWith(".js") ? name : `${name}.js`;
+    imports.push(
+      `import * as ${local}Module from ${JSON.stringify(file)};\nconst ${local} = commonJs(${local}Module);`,
+    );
+    return local;
+  });
+  return [
+    "const commonJs = (ns) => (ns.default && ns.default.__esModule ? ns.default : ns);",
+    ...imports,
+    body,
+  ].join("\n");
+}
+
+function journalValidators(): Plugin {
+  return {
+    name: "bcentral-journal-validators",
+    resolveId(id) {
+      return id === VALIDATORS_ID ? VALIDATORS_RESOLVED : null;
+    },
+    load(id) {
+      if (id !== VALIDATORS_RESOLVED) {
+        return null;
+      }
+      this.addWatchFile(SCHEMA_PATH);
+      return validatorsSource();
+    },
+  };
+}
+
 export default defineConfig({
   // The hub serves the app at its root (P5-03; the Pages path of phases 0-3 is gone), so the
   // build, the preview and the dev server all live at "/".
@@ -63,6 +126,7 @@ export default defineConfig({
     __APP_BUILT_AT__: JSON.stringify(new Date().toISOString()),
   },
   plugins: [
+    journalValidators(),
     svelte(),
     VitePWA({
       // A new service worker waits until the operator clicks "reload" (lib/updates.svelte.ts);

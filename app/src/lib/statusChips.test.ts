@@ -113,12 +113,25 @@ describe("the sync chip", () => {
     expect(chip.action?.kind).toBe("syncNow");
   });
 
-  it("logged out: warn with Log in as the action; a rejected count is a sentence of its own", () => {
+  it("logged out: warn with Log in as the action; a rejected count is no sentence — the popover draws it as the button that opens the list (P5-16)", () => {
     const chip = syncChip({ ...syncLive, phase: "loggedOut" });
     expect(chip.tint).toBe("warn");
     expect(chip.action?.kind).toBe("login");
     const rejected = syncChip({ ...syncLive, stats: { ...syncLive.stats, rejected: 2 } });
-    expect(rejected.sentences).toContainEqual({ key: "sync.rejected", params: { n: 2 } });
+    expect(rejected.sentences.map((s) => s.key)).toEqual(["popover.sync.live.box", "sync.numbers"]);
+  });
+
+  it("a hub the page was not loaded with (P5-16): the popover says to reload, in every phase with a hub, until the reload", () => {
+    const reload = { key: "sync.reloadForHub" };
+    for (const phase of ["live", "stale", "syncing", "unreachable", "loggedOut"] as const) {
+      expect(syncChip({ ...syncLive, phase, reloadForHub: true }).sentences).toContainEqual(reload);
+      expect(syncChip({ ...syncLive, phase, reloadForHub: false }).sentences).not.toContainEqual(
+        reload,
+      );
+    }
+    // Before the numbers: it is the first thing to know.
+    expect(syncChip({ ...syncLive, reloadForHub: true }).sentences[1]).toEqual(reload);
+    expect(syncChip(syncLive).sentences).not.toContainEqual(reload);
   });
 
   it("syncing and setup have no action", () => {
@@ -236,9 +249,16 @@ describe("the radio chip (the hub's radio)", () => {
     expect(chip.tint).toBe("danger");
     expect(chip.label).toEqual({ key: "radio.status.disconnected" });
     expect(chip.sentences).toEqual([{ key: "popover.radio.offline" }]);
-    expect(radioChip({ ...radioFine, availability: "loggedOut" }).sentences).toEqual([
-      { key: "popover.radio.loggedOut" },
-    ]);
+  });
+
+  it("without a session the radio is not known (P5-16): grey 'Radio', never the last state seen, nothing to open", () => {
+    // The inputs still say "connected, heard 3 min ago": none of it is shown.
+    const chip = radioChip({ ...radioFine, availability: "loggedOut" });
+    expect(chip.tint).toBe("neutral");
+    expect(chip.label).toEqual({ key: "radio.status.unknown" });
+    expect(chip.detail).toBeNull();
+    expect(chip.sentences).toEqual([{ key: "popover.radio.loggedOut" }]);
+    expect(chip.action).toBeNull();
   });
 
   it("before the hub has said anything: grey and short", () => {

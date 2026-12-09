@@ -794,7 +794,7 @@ describe("the journal screen", () => {
     expect(read("pages/QueuePage.svelte")).toContain("hubRadio.retry(id)");
     // The login gate in App.svelte, the two cards, the read-only journal.
     const app = read("App.svelte");
-    expect(app).toContain('{#if authPhase === "enrol"}');
+    expect(app).toContain('{#if authPhase === "enrol" || newDevice}');
     expect(app).toContain("<EnrolCard />");
     expect(app).toContain("<LoginCard />");
     expect(app).toContain('authPhase === "setup"');

@@ -64,7 +64,7 @@
     type PointView,
   } from "../store/journalView.ts";
   import type { Incident, JournalEntry, RegisterEntry } from "../store/types.ts";
-  import { auth, boxPortal, hubRadio, hubTime, onBox, sync } from "../sync/index.ts";
+  import { auth, boxPortal, hubRadio, hubReload, hubTime, onBox, sync } from "../sync/index.ts";
 
   let incidents: Incident[] = $state([]);
   let openIds: ReadonlySet<string> = $state.raw(new Set());
@@ -217,6 +217,19 @@
 
   // The hub's time needs nothing from this page (P5-01): every heartbeat of the stream carries
   // it and sync/index.ts hands it to hubTime.
+
+  // The board loads itself again when the hub list gains a hub the page was not loaded with
+  // (P5-16, lib/hubReload.svelte.ts): nobody stands at the wall to press a button, and until
+  // the reload the browser refuses the page that hub. Not while a card is up — someone may be
+  // typing the code or the password — and only once the hub has served the document afresh;
+  // when it has not, the 10 s tick asks again.
+  $effect(() => {
+    void agesMs;
+    if (!hubReload.needed() || authPhase === "enrol" || authPhase === "password") {
+      return;
+    }
+    void hubReload.reloadWhenFresh();
+  });
 
   // The size on the root while the board is shown (tokens.css), re-read when the hash changes.
   $effect(() => {
@@ -478,7 +491,7 @@
   {/if}
 
   <!-- Getting in (P4-06): the projector's browser is a client like any other. -->
-  {#if authPhase === "enrol"}
+  {#if authPhase === "enrol" || auth.newDevice() !== null}
     <div class="board-gate"><EnrolCard /></div>
   {:else if authPhase === "password"}
     <div class="board-gate"><LoginCard /></div>

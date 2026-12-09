@@ -69,6 +69,9 @@ export interface AuthDeps {
   // The origin the stored device id was enrolled on (settings.enrolledOn), for the re-enrolment
   // rule below; absent, the own origin.
   enrolledOn?: () => string | null;
+  // The name the stored device id was enrolled under (settings.deviceName), for the enrol
+  // card's "this browser is now a new device" (P5-16); absent, no name.
+  deviceName?: () => string;
   setEnrolled: (deviceId: string, origin: string, deviceName: string) => void;
   now: () => number;
   // The announced hub list, remembered across starts (so the list is there when the own
@@ -87,6 +90,16 @@ export interface Invitation {
   expiresAt: string;
   // The device the code was minted for (P5-10): whoever enrols with it becomes that device.
   forDeviceId?: string;
+}
+
+// An enrolment that gave this browser another device id than the one it held (P5-16, P5-10's
+// follow-up): its code was for nobody, or the hub did not know the old id. The browser is a new
+// device under `name`; the old one, `previousName`, is still in the devices list.
+export interface NewDeviceNotice {
+  previousId: string;
+  previousName: string;
+  id: string;
+  name: string;
 }
 
 export interface Auth {
@@ -126,6 +139,13 @@ export interface Auth {
   // Called when a request answered 401 on `origin`: the session is gone; the next
   // ensureSession makes a new one (or shows the card).
   sessionLost(origin: string): void;
+  // /auth/me of `origin` read again (P5-16): one request, so the hub list follows a pairing at
+  // once. Changes nothing when the hub does not answer or there is no session on it.
+  refreshMe(origin: string): Promise<void>;
+  // Set by an enrolment that made this browser a new device although it held an id (P5-16):
+  // the enrol card stays, in its done state, until the operator has read it.
+  newDevice(): NewDeviceNotice | null;
+  dismissNewDevice(): void;
 }
 
 function isMe(value: unknown): value is Me {
@@ -170,6 +190,7 @@ export function createAuth(deps: AuthDeps): Auth {
   let hubs: HubLink[] = $state.raw(parseHubs(deps.readHubs()));
   const sessions = new Map<string, Me>();
   let sessionsVersion = $state(0);
+  let newDevice: NewDeviceNotice | null = $state.raw(null);
 
   function show(
     next: AuthPhase,
@@ -327,6 +348,21 @@ export function createAuth(deps: AuthDeps): Auth {
     return await ensureSession(deps.origin);
   }
 
+  async function refreshMe(origin: string): Promise<void> {
+    let me: unknown;
+    try {
+      me = await deps.client(origin).get("/auth/me");
+    } catch (error) {
+      if (error instanceof HubUnreachableError || error instanceof HubRequestError) {
+        return;
+      }
+      throw error;
+    }
+    if (isMe(me) && me.authenticated && me.mode !== "setup") {
+      remember(origin, me);
+    }
+  }
+
   // POST /auth/enroll with one of the two proofs; the id the hub minted — or kept.
   //
   // Key rotation (P4-16, contract/sync-protocol.md "Signatures"): a browser whose key store was
@@ -349,6 +385,7 @@ export function createAuth(deps: AuthDeps): Auth {
     const store = await deps.store();
     const existing = await loadDeviceKey(store, deps.subtle);
     const heldId = deps.deviceId();
+    const heldName = deps.deviceName?.() ?? "";
     const enrolledOn = deps.enrolledOn?.() ?? origin;
     const keepId = existing === null && heldId !== "" && enrolledOn === origin ? heldId : null;
     const deviceKey = existing ?? (await createDeviceKey(store, deps.subtle));
@@ -372,6 +409,12 @@ export function createAuth(deps: AuthDeps): Auth {
       answer = (await client.post("/auth/enroll", body)) as typeof answer;
     }
     deps.setEnrolled(answer.deviceId, origin, deviceName);
+    // Another id than the one this browser held (P5-16): it is a new device now, and the card
+    // says so with both names; the old device is still in the list.
+    newDevice =
+      heldId !== "" && answer.deviceId !== heldId
+        ? { previousId: heldId, previousName: heldName, id: answer.deviceId, name: deviceName }
+        : null;
     return answer.deviceId;
   }
 
@@ -510,5 +553,10 @@ export function createAuth(deps: AuthDeps): Auth {
     createInvitation,
     logout,
     sessionLost,
+    refreshMe,
+    newDevice: () => newDevice,
+    dismissNewDevice: () => {
+      newDevice = null;
+    },
   };
 }

@@ -9,7 +9,9 @@
 // The browser is Chromium: Playwright's own download when installed (CI: `npx playwright
 // install --with-deps chromium`), else the channel run.mjs found (Edge or Chrome); the hub's
 // CSP has no `unsafe-inline`, which stops Playwright's helper scripts and not the app, so the
-// contexts bypass it. Danish, like the staff's browsers. The box and the internet hub are
+// contexts bypass it — all but the walkthrough's B (P5-16), whose browser enforces the page's
+// policy as a real one does: step 12c is about what that policy refuses. Danish, like the
+// staff's browsers. The box and the internet hub are
 // `https://e2e.box.bcentral.localhost:8080` and `https://hub.bcentral.localhost:8443` (P5-07) with the
 // harness's self-signed certificate: a browser resolves *.localhost to 127.0.0.1, where the
 // compose stack publishes the ports, and the contexts accept the certificate.

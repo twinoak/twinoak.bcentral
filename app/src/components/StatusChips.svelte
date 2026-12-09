@@ -28,7 +28,9 @@
   } from "../lib/statusChips.ts";
   import { updater } from "../lib/updates.svelte.ts";
   import { backupWarning, certChip, uplinkChip } from "../lib/boxStatus.ts";
-  import { boxPortal, hubRadio, onBox, sync } from "../sync/index.ts";
+  import { formatDateTime } from "../lib/journalText.ts";
+  import { firstCharacters, rejectKindKey, rejectReasonKey } from "../lib/rejections.ts";
+  import { boxPortal, hubRadio, hubReload, onBox, sync } from "../sync/index.ts";
   import Icon from "./Icon.svelte";
   import Popover from "./Popover.svelte";
 
@@ -97,6 +99,7 @@
           nextAttempt === null ? null : Math.max(0, Math.ceil((nextAttempt - nowMs) / 1000)),
         stats: sync.stats(),
         peer: peerLine,
+        reloadForHub: hubReload.needed(),
       },
       radio: {
         availability: hubRadio.availability(),
@@ -121,6 +124,16 @@
       update: { available: updater.updateAvailable() },
     }),
   );
+
+  // What the hub refused (P5-16): the list is folded until its number is pressed, and folds
+  // again when the popover closes.
+  const rejections = $derived(sync.rejections());
+  let rejectionsOpen = $state(false);
+  $effect(() => {
+    if (!isPopoverOpen("sync")) {
+      rejectionsOpen = false;
+    }
+  });
 
   function say(text: Text): string {
     return t(text.key, text.params);
@@ -208,6 +221,37 @@
               : { label: say(action.label), onclick: () => act(chip.id, action), disabled: busy }}
             onclose={() => close(chip.id)}
           >
+            {#if chip.id === "sync" && rejections.length > 0}
+              <!-- What the hub refused (P5-16): the number opens the list, newest first — the
+                   kind, the object's own time, its first 60 characters, the hub's reason. -->
+              <button
+                type="button"
+                class="btn btn-quiet"
+                aria-expanded={rejectionsOpen}
+                aria-controls="sync-rejections"
+                data-rejected-open
+                onclick={() => (rejectionsOpen = !rejectionsOpen)}
+              >
+                <Icon name="chevron" />{t("sync.rejected", { n: rejections.length })}
+              </button>
+              {#if rejectionsOpen}
+                <p>{t("sync.rejected.kept")}</p>
+                <ul class="reject-list" id="sync-rejections" data-rejected-list>
+                  {#each rejections as rejection, index (index)}
+                    <li data-rejected-reason={rejection.reason}>
+                      <span class="reject-what">
+                        <span class="reject-kind">{t(rejectKindKey(rejection.kind))}</span>
+                        {#if rejection.at !== null}
+                          <span data-rejected-time>{formatDateTime(rejection.at)}</span>
+                        {/if}
+                        <span class="reject-text">{firstCharacters(rejection.text)}</span>
+                      </span>
+                      <span class="reject-why">{t(rejectReasonKey(rejection.reason))}</span>
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+            {/if}
             {#if chip.id === "clock"}
               <!-- Session state (lib/clock.svelte.ts): ticking it stamps every entry from now
                    on as confirmed by hand; a clock synced against a source is not downgraded. -->

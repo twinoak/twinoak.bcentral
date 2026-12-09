@@ -7,6 +7,7 @@
 // EventSources open on it, and two hubs can run a mocked peer sync (the union of what they
 // hold, both ways).
 
+import { canonicalJson } from "../lib/canonical.ts";
 import { entrySigningMessage } from "../lib/entrySignature.ts";
 import type { Envelope, Incident, JournalEntry, RegisterEntry } from "../store/types.ts";
 import type { JournalVerification, VerificationFailure } from "../sync/boxTypes.ts";
@@ -152,6 +153,8 @@ export class FakeHub {
   readonly entries = new Map<string, JournalEntry>();
   readonly incidents = new Map<string, Incident>();
   readonly register = new Map<string, RegisterEntry>();
+  // Register entries a test has this hub refuse (`invalid_schema`), by id (P5-16).
+  readonly refuseRegister = new Set<string>();
   readonly invitations = new Map<string, FakeInvitation>();
   // The last journal verification this hub ran (P5-10): GET answers it, POST runs a new one.
   lastVerification: JournalVerification | null = null;
@@ -341,6 +344,13 @@ export class FakeHub {
           };
         }),
     };
+  }
+
+  // The hub's stamp for a client's write (P5-02): its own clock, one millisecond after the
+  // version it replaces when the clock is not past that.
+  private stampAfter(held: { updatedAt: string } | undefined): string {
+    const floor = held === undefined ? Number.NEGATIVE_INFINITY : Date.parse(held.updatedAt) + 1;
+    return new Date(Math.max(this.now(), floor)).toISOString();
   }
 
   private mintId(): string {
@@ -978,25 +988,42 @@ export class FakeHub {
         this.hold(entry);
         accepted += 1;
       }
+      // A client's incidents and register entries (P5-02, P5-16): the `updatedAt` it sent is
+      // not asked. What reads the same as the held version is known and the held stamp stays;
+      // anything else is stored under this hub's clock, never at or before the stamp it
+      // replaces. The answer names the stamp of each, accepted or known.
+      const stamped: { id: string; kind: "incident" | "register"; updatedAt: string }[] = [];
       for (const incident of envelope.incidents) {
         const held = this.incidents.get(incident.id);
-        if (held !== undefined && Date.parse(held.updatedAt) >= Date.parse(incident.updatedAt)) {
+        if (held !== undefined && sameContent(held, incident)) {
           known += 1;
-        } else {
-          this.holdIncident(incident);
-          accepted += 1;
+          stamped.push({ id: held.id, kind: "incident", updatedAt: held.updatedAt });
+          continue;
         }
+        const stored = { ...incident, updatedAt: this.stampAfter(held) };
+        this.incidents.set(stored.id, stored);
+        this.publish("incident", stored);
+        accepted += 1;
+        stamped.push({ id: stored.id, kind: "incident", updatedAt: stored.updatedAt });
       }
       for (const entry of envelope.register) {
-        const held = this.register.get(entry.id);
-        if (held !== undefined && Date.parse(held.updatedAt) >= Date.parse(entry.updatedAt)) {
-          known += 1;
-        } else {
-          this.holdRegister(entry);
-          accepted += 1;
+        if (this.refuseRegister.has(entry.id)) {
+          rejected.push({ id: entry.id, kind: "register", reason: "invalid_schema" });
+          continue;
         }
+        const held = this.register.get(entry.id);
+        if (held !== undefined && sameContent(held, entry)) {
+          known += 1;
+          stamped.push({ id: held.id, kind: "register", updatedAt: held.updatedAt });
+          continue;
+        }
+        const stored = { ...entry, updatedAt: this.stampAfter(held) };
+        this.register.set(stored.id, stored);
+        this.publish("register", stored);
+        accepted += 1;
+        stamped.push({ id: stored.id, kind: "register", updatedAt: stored.updatedAt });
       }
-      return { status: 200, body: { accepted, known, rejected } };
+      return { status: 200, body: { accepted, known, rejected, stamped } };
     }
     if (path === "/radio/state") {
       if (!this.hasRadio) {
@@ -1398,6 +1425,16 @@ export class FakeHub {
     }
     return this.error(404, "not_found", `no route ${method} ${path}`);
   }
+}
+
+// Whether two versions read the same, `updatedAt` aside (the hub's "known" for a client's push).
+function sameContent(a: { updatedAt: string }, b: { updatedAt: string }): boolean {
+  const strip = (value: { updatedAt: string }) => {
+    const copy: Record<string, unknown> = { ...value };
+    delete copy["updatedAt"];
+    return canonicalJson(copy);
+  };
+  return strip(a) === strip(b);
 }
 
 // The configuration without its write-only fields (the token).

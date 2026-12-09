@@ -294,6 +294,11 @@ public sealed class SyncTests : IClassFixture<HubFixture>
         Assert.Equal(0, known["accepted"]!.GetValue<long>());
         Assert.Equal(1, known["known"]!.GetValue<long>());
         Assert.Equal(first, Stamp(own.Store.RegisterEntry(association, hansId)!));
+        // The answer says under which stamp the hub holds it (P5-16), known or accepted alike.
+        var knownStamp = (JsonObject)Assert.Single(known["stamped"]!.AsArray())!;
+        Assert.Equal(hansId, Fields.String(knownStamp, "id"));
+        Assert.Equal(RejectKinds.Register, Fields.String(knownStamp, "kind"));
+        Assert.Equal(first, Stamp(knownStamp));
 
         // An edit from a laptop whose clock is a lifetime ahead is stamped now, not in 2099.
         var ahead = Fields.Clone(same);
@@ -302,6 +307,7 @@ public sealed class SyncTests : IClassFixture<HubFixture>
         Assert.Equal(1, taken["accepted"]!.GetValue<long>());
         var second = Stamp(own.Store.RegisterEntry(association, hansId)!);
         Assert.True(second > first && second <= own.Clock.Now.AddSeconds(1));
+        Assert.Equal(second, Stamp((JsonObject)Assert.Single(taken["stamped"]!.AsArray())!));
         Assert.Equal("Strandvejen 4", Fields.String(own.Store.RegisterEntry(association, hansId)!, "street"));
 
         // An edit from a laptop whose clock stopped in 2000 is the newest all the same: the last
@@ -319,8 +325,13 @@ public sealed class SyncTests : IClassFixture<HubFixture>
         var renamed = Fields.Clone((JsonObject)envelope["incidents"]![0]!);
         renamed["name"] = "Skybrud, omdøbt";
         renamed["updatedAt"] = "2001-01-01T00:00:00Z";
-        Assert.Equal(1, (await client.Push(Fixtures.Envelope(client.DeviceId!, [renamed], [], [])))["accepted"]!.GetValue<long>());
+        var renamedResult = await client.Push(Fixtures.Envelope(client.DeviceId!, [renamed], [], []));
+        Assert.Equal(1, renamedResult["accepted"]!.GetValue<long>());
         Assert.True(Stamp(own.Store.Incident(association, incidentId)!) > incidentStamp);
+        var renamedStamp = (JsonObject)Assert.Single(renamedResult["stamped"]!.AsArray())!;
+        Assert.Equal(incidentId, Fields.String(renamedStamp, "id"));
+        Assert.Equal(RejectKinds.Incident, Fields.String(renamedStamp, "kind"));
+        Assert.Equal(Stamp(own.Store.Incident(association, incidentId)!), Stamp(renamedStamp));
         var flipped = Fields.Clone(renamed);
         flipped["drill"] = !(Fields.Boolean(renamed, "drill") ?? false);
         var refused = (JsonObject)Assert.Single((await client.Push(Fixtures.Envelope(client.DeviceId!, [flipped], [], [])))["rejected"]!.AsArray())!;
@@ -343,6 +354,9 @@ public sealed class SyncTests : IClassFixture<HubFixture>
         var fresh = await peer.Push(Fixtures.Envelope(peer.DeviceId!, [], [newer], []));
         Assert.Equal(1, fresh["accepted"]!.GetValue<long>());
         Assert.Equal("2099-06-01T12:00:00.000Z", Fields.String(own.Store.RegisterEntry(association, hansId)!, "updatedAt"));
+        // A hub's push is answered no stamps: the ones it sent are kept.
+        Assert.Empty(stale["stamped"]!.AsArray());
+        Assert.Empty(fresh["stamped"]!.AsArray());
 
         // And a client's edit after that is still the newest: one millisecond after the stamp it
         // replaces when the hub's clock is not ahead of it.

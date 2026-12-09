@@ -7,7 +7,8 @@ the box's own id and the association check since 2026-12-07 (P5-02); previous ke
 expire (`key_rotated`), invitations that name a device (`forDeviceId`, `code_not_for_device`),
 the verifier's `signedByRevoked` and the cached `GET /box/verify-journal` since 2026-12-08
 (P5-10); the box's own updates (`/box/updates*`, `BoxStatus.update`, `updates.repository`)
-since 2026-12-09 (P5-11). The words behind
+since 2026-12-09 (P5-11); the push answer's `stamped`, the client's rule for its own edits
+and the hub list read again on a `peer` event since 2026-12-09 (P5-16). The words behind
 `sync-api.openapi.yaml`: how a journal gets
 from every device to every other device, who may write what, and what a client does when
 the hub is away. The shapes and status codes are in the OpenAPI file; the journal's shapes
@@ -331,8 +332,10 @@ A **round** is what a client does on start, on every reconnect, and after every 
    watermark.
 4. **Push**: `POST /sync/entries` with the envelope of the client's **own** device's entries
    above the hub's `maxSeq` for it (the summary said), plus every incident and register entry
-   it has written since its last push. Read `accepted`, `known` and `rejected`; a rejection is
-   shown to the operator and the entry stays local (it is never deleted — the export has it).
+   it has written since its last push. Read `accepted`, `known`, `rejected` and `stamped`; a
+   rejection is shown to the operator and the entry stays local (it is never deleted — the
+   export has it); each incident and register entry named in `stamped` takes that `updatedAt`
+   on the client ("Incidents, the register and the devices" below).
 5. Open or keep `GET /events` from the summary's `eventSeq` (or the last event id seen), and
    apply what arrives as it arrives.
 
@@ -371,8 +374,18 @@ whose clock was an hour ahead won every edit for an hour):
   last write to **arrive** wins, which is what two people at one table expect; a client that
   was offline for an hour and pushes an old edit overwrites a newer one made meanwhile — the
   price of having no trustworthy client clock.
-- A client **applies what it pulls** by the rule above and takes the hub's stamp with it: after
-  a push it pulls its own write back with the hub's `updatedAt`.
+- A client **follows the hub's stamp** (P5-16). The push answer's `stamped` carries
+  `{id, kind, updatedAt}` for every incident and register entry of the push that the hub now
+  holds, accepted or known, and the client's copy takes that `updatedAt` — unless it was
+  edited again while the push was under way, which the next push carries. Until that answer an
+  edit made on the client is **not yet pushed**, and locally it wins over anything pulled or
+  heard on the stream, whatever the stamps: the hub will take it as the newest when it
+  arrives, so the client never shows an older version in between. Between versions that came
+  from a hub the rule above decides, by the hubs' stamps. A rejected incident or register
+  entry stays on the client as it is and is not offered again; the next version a hub sends
+  replaces it by the rule above. The client tells the operator "updated on another device"
+  only when a version from a hub replaces what this device last wrote **and reads differently**
+  (`updatedAt` aside): its own edit coming back under the hub's stamp is no news.
 - **Between hubs** (a `hub` session's push, and what a hub pulls from its peer) the stamp is
   kept as it is and the rule decides: a hub never re-stamps another hub's version, or two hubs
   would hand one edit back and forth for ever. Two hubs that each took a different edit of one
@@ -460,7 +473,10 @@ time, and one `deviceSeq` run, so the order is the same on every screen.
 A client knows **several hubs** in priority order: the origin it was loaded from first, then
 the list that hub announces in `GET /auth/me` → `hubs` (a box announces its internet hub; the
 internet hub announces the association's boxes). A field "additional hubs" in Settings goes
-below the announced list, never above it.
+below the announced list, never above it. The list is read at every round, and **at once on a
+`peer` event that names a hub the client does not have in its list** (P5-16): one
+`GET /auth/me`, no round — so a client that only listens, the projector's board or a laptop
+nobody types on, knows the internet hub right after the pairing.
 
 - The client talks to **one hub at a time**: the highest-priority one that is reachable.
 - A hub is **unreachable** after **3 failed attempts within 30 seconds**. A failed attempt is a
@@ -497,7 +513,15 @@ A client served by one hub may call another hub in its `hubs` list. The hub stat
   header allowed, preflights cached; `EventSource` is opened with `withCredentials: true`.
 - Cookies stay per origin (`__Host-`): a session on the box is not a session on the internet
   hub; the login above makes one.
-- The CSP's `connect-src` of the served app names the paired hubs, for the same reason.
+- The CSP's `connect-src` of the served app names the paired hubs, for the same reason. A page
+  keeps the header it was loaded with: one loaded before a pairing is refused the new hub by
+  its own browser until it is loaded again. A client therefore asks its browser about each hub
+  that enters its list — one request for the hub's public identity document, whose answer is
+  not read; a `securitypolicyviolation` of `connect-src` is the refusal — and when a hub of the
+  list is refused it asks for a reload (P5-16): the projector's board reloads by itself, every
+  other page shows a notice with a Reload button and is never reloaded under someone's typing.
+  It fetches the app's document afresh first, so the copy its service worker serves carries the
+  new header too.
 
 ### One round between hubs
 
@@ -795,14 +819,19 @@ Content-Type: application/json
 {
   "accepted": 13,
   "known": 2,
-  "rejected": []
+  "rejected": [],
+  "stamped": [
+    { "id": "01JB8ZK3QX9V2M4N6P8R0T2W4Z", "kind": "incident", "updatedAt": "2026-10-28T18:00:00Z" },
+    { "id": "01JB8ZK3QX9V2M4N6P8R0T2W50", "kind": "register", "updatedAt": "2026-10-28T18:05:00Z" }
+  ]
 }
 ```
 
 Thirteen entries accepted (the box had none of this device). The incident and Hans are `known`:
-their content is what the box already holds (the `updatedAt` the laptop sends is not asked;
-had the laptop edited Hans, the box would have stamped the edit with its own clock and the
-laptop would have pulled it back with that stamp). Had the laptop pushed
+their content is what the box already holds (the `updatedAt` the laptop sends is not asked),
+and `stamped` says under which stamp the box holds each. Had the laptop edited Hans, the box
+would have stamped the edit with its own clock, and that stamp would be the one in `stamped`
+— the laptop's copy takes it. Had the laptop pushed
 the walkthrough's `message_in` entries from Hans under its own `deviceId` while claiming
 `transport: mesh`, each would have come back as
 `{"id": "01JB8ZK3QX9V2M4N6P8R0T2W57", "kind": "entry", "reason": "hub_only"}` and the other

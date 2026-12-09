@@ -755,8 +755,9 @@ paths:
           hub's own clock as `updatedAt` — never at or before the stamp of the version it
           replaces (one millisecond after it when the hub's clock is not past it), so the
           `since` cursors of every puller move. The stored object, with the hub's stamp, is
-          what the `incident` / `register` event and the next pull carry; the client replaces
-          its copy with it.
+          what the `incident` / `register` event and the next pull carry, and the answer's
+          `stamped` names the stamp for each one, accepted or known (P5-16): the client's
+          copy takes it.
         - From a **hub** session the `updatedAt` is another hub's stamp and is kept: the
           version with the newest stamp wins, the RFC 8785 canonical form breaks a tie, and a
           version that does not win is `known`.
@@ -2882,7 +2883,34 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/RejectedObject"
-      required: [accepted, known, rejected]
+        stamped:
+          type: array
+          description: |
+            The stamps this hub holds a client's incidents and register entries under (P5-16):
+            one item for every incident and register entry of a staff or admin session's
+            `POST /sync/entries` that the hub holds after the push — accepted (the stamp it
+            was just given) or known (the stamp of the held version, whose content is the
+            same) — and none for a rejected one. The client's copy takes this `updatedAt`.
+            Empty for a hub session's push, whose stamps are kept as sent, and for
+            `POST /sync/devices`.
+          items:
+            $ref: "#/components/schemas/StampedObject"
+      required: [accepted, known, rejected, stamped]
+      additionalProperties: false
+
+    StampedObject:
+      type: object
+      properties:
+        id:
+          $ref: "#/components/schemas/Ulid"
+        kind:
+          type: string
+          enum: [incident, register]
+        updatedAt:
+          type: string
+          format: date-time
+          description: The `updatedAt` this hub holds the object under.
+      required: [id, kind, updatedAt]
       additionalProperties: false
 
     # ---- events ------------------------------------------------------------------------------
@@ -4787,6 +4815,10 @@ components:
           - id: "01JB8ZK3QX9V2M4N6P8R0T2W57"
             kind: entry
             reason: hub_only
+        stamped:
+          - id: "01JB8ZK3QX9V2M4N6P8R0T2W50"
+            kind: register
+            updatedAt: "2026-10-28T19:30:00.412Z"
     textTooLong:
       value:
         code: text_too_long

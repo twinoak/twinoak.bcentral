@@ -26,10 +26,16 @@
 // rows of /sync/devices are kept in memory for Settings → Hub; and a replaced register entry is
 // told to the operator only when this device had written it.
 //
+// Since P5-16: a `peer` event that names a hub the list lacks has /auth/me read again at once
+// (one request, no round), so a client that only listens knows the internet hub right after the
+// pairing; the push answer's `stamped` moves this device's copies to the hub's stamps, and an
+// edit no hub has taken yet is offered whatever its `updatedAt` says; what a hub refused is kept
+// as a list — which object, when, what it says, why — for the sync popover.
+//
 // A factory over injected clients, an EventSource factory and a clock, so the tests run against
 // hubs in memory with fake timers; sync/index.ts builds the app's.
 
-import type { JournalStore } from "../store/journalStore.ts";
+import type { HubStamp, JournalStore } from "../store/journalStore.ts";
 import type {
   Envelope,
   ExportDevice,
@@ -47,6 +53,7 @@ import {
   isUnreachable,
   MISSED_HEARTBEATS,
   nextHub,
+  normalizeOrigin,
   PROBE_INTERVAL_MS,
   recordFailure,
   STALE_AFTER_MS,
@@ -75,9 +82,25 @@ export interface SyncStats {
   pulled: number;
   pushed: number;
   pendingPush: number;
+  // How many objects a hub has refused and not taken since (P5-16: rejections().length).
   rejected: number;
   // Register entries whose local version lost to the hub's in the last round (a toast).
   replaced: number;
+}
+
+// One object a hub refused (P5-16; the contract's RejectedObject, with what this device holds
+// of the object so the operator can tell which one it is).
+export interface Rejection {
+  // Empty when the hub could not read an id off the object (`invalid_schema`).
+  id: string;
+  kind: "entry" | "incident" | "register" | "device";
+  // The contract's reason (RejectedObject.reason).
+  reason: string;
+  // The object's own time — an entry's timestamp, an incident's or a register entry's
+  // `updatedAt` as it was sent — or null when the object could not be told by its id.
+  at: string | null;
+  // What it says: an entry's text, an incident's name, a register entry's label.
+  text: string;
 }
 
 export type SyncNotice =
@@ -102,6 +125,9 @@ export interface SyncDeps {
   // The association a hub serves, as its /auth/me said to this session (P5-15); null when
   // unknown. Read after ensureSession in every round.
   association?: (origin: string) => string | null;
+  // /auth/me of `origin` read again, and the hub list taken from it (P5-16): called when a
+  // `peer` event names a hub that `hubs()` lacks. One request; not a round.
+  refreshHubs?: (origin: string) => Promise<void>;
   openStream: (url: string) => StreamLike;
   now: () => number;
   onRadio: (hub: KnownHub, state: RadioState) => void;
@@ -141,6 +167,9 @@ export interface SyncClient {
   // The association's devices as the hub lists them at /sync/devices (P5-01: Settings → Hub),
   // by name; empty until the first round of this page load.
   devices(): Device[];
+  // What a hub refused since this page was loaded and has not taken since (P5-16), newest
+  // first by the object's own time.
+  rejections(): Rejection[];
   // The active hub's client, or null while none is reachable.
   activeClient(): HubClient | null;
 }
@@ -157,7 +186,30 @@ interface SyncSummary {
 interface PushResult {
   accepted: number;
   known: number;
-  rejected: { id: string; kind: string; reason: string }[];
+  rejected: { id: string; kind: Rejection["kind"]; reason: string }[];
+  // The hub's stamps for the incidents and register entries it now holds (P5-16).
+  stamped: HubStamp[];
+}
+
+// Newest first by the object's own time; one that has none last; then by id.
+function byNewest(a: Rejection, b: Rejection): number {
+  const left = a.at === null ? Number.NEGATIVE_INFINITY : Date.parse(a.at);
+  const right = b.at === null ? Number.NEGATIVE_INFINITY : Date.parse(b.at);
+  if (left !== right) {
+    return left > right ? -1 : 1;
+  }
+  return a.id === b.id ? 0 : a.id > b.id ? -1 : 1;
+}
+
+// The rows by id, each once.
+function byId<T extends { id: string }>(...lists: T[][]): T[] {
+  const seen = new Map<string, T>();
+  for (const list of lists) {
+    for (const item of list) {
+      seen.set(item.id, item);
+    }
+  }
+  return [...seen.values()];
 }
 
 type RoundOutcome = "ok" | "login" | "unreachable" | "setup" | "error";
@@ -213,6 +265,9 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
   // `device` events.
   let deviceRows: Device[] = $state.raw([]);
   let devicesRead = false;
+  // What a hub refused and has not taken since (P5-16), by kind and id.
+  let rejections: Rejection[] = $state.raw([]);
+  const refused = new Map<string, Rejection>();
 
   const failures = new Map<string, number[]>();
   // The hubs declared unreachable and not heard from since.
@@ -352,9 +407,19 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
           }
           deps.onDevice?.(hub, data);
           break;
-        case "peer":
+        case "peer": {
           deps.onPeer?.(hub, data);
+          // A hub this client does not have in its list (P5-16: the box was just paired):
+          // /auth/me again, now — a client that only listens runs no round to read it in.
+          const url = (data as { url?: unknown } | null)?.url;
+          const origin = typeof url === "string" ? normalizeOrigin(url) : null;
+          if (origin !== null && !deps.hubs().some((known) => known.origin === origin)) {
+            log(`stream: peer ${origin} is not in the hub list; reading /auth/me again`);
+            await deps.refreshHubs?.(hub.origin);
+            refreshActive();
+          }
           break;
+        }
         case "reset":
           log("stream: reset; a full round before the stream is trusted");
           closeStream();
@@ -527,6 +592,8 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
             barrier = laterOf(barrier, item.updatedAt);
           }
           marks = { ...emptyWatermarks(), pushedSince: barrier };
+          // Nor are they "not yet pushed" any more (P5-16): this hub is not theirs.
+          await store.settleOwnEdits(null);
           deviceRows = [];
           devicesRead = false;
         }
@@ -617,8 +684,16 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
       // What is written from here on is the next round's (flush() asks for one).
       const writesRead = writes;
       const entries = mine === "" ? [] : await store.entriesOfDeviceAbove(mine, hubHas);
-      const incidents = await store.incidentsUpdatedAfter(marks.pushedSince);
-      const register = await store.registerUpdatedAfter(marks.pushedSince);
+      // The mutable shapes written since the last push to this hub, and — whatever their
+      // `updatedAt` says — every edit made here that no hub has answered yet (P5-16).
+      const incidents = byId(
+        await store.incidentsUpdatedAfter(marks.pushedSince),
+        await store.unpushedIncidents(),
+      );
+      const register = byId(
+        await store.registerUpdatedAfter(marks.pushedSince),
+        await store.unpushedRegister(),
+      );
       let pushed = 0;
       let rejected = 0;
       if (entries.length + incidents.length + register.length > 0 && mine !== "") {
@@ -634,6 +709,68 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
         const result = (await client.post("/sync/entries", envelope)) as PushResult;
         pushed = result.accepted;
         rejected = result.rejected.length;
+        // The hub's stamps (P5-16): each incident and register entry it holds now takes the
+        // `updatedAt` the hub gave it and is no longer an edit waiting for a hub. A refused
+        // one stays as it is and is not offered again.
+        const sent = new Map<string, string>();
+        for (const item of [...incidents, ...register]) {
+          sent.set(item.id, item.updatedAt);
+        }
+        const stamps = Array.isArray(result.stamped) ? result.stamped : [];
+        await store.adoptStamps(stamps, sent);
+        const refusedIds = (kind: Rejection["kind"]) =>
+          result.rejected.filter((r) => r.kind === kind && r.id !== "").map((r) => r.id);
+        if (rejected > 0) {
+          await store.settleOwnEdits({
+            incidents: refusedIds("incident"),
+            register: refusedIds("register"),
+          });
+        }
+        // The list for the sync popover: what was offered and not refused is off it, what
+        // was refused is on it with the object as it was sent.
+        for (const entry of entries) {
+          refused.delete(`entry:${entry.id}`);
+        }
+        for (const incident of incidents) {
+          refused.delete(`incident:${incident.id}`);
+        }
+        for (const entry of register) {
+          refused.delete(`register:${entry.id}`);
+        }
+        for (const [index, rejection] of result.rejected.entries()) {
+          const entry = entries.find((e) => e.id === rejection.id);
+          const incident = incidents.find((i) => i.id === rejection.id);
+          const contact = register.find((r) => r.id === rejection.id);
+          const told: Rejection = {
+            id: rejection.id,
+            kind: rejection.kind,
+            reason: rejection.reason,
+            at:
+              rejection.kind === "entry"
+                ? (entry?.timestamp ?? null)
+                : rejection.kind === "incident"
+                  ? (incident?.updatedAt ?? null)
+                  : rejection.kind === "register"
+                    ? (contact?.updatedAt ?? null)
+                    : null,
+            text:
+              rejection.kind === "entry"
+                ? (entry?.text ?? "")
+                : rejection.kind === "incident"
+                  ? (incident?.name ?? "")
+                  : rejection.kind === "register"
+                    ? (contact?.label ?? "")
+                    : "",
+          };
+          // An object without an id cannot be told from the next one: one row per refusal.
+          refused.set(
+            rejection.id === ""
+              ? `${rejection.kind}:#${deps.now()}:${index}`
+              : `${rejection.kind}:${rejection.id}`,
+            told,
+          );
+        }
+        rejections = [...refused.values()].sort(byNewest);
         if (rejected > 0) {
           deps.onNotice?.({
             kind: "rejected",
@@ -644,6 +781,11 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
         let newest = marks.pushedSince;
         for (const item of [...incidents, ...register]) {
           newest = laterOf(newest, item.updatedAt);
+        }
+        // The copies now carry the hub's stamps: past those too, or each would be offered
+        // once more for being "written since the last push".
+        for (const stamp of stamps) {
+          newest = laterOf(newest, stamp.updatedAt);
         }
         marks.pushedSince = newest;
         // A rejected entry stays local and is offered again next round: the hub's summary,
@@ -656,7 +798,7 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
         pulled: stats.pulled + pulled,
         pushed: stats.pushed + pushed,
         pendingPush: rejected,
-        rejected: stats.rejected + rejected,
+        rejected: rejections.length,
         replaced,
       });
       if (replaced > 0) {
@@ -930,6 +1072,7 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
     localWrite,
     flush,
     devices: () => deviceRows,
+    rejections: () => rejections,
     activeClient: () =>
       active === null || phase === "unreachable" || phase === "idle"
         ? null

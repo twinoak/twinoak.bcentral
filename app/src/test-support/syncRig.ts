@@ -58,6 +58,7 @@ export async function syncRig(options: { now?: () => number } = {}): Promise<Syn
   net.peers = [{ url: BOX, role: "box", name: "gvf", hubId: BOX_ID }];
   const browser = new FakeBrowser([box, net]);
   let deviceId = "";
+  let deviceName = "";
   // Signed with the device key, as the app's store is (P4-16): the fake hubs verify.
   const store = await openTestStore({
     deviceId: () => deviceId,
@@ -85,8 +86,10 @@ export async function syncRig(options: { now?: () => number } = {}): Promise<Syn
     client,
     store: async () => store,
     deviceId: () => deviceId,
-    setEnrolled: (id) => {
+    deviceName: () => deviceName,
+    setEnrolled: (id, _origin, name) => {
       deviceId = id;
+      deviceName = name;
     },
     now,
     readHubs: () => hubsJson,
@@ -110,6 +113,7 @@ export async function syncRig(options: { now?: () => number } = {}): Promise<Syn
     client,
     ensureSession: auth.ensureSession,
     association: (origin) => auth.me(origin)?.associationId ?? null,
+    refreshHubs: auth.refreshMe,
     openStream: browser.openStream(),
     now,
     onRadio: (hub, state) => radioStates.push({ hub, state }),

@@ -6,6 +6,7 @@ import { settings, updateSettings } from "../lib/settings.svelte.ts";
 import { noteExport } from "../lib/boxGuards.svelte.ts";
 import { now } from "../lib/clock.svelte.ts";
 import { currentIncidentId, onCurrentIncidentChange } from "../lib/currentIncident.svelte.ts";
+import { dbNotice } from "../lib/dbNotice.svelte.ts";
 import { loadDeviceKey } from "../lib/deviceKey.ts";
 import { openJournalStore, type JournalStore } from "./journalStore.ts";
 import { createDrillMode, type DrillMode } from "./drillMode.svelte.ts";
@@ -63,6 +64,9 @@ export function journalStore(): Promise<JournalStore> {
       deviceId: () => settings.deviceId,
       clock: now,
       sign: signWithDeviceKey,
+      // Another tab holding the upgrade back, or asking for a newer one (P5-16): the shell
+      // says so across its width.
+      hooks: dbNotice.hooks,
     });
   }
   return opening;
