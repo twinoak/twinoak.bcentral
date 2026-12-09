@@ -1,10 +1,18 @@
 #!/bin/bash
 # box-apt <apt-get arguments>: apt-get with the firewall open for it (P5-05). The OS package mirrors
 # (deb.debian.org, archive.raspberrypi.com) are plain HTTP and nft cannot match names, so the box's
-# own outbound port 80 is closed (box/nftables/bcentral.nft) except while this script runs: it puts
-# one rule into the chain `apt` of table inet bcentral, runs apt-get with its arguments, and empties
-# the chain when apt-get ends, however it ends. One run at a time (flock), so one run's end never
-# closes the port under another.
+# own outbound port 80 is closed (box/nftables/bcentral.nft) except while apt-get runs here.
+#
+# apt-get runs in a transient systemd unit, box-apt.service (P5-18), and the port belongs to that
+# unit: its ExecStartPre puts the one rule into the chain `apt` of table inet bcentral, and its
+# ExecStopPost empties the chain. systemd runs ExecStopPost however the unit ends — apt-get done,
+# failed, interrupted, the unit stopped, the box shutting down — and it runs it when this script is
+# killed too, `kill -9` included, which no shell trap can promise: the script becomes the
+# systemd-run that holds the unit's terminal, and when that process is gone the terminal hangs up,
+# apt-get ends with it and the unit stops. This script adds no rule itself.
+#
+# One run at a time: a second box-apt waits for the lock, and the unit's fixed name is systemd's own
+# refusal of a second one beside it.
 #
 #   sudo box-apt update
 #   sudo box-apt install --no-install-recommends <package>
@@ -14,6 +22,8 @@
 set -euo pipefail
 
 LOCK=/run/bcentral/box-apt.lock
+UNIT=box-apt.service
+NFT=/usr/sbin/nft
 
 log() { echo "box-apt: $*" >&2; }
 
@@ -30,14 +40,14 @@ install -d -m 755 "$(dirname "$LOCK")"
 exec 9> "$LOCK"
 flock 9
 
-trap 'nft flush chain inet bcentral apt; log "outbound port 80 closed"' EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-
-nft flush chain inet bcentral apt
-nft add rule inet bcentral apt tcp dport 80 accept
-log "outbound port 80 open on the uplinks while apt-get runs"
-
-code=0
-apt-get "$@" || code=$?
-exit "$code"
+log "outbound port 80 is open on the uplinks while apt-get runs in $UNIT, and closed when it ends"
+# --wait --collect: this process lives as long as the unit, returns apt-get's exit code, and the
+# unit is unloaded afterwards even when it failed. --pty: the unit's terminal is this one, passed
+# through (the keys, Ctrl-C, apt's progress line), and it is the wire that ends the unit when this
+# process is killed. --same-dir: `box-apt install ./a.deb` means the caller's directory.
+exec systemd-run --unit="$UNIT" --description="apt-get with outbound port 80 open (box-apt)" \
+	--wait --collect --pty --quiet --same-dir --setenv=DEBIAN_FRONTEND \
+	--property=ExecStartPre="$NFT flush chain inet bcentral apt" \
+	--property=ExecStartPre="$NFT add rule inet bcentral apt tcp dport 80 accept" \
+	--property=ExecStopPost="$NFT flush chain inet bcentral apt" \
+	/usr/bin/apt-get "$@"

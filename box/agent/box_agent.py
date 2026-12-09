@@ -21,13 +21,16 @@ The loop, every 2 s:
     box name exists; renewals are box-cert.timer's;
   - every new reading of the companion's clock the hub wrote (companion-clock.json, P4-15) is
     handed to chrony through its SOCK reference clock when the reading is believable (a GNSS fix,
-    or an unknown fix within 2 s of a clock that was synchronised before);
+    or an unknown fix within 2 s of a clock that was synchronised before); chrony itself is
+    asked once per look, sources and tracking in one call of chronyc (P5-18);
   - every 60 s the uplink is reconciled (P5-05): the applied configuration against what
     NetworkManager holds — the keyfile, the Ethernet port's autoconnect, which profile is active —
     and what was dropped is put back, each step state-checked (`nmcli up` never on an active
-    profile) and counted in the status;
+    profile) and counted in the status; the firewall's uplink set is read live (`nft -j list
+    set`, P5-18) and put back when a reload of nftables emptied it;
   - every 10 s status.json is written with every block the hardware allows, each with its time,
-    and `led`, the one word box-led plays (P5-05); in setup mode, while a client is on the setup
+    and `led`, the one word box-led plays (P5-05) — and at once when that word changes between
+    two writes (P5-18: the button, the mode, the uplink); in setup mode, while a client is on the setup
     AP, the uplink block carries the networks the uplink adapter can see (`iw dev wlan-up scan`,
     at most every 30 s) for the wizard, and the power block carries 24 hours of the charge, one
     sample a minute, for the status page's sparkline (P4-18).
@@ -122,6 +125,13 @@ RECONCILE_SECONDS = 60
 # does not (the tick must not stand still for a network that is out of range).
 APPLY_UP_WAIT_SECONDS = 20
 RECONCILE_UP_WAIT_SECONDS = 0
+# The firewall's live uplink set, asked for as JSON (P5-18): `systemctl reload nftables` empties it
+# and leaves the agent's file as it was, so the file's text says nothing about the set.
+NFT_UPLINK_SET = (*render.NFT_TABLE.split(), render.NFT_UPLINK_SET)
+NFT_LIST_UPLINK_SET = ["nft", "-j", "list", "set", *NFT_UPLINK_SET]
+# chrony's sources and its tracking in one call (P5-18). `-m` is what makes chronyc read more than
+# one command from its arguments: without it the second is dropped without a word (P5-04).
+CHRONYC = ["chronyc", "-c", "-m", "sources", "tracking"]
 # The LED (P5-05): the contract's BoxStatus.led, in the order the agent decides it — the first
 # that holds. box-led plays the word and reads nothing else.
 LED_STATES = ("powering_off", "presence", "error", "setup", "on_battery", "cert_soon", "no_uplink", "operational")
@@ -326,6 +336,12 @@ class Agent:
         self.reconcile_last_at = None
         self.reconcile_reason = None
         self.reconcile_said = None
+        # What the agent last put into the firewall's uplink set (P5-18): [] for emptied, one
+        # interface otherwise; None until an apply has rendered it.
+        self.uplink_set = None
+        # The status last written and the LED word the tick last worked out from it (P5-18).
+        self.last_doc = None
+        self.led_seen = None
         self.swap_said = None
         # Updates from the repository's releases (P5-11, box_update.py): the list, the hub's
         # requests, the trial's outcome. The download and the write are box-update.service's.
@@ -472,9 +488,10 @@ class Agent:
         """The uplink as the configuration says, each step checked against the state before it is
         taken: the keyfile of the chosen kind and no other, the Ethernet port's autoconnect, the
         other profiles down, the chosen one up — `nmcli up` only when it is not active — and the
-        firewall's uplink set. Returns what had to be done (empty: everything was in place) and
-        why the chosen profile did not come up, if it did not. `wait` is nmcli's activation wait:
-        an apply waits for the outcome, the reconcile (0) does not."""
+        firewall's uplink set, the live one (P5-18), not only its file. Returns what had to be
+        done (empty: everything was in place) and why the chosen profile did not come up or the
+        set could not be read, if so. `wait` is nmcli's activation wait: an apply waits for the
+        outcome, the reconcile (0) does not."""
         uplink = cfg["uplink"]
         kind = uplink["kind"]
         actions = []
@@ -534,14 +551,34 @@ class Agent:
         # The forwarding and NAT set of the firewall: the one active uplink, or nothing. An apply
         # renders it either way (the kind's own interface when the profile is not up); the
         # reconcile leaves the set as it is until NetworkManager names the profile's device.
-        if (wait > 0 or device_known) and self.write_if_changed(UPLINK_NFT, render.uplink_nft(device), 0o644):
-            self.run_or_raise(["nft", "-f", UPLINK_NFT])
-            actions.append("firewall: uplink set " + (device or "emptied"))
+        loaded = False
+        if wait > 0 or device_known:
+            self.uplink_set = [device] if device else []
+            if self.write_if_changed(UPLINK_NFT, render.uplink_nft(device), 0o644):
+                self.run_or_raise(["nft", "-f", UPLINK_NFT])
+                loaded = True
+                actions.append("firewall: uplink set " + (device or "emptied"))
+        # The live set against what the agent put there (P5-18). The file's text alone says
+        # nothing: `systemctl reload nftables` loads /etc/nftables.conf again, which empties the
+        # set (the AP network then reaches nothing) and leaves the file as it was, and a hand
+        # can add an interface the configuration does not name. A difference is put right from
+        # the file and is a counted round, its reason starting with `firewall set`. A set that
+        # cannot be read is a failure with nft's words, never taken for empty or for right.
+        if self.uplink_set is not None and not loaded:
+            listed = self.system.run(NFT_LIST_UPLINK_SET)
+            live = parse.nft_set_elements(listed.out, *NFT_UPLINK_SET) if listed.code == 0 else None
+            if live is None:
+                why = listed.first_line if listed.code != 0 else "the answer is not the set as JSON"
+                failure = failure or f"firewall set: not read ({why})"
+            elif live != self.uplink_set:
+                self.run_or_raise(["nft", "-f", UPLINK_NFT])
+                actions.append(f"firewall set: held {' '.join(live) or 'nothing'}, {' '.join(self.uplink_set) or 'nothing'} put back")
         return actions, failure
 
     def reconcile(self, now: float) -> None:
         """What NetworkManager dropped by itself is put back (P5-05): a deleted keyfile, a changed
-        autoconnect, a profile that went down and stayed down. The applied configuration is the
+        autoconnect, a profile that went down and stayed down — and what the firewall's live
+        uplink set lost or gained (P5-18: a reload of nftables). The applied configuration is the
         measure — a saved but unapplied box.json is not the box's state. Every round that had to
         do something is counted for the status; the log says a line when the outcome changes."""
         self.reconciled_at = now
@@ -723,6 +760,29 @@ class Agent:
         if uplink.get("kind", "none") != "none" and not uplink.get("up"):
             return "no_uplink"
         return "operational"
+
+    def led_facts(self, now: float, doc) -> dict:
+        """A status with the facts that move the LED between two writes read again (P5-18): the
+        button's window, the mode, whether the configured uplink is up — three small files. The
+        charge and the certificate stay as the status has them: a lost input is the power pin's
+        own watch (P5-13), a certificate's days do not change in ten seconds, and reading either
+        here would be the fuel gauge and openssl every tick."""
+        mode = self.env(MODE_ENV).get("BOX_MODE", "setup")
+        return {**doc, "mode": mode if mode in ("setup", "operational") else "setup", "presence": self.presence(now),
+                "uplink": {"kind": self.applied["uplink"]["kind"] if self.applied else "none", "up": self.uplink_up()}}
+
+    def watch_led(self, now: float) -> None:
+        """Every tick (P5-18): when the LED's word is another than at the last look, the status is
+        written now, not at the next interval — box-led reads the file once a second, so a press
+        of the button blinks within three seconds, not twelve. The word is compared with the one
+        this watch saw last, not with the file's: a status that could not read a block never
+        makes the agent write every tick."""
+        if self.last_doc is None:
+            return
+        word = self.led(self.led_facts(now, self.last_doc))
+        if word != self.led_seen:
+            self.led_seen = word
+            self.write_status(now)
 
     def presence(self, now: float) -> dict:
         text = self.system.read_text(PRESENCE_FILE)
@@ -934,14 +994,18 @@ class Agent:
         value = self.env(AGENT_ENV).get("BOX_POWER_OFF_PERCENT", "")
         return int(value) if value.isdigit() and 0 < int(value) < 100 else DEFAULT_POWER_OFF_PERCENT
 
-    def chrony_tracking(self) -> dict | None:
-        tracking = self.system.run(["chronyc", "-c", "tracking"])
-        if tracking.code != 0:
-            return None
-        return parse.chrony_tracking(tracking.out)
+    def chrony(self) -> tuple:
+        """chrony's tracking and its sources from one call of chronyc (P5-18): (tracking as
+        parse.chrony_tracking reads it, the sources' lines); (None, "") when chronyd does not
+        answer."""
+        answer = self.system.run(CHRONYC)
+        if answer.code != 0:
+            return None, ""
+        sources, tracking = parse.chrony_answer(answer.out)
+        return parse.chrony_tracking(tracking), sources
 
     def time_block(self, now: float) -> dict | None:
-        block = self.chrony_tracking()
+        block, sources = self.chrony()
         if block is None:
             return None
         # The companion's clock as the hub last read it (P4-15), what the agent did with it, and
@@ -950,8 +1014,7 @@ class Agent:
         block["gnssFix"] = sample["gnssFix"] if sample else None
         block["companionOffsetSeconds"] = round(sample["offsetMs"] / 1000, 3) if sample else None
         block["gnssFedAt"] = parse.iso(self.gnss_fed_at) if self.gnss_fed_at is not None else None
-        sources = self.system.run(["chronyc", "-c", "sources"])
-        block["gnssOffsetMs"] = parse.chrony_sources_gnss(sources.out) if sources.code == 0 else None
+        block["gnssOffsetMs"] = parse.chrony_sources_gnss(sources)
         block["at"] = parse.iso(now)
         return block
 
@@ -971,7 +1034,7 @@ class Agent:
         if self.gnss_sample is not None and self.gnss_sample["sampledAt"] == sample["sampledAt"]:
             return
         self.gnss_sample = sample
-        fed, reason = parse.gnss_verdict(sample, self.chrony_tracking(), GNSS_AGREEMENT_SECONDS)
+        fed, reason = parse.gnss_verdict(sample, self.chrony()[0], GNSS_AGREEMENT_SECONDS)
         if not fed:
             self.say_gnss(f"companion clock not fed to chrony: {reason}")
             return
@@ -1080,6 +1143,8 @@ class Agent:
         doc = self.status(now)
         self.write_json(STATUS_JSON, doc, 0o644)
         self.last_status_at = now
+        self.last_doc = doc
+        self.led_seen = self.led(self.led_facts(now, doc))
         if doc["presence"]["open"] != self.last_presence_open:
             self.last_presence_open = doc["presence"]["open"]
             self.log("presence window " + ("open" if self.last_presence_open else "closed"))
@@ -1153,6 +1218,7 @@ class Agent:
             self.write_status(now)
         if self.backups.tick(now):
             self.write_status(now)
+        self.watch_led(now)
         if now - self.last_status_at >= STATUS_SECONDS:
             self.write_status(now)
         if self.shutdown is not None and not self.powered_off:

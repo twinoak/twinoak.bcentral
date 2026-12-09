@@ -132,6 +132,30 @@ describe("the configuration's rules", () => {
     expect(draftsFrom({ ...off, display: { model: "waveshare-5in" } }).displayShowWifiQr).toBe(
       true,
     );
+    // The rotation (P5-18) has no control yet: what the box holds is carried through a save of
+    // any card, and a panel the right way up is not named at all.
+    expect(emptyDrafts().displayRotation).toBe(0);
+    expect(draftsFrom(off).displayRotation).toBe(0);
+    expect(Object.keys(off.display ?? {})).not.toContain("rotation");
+    const turned = draftsFrom({
+      ...off,
+      display: { model: "waveshare-5in", showWifiQr: true, rotation: 180 },
+    });
+    expect(turned.displayRotation).toBe(180);
+    turned.timezone = "Europe/Oslo";
+    expect(toBoxConfig(turned).display).toEqual({
+      model: "waveshare-5in",
+      showWifiQr: true,
+      rotation: 180,
+    });
+    expect(toBoxConfig({ ...turned, displayModel: "none" }).display).toEqual({
+      model: "none",
+      showWifiQr: true,
+      rotation: 180,
+    });
+    expect(
+      toBoxConfig(draftsFrom({ ...off, display: { model: "waveshare-5in", rotation: 0 } })).display,
+    ).toEqual({ model: "waveshare-5in", showWifiQr: true });
     // The display taken out again with the code switched off: the switch is kept, not dropped.
     expect(toBoxConfig({ ...read, displayModel: "none" }).display).toEqual({
       model: "none",

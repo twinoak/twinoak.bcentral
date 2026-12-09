@@ -297,9 +297,13 @@ sudo reboot
   script; it is not wired in P4-08.
 - **apt** goes through `sudo box-apt …` (`box-apt update`, `box-apt install <package>`): the OS
   mirrors are plain HTTP and the box's own outbound port 80 is closed, so `apt-get` by itself
-  times out. `box-apt` puts one rule into the firewall's `apt` chain, runs `apt-get` with its
-  arguments and empties the chain when it ends, however it ends; `sudo nft list chain inet
-  bcentral apt` shows an empty chain at any other time. What apt installs is gone at the next
+  times out. `box-apt` runs `apt-get` with its arguments in a transient systemd unit,
+  `box-apt.service` (P5-18): the unit puts one rule into the firewall's `apt` chain when it
+  starts and its `ExecStopPost` empties the chain when it ends, however it ends — `kill -9` of
+  `box-apt` included (the unit's terminal hangs up and `apt-get` ends with it), which a shell
+  trap could not promise. The terminal is passed through, so Ctrl-C and apt's questions work as
+  before; a second `box-apt` waits for the first. `sudo nft list chain inet bcentral apt` shows
+  an empty chain at any other time, and `systemctl status box-apt.service` a run in progress. What apt installs is gone at the next
   boot unless the overlay is off (above).
 - **No swap**: `swapon --show` prints nothing on a box; the agent reports the same fact as
   `system.swapBytes` (0) in `status.json` and says one line in its log when it is not.

@@ -28,13 +28,13 @@ the settings that follow from them), `docs/security.md` ("On the box"),
 | `hostapd/` | the setup AP (`BCentral-setup`, 2.4 GHz channel 6) and the operational AP as a complete sample (5 GHz channel 36, 20 MHz) — byte for byte what the agent renders for the contract's example (`agent/golden/hostapd-5ghz.conf`); one configuration for both supported drivers (`rtw88_8821au`, `mt76x0u`), nothing driver-specific |
 | `dnsmasq/` | DHCP on the AP network, local name answers from `/run/bcentral/hosts.d`, rebind protection, upstream only while the uplink is up |
 | `captive/` | the connectivity-probe hosts answered locally while the uplink is down, and the body each OS expects |
-| `nftables/` | the whole firewall as one `inet` table (AP in, uplinks hostile, the box's own outbound limited to DNS, NTP and HTTPS, no forwarding into private ranges); the set `uplink` holds the one interface the AP network is forwarded to and masqueraded behind, filled by the agent; the chain `apt` is empty except while `box-apt` runs (outbound port 80 for the package mirrors, P5-05) |
+| `nftables/` | the whole firewall as one `inet` table (AP in, uplinks hostile, the box's own outbound limited to DNS, NTP and HTTPS, no forwarding into private ranges); the set `uplink` holds the one interface the AP network is forwarded to and masqueraded behind, filled by the agent; the chain `apt` is empty except while `box-apt` runs (outbound port 80 for the package mirrors, P5-05; the rule belongs to the transient unit `box-apt.service`, whose `ExecStopPost` empties the chain, P5-18) |
 | `caddy/` | `Caddyfile.setup` (HTTP, any host, proxy to the hub), `Caddyfile.operational` (HTTPS for the box name with the certificate under `/data/cert`), the shared captive-probe sites |
 | `compose/` | the hub container, hardened (read-only, no capabilities, non-root, `/data/hub` its only writable mount, the companion device by its stable name), the image never pulled |
 | `systemd/` | the units and drop-ins: first boot, data, hub image, hub, hostapd, uplink, LED, presence, the agent, the certificate service and its daily timer, the Docker forward hook, watchdog, journald, logind; `system-preset/00-bcentral.preset` (`disable *`: every boot of the overlay root is a first boot to systemd, and its preset pass must enable nothing — `build.md`) |
 | `networkmanager/` | `wlan-ap` unmanaged, the uplink dispatcher (DNS upstream, captive answers), the Ethernet profile with link-local fallback; the agent adds the wifi, tethering or LTE uplink profile it renders |
 | `agent/` | `box-agent` (below) and `box-presence` (the power button) in Python, standard library only, with unit tests; `golden/` holds one expected output per rendered file and the full `status.json` the hub's tests validate against the contract |
-| `bin/` | the scripts installed under `/usr/lib/bcentral/`: `box-firstboot`, `box-data`, `box-hub-image`, `box-hub`, `box-hostapd`, `box-fallback`, `box-uplink`, `box-caddy-config`, `box-led`, `box-ssh`, `box-overlay`, `box-eeprom`, `box-factory-reset`, `box-apt` (apt-get with outbound port 80 open for as long as it runs), `box-docker-forward`, and the certificate's `box-cert`, `box-cert-hook`, `box-cert-manual` |
+| `bin/` | the scripts installed under `/usr/lib/bcentral/`: `box-firstboot`, `box-data`, `box-hub-image`, `box-hub`, `box-hostapd`, `box-fallback`, `box-uplink`, `box-caddy-config`, `box-led`, `box-ssh`, `box-overlay`, `box-eeprom`, `box-factory-reset`, `box-apt` (apt-get in a transient unit, with outbound port 80 open for as long as the unit lives), `box-docker-forward`, and the certificate's `box-cert`, `box-cert-hook`, `box-cert-manual` |
 | `ssh/`, `sudoers/`, `sysctl/`, `tmpfiles/`, `docker/`, `chrony/`, `resolv.conf`, `fstab` | the rest of the configuration, one file per target |
 
 ## What a box does on its own
@@ -80,7 +80,12 @@ never run on a profile that is active (it would drop the link to raise it again)
 with `--wait 0`, so the 2 s loop does not stand still for a network that is not there. The measure
 is `/data/box/applied.json`, not a saved `box.json` nobody applied; an apply starts the minute
 again. The firewall set is left alone until NetworkManager names the profile's device (a tethered
-phone that is not plugged in). A round that had to do something is counted — `uplink.
+phone that is not plugged in). The set is held against the firewall itself, not against the
+agent's file (P5-18): each round asks `nft -j list set inet bcentral uplink`, reads the answer as
+JSON and loads the file again when the live set holds anything else — `systemctl reload
+nftables` empties the set and leaves the file as it was. That round's reason starts with
+`firewall set` (`firewall set: held nothing, wlan-up put back`); a set that cannot be read is a
+failed round with nft's words, never taken for empty. A round that had to do something is counted — `uplink.
 reconcileCount`, with `reconciledAt` and `reconcileReason`, in `status.json`, since the agent
 started — and the log says a line when the outcome changes, not every minute.
 
@@ -111,9 +116,10 @@ rule — the state of charge lower than a minute ago means battery — `minutesL
 ring buffer `/data/power.log`, and `history`, that buffer as `[{at, percent}]` one sample a minute
 for the status page's sparkline, P4-18; at `BOX_POWER_OFF_PERCENT` from `/data/box/agent.env`, default 10, on battery
 the agent writes `power.shutdown`, waits 20 s for the hub to journal the warning, and runs a clean
-`systemctl poweroff`), `time` (`chronyc tracking`: gnss / ntp / rtc / none, stratum, offset; the
-companion's reading, when it was last fed to chrony and the GNSS reference's offset from `chronyc
-sources`, P4-15 below), `disk`
+`systemctl poweroff`), `time` (chrony's tracking: gnss / ntp / rtc / none, stratum, offset; the
+companion's reading, when it was last fed to chrony and the GNSS reference's offset from chrony's
+sources, P4-15 below — both from one call, `chronyc -c -m sources tracking`, the last line of the
+answer being tracking's, P5-18), `disk`
 (`/data` used and free, the NVMe's temperature and SMART health, the newest backup), `system` (image
 and hub version, uptime, SoC temperature, throttling flags, load, memory, `swapBytes` — what
 `swapon --show` would list, 0 on a box, P5-05 — overlay root, watchdog),
@@ -174,8 +180,11 @@ the Ethernet port (link-local address, `http://169.254.x.y`) and the LED shows t
 `/sys/class/leds/bcentral-panel`, GPIO13 through `dtoverlay=gpio-led` — a fixed list of two,
 each driven with the same pattern when it is there) shows one word, and the agent decides it (P5-05):
 `status.json`'s `led` is worked out from the same facts the status carries, and `box-led` reads
-that field once a second and nothing else — it knows eight patterns and no rule. The first that
-holds, in this order:
+that field once a second and nothing else — it knows eight patterns and no rule. The agent looks
+at the word on every 2 s tick and writes `status.json` at once when it is another (P5-18: the
+button's window, the mode and the uplink are three small files; the charge and the certificate
+are as the last status read them), so a press blinks within about three seconds, not twelve. The
+first that holds, in this order:
 
 | `led` | When | Pattern |
 | --- | --- | --- |
@@ -230,7 +239,12 @@ untouched. Once a second it reads `/data/hub/status.json`, the applied configura
 - **Tests**: `agent/display-golden/` holds every screen on both displays as a PBM file (any
   image viewer opens them); `UPDATE_GOLDENS=1` rewrites them — look at each one that changed.
   `box/check.sh` reads the wifi code back off both presence pictures with `zbarimg`.
-- The text is English only, and the picture is landscape with no rotation setting.
+- **Rotation** (P5-18): `display.rotation` in the configuration is `0` (the default, the picture
+  as drawn) or `180` for a panel that sits the other way up in its enclosure. The driver turns
+  the finished picture half a turn just before it packs the panel's RAM (`box_epd.turned`), so
+  no screen knows about it; a changed rotation is drawn at once. The portal has no control for
+  it yet (P5-20): `PUT /box/config` with the field, and the Box card carries it through a save.
+- The text is English only, and the picture is landscape.
 
 **Presence** (`box-presence`): a short press on the Pi 5's power button (or the J2 button) writes
 the time to `/data/presence`; the agent mirrors it into `status.json` as a 10-minute window; the

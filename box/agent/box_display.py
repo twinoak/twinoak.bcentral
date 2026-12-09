@@ -2,7 +2,9 @@
 (status.json), the applied configuration, the last press of the button and the fallback flag,
 works out the screen (box_display_screens.py) and puts it on the glass through the driver of the
 configured model (box_epd_*.py) — when the refresh rule says so. A box with `display.model`
-absent or `none` has no display: the service idles and touches no pin.
+absent or `none` has no display: the service idles and touches no pin. `display.rotation` 180
+(P5-18) is a panel that sits the other way up: the driver turns the finished picture half a turn
+before it sends it, and a changed rotation is drawn at once, like another display.
 
 The refresh rule (`decide`), a full refresh every time:
   - nothing drawn yet: draw;
@@ -44,6 +46,8 @@ DEFAULT_DOMAIN = "bcentral.dk"
 MODEL_NONE = "none"
 # The contract's BoxConfig.display.model; the driver module of each is named in `driver_for`.
 MODELS = ("none", "waveshare-5in", "waveshare-2in9-v2")
+# The contract's BoxConfig.display.rotation: 0 (the default) or 180.
+ROTATION_NONE = 0
 TICK_SECONDS = 1
 MIN_REFRESH_SECONDS = 180
 GHOSTING_SECONDS = 24 * 3600
@@ -76,9 +80,18 @@ def model_of(cfg) -> str:
     return model if model in MODELS else MODEL_NONE
 
 
-def driver_for(model: str):
-    """The driver of a model: an object with `size`, `init()`, `show(image)` and `sleep()`. The
-    hardware modules are imported here, so a box without a display needs none of them."""
+def rotation_of(cfg) -> int:
+    """`display.rotation` (P5-18): 180 for a panel that sits the other way up in its enclosure, 0
+    for everything else — absent, or a value the agent's validation would never have applied."""
+    shown = cfg.get("display") if isinstance(cfg, dict) else None
+    rotation = shown.get("rotation") if isinstance(shown, dict) else None
+    return 180 if type(rotation) is int and rotation == 180 else ROTATION_NONE
+
+
+def driver_for(model: str, rotation: int = 0):
+    """The driver of a model: an object with `size`, `init()`, `show(image)` and `sleep()`, which
+    turns the finished picture by `rotation` before it sends it. The hardware modules are
+    imported here, so a box without a display needs none of them."""
     import box_epd
     if model == "waveshare-5in":
         import box_epd_waveshare_5in as module
@@ -86,7 +99,7 @@ def driver_for(model: str):
         import box_epd_waveshare_2in9_v2 as module
     else:
         raise ValueError(f"no driver for {model!r}")
-    return module.Panel(box_epd.Bus())
+    return module.Panel(box_epd.Bus(), rotation)
 
 
 class Files:
@@ -124,6 +137,7 @@ class Display:
         self.drivers = drivers
         self.log = log or (lambda text: print(f"box-display: {text}", flush=True))
         self.model = None
+        self.rotation = ROTATION_NONE
         self.panel = None
         self.last = None
         self.last_mono = None
@@ -170,10 +184,16 @@ class Display:
         word for not drawing."""
         cfg = self.read_json(APPLIED_JSON)
         model = model_of(cfg)
-        if model != self.model:
+        rotation = rotation_of(cfg)
+        if model != self.model or rotation != self.rotation:
             # Another display (or none) is another glass: nothing is known about what it shows.
-            self.log(f"display model {self.model or MODEL_NONE} -> {model}")
+            # The same glass turned round (P5-18) shows its picture upside down: drawn again at once.
+            if model != self.model:
+                self.log(f"display model {self.model or MODEL_NONE} -> {model}")
+            if rotation != self.rotation:
+                self.log(f"display rotation {self.rotation} -> {rotation}")
             self.model = model
+            self.rotation = rotation
             self.panel = None
             self.last = None
             self.last_mono = None
@@ -184,7 +204,7 @@ class Display:
             self.write_state(now, None, "off")
             return "idle"
         if self.panel is None:
-            self.panel = self.drivers(model)
+            self.panel = self.drivers(model, rotation)
         facts = self.facts(now, cfg)
         if facts is None:
             # No status yet (the agent has not written one since the boot): the glass keeps its picture.

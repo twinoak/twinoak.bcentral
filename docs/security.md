@@ -152,7 +152,8 @@ accepts on `wlan-ap`: the portal and the hub behind it through **Caddy** (TCP 80
 and SSH answers only while the portal has turned it on. The hub's own port is published on the
 box's loopback only (`127.0.0.1:8080`), so it is not reachable from the AP network. `nftables` drops everything else inbound on `wlan-ap`, drops everything inbound on an uplink but established
 traffic, limits the box's own outbound to DNS, NTP and HTTPS (plain HTTP for the package
-mirrors only while an admin's `box-apt` runs, P5-05), and never forwards between the
+mirrors only while an admin's `box-apt` runs, P5-05; the rule lives and dies with a transient
+systemd unit, so a killed `box-apt` closes the port too, P5-18), and never forwards between the
 AP network and the uplink's private ranges. The certificate's private key is generated on the
 box and never leaves it (`lego` on the box, DNS-01 with a token that can write exactly one
 TXT record). The hub image is the one baked into the box image, referenced by digest. Setup mode and

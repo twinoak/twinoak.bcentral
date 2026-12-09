@@ -18,7 +18,7 @@ The interface every driver has: `size`, `init()`, `show(image)`, `sleep()`.
 
 from PIL import Image
 
-from box_epd import send
+from box_epd import send, turned
 
 # The panel as its controller counts it.
 NATIVE_WIDTH = 128
@@ -54,8 +54,10 @@ LUT_BYTES = 153
 class Panel:
     size = (NATIVE_HEIGHT, NATIVE_WIDTH)
 
-    def __init__(self, bus):
+    def __init__(self, bus, rotation: int = 0):
         self.bus = bus
+        # `display.rotation` (P5-18): 0, or 180 for a panel mounted the other way up.
+        self.rotation = rotation
 
     def init(self) -> None:
         bus = self.bus
@@ -82,10 +84,11 @@ class Panel:
 
     def buffer(self, image) -> bytes:
         """The lying picture as the upright panel's RAM: a quarter turn anticlockwise, one bit a
-        pixel, rows from the top, the most significant bit first, 1 white."""
+        pixel, rows from the top, the most significant bit first, 1 white. The finished lying
+        picture is turned half a turn first when the panel sits the other way up."""
         if image.size != self.size:
             raise ValueError(f"the image is {image.size}, the panel {self.size}")
-        return image.convert("1").transpose(Image.Transpose.ROTATE_90).tobytes()
+        return turned(image.convert("1"), self.rotation).transpose(Image.Transpose.ROTATE_90).tobytes()
 
     def show(self, image) -> None:
         bus = self.bus

@@ -187,8 +187,9 @@ class Service(unittest.TestCase):
         self.logs = []
         self.broken = False
 
-        def drivers(model):
+        def drivers(model, rotation):
             panel = FakePanel(SIZES[model], fail=self.broken)
+            panel.rotation = rotation
             self.panels.append((model, panel))
             return panel
 
@@ -300,6 +301,40 @@ class Service(unittest.TestCase):
         self.assertEqual("drawn", self.display.tick(NOW + 1, 1.0), "nothing is known about what the new display shows")
         self.assertEqual(["waveshare-5in", "waveshare-2in9-v2"], [model for model, _ in self.panels])
         self.assertEqual((296, 128), self.panels[1][1].shown[0].size)
+
+    def test_the_default_rotation_is_none_and_only_half_a_turn_is_another(self):
+        # P5-18. Anything that is not the contract's 180 is the picture as drawn (the agent's
+        # validator refuses it long before; the service never guesses a quarter turn).
+        self.assertEqual(0, display.ROTATION_NONE)
+        self.assertEqual((0, 180), config.DISPLAY_ROTATIONS)
+        for cfg in (None, {}, EXAMPLE, {**EXAMPLE, "display": {"model": "waveshare-5in"}}, {**EXAMPLE, "display": {"rotation": 0}},
+                    {**EXAMPLE, "display": {"rotation": 90}}, {**EXAMPLE, "display": {"rotation": "180"}}, {**EXAMPLE, "display": {"rotation": True}},
+                    {**EXAMPLE, "display": "waveshare-5in"}):
+            self.assertEqual(0, display.rotation_of(cfg), cfg)
+        self.assertEqual(180, display.rotation_of({**EXAMPLE, "display": {"model": "waveshare-5in", "rotation": 180}}))
+
+    def test_a_changed_rotation_is_drawn_at_once_through_a_driver_that_turns(self):
+        self.box()
+        self.assertEqual("drawn", self.display.tick(NOW, 0.0))
+        self.assertEqual(0, self.panels[0][1].rotation)
+        self.assertEqual("same", self.display.tick(NOW + 1, 1.0))
+        # The panel was mounted the other way up and the configuration applied again: the same
+        # screen, but what is on the glass is upside down — no three minutes' wait.
+        turned = {**EXAMPLE, "display": {**EXAMPLE["display"], "rotation": 180}}
+        self.box(turned)
+        self.assertEqual("drawn", self.display.tick(NOW + 2, 2.0))
+        self.assertEqual([("waveshare-5in", 0), ("waveshare-5in", 180)], [(model, panel.rotation) for model, panel in self.panels])
+        self.assertEqual(["init", "show", "sleep"], self.panels[0][1].calls, "the first driver was asleep, its bus closed")
+        self.assertEqual(["init", "show", "sleep"], self.panels[1][1].calls)
+        self.assertIn("display rotation 0 -> 180", "\n".join(self.logs))
+        # The service draws the same picture either way: the turning is the driver's.
+        self.assertEqual(screens.pbm(self.panels[0][1].shown[0]), screens.pbm(self.panels[1][1].shown[0]))
+        self.assertEqual("same", self.display.tick(NOW + 3, 3.0))
+        self.assertEqual(2, len(self.panels))
+        # ... and back.
+        self.box()
+        self.assertEqual("drawn", self.display.tick(NOW + 4, 4.0))
+        self.assertEqual(0, self.panels[2][1].rotation)
 
 
 # --- the QR code ---------------------------------------------------------------------------------------
@@ -647,6 +682,75 @@ class Drivers(unittest.TestCase):
         bus.log.clear()
         panel.sleep()
         self.assertEqual([(0x10, bytes([0x01])), ("sleep", 2000), ("close",)], bus.frames())
+
+    # --- the rotation (P5-18) ---
+
+    def ram(self, driver, image, rotation=None):
+        bus = FakeBus()
+        panel = driver.Panel(bus) if rotation is None else driver.Panel(bus, rotation)
+        panel.show(image)
+        frames = bus.frames()
+        self.assertEqual(0x24, frames[0][0])
+        return frames[0][1]
+
+    @unittest.skipUnless(PICTURES, "python3-pil is needed")
+    def test_every_picture_turned_180_is_its_golden_rotated_pixel_for_pixel(self):
+        # The goldens are the pictures as drawn (rotation 0). What a driver with rotation 180
+        # sends is the same glass read from the far corner backwards: every pixel of the 0
+        # picture's RAM at (x, y) is at (width − 1 − x, height − 1 − y).
+        import io
+        glass = {"waveshare-5in": (epd5, (960, 552)), "waveshare-2in9-v2": (epd29, (128, 296))}
+        names = sorted(name for name in os.listdir(GOLDEN) if name.endswith(".pbm"))
+        self.assertEqual(18, len(names))
+        seen = {model: 0 for model in glass}
+        for name in names:
+            model = next(m for m in glass if name.startswith(m + "-"))
+            driver, ram_size = glass[model]
+            with open(os.path.join(GOLDEN, name), "rb") as f:
+                image = Image.open(io.BytesIO(f.read()))
+                image.load()
+            self.assertEqual(SIZES[model], image.size, name)
+            upright = self.ram(driver, image)
+            self.assertEqual(upright, self.ram(driver, image, 0), f"{name}: 0 is no rotation")
+            turned = self.ram(driver, image, 180)
+            self.assertEqual(len(upright), len(turned))
+            self.assertNotEqual(upright, turned, f"{name}: no picture is its own half turn")
+            a = Image.frombytes("1", ram_size, upright)
+            b = Image.frombytes("1", ram_size, turned)
+            pixels = list(a.getdata())
+            self.assertEqual(ram_size[0] * ram_size[1], len(pixels))
+            self.assertTrue(pixels[::-1] == list(b.getdata()), f"{name}: turned 180 is not the golden rotated")
+            # The same said in bytes (both widths are whole bytes): the bytes backwards, each
+            # byte's bits backwards.
+            self.assertTrue(bytes(int(f"{byte:08b}"[::-1], 2) for byte in reversed(upright)) == turned, name)
+            # A corner by hand: the 0 picture's first pixel is the 180 picture's last.
+            self.assertEqual(a.getpixel((0, 0)), b.getpixel((ram_size[0] - 1, ram_size[1] - 1)))
+            self.assertEqual(a.getpixel((ram_size[0] - 1, 0)), b.getpixel((0, ram_size[1] - 1)))
+            seen[model] += 1
+        self.assertEqual({"waveshare-5in": 9, "waveshare-2in9-v2": 9}, seen)
+
+    @unittest.skipUnless(PICTURES, "python3-pil is needed")
+    def test_a_turned_panel_takes_the_same_sizes_and_nothing_but_half_a_turn(self):
+        image = Image.new("1", (960, 552), 1)
+        image.putpixel((0, 0), 0)
+        ram = self.ram(epd5, image, 180)
+        self.assertEqual((0xFF, 0xFE), (ram[0], ram[-1]), "the top left pixel is the last bit sent")
+        self.assertEqual(ram.count(0xFF), len(ram) - 1)
+        lying = Image.new("1", (296, 128), 1)
+        lying.putpixel((0, 0), 0)  # upright (0, 295) as drawn; turned: (127, 0)
+        ram = self.ram(epd29, lying, 180)
+        self.assertEqual(0xFE, ram[128 // 8 - 1])
+        self.assertEqual(ram.count(0xFF), len(ram) - 1)
+        self.assertIs(image, box_epd.turned(image, 0))
+        self.assertEqual((960, 552), box_epd.turned(image, 180).size)
+        for bad in (90, 270, -180, 360, "180", None):
+            with self.assertRaises(ValueError):
+                box_epd.turned(image, bad)
+        with self.assertRaises(ValueError):
+            epd5.Panel(FakeBus(), 180).show(Image.new("1", (296, 128), 1))
+        # The service's own table of drivers hands the rotation on.
+        self.assertEqual(180, display.driver_for("waveshare-5in", 180).rotation)
+        self.assertEqual(0, display.driver_for("waveshare-2in9-v2").rotation)
 
 
 if __name__ == "__main__":

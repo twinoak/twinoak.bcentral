@@ -35,6 +35,9 @@ BACKUP_KEEP_DEFAULTS = {"keepHours": 48, "keepDays": 30, "keepWeeks": 52}
 DISPLAY_MODELS = ("none", "waveshare-5in", "waveshare-2in9-v2")
 DISPLAY_QR_STATES = ("shown", "off", "too-long")
 DISPLAY_SCREENS = ("operational", "setup", "presence", "powered_off", "error")
+# BoxConfig.display.rotation (P5-18): the picture as drawn, or turned half a turn for a panel that
+# sits the other way up in its enclosure. The contract's two numbers, 0 the default.
+DISPLAY_ROTATIONS = (0, 180)
 # BoxConfig.power.lossGpio (P5-13): a GPIO of the 40-pin header, the contract's 0 to 27 — and, the
 # agent's own rule, none of the pins the box itself uses (hardware/enclosure/BOM.md): I2C for the
 # fuel gauge (2, 3), SPI0 for the display (7 to 11), the panel LED (13), the display's RST, PWR,
@@ -206,13 +209,19 @@ def validate(config) -> dict:
                     raise _fail(f"/backups/{key}", f"must be a whole number from {low} to {high}")
     if "display" in config:
         # The e-paper panel (P5-13): which of the supported displays is fitted — absent or `none`,
-        # the box has none — and whether a press of the button shows the staff wifi as a QR code.
+        # the box has none — whether a press of the button shows the staff wifi as a QR code, and
+        # which way up the panel sits (P5-18): 0, or 180 for the picture turned half a turn.
         display = config["display"]
-        _require_object(display, "/display", ("model", "showWifiQr"), ())
+        _require_object(display, "/display", ("model", "showWifiQr", "rotation"), ())
         if "model" in display and display["model"] not in DISPLAY_MODELS:
             raise _fail("/display/model", "must be one of " + ", ".join(DISPLAY_MODELS))
         if "showWifiQr" in display and not isinstance(display["showWifiQr"], bool):
             raise _fail("/display/showWifiQr", "must be true or false")
+        if "rotation" in display:
+            rotation = display["rotation"]
+            # A whole number, not true (which Python counts as 1) and not 180.0.
+            if isinstance(rotation, bool) or not isinstance(rotation, int) or rotation not in DISPLAY_ROTATIONS:
+                raise _fail("/display/rotation", "must be " + " or ".join(str(r) for r in DISPLAY_ROTATIONS))
     if "power" in config:
         # The UPS's power-loss signal (P5-13): the GPIO it holds high while its input has power,
         # or null for a UPS without one (mains or battery is then told from the charge's trend).

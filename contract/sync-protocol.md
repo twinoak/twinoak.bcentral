@@ -676,7 +676,8 @@ that clock (`CMD_GET_DEVICE_TIME`, whole seconds). The chain from there:
   three values in `RadioState.companionClock` and in `BoxStatus.time` (P5-02; the first said
   the word `unknown` before). On a box it also writes the reading to the file the agent reads
   (`/data/hub/companion-clock.json`): the same object, `"gnssFix": null` when the fix is not
-  known (P5-17 — the hub writes the word `unknown` nowhere any more). The hub sets the companion's clock from
+  known (P5-17 — the hub writes the word `unknown` nowhere any more, and since P5-18 the agent
+  refuses a file that says it, as it refuses any other word there). The hub sets the companion's clock from
   the box only while the companion reports no GNSS fix **and** the box's own clock is
   NTP-synchronised; a companion with a fix is left alone.
 - **`gnssFix` is the firmware's word (P5-06).** Before each reading of the clock the hub asks
