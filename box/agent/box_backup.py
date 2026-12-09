@@ -1097,12 +1097,15 @@ class Backups(Box):
         takeover = self.read_json(self.paths.takeover)
         if isinstance(takeover, dict) and takeover.get("state") in TAKEOVER_STATES:
             seen, bssid = takeover.get("oldBoxSeenAt"), takeover.get("oldBoxBssid")
+            previous_box = takeover.get("box")
             block["takeover"] = {"state": takeover["state"], "copy": takeover.get("copy"), "message": takeover.get("message"),
                                  # The box this one replaced, seen on the wifi since (P5-19).
                                  "oldBoxSeenAt": seen if unix_of(seen) is not None else None,
                                  "oldBoxBssid": bssid if isinstance(bssid, str) and re.fullmatch(BSSID_PATTERN, bssid) else None,
                                  # Whether the old box can be known on the wifi at all (P5-24).
-                                 "oldBoxWatched": self.old_box_address(takeover) is not None}
+                                 "oldBoxWatched": self.old_box_address(takeover) is not None,
+                                 # The box the copy is of, from its manifest (P5-25): Settings → Box names it.
+                                 "previousBoxName": previous_box if isinstance(previous_box, str) and re.fullmatch(config.PATTERNS["BoxName"], previous_box) else None}
         return block
 
     def old_box_address(self, takeover: dict) -> str | None:

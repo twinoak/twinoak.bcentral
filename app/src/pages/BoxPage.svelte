@@ -518,15 +518,20 @@
         <dd>{status === null ? t("box.status.noStatus") : formatAt(status.at)}</dd>
       </dl>
       {#if takeover !== null}
-        <!-- This box took over from a backup (P5-12): from which box, when, from which copy;
-             the old box's warning when it has been seen since (P5-19). -->
+        <!-- This box took over from a backup (P5-12): from which box — by name, from the copy's
+             manifest, once the agent has said it (P5-25) — when, from which copy; the old box's
+             warning when it has been seen since (P5-19). -->
         <p class="msg" role="status" data-box-takeover>
-          <Icon name="storage" />{t("box.takeover.tookOver", {
-            previous: takeover.previousHubId,
-            at: formatInstant(takeover.at),
-            backupAt: formatInstant(takeover.backupAt),
-            copy: takeoverCopy ?? t("box.status.none"),
-          })}
+          <Icon name="storage" />{t(
+            takeover.previousBoxName ? "box.takeover.tookOverNamed" : "box.takeover.tookOver",
+            {
+              name: takeover.previousBoxName ?? "",
+              previous: takeover.previousHubId,
+              at: formatInstant(takeover.at),
+              backupAt: formatInstant(takeover.backupAt),
+              copy: takeoverCopy ?? t("box.status.none"),
+            },
+          )}
         </p>
         {#if takeover.oldBoxSeenAt !== null}
           <p class="msg msg-danger" role="alert" data-box-takeover-old-box>
@@ -1076,14 +1081,14 @@
       {/if}
       {#if peers !== null && peers.length > 0}
         <div class="table-box">
-          <table class="table">
+          <table class="table" data-peers-table>
             <thead>
               <tr>
                 <th scope="col">{t("box.status.column.peerName")}</th>
                 <th scope="col">{t("box.status.column.peerUrl")}</th>
                 <th scope="col">{t("box.status.column.peerLastSync")}</th>
                 <th scope="col">{t("box.status.column.peerOutcome")}</th>
-                <th scope="col">{t("box.devices.column.actions")}</th>
+                <th scope="col" class="wide-only">{t("box.devices.column.actions")}</th>
               </tr>
             </thead>
             <tbody>
@@ -1093,7 +1098,7 @@
                   <td><code>{peer.url}</code></td>
                   <td>{formatInstant(peer.lastAttempt?.at)}</td>
                   <td>{peerOutcomeText(peer)}</td>
-                  <td>
+                  <td class="actions">
                     <button
                       type="button"
                       class="btn btn-compact"
@@ -1392,5 +1397,42 @@
 
   .table-box {
     max-height: 16rem;
+  }
+
+  /* The Hubs table fits its card (P5-25), as the devices table does (P5-20): at 1440 px and up
+     every column; below, the row is a grid of the four that say something, the address wraps,
+     and Sync now sits on a line of its own under the row — no sideways scroll. */
+  @media (max-width: 89.99rem) {
+    table[data-peers-table],
+    table[data-peers-table] thead,
+    table[data-peers-table] tbody {
+      display: block;
+    }
+
+    table[data-peers-table] tr {
+      display: grid;
+      grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1.2fr);
+    }
+
+    table[data-peers-table] .wide-only {
+      display: none;
+    }
+
+    table[data-peers-table] .label {
+      white-space: normal;
+    }
+
+    table[data-peers-table] td {
+      overflow-wrap: anywhere;
+    }
+
+    table[data-peers-table] tbody td:not(.actions) {
+      border-bottom-width: 0;
+    }
+
+    table[data-peers-table] td.actions {
+      grid-column: 1 / -1;
+      padding-top: 0;
+    }
   }
 </style>

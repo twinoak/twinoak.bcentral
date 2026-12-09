@@ -33,7 +33,7 @@ export interface ImportResult {
 
 // The note's text: "register: imported 25 contacts from beboere.csv, 20 with a radio".
 export function importNoteText(fileName: string, count: number, withRadio: number): string {
-  return t("register.import.note", { count, file: fileName, radios: withRadio });
+  return t("register.import.note", { n: count, file: fileName, withRadio });
 }
 
 export async function importRegister(

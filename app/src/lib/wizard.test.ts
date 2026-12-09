@@ -294,6 +294,43 @@ describe("the setup wizard (P4-10, P4-18)", () => {
     await second.until(() => second.wizard.modeSwitched());
   });
 
+  it("the last step shows the manual provider's TXT record from the status as soon as the box names it, and none once the box has switched (P5-25)", async () => {
+    rig = await boxRig();
+    const { wizard, box } = rig;
+    await fillToPasswords(rig, "none");
+    wizard.drafts.certProvider = "manual";
+    await wizard.apply();
+    expect(wizard.step()).toBe("done");
+    expect(wizard.stepNumber()).toBe(5);
+    expect(wizard.certState()).toBe("manual");
+    expect(wizard.pendingChallenge()).toBeNull();
+    const challenge = {
+      name: "_acme-challenge.gvf.box.bcentral.dk",
+      type: "TXT" as const,
+      value: "acme-challenge-value-not-real-0001",
+      since: "2026-12-09T18:00:00Z",
+    };
+    box.boxStatus = {
+      ...box.boxStatus,
+      cert: {
+        name: "gvf.box.bcentral.dk",
+        daysLeft: null,
+        provider: "manual",
+        pendingChallenge: challenge,
+      },
+    };
+    await rig.until(() => wizard.pendingChallenge() !== null);
+    expect(wizard.pendingChallenge()).toEqual(challenge);
+    box.mode = "operational";
+    box.boxStatus = {
+      ...box.boxStatus,
+      mode: "operational",
+      cert: { name: "gvf.box.bcentral.dk", daysLeft: 89 },
+    };
+    await rig.until(() => wizard.modeSwitched());
+    expect(wizard.pendingChallenge()).toBeNull();
+  });
+
   it("a spare box takes over from a stick (P5-12): the copies offered, the newest chosen, the key encrypted to the box's one-time recipient, a refusal named, and done once the box has left setup mode", async () => {
     rig = await boxRig();
     const { wizard, box } = rig;
@@ -320,6 +357,8 @@ describe("the setup wizard (P4-10, P4-18)", () => {
     // No stick in the port: the step says so and offers nothing to take.
     await takeover.open();
     expect(wizard.step()).toBe("takeover");
+    // A step outside the five has no number (P5-25): the header says none.
+    expect(wizard.stepNumber()).toBeNull();
     expect(takeover.phase()).toBe("choosing");
     expect(takeover.offer()).toBeNull();
     expect(await takeover.submit(cardKey.identity)).toBe(false);

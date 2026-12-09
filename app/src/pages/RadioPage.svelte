@@ -129,7 +129,7 @@
     {/if}
     {#if radio !== null}
       <p class="msg">
-        {t("radio.blindHelp", { minutes: Math.round(radio.blindAfterSeconds / 60) })}
+        {t("radio.blindHelp", { n: Math.round(radio.blindAfterSeconds / 60) })}
       </p>
     {/if}
     {#if error}
@@ -147,7 +147,7 @@
       <p class="msg" data-radio-contacts-loaded>
         {t("radio.contacts.loaded", {
           known: radio.contacts.known,
-          registered: radio.contacts.registered,
+          n: radio.contacts.registered,
           max: radio.contacts.max,
         })}
       </p>

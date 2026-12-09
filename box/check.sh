@@ -1018,7 +1018,7 @@ cp "$TMP/deploy/env.example" "$TMP/deploy/.env"
 check "deploy/docker-compose.yml (docker compose config)" docker compose --project-directory "$TMP/deploy" config --quiet
 docker compose --project-directory "$TMP/deploy" config > "$TMP/deploy-rendered.yml" 2> /dev/null || true
 grep_check "deploy compose: the hub image by digest" 'image: ghcr\.io/twinoak/bcentral-hub@sha256:' "$TMP/deploy-rendered.yml"
-grep_check "deploy compose: caddy by digest" 'image: caddy@sha256:' "$TMP/deploy-rendered.yml"
+grep_check "deploy compose: caddy by digest, with the tag Dependabot follows" 'image: caddy:[0-9][0-9.]*@sha256:[0-9a-f]{64}$' "$TMP/deploy-rendered.yml"
 # Service-level keys sit at four spaces in the rendered file (the Caddyfile bind mount's own
 # read_only is deeper).
 check "deploy compose: both containers read-only, without capabilities, no new privileges" bash -c "[ \"\$(grep -c '^    read_only: true$' '$TMP/deploy-rendered.yml')\" = 2 ] && [ \"\$(grep -c '^\s*- ALL$' '$TMP/deploy-rendered.yml')\" = 2 ] && [ \"\$(grep -c '^\s*- no-new-privileges:true$' '$TMP/deploy-rendered.yml')\" = 2 ]"
@@ -1030,7 +1030,11 @@ absent_check "deploy compose: no docker socket" 'docker\.sock' "$TMP/deploy-rend
 absent_check "deploy compose: no image by tag" 'image: [a-z./-]+:[a-z0-9.-]+$' "$TMP/deploy-rendered.yml"
 check "deploy/Caddyfile (caddy validate)" env BCENTRAL_HOST=hub.bcentral.dk caddy validate --config deploy/Caddyfile --adapter caddyfile
 check "the Pebble compose (docker compose config)" docker compose -f hub/dev/docker-compose.pebble.yml config --quiet
-grep_check "Pebble compose: images by digest" 'ghcr\.io/letsencrypt/pebble@sha256:' hub/dev/docker-compose.pebble.yml
+grep_check "Pebble compose: images by digest" 'ghcr\.io/letsencrypt/pebble:[^@ ]+@sha256:[0-9a-f]{64}$' hub/dev/docker-compose.pebble.yml
+# P5-25 (P5-22's follow-up): an image pinned by digest carries the tag it was taken from as well
+# (name:tag@sha256:…), so Dependabot knows which tag to follow.
+absent_check "deploy compose: no literal image by digest alone (the hub's comes from .env)" '^\s*image: [^ :$]+@sha256:' deploy/docker-compose.yml
+absent_check "Pebble compose: no image by digest alone" '^\s*image: [^ :]+@sha256:' hub/dev/docker-compose.pebble.yml
 grep_check "workflow: the Pebble job runs in CI" 'docker-compose\.pebble\.yml up --build --abort-on-container-exit --exit-code-from box' .github/workflows/hub.yml
 
 echo "the repository (P4-20, SECURITY.md: the hooks, the workflows, the settings check)"

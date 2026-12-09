@@ -304,6 +304,9 @@ describe("the other screens (P2-04)", () => {
       "wizard-welcome-stick",
       "wizard-takeover",
       "wizard-done",
+      // P5-25: the wizard's last step with the manual provider's TXT record, the Hubs table.
+      "wizard-done-record",
+      "box-peers",
     ];
     const script = readFileSync(join(srcDir, "..", "scripts", "screenshots.mjs"), "utf8");
     const screens = join(srcDir, "..", "..", "docs", "screens");
@@ -316,6 +319,26 @@ describe("the other screens (P2-04)", () => {
     }
     expect(files.filter((file) => file.startsWith("label-"))).toEqual([]);
     expect(files).toContain("cards-A6.pdf");
+  });
+
+  it("docs/screens holds what the script writes and nothing else, every capture of it committed (P5-25)", () => {
+    const script = readFileSync(join(srcDir, "..", "scripts", "screenshots.mjs"), "utf8");
+    const names = new Set(
+      [...script.matchAll(/\b(?:shot|cardShot|pdf|paper)\("([a-z0-9-]+)"/g)].map(
+        (match) => match[1] ?? "",
+      ),
+    );
+    expect(names.size).toBeGreaterThan(40);
+    const files = readdirSync(join(srcDir, "..", "..", "docs", "screens")).filter((file) =>
+      /\.(png|pdf)$/.test(file),
+    );
+    const nameOf = (file: string) =>
+      /^(.+)-(\d+x\d+\.png|A4\.pdf|A4\.png|A6\.pdf)$/.exec(file)?.[1] ?? file;
+    // A file no capture of the script writes is left over from an earlier run.
+    expect(files.filter((file) => !names.has(nameOf(file)))).toEqual([]);
+    // A capture the script writes is committed.
+    const committed = new Set(files.map(nameOf));
+    expect([...names].filter((name) => !committed.has(name))).toEqual([]);
   });
 
   it("the transition sheet is gone (P2-05) and the alias block with it", () => {

@@ -216,9 +216,17 @@ export const sync = createSyncClient({
       void hubRadio.refresh();
     } else if (notice.kind === "registerReplaced") {
       showToast(t("sync.registerReplaced", { n: notice.count }));
+    } else if (notice.kind === "associationChanged") {
+      showToast(t("sync.associationChanged"));
     } else if (notice.kind === "rejected") {
-      // Which ones and why is the list in the sync popover (P5-16), each reason as a sentence.
-      showToast(t("sync.rejectedToast", { n: notice.count }));
+      // Which ones and why is the list in the sync popover (P5-16), each reason as a sentence;
+      // after the box joined another association the toast says why first (P5-25).
+      const refused = t("sync.rejectedToast", { n: notice.count });
+      showToast(
+        notice.afterAssociationChange === true
+          ? `${t("sync.associationChanged")} ${refused}`
+          : refused,
+      );
     }
   },
   log: (line) => console.log(line),
@@ -318,7 +326,7 @@ export function radioErrorText(
   const details = error instanceof RadioActionError ? error.details : {};
   const key = `radio.error.${code}`;
   const known = t(key, {
-    bytes: typeof details["bytes"] === "number" ? details["bytes"] : 0,
+    n: typeof details["bytes"] === "number" ? details["bytes"] : 0,
     max: typeof details["max"] === "number" ? details["max"] : 160,
     // incident_not_found (P5-01): the operation the box does not hold, by name.
     name: typeof details["incidentName"] === "string" ? details["incidentName"] : "",

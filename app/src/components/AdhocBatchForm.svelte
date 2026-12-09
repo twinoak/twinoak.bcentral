@@ -127,7 +127,7 @@
         publicKey: row.key,
       }));
       const created = await addRegisterEntries(inputs);
-      onsaved(t("register.batch.created", { count: created.length }));
+      onsaved(t("register.batch.created", { n: created.length }));
     } catch (failure) {
       error =
         failure instanceof DuplicatePublicKeyError
@@ -218,7 +218,7 @@
 
   <div class="form-actions">
     <button type="submit" class="btn btn-primary" disabled={!canSave}>
-      {t("register.batch.create", { count: rows.length })}
+      {t("register.batch.create", { n: rows.length })}
     </button>
     <button type="button" class="btn" onclick={oncancel}>{t("register.cancel")}</button>
   </div>

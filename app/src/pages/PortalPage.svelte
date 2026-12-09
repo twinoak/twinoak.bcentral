@@ -39,6 +39,7 @@
   import { WIZARD_STEPS } from "../lib/wizard.svelte.ts";
   import { hashFor } from "../lib/router.svelte.ts";
   import { megabytes } from "../lib/boxUpdates.ts";
+  import { copyText } from "../lib/copyText.ts";
   import { setCards } from "../lib/cards.svelte.ts";
   import type { BackupCopy } from "../sync/boxTypes.ts";
   import { boxErrorText } from "../sync/index.ts";
@@ -61,6 +62,8 @@
   const applyPhase = $derived(wizard.applyPhase());
   const certState = $derived(wizard.certState());
   const stick = $derived(wizard.stick());
+  const stepNumber = $derived(wizard.stepNumber());
+  const record = $derived(wizard.pendingChallenge());
 
   onMount(() => {
     void wizard.start();
@@ -119,6 +122,15 @@
     }
   }
 
+  // The TXT record's name or value onto the clipboard (P5-25); said under the record.
+  let copied: "name" | "value" | null = $state(null);
+  let copyFailed = $state(false);
+
+  async function copyRecord(part: "name" | "value", text: string) {
+    copyFailed = !(await copyText(text));
+    copied = copyFailed ? null : part;
+  }
+
   function pickNetwork(ssid: string) {
     drafts.uplinkSsid = ssid;
   }
@@ -130,9 +142,12 @@
   <section class="card wizard" aria-labelledby="portal-heading" data-portal data-wizard-step={step}>
     <h2 id="portal-heading" class="card-title">
       <span>{t("portal.title")}</span>
-      <span class="count"
-        >{t("box.wizard.stepOf", { n: wizard.stepNumber(), total: WIZARD_STEPS.length })}</span
-      >
+      {#if stepNumber !== null}
+        <!-- A step outside the five (the takeover) has no number (P5-25). -->
+        <span class="count" data-wizard-step-of
+          >{t("box.wizard.stepOf", { n: stepNumber, total: WIZARD_STEPS.length })}</span
+        >
+      {/if}
     </h2>
 
     <!-- The five steps as a line of chips: the current one accent, the ones done grey with a
@@ -357,7 +372,7 @@
                     {t("box.takeover.copy", {
                       time: copyTime(copy),
                       name: copy.boxName,
-                      entries: copy.entries,
+                      n: copy.entries,
                       size: megabytes(copy.sizeBytes) ?? 0,
                     })}
                   </label>
@@ -838,7 +853,70 @@
               )}
             </dd>
           </dl>
-          {#if certState !== "issued"}
+          {#if record !== null}
+            <!-- The manual provider (P5-25): the record the box waits for, as soon as its status
+                 names it — the same field Settings → Box and the status page show. -->
+            <div class="record" data-done-record>
+              <p class="msg msg-warn"><Icon name="warning" />{t("box.cert.pending.help")}</p>
+              <div class="field field-mono">
+                <label for="record-name">{t("box.cert.pending.name")}</label>
+                <div class="field-line">
+                  <input
+                    id="record-name"
+                    type="text"
+                    readonly
+                    value={record.name}
+                    data-record-name
+                  />
+                  <button
+                    type="button"
+                    class="btn"
+                    onclick={() => void copyRecord("name", record.name)}
+                    data-record-copy="name">{t("box.wizard.done.record.copy")}</button
+                  >
+                </div>
+              </div>
+              <div class="field field-mono">
+                <span class="field-label">{t("box.cert.pending.type")}</span>
+                <code>TXT</code>
+              </div>
+              <div class="field field-mono">
+                <label for="record-value">{t("box.cert.pending.value")}</label>
+                <div class="field-line">
+                  <input
+                    id="record-value"
+                    type="text"
+                    readonly
+                    value={record.value}
+                    data-record-value
+                  />
+                  <button
+                    type="button"
+                    class="btn"
+                    onclick={() => void copyRecord("value", record.value)}
+                    data-record-copy="value">{t("box.wizard.done.record.copy")}</button
+                  >
+                </div>
+              </div>
+              {#if copied !== null}
+                <p class="msg msg-ok" role="status" data-record-copied={copied}>
+                  <Icon name="check" />{t(`box.wizard.done.record.copied.${copied}`)}
+                </p>
+              {:else if copyFailed}
+                <p class="msg msg-warn" role="status">
+                  <Icon name="warning" />{t("box.wizard.done.record.copyFailed")}
+                </p>
+              {/if}
+              <p class="msg">
+                {t("box.cert.pending.since", { at: copyTime({ at: record.since }) })}
+              </p>
+            </div>
+          {:else if certState === "manual"}
+            <p class="msg" role="status" data-done-record="waiting">
+              <Icon name="update" />{t("box.wizard.done.record.waiting")}
+            </p>
+          {/if}
+          {#if certState !== "issued" && record === null}
             <p class="msg msg-warn"><Icon name="warning" />{t("box.wizard.done.certHelp")}</p>
           {/if}
           <!-- The contract's first-device rule: the wizard enrolled nobody. -->
@@ -959,6 +1037,12 @@
     margin: 0;
     padding: 0;
     list-style: none;
+  }
+
+  .record {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-3);
   }
 
   .first-device {

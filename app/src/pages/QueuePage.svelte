@@ -233,7 +233,7 @@
 
   function batchTitle(batch: QueueBatch): string {
     const key = batch.restored ? "queue.batch.restored" : "queue.batch.title";
-    return t(key, { time: formatTime(batch.createdAt), count: batch.messageIds.length });
+    return t(key, { time: formatTime(batch.createdAt), n: batch.messageIds.length });
   }
 </script>
 
@@ -309,7 +309,7 @@
             {#if queue !== null && waiting.length > 0}
               <span
                 >{t("queue.drain", {
-                  count: waiting.length,
+                  n: waiting.length,
                   time: formatElapsed(drainMs(queue)),
                 })}</span
               >
@@ -319,7 +319,7 @@
         <span class="title-actions">
           {#if givenUpIds.length > 0}
             <button type="button" class="btn btn-compact" onclick={() => retry(givenUpIds)}>
-              <Icon name="retry" />{t("queue.retryAll", { count: givenUpIds.length })}
+              <Icon name="retry" />{t("queue.retryAll", { n: givenUpIds.length })}
             </button>
           {/if}
           {#if !composeOpen}

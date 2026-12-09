@@ -23,7 +23,7 @@
   // store/journalView.ts entriesForPoint; the chip in the bar and "All" clear it; Esc too, as
   // the last resort), the points carry their assignments (Assign, ✕) and the compose forms a
   // Point select; a closed operation is shown for reading only.
-  import { t, language } from "../i18n/index.svelte.ts";
+  import { t, tText, language } from "../i18n/index.svelte.ts";
   import { replyPrefill } from "../lib/composePrefill.ts";
   import { currentIncidentId, incidentRevision } from "../lib/currentIncident.svelte.ts";
   import { clearPointFilter, pointFilter, setPointFilter } from "../lib/pointFilter.svelte.ts";
@@ -231,7 +231,7 @@
   // "waiting for its turn" (also while the queue is paused).
   function inflight(messageId: string): string | null {
     const text = inflightText(messageId, queue);
-    return text === null ? null : t(text.key, text.params);
+    return text === null ? null : tText(text);
   }
 
   // Transmitting, waiting or held by nobody (lib/sendState.ts): what decides Give up and

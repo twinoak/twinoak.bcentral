@@ -200,8 +200,8 @@
     </div>
     <span class="chip" role="status" data-register-count>
       {searching
-        ? t("register.filtered", { shown: shown.length, count: sorted.length })
-        : t("register.count", { count: sorted.length })}
+        ? t("register.filtered", { shown: shown.length, n: sorted.length })
+        : t("register.count", { n: sorted.length })}
     </span>
     <span class="toolbar-end"></span>
     <button type="button" class="btn" onclick={() => start("import")}>

@@ -272,14 +272,14 @@
         : t("send.textHelpPrefix", { prefix: preview.prefix })}</span
     >
     <span class="counter" class:field-error={preview.tooLong} role="status">
-      {t("send.bytes", { bytes: preview.bytes, max: MAX_MESSAGE_BYTES })}
+      {t("send.bytes", { n: preview.bytes, max: MAX_MESSAGE_BYTES })}
     </span>
     <span>{t("send.shortcut")}</span>
   </div>
 
   {#if preview.tooLong}
     <p class="field-error" role="alert">
-      <Icon name="warning" />{t("send.tooLong", { bytes: preview.bytes, max: MAX_MESSAGE_BYTES })}
+      <Icon name="warning" />{t("send.tooLong", { n: preview.bytes, max: MAX_MESSAGE_BYTES })}
     </p>
   {/if}
   {#if recipients.length === 0}

@@ -238,7 +238,7 @@ describe("the journal screen", () => {
     expect(timeline).toContain('{#if actions.includes("mark")}');
     expect(timeline).toContain('{#if actions.includes("reply")}');
     expect(timeline).toContain('{#if actions.includes("correct")}');
-    expect(timeline).toContain('t("queue.retryAll", { count: canRetryAll.length })');
+    expect(timeline).toContain('t("queue.retryAll", { n: canRetryAll.length })');
     // The forms replace the action row while they are open (the two point forms of P3-05
     // after the Give up and Correct forms).
     expect(timeline).toMatch(

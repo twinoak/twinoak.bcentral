@@ -384,6 +384,8 @@ export interface BackupStatus {
     // Whether the copy's manifest named the old box's access point (P5-24): without an address
     // the wifi is not watched for it.
     oldBoxWatched?: boolean;
+    // The box the copy is of, from its manifest (P5-25).
+    previousBoxName?: string | null;
   } | null;
   at?: string;
 }
@@ -401,6 +403,9 @@ export interface TakeoverStatus {
   // The agent's word on whether it has an address to know the old box by on the wifi (P5-24);
   // absent until the agent has reported.
   oldBoxWatched?: boolean;
+  // The name of the box taken over from, from the copy's manifest (P5-25); absent until the
+  // agent has reported, null when it named none.
+  previousBoxName?: string | null;
 }
 
 export interface TakeoverOffer {

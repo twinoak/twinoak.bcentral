@@ -517,7 +517,7 @@ function radioBlock(status: BoxStatus): StatusBlock {
       value: radio.contacts
         ? t("radio.contacts.loaded", {
             known: radio.contacts.known,
-            registered: radio.contacts.registered,
+            n: radio.contacts.registered,
             max: radio.contacts.max,
           })
         : t("box.status.none"),

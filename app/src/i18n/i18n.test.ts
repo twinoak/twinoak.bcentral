@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "./en.json";
 import da from "./da.json";
 import { fakeStorage } from "../test-support/fakeStorage.ts";
+import { t } from "./index.svelte.ts";
+import { checked, NUMBER_PLACEHOLDERS } from "./numberPlaceholders.ts";
 
 const enKeys = Object.keys(en);
 const daKeys = Object.keys(da);
@@ -99,6 +101,53 @@ describe("plural forms (P5-21)", () => {
     expect(stale).toEqual([]);
   });
 
+  // P5-25: a count is `{n}`. Any other name that holds a number is on the short list of
+  // non-counts in numberPlaceholders.ts with its reason; t()'s params type refuses a number
+  // under a name that is not (`npm run check` type-checks this file, so the two lines below
+  // that expect an error fail the check the day the type lets them through).
+  it("a number under a name that is neither {n} nor on the list is refused by t()'s type", () => {
+    // @ts-expect-error -- `count` is no name a number may have: a count is {n}.
+    const refused = t("register.count", { count: 3 });
+    // @ts-expect-error -- nor `days`, where params are made to be rendered later.
+    const refusedToo = checked({ days: 3 });
+    expect(typeof refused).toBe("string");
+    expect(refusedToo).toEqual({ days: 3 });
+    // A listed name and `n` take a number; any name takes text.
+    expect(t("send.tooLong", { n: 200, max: 172 })).toContain("200");
+    expect(t("topbar.operator", { name: "7" })).toContain("7");
+  });
+
+  it("every name on the list of numbers that are no count has a reason and is a placeholder of the catalogs", () => {
+    const used = new Set(
+      Object.values(enCatalog).flatMap((text) => [...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1])),
+    );
+    const listed = Object.entries(NUMBER_PLACEHOLDERS) as [string, string][];
+    expect(listed.filter(([name]) => name === "n")).toEqual([]);
+    expect(listed.filter(([, reason]) => reason.trim() === "").map(([name]) => name)).toEqual([]);
+    expect(listed.filter(([name]) => !used.has(name)).map(([name]) => name)).toEqual([]);
+  });
+
+  it("the counts P5-21 left with one form are {n} now: no {count}, {entries}, {days} or {radios}", () => {
+    const left = [
+      ...Object.entries(enCatalog).map(([key, text]) => ["en", key, text] as const),
+      ...Object.entries(daCatalog).map(([key, text]) => ["da", key, text] as const),
+    ]
+      .filter(([, , text]) => /\{(count|entries|days|radios)\}/.test(text))
+      .map(([lang, key]) => `${lang}: ${key}`);
+    expect(left).toEqual([]);
+    for (const key of [
+      "register.count",
+      "box.takeover.copy",
+      "box.cards.kit.onlineWithin",
+      "box.cards.kit.devices",
+      "register.import.imported",
+      "box.backups.keep.days",
+    ]) {
+      expect(enCatalog[`${key}.one`], key).toBeDefined();
+      expect(daCatalog[`${key}.other`], key).toContain("{n}");
+    }
+  });
+
   it("the plural keys P5-08 listed have their forms", () => {
     for (const key of [
       "box.cert.days",
@@ -186,7 +235,7 @@ describe("language selection and t()", () => {
     i18n.setLanguage("en");
     expect(i18n.t("topbar.operator", { name: "Thomas" })).toBe("Operator: Thomas");
     expect(i18n.t("topbar.operator")).toBe("Operator: {name}");
-    expect(i18n.t("topbar.operator", { other: 1 })).toBe("Operator: {name}");
+    expect(i18n.t("topbar.operator", { other: "x" })).toBe("Operator: {name}");
   });
 
   it("takes .one for exactly 1 and .other for every other number, in both languages", async () => {

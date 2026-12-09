@@ -5,6 +5,7 @@
 import en from "./en.json";
 import da from "./da.json";
 import { readStorage, writeStorage } from "../lib/storage.ts";
+import type { CheckedParams, Params } from "./numberPlaceholders.ts";
 
 export type Language = "en" | "da";
 
@@ -52,7 +53,10 @@ export function setLanguage(next: Language): void {
   writeStorage(STORAGE_KEY, next);
 }
 
-export type Params = Record<string, string | number>;
+// A number goes into a sentence only as `{n}`, the count that picks the plural form, or under
+// one of the names in numberPlaceholders.ts, each a number that is not a count (P5-25).
+// `npm run check` refuses any other name with a number: the param must be text there.
+export { checked, type CheckedParams, type NumberName, type Params } from "./numberPlaceholders.ts";
 
 function lookup(key: string): string | undefined {
   return catalogs[current][key] ?? catalogs.en[key];
@@ -79,7 +83,18 @@ function templateFor(key: string, params?: Params): string | undefined {
 
 // Looks the key up in the current language, then English, then returns the key itself.
 // `{name}` placeholders are replaced from params; unknown placeholders are left as they are.
-export function t(key: string, params?: Params): string {
+export function t<P extends Params>(key: string, params?: P & CheckedParams<P>): string {
+  return render(key, params);
+}
+
+// A key and its params made in one place and rendered in another (a status chip's text, the
+// outbox's phase): the maker checks the params (checked(), or a generic like statusChips'
+// text()), the renderer calls tText().
+export function tText(text: { key: string; params?: Params }): string {
+  return render(text.key, text.params);
+}
+
+function render(key: string, params?: Params): string {
   const template = templateFor(key, params) ?? key;
   if (!params) {
     return template;
@@ -98,6 +113,10 @@ export function hasText(key: string): boolean {
 
 // The key's sentence when a catalog has one, else `fallback` as it is (P5-19): a code the box
 // sends that this app has no words for is shown in the box's own words, never as a key.
-export function tOr(key: string, fallback: string, params?: Params): string {
-  return hasText(key) ? t(key, params) : fallback;
+export function tOr<P extends Params>(
+  key: string,
+  fallback: string,
+  params?: P & CheckedParams<P>,
+): string {
+  return hasText(key) ? render(key, params) : fallback;
 }

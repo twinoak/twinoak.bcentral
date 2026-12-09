@@ -161,10 +161,12 @@ tests is [docs/threat-model.md](docs/threat-model.md).
   phases 0–3 is retired to the branch `archive/browser-radio`.
 - **Phase 5a** — the review of phase 4, plus box updates from GitHub releases, backups to a
   USB stick with a spare box taking over, and the panel display — has run (P5-00 … P5-13;
-  the reports are in [tasks/phase-5/reports/](tasks/phase-5/reports/)), and so has the
-  second round from its own review (P5-14 … P5-22). A third round of three tasks,
-  P5-23 … P5-25, is written and not yet run ([spec/ROADMAP.md](spec/ROADMAP.md),
-  [docs/open-questions.md](docs/open-questions.md) §4).
+  the reports are in [tasks/phase-5/reports/](tasks/phase-5/reports/)), and so have the
+  second round from its own review (P5-14 … P5-22) and a third round from that one's
+  (P5-23 … P5-25: the e2e suite under the hub's real Content-Security-Policy, the defects the
+  second round left, and the portal's and the documents' leftovers). What is still open is in
+  [docs/open-questions.md](docs/open-questions.md) §4 and
+  [tasks/phase-5/FOLLOWUPS.md](tasks/phase-5/FOLLOWUPS.md).
 - **Hardware**: the box's parts list and two enclosures, printed and Peli 1400, are in
   [hardware/enclosure/](hardware/enclosure/) — a first pass, to be fitted against the real
   parts.

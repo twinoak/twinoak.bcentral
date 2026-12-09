@@ -40,6 +40,34 @@ public sealed class OpenApiTests : IClassFixture<HubFixture>
         Assert.DoesNotContain("POST /sync/passwords", contract.Index().Select(pair => pair.Key));
     }
 
+    // P5-25: docs/security.md's first row names every route that answers without a session, and
+    // that is exactly the contract's operations with `security: []` — a route opened in the
+    // contract and not in the document, or the other way round, fails here.
+    [Fact]
+    public void The_security_tables_open_routes_are_the_contracts_operations_without_security()
+    {
+        var contract = hub.Services.GetRequiredService<OpenApiContract>();
+        var open = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var path in (JsonObject)contract.Document["paths"]!)
+        {
+            foreach (var pair in (JsonObject)path.Value!)
+            {
+                if (pair.Value is JsonObject operation && operation["security"] is JsonArray { Count: 0 })
+                {
+                    open.Add($"{pair.Key.ToUpperInvariant()} {path.Key}");
+                }
+            }
+        }
+        Assert.Equal(10, open.Count);
+
+        var security = Path.Combine(Path.GetDirectoryName(Fixtures.ContractDirectory)!, "docs", "security.md");
+        var row = File.ReadAllLines(security).Single(line => line.StartsWith("| Anyone on the internet", StringComparison.Ordinal));
+        var listed = new SortedSet<string>(
+            System.Text.RegularExpressions.Regex.Matches(row, "`((GET|POST|PUT|PATCH|DELETE) /[^`]*)`").Select(match => match.Groups[1].Value),
+            StringComparer.Ordinal);
+        Assert.Equal(string.Join("\n", open), string.Join("\n", listed));
+    }
+
     // The patterns the contract spells for text (P5-02), judged by the hub's validator exactly
     // as the app's ajv judges them: no control characters, the line ends in multi-line fields
     // only, and a single-line pattern that ends at the end of the string — .NET's `$` would let

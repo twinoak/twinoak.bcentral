@@ -1673,6 +1673,14 @@ class OldBox(unittest.TestCase):
         self.assertEqual([], [line for line in rig.lines if "took over from" in line])
         self.assertTrue(side.block(NOW + 3000)["takeover"]["oldBoxWatched"])
 
+    def test_the_status_names_the_box_the_copy_is_of(self):
+        # P5-25: TakeoverStatus.previousBoxName, from the copy's manifest by way of the note.
+        rig, side = self.taken_over()
+        self.assertEqual("gvf", side.block(NOW)["takeover"]["previousBoxName"])
+        for carried in (None, "", "GVF", "gvf; rm -rf /", 7):
+            rig, side = self.taken_over(box=carried)
+            self.assertIsNone(side.block(NOW)["takeover"]["previousBoxName"], repr(carried))
+
     def test_a_copy_without_the_address_is_not_watched_for_and_the_status_says_so(self):
         # A copy from before the manifest carried the address, one whose box had no adapter to
         # say it, a value that is no address — and the old box's adapter moved into this box.

@@ -47,8 +47,9 @@ services:
       retries: 3
 
   caddy:
-    # caddy:2.11.9 (docker.io/library/caddy:2 on 2026-12-06); Dependabot proposes moves.
-    image: caddy@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
+    # caddy:2.11.9 (docker.io/library/caddy:2 on 2026-12-06), the tag beside the digest so
+    # Dependabot knows which one to follow (P5-25); it proposes moves of both.
+    image: caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
     restart: unless-stopped
     depends_on:
       - hub
