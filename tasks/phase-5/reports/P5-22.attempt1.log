@@ -1,0 +1,37 @@
+﻿# P5-22 attempt 1 - exit 0 - 18 min - model claude-opus-5-5 - session cb75fc5b-a98b-498c-bf6e-3378e81b2739 - turns 136 - cost USD 4.934731200000002 - models used: claude-opus-5-5
+
+P5-22 is finished and committed as `4664af3` on `task/P5-22-ci-and-dependencies`, not merged or pushed. Every verify command ran in the foreground and passed. The working tree is clean, and nothing of mine is left running.
+
+**What changed**
+- **One Node version:** a new `.node-version` file says `26`. Every workflow's `setup-node` now reads it. The comment in `hub/Dockerfile` now names the tag it actually pins (it said 22). `box/check.sh` fails if the Dockerfile's Node version, its comment or any workflow differs from the file. Everything already ran on 26 on this machine.
+- **Dependabot sees every pin:**
+  - new entries for `/hub/dev` and `/box/check` (Dockerfiles), `/hub/dev` (the Pebble compose file) and `/` (the e2e lockfile, which had none);
+  - the `/deploy` entry used the wrong ecosystem and could never find a file; it now reads the compose file, and its ignore is kept;
+  - a new check in `box/check.sh` finds these directories in the tree and fails when one has no entry.
+- **The box image job has room:** its first step shows free disk, removes the unused toolchains and Docker images, shows it again, and stops with an error naming the number if less than 30 GiB is free.
+- **A run-log push builds nothing:** App, Hub, Box and E2E now skip a push that changes only `RUN-LOG.md` or attempt logs. The secret scan and the hooks test moved to a new `secrets.yml`. It has no path filter and runs on every push to any branch, task branches included. Release runs it before building the hub. `box/check.sh` fails if a path filter is ever added to it.
+- **Dependency graph:** `deploy/check-repo-settings.sh` now checks it as a fifth setting. It asks for the repository's SBOM export (`GET /repos/{owner}/{repo}/dependency-graph/sbom`), which only answers when the graph is on and needs only read access.
+- **Audit alerts:** the app went from 9 findings (3 critical) to 0. I upgraded vitest from 3.2.7 to 4.1.12, ran `npm audit fix` without `--force`, and added one `overrides` entry (glob 14.0.9 for workbox-build) with its reason beside it in `app/package.json`. The service worker's precache list is the same 13 entries. `contract/` and the root lockfile were already clean, and the hub has no vulnerable packages.
+- **Docs:** `SECURITY.md` has the sentence about the scan running on every push, and `docs/decisions.md` has six new rows. I also updated `deploy/README.md`, `docs/security.md`, `docs/threat-model.md` and `docs/manual-acceptance.md`.
+
+**Verify results**
+
+| Command | Result |
+| --- | --- |
+| `box/check.sh` | all passed, loop mount passed |
+| actionlint (the repository's own install script) | 0 errors in 6 workflows |
+| app check / test / lint | pass; 865 tests |
+| `dotnet build -warnaserror` / `dotnet test` | 0 warnings; 444 passed |
+| `npm run e2e` | 26 passed in 4.4 min, hub image built on node:26 |
+
+I also broke a copy of the tree in nine ways to confirm the new checks fail when they should; they all did.
+
+**Not yet proven** (listed in `tasks/phase-5/reports/P5-22.md`):
+- **Run-log pushes:** after the merge, check in the Actions list that such a push starts only "Secrets". The report has the table for each workflow.
+- **Dependency graph check:** this session has no `gh`, so the SBOM call was tested only against a fake. Someone needs to run `deploy/check-repo-settings.sh` under the admin login against the real repository.
+- **Dependabot's first run:**
+  - The compose images are pinned by digest with no tag (`caddy@sha256:ÔÇª` and others), so Dependabot may not know which version to follow. This is noted as a follow-up.
+  - Confirm it also picks up `hub/dev`'s `Dockerfile.fake` and `Dockerfile.box-cert`.
+- **The 30 GiB floor:** it has not been tried on a GitHub runner. If the runner falls short, a release now stops at that first step instead of later in the build.
+
+## stderr
