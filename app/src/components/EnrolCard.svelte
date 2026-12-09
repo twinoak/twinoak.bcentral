@@ -38,6 +38,7 @@
 
   const code = $derived(codeFrom(boxes));
   const reason = $derived(auth.reason());
+  const newDevice = $derived(auth.newDevice());
   const hub = $derived(auth.hub());
   const elsewhere = $derived(hub !== ownOrigin);
   const canJoin = $derived(
@@ -155,103 +156,123 @@
   }
 </script>
 
-<section class="card enrol" aria-labelledby="enrol-title" data-enrol-card>
-  <h2 class="card-title" id="enrol-title">{t("enrol.title")}</h2>
-  <p class="msg intro">{t("enrol.intro")}</p>
-  {#if elsewhere || reason === "not_enrolled_here"}
-    <p class="msg msg-warn" data-enrol-elsewhere>
-      <Icon name="warning" />{t("enrol.elsewhere", { hub })}
+{#if newDevice !== null}
+  <!-- Done, with one thing to know (P5-16): the hub gave this browser another device id than
+       the one it held, so it is a new device; the old one is still in the devices list, and
+       only an admin can revoke it. The card stays until this has been read. -->
+  <section class="card enrol" aria-labelledby="enrol-done-title" data-enrol-done>
+    <h2 class="card-title" id="enrol-done-title">{t("enrol.newDevice.title")}</h2>
+    <p class="msg msg-warn">
+      <Icon name="warning" />{t("enrol.newDevice.body", {
+        name: newDevice.name,
+        previous: newDevice.previousName === "" ? newDevice.previousId : newDevice.previousName,
+      })}
     </p>
-  {/if}
-  <form onsubmit={join}>
-    <div class="fields">
-      <div class="field">
-        <span class="field-label" id="enrol-code-label">{t("enrol.code")}</span>
-        <div class="code-boxes" role="group" aria-labelledby="enrol-code-label" data-enrol-boxes>
-          {#each boxes as digit, index (index)}
-            <input
-              type="text"
-              inputmode="numeric"
-              autocomplete="one-time-code"
-              maxlength="6"
-              class="code-box"
-              aria-label={t("enrol.digit", { n: index + 1 })}
-              value={digit}
-              disabled={busy}
-              bind:this={inputs[index]}
-              oninput={(event) => oninput(index, event)}
-              onpaste={(event) => onpaste(index, event)}
-              onkeydown={(event) => onkeydown(index, event)}
-            />
-          {/each}
-        </div>
-        <span class="field-help">{t("enrol.codeHelp")}</span>
-      </div>
-      <div class="field">
-        <label for="enrol-device-name">{t("enrol.deviceName")}</label>
-        <input
-          id="enrol-device-name"
-          type="text"
-          maxlength="64"
-          bind:value={deviceName}
-          disabled={busy}
-        />
-        <span class="field-help">{t("enrol.deviceNameHelp")}</span>
-      </div>
+    <div class="actions">
+      <button type="button" class="btn btn-primary" onclick={() => auth.dismissNewDevice()}>
+        {t("enrol.newDevice.ok")}
+      </button>
     </div>
-    {#if reasonText() !== null}
-      <p class="msg msg-danger" role="alert" data-enrol-error={reason}>
-        <Icon name="warning" />{reasonText()}
+  </section>
+{:else}
+  <section class="card enrol" aria-labelledby="enrol-title" data-enrol-card>
+    <h2 class="card-title" id="enrol-title">{t("enrol.title")}</h2>
+    <p class="msg intro">{t("enrol.intro")}</p>
+    {#if elsewhere || reason === "not_enrolled_here"}
+      <p class="msg msg-warn" data-enrol-elsewhere>
+        <Icon name="warning" />{t("enrol.elsewhere", { hub })}
       </p>
     {/if}
-    {#if homeScreenHint}
-      <p class="msg" data-enrol-homescreen><Icon name="storage" />{t("enrol.homeScreen")}</p>
-    {/if}
-    <div class="actions">
-      <button type="submit" class="btn btn-primary" disabled={!canJoin}>{t("enrol.join")}</button>
-    </div>
-  </form>
-  <!-- "Enrol this device" (P4-10): the admin bootstrap, under a toggle so the code stays the
-       ordinary way in. -->
-  <div class="admin" data-enrol-admin>
-    <button
-      type="button"
-      class="btn btn-quiet"
-      aria-expanded={adminOpen}
-      aria-controls="enrol-admin-form"
-      onclick={() => (adminOpen = !adminOpen)}
-    >
-      <Icon name="chevron" />{t("enrol.admin.toggle")}
-    </button>
-    {#if adminOpen}
-      <form id="enrol-admin-form" onsubmit={enrolAdmin}>
-        <p class="msg">{t("enrol.admin.intro")}</p>
+    <form onsubmit={join}>
+      <div class="fields">
         <div class="field">
-          <label for="enrol-admin-password">{t("enrol.admin.password")}</label>
+          <span class="field-label" id="enrol-code-label">{t("enrol.code")}</span>
+          <div class="code-boxes" role="group" aria-labelledby="enrol-code-label" data-enrol-boxes>
+            {#each boxes as digit, index (index)}
+              <input
+                type="text"
+                inputmode="numeric"
+                autocomplete="one-time-code"
+                maxlength="6"
+                class="code-box"
+                aria-label={t("enrol.digit", { n: index + 1 })}
+                value={digit}
+                disabled={busy}
+                bind:this={inputs[index]}
+                oninput={(event) => oninput(index, event)}
+                onpaste={(event) => onpaste(index, event)}
+                onkeydown={(event) => onkeydown(index, event)}
+              />
+            {/each}
+          </div>
+          <span class="field-help">{t("enrol.codeHelp")}</span>
+        </div>
+        <div class="field">
+          <label for="enrol-device-name">{t("enrol.deviceName")}</label>
           <input
-            id="enrol-admin-password"
-            type="password"
-            autocomplete="off"
-            minlength="8"
-            bind:value={adminPassword}
+            id="enrol-device-name"
+            type="text"
+            maxlength="64"
+            bind:value={deviceName}
             disabled={busy}
           />
-          <span class="field-help">{t("enrol.admin.passwordHelp")}</span>
+          <span class="field-help">{t("enrol.deviceNameHelp")}</span>
         </div>
-        <div class="actions">
-          <button
-            type="submit"
-            class="btn btn-primary"
-            disabled={!canEnrolAdmin}
-            data-enrol-admin-submit
-          >
-            {t("enrol.admin.action")}
-          </button>
-        </div>
-      </form>
-    {/if}
-  </div>
-</section>
+      </div>
+      {#if reasonText() !== null}
+        <p class="msg msg-danger" role="alert" data-enrol-error={reason}>
+          <Icon name="warning" />{reasonText()}
+        </p>
+      {/if}
+      {#if homeScreenHint}
+        <p class="msg" data-enrol-homescreen><Icon name="storage" />{t("enrol.homeScreen")}</p>
+      {/if}
+      <div class="actions">
+        <button type="submit" class="btn btn-primary" disabled={!canJoin}>{t("enrol.join")}</button>
+      </div>
+    </form>
+    <!-- "Enrol this device" (P4-10): the admin bootstrap, under a toggle so the code stays the
+       ordinary way in. -->
+    <div class="admin" data-enrol-admin>
+      <button
+        type="button"
+        class="btn btn-quiet"
+        aria-expanded={adminOpen}
+        aria-controls="enrol-admin-form"
+        onclick={() => (adminOpen = !adminOpen)}
+      >
+        <Icon name="chevron" />{t("enrol.admin.toggle")}
+      </button>
+      {#if adminOpen}
+        <form id="enrol-admin-form" onsubmit={enrolAdmin}>
+          <p class="msg">{t("enrol.admin.intro")}</p>
+          <div class="field">
+            <label for="enrol-admin-password">{t("enrol.admin.password")}</label>
+            <input
+              id="enrol-admin-password"
+              type="password"
+              autocomplete="off"
+              minlength="8"
+              bind:value={adminPassword}
+              disabled={busy}
+            />
+            <span class="field-help">{t("enrol.admin.passwordHelp")}</span>
+          </div>
+          <div class="actions">
+            <button
+              type="submit"
+              class="btn btn-primary"
+              disabled={!canEnrolAdmin}
+              data-enrol-admin-submit
+            >
+              {t("enrol.admin.action")}
+            </button>
+          </div>
+        </form>
+      {/if}
+    </div>
+  </section>
+{/if}
 
 <style>
   /* Layout only. */

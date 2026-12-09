@@ -561,41 +561,87 @@ describe("signed entries (P4-16)", () => {
     store.close();
   });
 
-  it("a register entry written here is flagged until a hub's version replaces it (P5-01); a copy a hub sent never is", async () => {
+  it("a device's own register edits (P5-01, P5-16): unpushed they win over what is pulled; pushed, a version that reads differently replaces them once; a copy a hub sent never counts", async () => {
     const store = await openTestStore({ deviceId: "01JB8ZK3QX9V2M4N6P8R0T2W4Y" });
     const later = (iso: string, ms: number) => new Date(Date.parse(iso) + ms).toISOString();
-    // Created here, singly and in a batch: both flagged.
+    // Created here, singly and in a batch: both are edits no hub has answered.
     const hans = await store.createRegisterEntry({ label: "Hans" });
     const [peter] = await store.createRegisterEntries([{ label: "Peter" }]);
-    const first = await store.mergeRegisterEntry({
+    expect((await store.unpushedRegister()).map((e) => e.label).sort()).toEqual(["Hans", "Peter"]);
+    // Unpushed: nothing pulled replaces it, whatever its stamp says.
+    const early = await store.mergeRegisterEntry({
       ...hans,
       label: "Hans Jensen",
       updatedAt: later(hans.updatedAt, 60_000),
+    });
+    expect(early).toEqual({ outcome: "known", replaced: null, writtenHere: false });
+    expect((await store.getRegisterEntry(hans.id))?.label).toBe("Hans");
+    // The hub answers the push: both rows take its stamp and are no longer unpushed.
+    const hubStamp = later(hans.updatedAt, 5_000);
+    await store.adoptStamps(
+      [
+        { id: hans.id, kind: "register", updatedAt: hubStamp },
+        { id: peter!.id, kind: "register", updatedAt: hubStamp },
+      ],
+      new Map([
+        [hans.id, hans.updatedAt],
+        [peter!.id, peter!.updatedAt],
+      ]),
+    );
+    expect((await store.getRegisterEntry(hans.id))?.updatedAt).toBe(hubStamp);
+    expect(await store.unpushedRegister()).toEqual([]);
+    // The same content under a newer stamp (the hub's echo, a peer's copy): stored, no news.
+    const echo = await store.mergeRegisterEntry({
+      ...hans,
+      updatedAt: later(hubStamp, 1_000),
+    });
+    expect(echo).toMatchObject({ outcome: "accepted", writtenHere: false });
+    // A version that reads differently replaces what this device wrote: news, once.
+    const first = await store.mergeRegisterEntry({
+      ...hans,
+      label: "Hans Jensen",
+      updatedAt: later(hubStamp, 60_000),
     });
     expect(first).toMatchObject({ outcome: "accepted", writtenHere: true });
     expect(first.replaced?.label).toBe("Hans");
     const batch = await store.mergeRegisterEntry({
       ...peter!,
       label: "Peter P.",
-      updatedAt: later(peter!.updatedAt, 60_000),
+      updatedAt: later(hubStamp, 60_000),
     });
     expect(batch.writtenHere).toBe(true);
-    // The replacement cleared the flag: the next version replaces a hub's copy.
+    // Between pulled versions the hub's stamps decide: the newer replaces, the older does not.
     const second = await store.mergeRegisterEntry({
       ...hans,
       label: "Hans J.",
-      updatedAt: later(hans.updatedAt, 120_000),
+      updatedAt: later(hubStamp, 120_000),
     });
     expect(second).toMatchObject({ outcome: "accepted", writtenHere: false });
     expect(second.replaced?.label).toBe("Hans Jensen");
-    // An edit here flags it again; a version that is not newer changes nothing and clears nothing.
-    const edited = await store.putRegisterEntry({ ...hans, label: "Hans (rettet her)" });
-    const stale = await store.mergeRegisterEntry({ ...hans, label: "gammel" });
+    const stale = await store.mergeRegisterEntry({
+      ...hans,
+      label: "gammel",
+      updatedAt: later(hubStamp, 90_000),
+    });
     expect(stale).toEqual({ outcome: "known", replaced: null, writtenHere: false });
+    // An edit made while a push is under way keeps its own stamp and stays unpushed.
+    const edited = await store.putRegisterEntry({
+      ...(await store.getRegisterEntry(hans.id))!,
+      label: "Hans (rettet her)",
+    });
+    await store.adoptStamps(
+      [{ id: hans.id, kind: "register", updatedAt: later(hubStamp, 200_000) }],
+      new Map([[hans.id, later(hubStamp, 120_000)]]),
+    );
+    expect((await store.getRegisterEntry(hans.id))?.updatedAt).toBe(edited.updatedAt);
+    expect((await store.unpushedRegister()).map((e) => e.label)).toEqual(["Hans (rettet her)"]);
+    // A hub that refused it is not offered it again; the next version a hub sends replaces it.
+    await store.settleOwnEdits({ incidents: [], register: [hans.id] });
+    expect(await store.unpushedRegister()).toEqual([]);
     const third = await store.mergeRegisterEntry({
       ...edited,
       label: "Hans (rettet der)",
-      updatedAt: later(edited.updatedAt, 60_000),
+      updatedAt: later(edited.updatedAt, 600_000),
     });
     expect(third.writtenHere).toBe(true);
     // A contact that came from a hub and was never touched here: no flag.
@@ -617,6 +663,37 @@ describe("signed entries (P4-16)", () => {
       updatedAt: later(anne.updatedAt, 60_000),
     });
     expect(newer).toMatchObject({ outcome: "accepted", writtenHere: false });
+    store.close();
+  });
+
+  it("a device's own incident edits follow the same rule (P5-16): unpushed wins, the hub's stamp is taken, then stamps decide", async () => {
+    const store = await openTestStore({ deviceId: "01JB8ZK3QX9V2M4N6P8R0T2W4Y" });
+    const later = (iso: string, ms: number) => new Date(Date.parse(iso) + ms).toISOString();
+    const incident = await store.createIncident({ name: "Strømsvigt", createdBy: "Thomas" });
+    expect((await store.unpushedIncidents()).map((i) => i.id)).toEqual([incident.id]);
+    const theirs = { ...incident, name: "Strømsvigt Nord" };
+    expect(
+      await store.mergeIncident({ ...theirs, updatedAt: later(incident.updatedAt, 60_000) }),
+    ).toBe("known");
+    expect((await store.getIncident(incident.id))?.name).toBe("Strømsvigt");
+    const hubStamp = later(incident.updatedAt, 5_000);
+    await store.adoptStamps(
+      [{ id: incident.id, kind: "incident", updatedAt: hubStamp }],
+      new Map([[incident.id, incident.updatedAt]]),
+    );
+    expect((await store.getIncident(incident.id))?.updatedAt).toBe(hubStamp);
+    expect(await store.unpushedIncidents()).toEqual([]);
+    // Pushed: a version before the hub's stamp is known, a later one replaces.
+    expect(await store.mergeIncident({ ...theirs, updatedAt: later(hubStamp, -1) })).toBe("known");
+    expect(await store.mergeIncident({ ...theirs, updatedAt: later(hubStamp, 1) })).toBe(
+      "accepted",
+    );
+    expect((await store.getIncident(incident.id))?.name).toBe("Strømsvigt Nord");
+    // Every own edit settled at once (the hub moved to another association, P5-15).
+    await store.putIncident({ ...(await store.getIncident(incident.id))!, name: "Tredje" });
+    expect(await store.unpushedIncidents()).toHaveLength(1);
+    await store.settleOwnEdits(null);
+    expect(await store.unpushedIncidents()).toEqual([]);
     store.close();
   });
 

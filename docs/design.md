@@ -434,6 +434,19 @@ from the text above, and why; the reports under `tasks/phase-2/reports/` have th
   asks for a second press; the factory reset says whether the journal was exported and otherwise
   takes the phrase "uden eksport". The wizard's done screen stops asking once the box has switched
   and gives the new address.
+- The sync client's second round (P5-16, 2026-12-09): one **notice band** `.notice-band` may sit
+  between the bar and the page — the warn pair across the viewport's width, one sentence and at
+  most one button — for the two things only a reload puts right: "Reload to be able to switch to
+  the internet hub" (the page was loaded before the box named that hub; the sync popover says
+  the same) and "Close other tabs with BCentral, or reload them" (another tab holds a database
+  upgrade back; on the old tab itself the band has the Reload button). The board shows the second
+  and reloads itself for the first, never while a card is up. The sync popover's refused count is
+  a quiet button, "Refused by the hub: n", that opens the list under it: kind, time, the first 60
+  characters, and the hub's reason as a sentence. The **Devices** line of Settings → Hub is name,
+  state (enrolled or revoked) and "this device"; who let a device in and when it was last seen
+  are on the admin's table only. The enrol card has a done state, shown only when the hub made
+  the browser a new device: both names, and that the old one is still in the list. The radio
+  chip of a browser without a session is the grey "Radio", never the last state it saw.
 - The other screens: table rows are `--s-1` tall in padding (32 px) so fifteen register and
   twelve queue rows fit a 720 px screen; the send-to-all compose card folds once a batch is
   queued and reopens from the queue's title; the handover's row actions were always shown

@@ -5,15 +5,17 @@
 
 import { monotonicFactory } from "ulid";
 import type { IDBPObjectStore } from "idb";
-import { newerWins } from "../lib/canonical.ts";
+import { canonicalJson, newerWins } from "../lib/canonical.ts";
 import { entrySigningMessage } from "../lib/entrySignature.ts";
 import {
   counter,
   META_DEVICE_SEQ,
   META_DEVICES,
+  META_INCIDENTS_WRITTEN_HERE,
   META_LAST_PRINT_AT,
   META_REGISTER_WRITTEN_HERE,
   openDatabase,
+  type DatabaseHooks,
   type JournalDatabase,
   type JournalDb,
   type MetaValue,
@@ -57,6 +59,16 @@ export interface JournalStoreOptions {
   // Signs every entry appendEntry stores with the device key (lib/entrySignature.ts); absent,
   // entries are stored unsigned (a hub that requires signatures refuses them).
   sign?: EntrySigner;
+  // What the database says about other tabs (P5-16, db.ts): an upgrade held back, a newer tab.
+  hooks?: DatabaseHooks;
+}
+
+// A stamp a hub answered a push with (P5-16, the contract's StampedObject): the `updatedAt`
+// the hub holds one incident or register entry under.
+export interface HubStamp {
+  id: string;
+  kind: "incident" | "register";
+  updatedAt: string;
 }
 
 // What changed in the store, for the listeners (P4-06): the sync client pushes after a local
@@ -137,27 +149,83 @@ type RegisterWriteStore = IDBPObjectStore<
   "readwrite"
 >;
 
-type MetaWriteStore = IDBPObjectStore<JournalDb, ("register" | "meta")[], "meta", "readwrite">;
-
-// The "written here" flags (P5-01, db.ts META_REGISTER_WRITTEN_HERE), read and written inside
-// the register's own transaction so the flag and the row never disagree.
-async function readOwnEdits(meta: MetaWriteStore): Promise<Set<string>> {
-  const stored = await meta.get(META_REGISTER_WRITTEN_HERE);
-  if (typeof stored !== "string") {
-    return new Set();
-  }
-  try {
-    const parsed: unknown = JSON.parse(stored);
-    return new Set(
-      Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [],
-    );
-  } catch {
-    return new Set();
-  }
+// The `meta` store inside a transaction, whichever other stores the transaction spans.
+interface MetaReadStore {
+  get(key: string): Promise<MetaValue | undefined>;
 }
 
-async function saveOwnEdits(meta: MetaWriteStore, ids: ReadonlySet<string>): Promise<void> {
-  await meta.put(JSON.stringify([...ids].sort()), META_REGISTER_WRITTEN_HERE);
+interface MetaWriteStore extends MetaReadStore {
+  put(value: MetaValue, key: string): Promise<unknown>;
+}
+
+// What this device last wrote of one incident or register entry (P5-01, P5-16; db.ts
+// META_REGISTER_WRITTEN_HERE): the content, and whether a hub has answered a push of it. While
+// `pushed` is false the row is an edit no hub has taken yet.
+interface OwnEdit {
+  content: string;
+  pushed: boolean;
+}
+
+type OwnEditsKey = typeof META_REGISTER_WRITTEN_HERE | typeof META_INCIDENTS_WRITTEN_HERE;
+
+// What a row says, whatever its stamp: the canonical form without `updatedAt` — the hub's
+// "reads the same" (contract/sync-protocol.md, "Idempotency").
+function contentOf(row: Incident | RegisterEntry): string {
+  const copy: Record<string, unknown> = { ...row };
+  delete copy["updatedAt"];
+  return canonicalJson(copy);
+}
+
+// Read and written inside the row's own transaction, so the two never disagree.
+async function readOwnEdits(meta: MetaReadStore, key: OwnEditsKey): Promise<Map<string, OwnEdit>> {
+  const edits = new Map<string, OwnEdit>();
+  const stored = await meta.get(key);
+  if (typeof stored !== "string") {
+    return edits;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stored);
+  } catch {
+    return edits;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return edits;
+  }
+  for (const [id, value] of Object.entries(parsed as Record<string, unknown>)) {
+    const edit = value as Partial<OwnEdit> | null;
+    if (edit !== null && typeof edit.content === "string" && typeof edit.pushed === "boolean") {
+      edits.set(id, { content: edit.content, pushed: edit.pushed });
+    }
+  }
+  return edits;
+}
+
+async function saveOwnEdits(
+  meta: MetaWriteStore,
+  key: OwnEditsKey,
+  edits: ReadonlyMap<string, OwnEdit>,
+): Promise<void> {
+  const sorted = [...edits.entries()].sort(([a], [b]) => (a < b ? -1 : 1));
+  await meta.put(JSON.stringify(Object.fromEntries(sorted)), key);
+}
+
+// Whether the local row is an edit of this device that no hub has taken yet (P5-16): it wins
+// over anything pulled or heard on the stream, whatever the stamps.
+function isUnpushed(edits: ReadonlyMap<string, OwnEdit>, id: string): boolean {
+  return edits.get(id)?.pushed === false;
+}
+
+// A hub's version is about to replace the local row: whether it replaces what this device last
+// wrote and reads differently (the operator is told). The note of that edit goes with it; the
+// device's own edit coming back under a hub's stamp is no news and keeps its note.
+function loseOwnEdit(edits: Map<string, OwnEdit>, incoming: Incident | RegisterEntry): boolean {
+  const own = edits.get(incoming.id);
+  if (own === undefined || own.content === contentOf(incoming)) {
+    return false;
+  }
+  edits.delete(incoming.id);
+  return true;
 }
 
 // Inside the write transaction, so a concurrent write cannot slip in between check and put.
@@ -466,13 +534,19 @@ export class JournalStore {
   private async writeIncident(incident: Incident): Promise<Incident> {
     const value = withoutUndefined(incident);
     assertValid(validateIncident, value, "incident");
-    const tx = this.db.transaction("incidents", "readwrite");
+    const tx = this.db.transaction(["incidents", "meta"], "readwrite");
     try {
-      const existing = await tx.store.get(value.id);
+      const incidents = tx.objectStore("incidents");
+      const meta = tx.objectStore("meta");
+      const existing = await incidents.get(value.id);
       if (existing !== undefined && (existing.drill === true) !== (value.drill === true)) {
         throw new DrillChangeError(value.id);
       }
-      await tx.store.put(value);
+      await incidents.put(value);
+      // An edit no hub has taken yet (P5-16).
+      const edits = await readOwnEdits(meta, META_INCIDENTS_WRITTEN_HERE);
+      edits.set(value.id, { content: contentOf(value), pushed: false });
+      await saveOwnEdits(meta, META_INCIDENTS_WRITTEN_HERE, edits);
       await tx.done;
     } catch (error) {
       await abortQuietly(tx);
@@ -485,23 +559,30 @@ export class JournalStore {
   // An incident from a hub (P4-06): the newest-wins rule of contract/sync-protocol.md — a
   // later updatedAt replaces the held version, an equal one replaces it only when its
   // canonical form sorts higher; anything else is known. A drill flag that differs from the
-  // held incident's is refused as it is for a local write.
+  // held incident's is refused as it is for a local write. An edit made here that no hub has
+  // taken yet wins over whatever a hub sends (P5-16): the stamps compared are hubs' only.
   async mergeIncident(incident: Incident): Promise<MergeOutcome> {
     const value = withoutUndefined(incident);
     assertValid(validateIncident, value, "incident");
-    const tx = this.db.transaction("incidents", "readwrite");
+    const tx = this.db.transaction(["incidents", "meta"], "readwrite");
     try {
-      const existing = await tx.store.get(value.id);
+      const incidents = tx.objectStore("incidents");
+      const meta = tx.objectStore("meta");
+      const existing = await incidents.get(value.id);
       if (existing !== undefined) {
         if ((existing.drill === true) !== (value.drill === true)) {
           throw new DrillChangeError(value.id);
         }
-        if (!newerWins(value, existing)) {
+        const edits = await readOwnEdits(meta, META_INCIDENTS_WRITTEN_HERE);
+        if (isUnpushed(edits, value.id) || !newerWins(value, existing)) {
           await tx.done;
           return "known";
         }
+        if (loseOwnEdit(edits, value)) {
+          await saveOwnEdits(meta, META_INCIDENTS_WRITTEN_HERE, edits);
+        }
       }
-      await tx.store.put(value);
+      await incidents.put(value);
       await tx.done;
     } catch (error) {
       await abortQuietly(tx);
@@ -564,8 +645,8 @@ export class JournalStore {
   // The single write path for register entries: validate (the schema refuses a key without
   // an origin and an origin without a key, P3-06), check that no other entry holds the
   // public key, then put (insert or replace by id). Register entries are mutable; the
-  // journal note about an edit is the caller's business (register.ts). The row is flagged
-  // "written here" (P5-01) until a hub's version replaces it.
+  // journal note about an edit is the caller's business (register.ts). The row is noted as
+  // "written here" and not yet pushed (P5-01, P5-16) until a hub answers the push of it.
   private async writeRegisterEntry(entry: RegisterEntry): Promise<RegisterEntry> {
     const value = withoutUndefined(entry);
     assertValid(validateRegisterEntry, value, "registerEntry");
@@ -575,11 +656,9 @@ export class JournalStore {
       const meta = tx.objectStore("meta");
       await assertPublicKeyFree(register, value);
       await register.put(value);
-      const flagged = await readOwnEdits(meta);
-      if (!flagged.has(value.id)) {
-        flagged.add(value.id);
-        await saveOwnEdits(meta, flagged);
-      }
+      const edits = await readOwnEdits(meta, META_REGISTER_WRITTEN_HERE);
+      edits.set(value.id, { content: contentOf(value), pushed: false });
+      await saveOwnEdits(meta, META_REGISTER_WRITTEN_HERE, edits);
       await tx.done;
     } catch (error) {
       await abortQuietly(tx);
@@ -592,10 +671,12 @@ export class JournalStore {
   // A register entry from a hub (P4-06): the newest-wins rule, as for an incident. A key
   // already held by another entry is still refused (one radio is one entry): the hub holds
   // the same rule, so the case is a forked register and is reported, never silently taken.
-  // Returns the outcome, the version it replaced and whether this device had written that
-  // version (P5-01: the "written here" flag, cleared by the replacement), so the caller can
-  // tell the operator that their copy lost ("updated on another device") — and say nothing
-  // when the copy that lost was merely an older one a hub had sent.
+  // An edit made here that no hub has taken yet wins over whatever a hub sends (P5-16): the
+  // stamps compared are hubs' only. Returns the outcome, the version it replaced and
+  // `writtenHere`: whether that version was what this device last wrote **and the hub's reads
+  // differently** (P5-01, P5-16), so the caller can tell the operator that their edit lost
+  // ("updated on another device") — and say nothing when the copy that lost was merely an older
+  // one a hub had sent, or when this device's own edit comes back under the hub's stamp.
   async mergeRegisterEntry(
     entry: RegisterEntry,
   ): Promise<{ outcome: MergeOutcome; replaced: RegisterEntry | null; writtenHere: boolean }> {
@@ -606,9 +687,11 @@ export class JournalStore {
     let writtenHere = false;
     try {
       const register = tx.objectStore("register");
+      const meta = tx.objectStore("meta");
       const existing = await register.get(value.id);
+      const edits = await readOwnEdits(meta, META_REGISTER_WRITTEN_HERE);
       if (existing !== undefined) {
-        if (!newerWins(value, existing)) {
+        if (isUnpushed(edits, value.id) || !newerWins(value, existing)) {
           await tx.done;
           return { outcome: "known", replaced: null, writtenHere: false };
         }
@@ -617,11 +700,9 @@ export class JournalStore {
       await assertPublicKeyFree(register, value);
       await register.put(value);
       if (replaced !== null) {
-        const meta = tx.objectStore("meta");
-        const flagged = await readOwnEdits(meta);
-        writtenHere = flagged.delete(value.id);
+        writtenHere = loseOwnEdit(edits, value);
         if (writtenHere) {
-          await saveOwnEdits(meta, flagged);
+          await saveOwnEdits(meta, META_REGISTER_WRITTEN_HERE, edits);
         }
       }
       await tx.done;
@@ -639,6 +720,97 @@ export class JournalStore {
     return since === null
       ? all
       : all.filter((entry) => Date.parse(entry.updatedAt) > Date.parse(since));
+  }
+
+  // --- this device's own edits and the hub's stamps (P5-16) -------------------------------
+
+  // The incidents and register entries edited here that no hub has answered a push of: a
+  // push offers them whatever their `updatedAt` says (a client's clock decides nothing).
+  async unpushedIncidents(): Promise<Incident[]> {
+    const tx = this.db.transaction(["incidents", "meta"], "readonly");
+    const edits = await readOwnEdits(tx.objectStore("meta"), META_INCIDENTS_WRITTEN_HERE);
+    const all = await tx.objectStore("incidents").getAll();
+    await tx.done;
+    return all.filter((incident) => isUnpushed(edits, incident.id));
+  }
+
+  async unpushedRegister(): Promise<RegisterEntry[]> {
+    const tx = this.db.transaction(["register", "meta"], "readonly");
+    const edits = await readOwnEdits(tx.objectStore("meta"), META_REGISTER_WRITTEN_HERE);
+    const all = await tx.objectStore("register").getAll();
+    await tx.done;
+    return all.filter((entry) => isUnpushed(edits, entry.id));
+  }
+
+  // A hub answered a push (the contract's `stamped`): each row it names takes the hub's
+  // `updatedAt` and is no longer "not yet pushed" — provided it still is the version that was
+  // sent (`sent`: id → the `updatedAt` it went out with). A row edited again while the push
+  // was under way keeps its own stamp and stays unpushed; the next push carries it. Nothing is
+  // announced to the listeners: what the row says has not changed.
+  async adoptStamps(stamps: readonly HubStamp[], sent: ReadonlyMap<string, string>): Promise<void> {
+    if (stamps.length === 0) {
+      return;
+    }
+    const tx = this.db.transaction(["incidents", "register", "meta"], "readwrite");
+    try {
+      const meta = tx.objectStore("meta");
+      const incidentEdits = await readOwnEdits(meta, META_INCIDENTS_WRITTEN_HERE);
+      const registerEdits = await readOwnEdits(meta, META_REGISTER_WRITTEN_HERE);
+      for (const stamp of stamps) {
+        const edits = stamp.kind === "incident" ? incidentEdits : registerEdits;
+        const held =
+          stamp.kind === "incident"
+            ? await tx.objectStore("incidents").get(stamp.id)
+            : await tx.objectStore("register").get(stamp.id);
+        if (held === undefined || held.updatedAt !== sent.get(stamp.id)) {
+          continue;
+        }
+        if (stamp.kind === "incident") {
+          const stamped: Incident = { ...(held as Incident), updatedAt: stamp.updatedAt };
+          assertValid(validateIncident, stamped, "incident");
+          await tx.objectStore("incidents").put(stamped);
+        } else {
+          const stamped: RegisterEntry = { ...(held as RegisterEntry), updatedAt: stamp.updatedAt };
+          assertValid(validateRegisterEntry, stamped, "registerEntry");
+          await tx.objectStore("register").put(stamped);
+        }
+        const own = edits.get(stamp.id);
+        if (own !== undefined) {
+          edits.set(stamp.id, { content: own.content, pushed: true });
+        }
+      }
+      await saveOwnEdits(meta, META_INCIDENTS_WRITTEN_HERE, incidentEdits);
+      await saveOwnEdits(meta, META_REGISTER_WRITTEN_HERE, registerEdits);
+      await tx.done;
+    } catch (error) {
+      await abortQuietly(tx);
+      throw error;
+    }
+  }
+
+  // Rows a hub will not be offered again (P5-16): the ones it refused — each stays here as it
+  // is, and the next version a hub sends replaces it — or, with no ids, every row (P5-15: the
+  // hub moved to another association, and what was written under the old one is not its).
+  async settleOwnEdits(ids: { incidents: readonly string[]; register: readonly string[] } | null) {
+    const tx = this.db.transaction("meta", "readwrite");
+    try {
+      for (const [key, list] of [
+        [META_INCIDENTS_WRITTEN_HERE, ids?.incidents ?? null],
+        [META_REGISTER_WRITTEN_HERE, ids?.register ?? null],
+      ] as const) {
+        const edits = await readOwnEdits(tx.store, key);
+        for (const [id, own] of edits) {
+          if (list === null || list.includes(id)) {
+            edits.set(id, { content: own.content, pushed: true });
+          }
+        }
+        await saveOwnEdits(tx.store, key, edits);
+      }
+      await tx.done;
+    } catch (error) {
+      await abortQuietly(tx);
+      throw error;
+    }
   }
 
   async createRegisterEntry(input: NewRegisterEntry): Promise<RegisterEntry> {
@@ -683,11 +855,11 @@ export class JournalStore {
         await register.add(value);
       }
       if (values.length > 0) {
-        const flagged = await readOwnEdits(meta);
+        const edits = await readOwnEdits(meta, META_REGISTER_WRITTEN_HERE);
         for (const value of values) {
-          flagged.add(value.id);
+          edits.set(value.id, { content: contentOf(value), pushed: false });
         }
-        await saveOwnEdits(meta, flagged);
+        await saveOwnEdits(meta, META_REGISTER_WRITTEN_HERE, edits);
       }
       await tx.done;
     } catch (error) {
@@ -783,6 +955,6 @@ export class JournalStore {
 }
 
 export async function openJournalStore(options: JournalStoreOptions): Promise<JournalStore> {
-  const db = await openDatabase(options.name);
+  const db = await openDatabase(options.name, options.hooks);
   return new JournalStore(db, options);
 }

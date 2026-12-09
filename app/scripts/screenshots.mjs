@@ -20,7 +20,9 @@
 // handover with a given-up row open, the register as its list, with the Add contact
 // form open and filtered to the contacts without a radio (P3-06), the journal at the largest
 // size and in high contrast, the two long pages whole, the three print pages as A4 PDFs too, and
-// (P4-06) the enrol card a browser that is not yet a device sees, and (P4-13) the board at
+// (P4-06) the enrol card a browser that is not yet a device sees, (P5-16) the sync popover's
+// list of what the hub refused and the notice that the page must be reloaded to reach the
+// internet hub, both against the mocked box hub, and (P4-13) the board at
 // 1920 × 1080 at both of its sizes against the mocked box hub, so the stream is live, the radio
 // connected and the clock the box's. No hub serves the preview, so
 // every other capture shows the app as an enrolled device with the box away: "Not connected to the
@@ -517,7 +519,7 @@ async function run() {
   try {
     for (const [width, height] of SIZES) {
       await captureSize(browser, base, { envelope, realId, drillId, phoneCallId }, width, height);
-      await captureBox(browser, base, width, height);
+      await captureBox(browser, base, width, height, { envelope, realId });
     }
     await captureBoard(browser, base, { envelope, realId });
   } finally {
@@ -947,7 +949,14 @@ function goldenStatus() {
 
 // One mocked box hub per page: `state.mode` decides what /auth/me says; the routes are the
 // contract's, with the little the screens read.
-function mockBoxHub(page, origin, state) {
+async function mockBoxHub(page, origin, state) {
+  // The internet hub the box announces is nobody's to call from a capture: the app asks its
+  // browser about every hub of its list (P5-16, lib/hubReload.svelte.ts), and that request
+  // ends here.
+  await page.route(
+    (url) => url.origin === "https://hub.bcentral.dk",
+    (route) => route.abort(),
+  );
   // Every answer carries the hub's Date header at the fixed clock: the board reads the box's
   // time off it (P4-13).
   const json = (route, body, status = 200) =>
@@ -1118,7 +1127,9 @@ function mockBoxHub(page, origin, state) {
         return json(route, { incidents: [], next: null });
       }
       if (path === "/sync/entries" && method === "POST") {
-        return json(route, { accepted: 0, known: 0, rejected: [] });
+        // `state.refuse` picks what this hub refuses of a push (P5-16: the sync popover's list).
+        const rejected = state.refuse === undefined ? [] : state.refuse(request.postDataJSON());
+        return json(route, { accepted: 0, known: 0, rejected, stamped: [] });
       }
       if (path === "/radio/state") {
         return json(route, {
@@ -1154,7 +1165,7 @@ function mockBoxHub(page, origin, state) {
   );
 }
 
-async function captureBox(browser, base, width, height) {
+async function captureBox(browser, base, width, height, data) {
   const size = `${width}x${height}`;
   const origin = new URL(base).origin;
   const golden = goldenStatus();
@@ -1328,6 +1339,25 @@ async function captureBox(browser, base, width, height) {
         peers: [peer],
       };
     },
+    // What this hub refuses of a push (P5-16, the "sync-rejected" capture): the two notes typed
+    // for the capture — one for its key, one for its operation — and the first contact.
+    refuse(body) {
+      const reasons = { "Nr 7": "key_rotated", Vagtskifte: "unknown_incident" };
+      return [
+        ...body.entries.flatMap((entry) => {
+          const start = Object.keys(reasons).find((text) => (entry.text ?? "").startsWith(text));
+          return start === undefined || entry.type !== "note"
+            ? []
+            : [{ id: entry.id, kind: "entry", reason: reasons[start] }];
+        }),
+        ...body.register.slice(0, 1).map((entry) => ({
+          id: entry.id,
+          kind: "register",
+          reason: "invalid_schema",
+          pointer: "/label",
+        })),
+      ];
+    },
   };
   const context2 = await browser.newContext({
     viewport: { width, height },
@@ -1382,6 +1412,54 @@ async function captureBox(browser, base, width, height) {
     await page.goto(`${base}#/settings`);
     await page.locator("[data-settings-box]").waitFor();
     await shot("settings-box");
+
+    // What the hub refused (P5-16): the seeded journal on this device, two notes typed here and
+    // refused — the key replaced over seven days ago, an operation the hub does not know — and
+    // a contact the hub could not read. The sync popover's count opens the list, newest first.
+    await page.goto(`${base}?seed#/journal`);
+    await page.waitForFunction(() => window.__bcentral !== undefined);
+    await page.evaluate((envelope) => window.__bcentral.seed(envelope), data.envelope);
+    await page.evaluate((incidentId) => {
+      localStorage.setItem("bcentral.currentIncidentId", incidentId);
+    }, data.realId);
+    await page.reload();
+    await page.locator(".rows-box .rows > li").first().waitFor();
+    for (const text of [
+      "Nr 7 melder: kælderen er tør, pumpen er slukket og hentes i morgen formiddag",
+      "Vagtskifte kl. 22: Anne tager over ved bordet",
+    ]) {
+      await page.locator("#manual-kind").selectOption("note");
+      await page.locator("#manual-text").fill(text);
+      await page.locator("#manual-text").press("Control+Enter");
+      await page.locator(".rows-box .rows > li", { hasText: text }).first().waitFor();
+    }
+    await page.locator('[data-chip="sync"] button.chip').click();
+    await page.locator("[data-rejected-open]").click();
+    await page.locator("[data-rejected-list] li").nth(2).waitFor();
+    await page.locator(".toast").waitFor({ state: "hidden" });
+    await shot("sync-rejected");
+    await page.keyboard.press("Escape");
+
+    // The page was loaded before the box named its internet hub (P5-16): the browser's own
+    // report of a refused connection — here handed to the page as the browser words it, since
+    // the preview serves no Content-Security-Policy — and the notice with its Reload button.
+    await page.evaluate(() => {
+      document.dispatchEvent(
+        new SecurityPolicyViolationEvent("securitypolicyviolation", {
+          documentURI: location.href,
+          blockedURI: "https://hub.bcentral.dk/.well-known/bcentral-hub.json",
+          violatedDirective: "connect-src",
+          effectiveDirective: "connect-src",
+          originalPolicy: "connect-src 'self'",
+          disposition: "enforce",
+          statusCode: 200,
+        }),
+      );
+    });
+    await page.locator("[data-reload-notice]").waitFor();
+    await page.locator('[data-chip="sync"] .popover').waitFor({ state: "hidden" });
+    await page.evaluate(() => document.activeElement?.blur());
+    await shot("reload-notice");
     await context2.close();
   }
 }

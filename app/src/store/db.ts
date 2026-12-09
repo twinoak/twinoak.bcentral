@@ -33,10 +33,15 @@ export const META_SYNC_PREFIX = "sync.";
 // to the export's device shape (types.ts ExportDevice), so an export carries the keys a reader
 // verifies its signatures with.
 export const META_DEVICES = "devices";
-// The ids of the register entries this device has written and no hub's version has replaced
-// since (P5-01), as a JSON array: the "written here" flag of the local register row. The row
-// itself is the contract's shape and carries nothing of its own, so the flag lives beside it.
+// What this device last wrote of each register entry (P5-01; the shape since P5-16), as a JSON
+// object by id: the content it wrote — the row's canonical form without `updatedAt` — and
+// whether a hub has answered a push of it. The "written here" flag of the local row is `pushed:
+// false`: an edit a hub has not taken yet, which wins over anything pulled; the content is what
+// a version from a hub is compared with before the operator is told that their edit lost. The
+// row itself is the contract's shape and carries nothing of its own, so this lives beside it.
 export const META_REGISTER_WRITTEN_HERE = "registerWrittenHere";
+// The same for the incidents (P5-16).
+export const META_INCIDENTS_WRITTEN_HERE = "incidentsWrittenHere";
 
 // The device key as `meta` holds it: the pair, and the device id the hub minted at enrolment.
 export interface StoredDeviceKey {
@@ -78,8 +83,34 @@ export interface JournalDb extends DBSchema {
 
 export type JournalDatabase = IDBPDatabase<JournalDb>;
 
-export async function openDatabase(name: string): Promise<JournalDatabase> {
-  return await openDB<JournalDb>(name, DATABASE_VERSION, {
+// What the opener is told about other tabs (P5-16, P5-03's follow-up). IndexedDB upgrades a
+// database only when no other connection is open on it:
+//   onBlocked     this open waits for an upgrade that a tab on the old version holds back;
+//   onOpened      the database is open (the upgrade, if any, has run);
+//   onSuperseded  another tab wants a newer version: this connection has been closed so that
+//                 tab's upgrade can run, and this page can only be reloaded.
+export interface DatabaseHooks {
+  onBlocked?: () => void;
+  onOpened?: () => void;
+  onSuperseded?: () => void;
+}
+
+// `version` is DATABASE_VERSION everywhere but in the tests of the hooks, which need a
+// database one version ahead of a tab.
+export async function openDatabase(
+  name: string,
+  hooks: DatabaseHooks = {},
+  version = DATABASE_VERSION,
+): Promise<JournalDatabase> {
+  const db = await openDB<JournalDb>(name, version, {
+    blocked() {
+      hooks.onBlocked?.();
+    },
+    // A `versionchange` on this connection: close it, or the other tab's upgrade never runs.
+    blocking(_currentVersion, _blockedVersion, event) {
+      (event.target as IDBDatabase | null)?.close();
+      hooks.onSuperseded?.();
+    },
     // Runs once per browser, from whatever version is on disk (0 for a new database) up to
     // DATABASE_VERSION; each step is applied in order.
     async upgrade(db, oldVersion, _newVersion, tx) {
@@ -106,4 +137,6 @@ export async function openDatabase(name: string): Promise<JournalDatabase> {
       }
     },
   });
+  hooks.onOpened?.();
+  return db;
 }

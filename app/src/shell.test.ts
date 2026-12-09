@@ -36,14 +36,32 @@ describe("the shell", () => {
     }
   });
 
-  it("App.svelte renders the bar, then the page, nothing between", () => {
+  it("App.svelte renders the bar, then the page; between them only the notices a reload puts right (P5-16)", () => {
     const app = readFileSync(join(srcDir, "App.svelte"), "utf8");
     const bar = app.indexOf("<TopBar />");
     const page = app.indexOf("<main");
     expect(bar).toBeGreaterThan(-1);
     expect(page).toBeGreaterThan(bar);
     const between = app.slice(bar + "<TopBar />".length, page).replace(/<!--[\s\S]*?-->/g, "");
-    expect(between.trim()).toBe("");
+    expect(between.trim()).toBe("<PageNotices />");
+    // And those are two, each drawn only while it has something to say: the database held by
+    // another tab, the hub the page was not loaded with.
+    const notices = readFileSync(join(srcDir, "components/PageNotices.svelte"), "utf8");
+    expect(notices.match(/class="notice-band"/g)).toHaveLength(2);
+    expect(notices).toContain("{#if database !== null}");
+    expect(notices).toContain("{#if hub}");
+    // The board draws the database's only, and reloads itself for the hub: never under a card.
+    expect(app).toContain("<PageNotices hubNotice={false} />");
+    const board = readFileSync(join(srcDir, "pages/BoardPage.svelte"), "utf8");
+    expect(board).toContain("hubReload.reloadWhenFresh()");
+    expect(board).toContain(
+      '!hubReload.needed() || authPhase === "enrol" || authPhase === "password"',
+    );
+    for (const file of svelteFiles(srcDir)) {
+      if (!file.endsWith("BoardPage.svelte")) {
+        expect(readFileSync(file, "utf8"), file).not.toContain("reloadWhenFresh");
+      }
+    }
   });
 
   it("no screen or component carries a band or a banner", () => {

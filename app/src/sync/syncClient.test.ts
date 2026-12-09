@@ -16,11 +16,13 @@ import {
   BOX_ID,
   boxIncoming,
   NET,
+  NET_ID,
   radioState,
   syncRig,
   type SyncRig,
 } from "../test-support/syncRig.ts";
 import { openTestStore, steppingClock } from "../test-support/testStore.ts";
+import type { Envelope } from "../store/types.ts";
 import { hubList } from "./hubs.ts";
 import { createHubRadio, RadioActionError } from "./radio.svelte.ts";
 import { createSyncClient } from "./syncClient.svelte.ts";
@@ -283,6 +285,40 @@ describe("the sync client", () => {
     expect(rig.box.requestsTo("/sync/summary")).toHaveLength(1);
   });
 
+  it("the radio without a session (P5-16): a logged-out client shows the radio as not known — never the state it last saw — and as it is again after the login", async () => {
+    const radio = createHubRadio({
+      client: () => rig.sync.activeClient(),
+      store: async () => rig.store,
+      loggedOut: () => rig.sync.phase() === "loggedOut",
+      operator: () => "Thomas",
+      now: () => Date.now(),
+    });
+    rig.sync.start();
+    await rig.settle();
+    radio.applyState(radioState("connected", at(0)));
+    expect(radio.availability()).toBe("ok");
+    expect(radio.state()?.state).toBe("connected");
+    expect(radio.queue()).not.toBeNull();
+    // The session ends (the hub restarted, the staff password changed): the next round is
+    // refused at the gate.
+    rig.box.sessions.clear();
+    rig.box.knownDevices.clear();
+    await rig.sync.syncNow();
+    await rig.settle();
+    expect(rig.sync.phase()).toBe("loggedOut");
+    expect(radio.availability()).toBe("loggedOut");
+    expect(radio.state()).toBeNull();
+    expect(radio.queue()).toBeNull();
+    // A state that still arrives changes nothing of that.
+    radio.applyState(radioState("blind", at(1)));
+    expect(radio.state()).toBeNull();
+    await rig.auth.loginWithPassword(STAFF_PASSWORD);
+    await rig.settle();
+    expect(rig.sync.phase()).toBe("live");
+    expect(radio.availability()).toBe("ok");
+    expect(radio.state()?.state).toBe("blind");
+  });
+
   it("the restart path (P5-01): a client that ended logged out is live within a second of the login — the staff password, a re-enrolment, a code, the admin password — with no page load and no syncNow from the card", async () => {
     // The staff password: the session is gone and the hub wants the password again.
     rig.box.sessions.clear();
@@ -468,11 +504,16 @@ describe("the sync client", () => {
     expect((await rig.store.getRegisterEntry(hans.id))?.label).toBe("Hans J.");
     expect(replacedNotices()).toEqual([]);
     expect(rig.sync.stats().replaced).toBe(0);
-    // This device edits him, and another device's later edit wins: the operator is told.
+    // This device edits him and the hub takes the edit; another device's later edit then
+    // replaces it: the operator is told.
     const mine = await rig.store.putRegisterEntry({
       ...(await rig.store.getRegisterEntry(hans.id))!,
       label: "Hans (mit navn)",
     });
+    await rig.sync.syncNow();
+    await rig.settle();
+    expect(rig.box.register.get(hans.id)?.label).toBe("Hans (mit navn)");
+    expect(replacedNotices()).toEqual([]);
     rig.box.holdRegister({ ...mine, label: "Hans (deres navn)", updatedAt: at(7200) }, false);
     await rig.sync.syncNow();
     await rig.settle();
@@ -807,5 +848,225 @@ describe("the sync client", () => {
     await rig.sync.syncNow();
     await rig.settle();
     expect(rig.log.filter((line) => line.includes("reading the hub again"))).toHaveLength(drops);
+  });
+
+  it("a live client learns a new hub at once (P5-16): a `peer` event naming a hub not in its list reads /auth/me again — one request, no round — and the list has it", async () => {
+    // A box that is not paired yet when the browser is let in.
+    rig.sync.stop();
+    await rig.settle();
+    rig.store.close();
+    rig = await syncRig();
+    rig.box.peers = [];
+    await rig.auth.start();
+    await rig.enrol();
+    rig.sync.start();
+    await rig.settle();
+    const origins = () => hubList(BOX, rig.auth.announcedHubs(), []).map((hub) => hub.origin);
+    expect(origins()).toEqual([BOX]);
+    const me = () => rig.box.requestsTo("/auth/me").length;
+    const rounds = () => rig.box.requestsTo("/sync/summary").length;
+    const [meBefore, roundsBefore] = [me(), rounds()];
+    // The admin pairs the box at the portal: the box announces the hub and says so on the stream.
+    const link = { url: NET, role: "internet" as const, name: "hub", hubId: NET_ID };
+    const row = { id: "01JEJ00000000000000000PEE1", ...link, syncing: false };
+    rig.box.peers.push(link);
+    rig.box.publish("peer", row);
+    await rig.settle();
+    expect(me()).toBe(meBefore + 1);
+    expect(rounds()).toBe(roundsBefore);
+    expect(origins()).toEqual([BOX, NET]);
+    expect(rig.log.some((line) => line.includes(`peer ${NET} is not in the hub list`))).toBe(true);
+    // The same row again (a peer round's progress): the hub is in the list, nothing is read.
+    rig.box.publish("peer", { ...row, syncing: true });
+    await rig.settle();
+    expect(me()).toBe(meBefore + 1);
+    // And the client fails over to it when the box goes away.
+    FakeHub.peerSync(rig.box, rig.net);
+    rig.box.reachable = false;
+    rig.box.dropStreams();
+    await rig.settle();
+    await vi.advanceTimersByTimeAsync(7_000);
+    await rig.settle();
+    expect(rig.sync.activeHub()?.origin).toBe(NET);
+  });
+
+  describe("a device's own edits (P5-16)", () => {
+    const HANS = "01JB8ZK3QX9V2M4N6P8R0T2W50";
+    const replacedNotices = () => rig.notices.filter((n) => n.kind === "registerReplaced");
+
+    it("the local copy takes the hub's stamp when the hub accepts it, and is not offered again", async () => {
+      // The hub's clock is a minute and a half ahead of this PC's.
+      rig.box.now = () => Date.now() + 90_000;
+      const incident = await rig.store.createIncident({ name: "Strømsvigt", createdBy: "Thomas" });
+      const hans = await rig.store.createRegisterEntry({ label: "Hans" });
+      rig.sync.start();
+      await rig.settle();
+      const push = rig.box.requestsTo("/sync/entries")[0]!;
+      expect((push.body as Envelope).register.map((r) => r.updatedAt)).toEqual([hans.updatedAt]);
+      const heldContact = rig.box.register.get(hans.id)!;
+      const heldIncident = rig.box.incidents.get(incident.id)!;
+      expect(heldContact.updatedAt).not.toBe(hans.updatedAt);
+      expect(heldIncident.updatedAt).not.toBe(incident.updatedAt);
+      expect((await rig.store.getRegisterEntry(hans.id))?.updatedAt).toBe(heldContact.updatedAt);
+      expect((await rig.store.getIncident(incident.id))?.updatedAt).toBe(heldIncident.updatedAt);
+      // The stamps are ahead of the push watermark's old place: the next round pushes nothing.
+      await rig.sync.syncNow();
+      await rig.settle();
+      expect(rig.box.requestsTo("/sync/entries")).toHaveLength(1);
+      expect(rig.sync.stats().pendingPush).toBe(0);
+    });
+
+    it("the written-here mark is cleared when the hub accepts: unpushed before the round, not after, and again after the next edit", async () => {
+      rig.box.now = () => Date.now() + 90_000;
+      const hans = await rig.store.createRegisterEntry({ label: "Hans" });
+      const incident = await rig.store.createIncident({ name: "Strømsvigt", createdBy: "Thomas" });
+      expect((await rig.store.unpushedRegister()).map((r) => r.id)).toEqual([hans.id]);
+      expect((await rig.store.unpushedIncidents()).map((i) => i.id)).toEqual([incident.id]);
+      rig.sync.start();
+      await rig.settle();
+      expect(await rig.store.unpushedRegister()).toEqual([]);
+      expect(await rig.store.unpushedIncidents()).toEqual([]);
+      // An edit whose `updatedAt` is behind the push watermark (the hub's stamp was ahead of
+      // this PC's clock) is pushed all the same: unpushed is what decides, not the stamp.
+      const held = (await rig.store.getRegisterEntry(hans.id))!;
+      const edited = await rig.store.putRegisterEntry({ ...held, label: "Hans Jensen" });
+      expect(Date.parse(edited.updatedAt)).toBeLessThan(Date.parse(held.updatedAt));
+      expect((await rig.store.unpushedRegister()).map((r) => r.id)).toEqual([edited.id]);
+      rig.sync.localWrite();
+      await vi.advanceTimersByTimeAsync(300);
+      await rig.settle();
+      expect(rig.box.register.get(hans.id)?.label).toBe("Hans Jensen");
+      expect(await rig.store.unpushedRegister()).toEqual([]);
+    });
+
+    it("the toast only when what came back reads differently from what this device last wrote", async () => {
+      const hans = await rig.store.createRegisterEntry({ label: "Hans" });
+      rig.sync.start();
+      await rig.settle();
+      // The hub's own echo of the push, and the same content under a later stamp (a peer
+      // hub's copy of it): stored, and no news.
+      const stamped = rig.box.register.get(hans.id)!;
+      rig.box.holdRegister({ ...stamped, updatedAt: at(600) });
+      await rig.settle();
+      expect((await rig.store.getRegisterEntry(hans.id))?.updatedAt).toBe(at(600));
+      expect(replacedNotices()).toEqual([]);
+      // Another device's edit: it reads differently, the operator is told — once.
+      rig.box.holdRegister({ ...stamped, label: "Hans Jensen", updatedAt: at(1200) });
+      await rig.settle();
+      expect((await rig.store.getRegisterEntry(hans.id))?.label).toBe("Hans Jensen");
+      expect(replacedNotices()).toEqual([{ kind: "registerReplaced", count: 1 }]);
+      rig.box.holdRegister({ ...stamped, label: "Hans J.", updatedAt: at(1800) });
+      await rig.settle();
+      expect(replacedNotices()).toHaveLength(1);
+    });
+
+    it("an edit not yet pushed wins here over anything pulled, whatever the stamps say, and the hub takes it", async () => {
+      rig.box.holdRegister(
+        {
+          id: HANS,
+          label: "Hans",
+          createdAt: at(-3600),
+          createdOnDevice: BOX_ID,
+          updatedAt: at(-60),
+        },
+        false,
+      );
+      rig.sync.start();
+      await rig.settle();
+      // Edited here; before the push, a version stamped an hour ahead arrives on the stream and
+      // another in the next round's pull.
+      const mine = await rig.store.putRegisterEntry({
+        ...(await rig.store.getRegisterEntry(HANS))!,
+        label: "Hans (mit navn)",
+      });
+      rig.box.holdRegister({ ...mine, label: "Hans (deres navn)", updatedAt: at(3600) });
+      await rig.settle();
+      expect((await rig.store.getRegisterEntry(HANS))?.label).toBe("Hans (mit navn)");
+      rig.box.holdRegister({ ...mine, label: "Hans (et tredje)", updatedAt: at(3700) }, false);
+      await rig.sync.syncNow();
+      await rig.settle();
+      expect((await rig.store.getRegisterEntry(HANS))?.label).toBe("Hans (mit navn)");
+      // The push reached the hub after theirs: the hub stamps it past the version it replaces.
+      const held = rig.box.register.get(HANS)!;
+      expect(held.label).toBe("Hans (mit navn)");
+      expect(Date.parse(held.updatedAt)).toBeGreaterThan(Date.parse(at(3700)));
+      expect((await rig.store.getRegisterEntry(HANS))?.updatedAt).toBe(held.updatedAt);
+      expect(replacedNotices()).toEqual([]);
+    });
+
+    it("between two pulled versions the hub's stamps decide, in whatever order they arrive", async () => {
+      const version = (label: string, seconds: number) => ({
+        id: HANS,
+        label,
+        createdAt: at(-3600),
+        createdOnDevice: BOX_ID,
+        updatedAt: at(seconds),
+      });
+      rig.box.holdRegister(version("anden", 200), false);
+      rig.sync.start();
+      await rig.settle();
+      expect((await rig.store.getRegisterEntry(HANS))?.label).toBe("anden");
+      // An older version late on the stream (a replay): the newer stamp stays.
+      rig.box.publish("register", version("første", 100));
+      await rig.settle();
+      expect((await rig.store.getRegisterEntry(HANS))?.label).toBe("anden");
+      // The same stamp: the canonical form decides (the contract's tie-break), here for the
+      // held one. A later stamp replaces.
+      rig.box.publish("register", version("aaa", 200));
+      await rig.settle();
+      expect((await rig.store.getRegisterEntry(HANS))?.label).toBe("anden");
+      rig.box.publish("register", version("tredje", 300));
+      await rig.settle();
+      expect((await rig.store.getRegisterEntry(HANS))?.label).toBe("tredje");
+      // None of them was this device's: no news.
+      expect(replacedNotices()).toEqual([]);
+    });
+  });
+
+  it("what a hub refused is a list (P5-16): kind, time, text and reason, newest first; a refused edit is not offered again, and one the hub takes later leaves the list", async () => {
+    const first = await rig.store.createRegisterEntry({ label: "Hans" });
+    const second = await rig.store.createRegisterEntry({ label: "Peter" });
+    rig.box.refuseRegister.add(first.id);
+    rig.box.refuseRegister.add(second.id);
+    rig.sync.start();
+    await rig.settle();
+    expect(rig.sync.rejections()).toEqual([
+      {
+        id: second.id,
+        kind: "register",
+        reason: "invalid_schema",
+        at: second.updatedAt,
+        text: "Peter",
+      },
+      {
+        id: first.id,
+        kind: "register",
+        reason: "invalid_schema",
+        at: first.updatedAt,
+        text: "Hans",
+      },
+    ]);
+    expect(rig.sync.stats().rejected).toBe(2);
+    expect(rig.notices).toContainEqual({
+      kind: "rejected",
+      count: 2,
+      reasons: ["invalid_schema"],
+    });
+    // Refused is answered: the rows stay here as they are and are not offered again.
+    expect(await rig.store.unpushedRegister()).toEqual([]);
+    expect((await rig.store.getRegisterEntry(first.id))?.label).toBe("Hans");
+    await rig.sync.syncNow();
+    await rig.settle();
+    expect(rig.box.requestsTo("/sync/entries")).toHaveLength(1);
+    expect(rig.sync.stats().rejected).toBe(2);
+    // Hans is edited and the hub takes him now: off the list.
+    rig.box.refuseRegister.delete(first.id);
+    await rig.store.putRegisterEntry({ ...first, label: "Hans Jensen" });
+    rig.sync.localWrite();
+    await vi.advanceTimersByTimeAsync(300);
+    await rig.settle();
+    expect(rig.box.register.get(first.id)?.label).toBe("Hans Jensen");
+    expect(rig.sync.rejections().map((r) => r.text)).toEqual(["Peter"]);
+    expect(rig.sync.stats().rejected).toBe(1);
   });
 });

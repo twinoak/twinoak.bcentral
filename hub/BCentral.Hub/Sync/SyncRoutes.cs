@@ -230,7 +230,7 @@ public static class SyncRoutes
         {
             events.Publish(associationId, EventNames.Device, device);
         }
-        return Wire.Ok(new JsonObject { ["accepted"] = accepted, ["known"] = known, ["rejected"] = rejected });
+        return Wire.Ok(new JsonObject { ["accepted"] = accepted, ["known"] = known, ["rejected"] = rejected, ["stamped"] = new JsonArray() });
     }
 
     // The envelope: validated, unioned (Core), each entry under the ownership rule, each accepted
@@ -291,7 +291,9 @@ public static class SyncRoutes
             radio.RegisterChangedExternally();
         }
         var rejected = new JsonArray(result.Rejected.Select(r => (JsonNode)Rejected(r.Id, r.Kind, r.Reason, r.Pointer)).ToArray());
-        return Wire.Ok(new JsonObject { ["accepted"] = result.Accepted, ["known"] = result.Known, ["rejected"] = rejected });
+        // The stamps this hub holds the client's incidents and register entries under (P5-16).
+        var held = new JsonArray(result.Held.Select(h => (JsonNode)new JsonObject { ["id"] = h.Id, ["kind"] = h.Kind, ["updatedAt"] = h.UpdatedAt }).ToArray());
+        return Wire.Ok(new JsonObject { ["accepted"] = result.Accepted, ["known"] = result.Known, ["rejected"] = rejected, ["stamped"] = held });
     }
 
     private static JsonObject Rejected(string? id, string kind, string reason, string? pointer)

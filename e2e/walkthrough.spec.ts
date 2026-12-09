@@ -93,13 +93,17 @@ let b: Page;
 let c: Page;
 let d: Page;
 const pageErrors: string[] = [];
+const consoleErrorsB: string[] = [];
 // Timings worth reading in the report: how long each promised event took.
 const timings: string[] = [];
 
 test.beforeAll(async ({ browser }, testInfo) => {
   const options = contextOptions(testInfo);
   contextA = await browser.newContext(options);
-  contextB = await browser.newContext(options);
+  // B's browser enforces the page's Content-Security-Policy, as a real browser does (P5-16): its
+  // page is loaded before the pairing, so until it is loaded again it may not talk to the
+  // internet hub — step 12c shows the refusal, the notice and the failover after the reload.
+  contextB = await browser.newContext({ ...options, bypassCSP: false });
   contextC = await browser.newContext({ ...options, baseURL: INTERNET_URL });
   contextD = await browser.newContext({ ...options, viewport: { width: 1920, height: 1080 } });
   for (const [context, operator] of [
@@ -118,6 +122,13 @@ test.beforeAll(async ({ browser }, testInfo) => {
   b.on("pageerror", (error) => pageErrors.push(`B: ${error.message}`));
   c.on("pageerror", (error) => pageErrors.push(`C: ${error.message}`));
   d.on("pageerror", (error) => pageErrors.push(`D: ${error.message}`));
+  // What B's browser says it refused (P5-16): its policy is enforced, and a failed step reads
+  // better with the browser's own words beside the screens.
+  b.on("console", (message) => {
+    if (message.type() === "error") {
+      consoleErrorsB.push(message.text());
+    }
+  });
 });
 
 test.afterEach(async ({}, testInfo) => {
@@ -133,6 +144,13 @@ test.afterEach(async ({}, testInfo) => {
     const file = testInfo.outputPath(`${name}.png`);
     await page.screenshot({ path: file, fullPage: true });
     await testInfo.attach(`screen ${name}`, { path: file, contentType: "image/png" });
+  }
+  await testInfo.attach("B's console errors", {
+    body: consoleErrorsB.join("\n"),
+    contentType: "text/plain",
+  });
+  for (const line of consoleErrorsB) {
+    console.log(`B console: ${line}`);
   }
   await testInfo.attach("compose logs", { body: composeLogs(), contentType: "text/plain" });
 });
@@ -194,6 +212,14 @@ test("1a. the box, still without a journal, is paired in the portal and takes th
       deviceId,
     });
   }
+  // A live client learns the new hub at once (P5-16): B pressed nothing — the box's `peer` event
+  // had it read /auth/me again — and its hub list has the internet hub. B's page was loaded
+  // before the pairing, so it says that it must be loaded again to be able to switch; nothing
+  // reloads by itself under someone's hands.
+  await expect
+    .poll(() => b.evaluate(() => localStorage.getItem("bcentral.hubs")), { timeout: 30_000 })
+    .toContain(INTERNET_URL);
+  await expect(b.locator("[data-reload-notice]")).toContainText(da["sync.reloadForHub"]!);
 });
 
 test("1b. A opens the incident and binds the fake's three radios; B sees both", async () => {
@@ -667,6 +693,7 @@ test("12b. every entry verifies on both hubs and in the export; a tampered expor
     accepted: 0,
     known: 0,
     rejected: [{ id: "01JEJ0000000000000000CA1MX", kind: "entry", reason: "bad_signature" }],
+    stamped: [],
   });
   // Nothing of it reached any screen.
   await expect(timelineRow(a, "i A's navn")).toHaveCount(0);
@@ -676,14 +703,55 @@ test("12b. every entry verifies on both hubs and in the export; a tampered expor
 // with the pairing, the device rows and the password hashes with the peer rounds, so B's key and
 // the staff password are all the internet hub needs.
 test("12c. the box stops: B goes on via the internet hub; the box is back with B's note, and so is everyone", async () => {
-  // A client reads the hub list off /auth/me, once a round. B has had rounds since the pairing
-  // (step 1a closed its stream); "Sync now" in the sync chip's popover is one more, by hand.
+  // B has known the internet hub since the pairing (step 1a), and its page is still the one
+  // loaded before it: the page's own Content-Security-Policy does not name that hub (P5-16,
+  // docs/open-questions.md 4.5). The notice has said so all along, and so does the sync popover.
+  await expect(b.locator("[data-reload-notice]")).toBeVisible();
   await chip(b, "sync").locator("button.chip").click();
-  await b.getByRole("button", { name: da["sync.now"]!, exact: true }).click();
-  await expect
-    .poll(() => b.evaluate(() => localStorage.getItem("bcentral.hubs")))
-    .toContain(INTERNET_URL);
+  await expect(chip(b, "sync")).toContainText(da["sync.reloadForHub"]!);
   await b.keyboard.press("Escape");
+  // Before the reload the browser refuses the page the internet hub: the request the failover
+  // would make never leaves, and the browser reports which directive stopped it.
+  type Watched = { cspRefused?: string[] };
+  const watch = () =>
+    b.evaluate(() => {
+      const refused: string[] = [];
+      (globalThis as Watched).cspRefused = refused;
+      document.addEventListener("securitypolicyviolation", (event) => {
+        refused.push(`${event.effectiveDirective} ${event.blockedURI}`);
+      });
+    });
+  const refusals = () => b.evaluate(() => (globalThis as Watched).cspRefused ?? []);
+  const reach = () =>
+    b.evaluate(async (url) => {
+      try {
+        const response = await fetch(`${url}/.well-known/bcentral-hub.json`);
+        return `answered ${response.status}`;
+      } catch (error) {
+        return `refused: ${error instanceof Error ? error.name : String(error)}`;
+      }
+    }, INTERNET_URL);
+  await watch();
+  const before = await reach();
+  expect(before).toBe("refused: TypeError");
+  await expect.poll(refusals).toHaveLength(1);
+  const refusal = (await refusals())[0]!;
+  expect(refusal).toContain("connect-src");
+  expect(refusal).toContain(new URL(INTERNET_URL).host);
+  timings.push(
+    `step 12c: before the reload B's own CSP refuses the internet hub (${refusal}; fetch ${before})`,
+  );
+  // The Reload button of the notice: the document comes from the box afresh, with the header
+  // that names the internet hub; the notice is gone and the same request is answered.
+  await b.locator("[data-reload-notice] button").click();
+  await expect(b.locator("[data-reload-notice]")).toHaveCount(0, { timeout: 30_000 });
+  await expectSyncLive(b);
+  await expect(b.locator(".compose-card")).toBeVisible();
+  await watch();
+  const after = await reach();
+  expect(after).toBe("answered 200");
+  expect(await refusals()).toEqual([]);
+  timings.push(`step 12c: after the reload the internet hub answers B's page (${after})`);
   compose("stop", "hub");
   const stopped = Date.now();
   // The internet hub has never met B's browser: the staff password, once.
@@ -724,7 +792,7 @@ test("12c. the box stops: B goes on via the internet hub; the box is back with B
     timeout: 90_000,
   });
   timings.push(
-    `step 12c: B live via the internet hub ${moved} ms after the box stopped; all back on the box ${returned} ms after its start, B's note on A after ${Date.now() - started} ms`,
+    `step 12c: after the reload B fails over: live via the internet hub ${moved} ms after the box stopped; all back on the box ${returned} ms after its start, B's note on A after ${Date.now() - started} ms`,
   );
 });
 

@@ -154,6 +154,8 @@ describe("the login gate", () => {
     // The same id, a new key, the old one kept for the entries it signed — and good for new
     // entries for seven days more.
     expect(rig.deviceId()).toBe(id);
+    // The same device: nothing to tell (P5-16) — as after the first enrolment.
+    expect(rig.auth.newDevice()).toBeNull();
     const device = rig.box.devices.get(id)!;
     expect(device.publicKey).not.toEqual(oldKey);
     expect(device.previousKeys).toEqual([
@@ -216,6 +218,18 @@ describe("the login gate", () => {
     expect(rig.box.devices.get(id)?.publicKey).toEqual(oldKey);
     expect(rig.box.devices.get(id)?.previousKeys).toBeUndefined();
     expect(rig.box.auditKinds).not.toContain("enrolled:invitation re-enrolled");
+    // The card's done state (P5-16): this browser is a new device, with both names; the old one
+    // is still in the hub's list. It stays until it has been read.
+    expect(rig.auth.newDevice()).toEqual({
+      previousId: id,
+      previousName: "Test browser",
+      id: newId,
+      name: "Test browser (again)",
+    });
+    expect(rig.box.devices.has(id)).toBe(true);
+    expect(rig.auth.phase()).toBe("loggedIn");
+    rig.auth.dismissNewDevice();
+    expect(rig.auth.newDevice()).toBeNull();
 
     // The logged-in device mints a code for the old device: the answer names it, the hub's
     // audit row too, and a browser with neither key nor id that types it becomes that device.
@@ -240,6 +254,28 @@ describe("the login gate", () => {
     );
     rig.box.devices.get(id)!.revoked = true;
     expect(((await refused(id)) as HubRequestError).code).toBe("device_revoked");
+  });
+
+  it("the hub list is read again on request (P5-16): one GET /auth/me, the list replaced and kept; a hub that is away changes nothing", async () => {
+    rig.box.peers = [];
+    await rig.auth.start();
+    await rig.enrol();
+    expect(rig.auth.announcedHubs().map((hub) => hub.url)).toEqual([BOX]);
+    const before = rig.box.requestsTo("/auth/me").length;
+    rig.box.peers = [{ url: NET, role: "internet", name: "hub", hubId: rig.net.hubId }];
+    await rig.auth.refreshMe(BOX);
+    expect(rig.box.requestsTo("/auth/me")).toHaveLength(before + 1);
+    expect(rig.auth.announcedHubs().map((hub) => hub.url)).toEqual([BOX, NET]);
+    expect(rig.auth.phase()).toBe("loggedIn");
+    // Away: no throw, the list stays.
+    rig.box.reachable = false;
+    await rig.auth.refreshMe(BOX);
+    expect(rig.auth.announcedHubs().map((hub) => hub.url)).toEqual([BOX, NET]);
+    rig.box.reachable = true;
+    // Without a session the answer lists only the hub itself: the list is not cut down to it.
+    rig.box.sessions.clear();
+    await rig.auth.refreshMe(BOX);
+    expect(rig.auth.announcedHubs().map((hub) => hub.url)).toEqual([BOX, NET]);
   });
 
   it("one way out of every card (P5-01): a code, a re-enrolment, the staff password and the admin password each tell the app once; a refusal and the sync client's own session check tell nobody", async () => {

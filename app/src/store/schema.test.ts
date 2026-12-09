@@ -1,3 +1,6 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   assertValid,
@@ -192,6 +195,37 @@ describe("contract schema validators", () => {
       expect(caught.message).toContain("journalEntry");
       expect(caught.message).toContain("contract/journal.schema.json");
       expect(caught.errors.length).toBeGreaterThan(0);
+      // The message is ajv's own wording, made without ajv: "<what><path> <message>".
+      expect(caught.message).toMatch(/journalEntry\/operator must /);
+    }
+  });
+
+  it("no schema is compiled in the browser (P5-16): the validators come compiled from the build, and nothing in src/ brings ajv's compiler along", () => {
+    // The hub's Content-Security-Policy has no `unsafe-eval`; ajv compiles with `new Function`.
+    const srcDir = fileURLToPath(new URL("..", import.meta.url));
+    const files = readdirSync(srcDir, { recursive: true, encoding: "utf8" }).filter(
+      (file) => /\.(ts|svelte)$/.test(file) && !file.endsWith(".test.ts"),
+    );
+    expect(files.length).toBeGreaterThan(100);
+    for (const file of files) {
+      const text = readFileSync(join(srcDir, file), "utf8");
+      // A type from ajv is erased; a value import would bundle the compiler.
+      const imports = text.match(/^import (?!type )[^;]*?from "ajv[^"]*";/gm) ?? [];
+      expect(imports, file).toEqual([]);
+      expect(text, file).not.toMatch(/new Function\(|\beval\(/);
+    }
+    expect(readFileSync(join(srcDir, "store", "schema.ts"), "utf8")).toContain(
+      'from "virtual:journal-validators"',
+    );
+    // What the build hands over is source that makes no function out of a string either.
+    for (const validate of [
+      validateEnvelope,
+      validateIncident,
+      validateRegisterEntry,
+      validateJournalEntry,
+    ]) {
+      expect(typeof validate).toBe("function");
+      expect(validate.toString()).not.toMatch(/new Function\(|\beval\(/);
     }
   });
 });

@@ -84,6 +84,9 @@ export interface SyncInput {
   nextAttemptInSeconds: number | null;
   stats: SyncStats;
   peer?: PeerLineInput | null;
+  // The hub list has an origin the page's own Content-Security-Policy does not (P5-16,
+  // lib/hubReload.svelte.ts): the page has to be loaded again before it can fail over to it.
+  reloadForHub?: boolean;
 }
 
 export interface RadioInput {
@@ -176,6 +179,11 @@ export function syncChip(sync: SyncInput): ChipModel {
   const title = text("sync.title");
   const via = viaText(sync.hubRole);
   const numbers: Text[] = [];
+  // The page was loaded before the box named its internet hub (P5-16): until the reload the
+  // browser will not let the page talk to it, and the popover says so before anything else.
+  if (sync.reloadForHub === true) {
+    numbers.push(text("sync.reloadForHub"));
+  }
   if (sync.peer !== undefined && sync.peer !== null) {
     numbers.push(peerLine(sync.peer));
   }
@@ -186,9 +194,8 @@ export function syncChip(sync: SyncInput): ChipModel {
       pending: sync.stats.pendingPush,
     }),
   );
-  if (sync.stats.rejected > 0) {
-    numbers.push(text("sync.rejected", { n: sync.stats.rejected }));
-  }
+  // The refused objects are not a sentence here (P5-16): the popover draws their number as a
+  // button that opens the list (components/StatusChips.svelte, lib/rejections.ts).
   switch (sync.phase) {
     case "idle":
     case "syncing":
@@ -253,7 +260,10 @@ export function syncChip(sync: SyncInput): ChipModel {
         label: text("sync.loggedOut"),
         detail: via,
         title,
-        sentences: [text("popover.sync.loggedOut")],
+        sentences: [
+          text("popover.sync.loggedOut"),
+          ...(sync.reloadForHub === true ? [text("sync.reloadForHub")] : []),
+        ],
         action: { kind: "login", label: text("login.action") },
       };
     case "setup":
@@ -295,17 +305,25 @@ export function radioChip(radio: RadioInput): ChipModel {
   const heard =
     radio.elapsedText === null ? null : text("chip.radio.heard", { elapsed: radio.elapsedText });
   const base = { id: "radio" as const, visible: true, icon: "dot" as const, title };
-  if (radio.availability === "offline" || radio.availability === "loggedOut") {
+  if (radio.availability === "offline") {
     return {
       ...base,
       tint: "danger",
       label: text("radio.status.disconnected"),
       detail: null,
-      sentences: [
-        text(
-          radio.availability === "offline" ? "popover.radio.offline" : "popover.radio.loggedOut",
-        ),
-      ],
+      sentences: [text("popover.radio.offline")],
+      action: null,
+    };
+  }
+  if (radio.availability === "loggedOut") {
+    // Without a session nothing is known of the hub's radio (P5-16): not "connected" from the
+    // last state seen, and not "disconnected" either.
+    return {
+      ...base,
+      tint: "neutral",
+      label: text("radio.status.unknown"),
+      detail: null,
+      sentences: [text("popover.radio.loggedOut")],
       action: null,
     };
   }

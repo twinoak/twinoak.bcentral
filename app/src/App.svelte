@@ -4,6 +4,7 @@
   import TopBar from "./components/TopBar.svelte";
   import EnrolCard from "./components/EnrolCard.svelte";
   import LoginCard from "./components/LoginCard.svelte";
+  import PageNotices from "./components/PageNotices.svelte";
   import BoardPage from "./pages/BoardPage.svelte";
   import BoxPage from "./pages/BoxPage.svelte";
   import BoxStatusPage from "./pages/BoxStatusPage.svelte";
@@ -34,6 +35,7 @@
   // (P4-10) need no operator name: they are the admin's, not the journal's, and neither does
   // the board (P4-13), which writes nothing and is shown without the shell.
   const authPhase = $derived(auth.phase());
+  const newDevice = $derived(auth.newDevice() !== null);
   const shown = $derived(
     authPhase === "setup"
       ? route() === "cards"
@@ -144,18 +146,23 @@
 
 {#if shown === "board"}
   <!-- The board (P4-13): the whole viewport, no bar, no toast, no overlay — the projector. -->
+  <PageNotices hubNotice={false} />
   <BoardPage />
 {:else}
   <TopBar />
 
   <!-- Nothing between the bar and the page (P2-02): every band and banner is a chip in the
-     bar now. The page is one width (styles/base.css: at most 1440 px, the s-5 gutter); a
-     screen that needs less lays itself out narrower (P2-04). -->
+     bar now — but for the two notices only a reload puts right (P5-16, PageNotices): another
+     tab holds the database, or the page was loaded before the box named its internet hub.
+     The page is one width (styles/base.css: at most 1440 px, the s-5 gutter); a screen that
+     needs less lays itself out narrower (P2-04). -->
+  <PageNotices />
   <main>
     <!-- Getting in (P4-06): a browser that is not a device on this hub sees the enrol card, one
        whose session the hub wants a password for sees the password card; the cached journal
-       below stays readable. -->
-    {#if authPhase === "enrol"}
+       below stays readable. The enrol card stays for one more word when the hub made this
+       browser a new device (P5-16). -->
+    {#if authPhase === "enrol" || newDevice}
       <EnrolCard />
     {:else if authPhase === "password"}
       <LoginCard />

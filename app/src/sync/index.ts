@@ -23,7 +23,13 @@ import {
 } from "./box.svelte.ts";
 import { createClockSync } from "./clockSync.svelte.ts";
 import { createHubClient, type HubClient } from "./hubClient.ts";
-import { hubList } from "./hubs.ts";
+import {
+  createHubReload,
+  probeOrigin,
+  refreshCachedDocument,
+  watchPolicy,
+} from "../lib/hubReload.svelte.ts";
+import { hubList, normalizeOrigin } from "./hubs.ts";
 import { createHubTime } from "./hubTime.svelte.ts";
 import { createHubRadio, RadioActionError } from "./radio.svelte.ts";
 import { createSyncClient, type StreamLike } from "./syncClient.svelte.ts";
@@ -51,6 +57,7 @@ export const auth = createAuth({
   store: journalStore,
   deviceId: () => settings.deviceId,
   enrolledOn: () => settings.enrolledOn,
+  deviceName: () => settings.deviceName,
   setEnrolled,
   now: () => Date.now(),
   readHubs: () => readStorage(HUBS_KEY),
@@ -60,8 +67,47 @@ export const auth = createAuth({
   onLoggedIn: () => void sync.syncNow(),
 });
 
+// The page's own Content-Security-Policy (P5-16, lib/hubReload.svelte.ts): it names the hubs
+// that were paired when the hub served the document. A hub of the announced list that the
+// browser refuses this page means the page must be loaded again before it can fail over to it:
+// the board does so by itself, every other page shows a notice with a Reload button.
+const RELOADED_FOR_KEY = "bcentral.reloadedFor";
+
+function readReloadedFor(): string[] {
+  try {
+    const parsed: unknown = JSON.parse(readStorage(RELOADED_FOR_KEY) ?? "[]");
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function announcedOrigins(): string[] {
+  const origins: string[] = [];
+  for (const link of auth.announcedHubs()) {
+    const origin = normalizeOrigin(link.url);
+    if (origin !== null && origin !== ownOrigin) {
+      origins.push(origin);
+    }
+  }
+  return origins;
+}
+
+export const hubReload = createHubReload({
+  origins: announcedOrigins,
+  probe: probeOrigin,
+  readReloadedFor,
+  writeReloadedFor: (origins) => writeStorage(RELOADED_FOR_KEY, JSON.stringify(origins)),
+  refreshDocument: refreshCachedDocument,
+  reloadPage: () => location.reload(),
+});
+
 export const hubRadio = createHubRadio({
   client: () => sync.activeClient(),
+  // Logged out, the radio is not known (P5-16): never the last state seen.
+  loggedOut: () => sync.phase() === "loggedOut",
   store: journalStore,
   // A radio action waits for the pending push (P5-01): the hub knows what the action names.
   flush: () => sync.flush(),
@@ -136,6 +182,8 @@ export const sync = createSyncClient({
   client: hubClient,
   ensureSession: auth.ensureSession,
   association: (origin) => auth.me(origin)?.associationId ?? null,
+  // A `peer` event named a hub the list lacks (P5-16): /auth/me again, at once.
+  refreshHubs: auth.refreshMe,
   openStream,
   now: () => Date.now(),
   onRadio: (hub, state) => {
@@ -169,7 +217,8 @@ export const sync = createSyncClient({
     } else if (notice.kind === "registerReplaced") {
       showToast(t("sync.registerReplaced", { n: notice.count }));
     } else if (notice.kind === "rejected") {
-      showToast(t("sync.rejectedToast", { n: notice.count, reasons: notice.reasons.join(", ") }));
+      // Which ones and why is the list in the sync popover (P5-16), each reason as a sentence.
+      showToast(t("sync.rejectedToast", { n: notice.count }));
     }
   },
   log: (line) => console.log(line),
@@ -181,10 +230,16 @@ export const sync = createSyncClient({
 let radioRefreshedOn: string | null = null;
 
 function followHub(): void {
+  // A hub the list has gained is asked about once (P5-16): may this page talk to it?
+  hubReload.check();
   const active = sync.activeHub();
   const phase = sync.phase();
   if (active === null || (phase !== "live" && phase !== "stale")) {
     if (phase === "unreachable" || phase === "loggedOut") {
+      if (phase === "loggedOut" && radioRefreshedOn !== null) {
+        // Without a session the last radio state is nobody's to show (P5-16).
+        hubRadio.reset();
+      }
       radioRefreshedOn = null;
     }
     return;
@@ -290,6 +345,9 @@ export function startSync(): void {
   void auth.start().then(() => {
     sync.start();
   });
+  // What the browser's policy refuses this page (P5-16), from the first probe on.
+  watchPolicy(hubReload.refused);
+  hubReload.check();
   window.addEventListener("online", () => void sync.syncNow());
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") {
