@@ -1,0 +1,32 @@
+﻿# P5-17 attempt 1 - exit 0 - 77 min - model default - session 82d6c492-8075-487e-be85-d4aeadeaf213 - turns 448 - cost USD 28.281501600000002 - models used: claude-fable-5-2
+
+P5-17 is built and committed as `2a99657` on `task/P5-17-hub-robustness-second-round`, not merged and not pushed. The tree is clean and nothing of mine is running; only your own `mm83-native` and `meshmaster-db-1` containers are up.
+
+All four verify commands passed in the foreground on the final tree:
+
+| Command | Result |
+| --- | --- |
+| hub: format, build `-warnaserror`, test | no changes; 0 warnings; 442 passed |
+| app: `npm run check`, `npm run test` | 0 errors; 838 tests passed |
+| `box/check.sh` | all passed |
+| `npm run e2e` | 26 passed |
+
+The race test's fifty rounds of eight openers pass (31 s alone); on the old code it failed in round 1 with two hub identities.
+
+Things worth knowing before you merge:
+
+- **The first-start race was wider than the migrations.** Two openers each minted a hub identity, so the hub's id, signing key and association id are now also minted under `BEGIN IMMEDIATE`.
+- **`backup-set` could fail with "database is locked" while the hub writes.** SQLite's backup step does not wait on a busy store; it now retries for up to 30 s.
+- **Two test races outside the scope were fixed in the tests.** The takeover test now asks `sync-now` again after a 409 `sync_running`, and the advert test waits for the contact list. The hub inconsistency behind the first one is a follow-up, not fixed.
+- **Contract changes:**
+  - 27 patterns now end in `(?![\s\S])` instead of `$`; the report lists each one.
+  - The three device-name fields and the incident name and creator refuse control characters.
+  - `gnssFixReason` is new, and the 1200 requests a minute limit is named.
+- **The fake companion's `gnss never` word is gone**, replaced by `searching`, `off` and `last`.
+- **e2e step 7a adds about a minute**, because it waits for the hub's real 60 s clock reading.
+
+Flake evidence after the last test fix is 10 of 10 hub suite runs in the 2-CPU container, plus the formal run; I did not repeat the local loop after that fix.
+
+Not done in this run: no real radio has confirmed either spelling of the earlier-fix reply, and `backup-set` has not been tried on a real box in use. Both are in the report's open questions, with the follow-ups, in `tasks/phase-5/reports/P5-17.md`.
+
+## stderr

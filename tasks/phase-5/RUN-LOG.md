@@ -20,3 +20,4 @@
 - 2026-12-09 15:11 P5-14 OK (merged task/P5-14-ledger-docs-and-the-manual-list (claude-opus-5-5), 11 min)
 - 2026-12-09 15:42 P5-15 OK (merged task/P5-15-association-id-with-the-pairing (default model), 31 min)
 - 2026-12-09 16:29 P5-16 OK (merged task/P5-16-sync-client-second-round (default model), 47 min)
+- 2026-12-09 17:46 P5-17 OK (merged task/P5-17-hub-robustness-second-round (default model), 77 min)
