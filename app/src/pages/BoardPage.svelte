@@ -490,6 +490,15 @@
     </p>
   {/if}
 
+  <!-- The board loaded itself again for a hub and its browser still refuses it (P5-23,
+       lib/hubReload.svelte.ts): one line, so the wall does not wait silently for a failover
+       that cannot happen. -->
+  {#if hubReload.stuck()}
+    <p class="msg msg-warn" role="status" data-board-refused>
+      <Icon name="warning" />{t("board.stillRefused")}
+    </p>
+  {/if}
+
   <!-- Getting in (P4-06): the projector's browser is a client like any other. -->
   {#if authPhase === "enrol" || auth.newDevice() !== null}
     <div class="board-gate"><EnrolCard /></div>

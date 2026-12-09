@@ -11,6 +11,7 @@ import {
   type TestInfo,
 } from "@playwright/test";
 import { execFileSync, spawnSync } from "node:child_process";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import net from "node:net";
@@ -44,8 +45,11 @@ export const SETUP_PASSWORD = STAFF_PASSWORD;
 // The internet hub of docker-compose.e2e.yml (P4-12): its origin as the box pairs with it and
 // as a browser at home opens it (*.localhost is 127.0.0.1 to a browser).
 export const INTERNET_URL = "https://hub.bcentral.localhost:8443";
-// The hub whose vouching codes live 20 s (U3 of uninvited.spec.ts, P5-07).
-export const SHORT_URL = `http://localhost:${process.env["E2E_SHORT_PORT"] ?? "8082"}`;
+// The hub whose vouching codes live 20 s (U3 of uninvited.spec.ts, P5-07). HTTPS under the name
+// `localhost` since P5-23: WebKit keeps a `Secure` cookie only from an https origin — on
+// http://localhost, where Chromium and Firefox keep it, a session never starts there — and the
+// harness's certificate names localhost too.
+export const SHORT_URL = `https://localhost:${process.env["E2E_SHORT_PORT"] ?? "8082"}`;
 // The box in setup mode of the same stack (P4-18, first-device.spec.ts): a freshly flashed box as
 // a browser on the setup wifi finds it, plain HTTP.
 export const SETUP_URL = `http://localhost:${process.env["E2E_SETUP_PORT"] ?? "8081"}`;
@@ -137,6 +141,122 @@ export function setPresence(open: boolean): void {
   );
 }
 
+// --- the box agent, played by the test (P5-23) ------------------------------------------------
+
+// The hub and the agent talk through files under the hub's /data (hub/BCentral.Hub/Box/
+// BoxFiles.cs): the hub writes a request flag and waits for the result file that names the
+// request. The stack has no agent, so a spec that walks the setup wizard answers the flags
+// itself. A file of the setup-mode box's /data, or null while it is not there.
+export function readBoxFile(name: string): string | null {
+  const result = spawnSync("docker", [...COMPOSE, "exec", "-T", "setup", "cat", `/data/${name}`], {
+    cwd: repo,
+    encoding: "utf8",
+  });
+  return result.status === 0 ? result.stdout : null;
+}
+
+// The agent's answer, written whole and renamed into place; the flag it answers is taken, as
+// the agent takes it. `answer` must hold no single quote (it goes through one `sh -c`).
+function writeBoxAnswer(name: string, answer: unknown, flag: string): void {
+  const json = JSON.stringify(answer);
+  if (json.includes("'")) {
+    throw new Error(`an agent answer with a single quote cannot be written: ${json}`);
+  }
+  compose(
+    "exec",
+    "-T",
+    "setup",
+    "sh",
+    "-c",
+    `printf '%s' '${json}' > /data/${name}.tmp && mv /data/${name}.tmp /data/${name} && rm -f /data/${flag}`,
+  );
+}
+
+// Waits for the hub's request `flag` on the setup-mode box and answers it as the agent would:
+// `answer` gets the flag's text (a request id, or the request as JSON) and gives the result
+// file's content. The request is returned, for the test to look at what the hub passed on.
+export async function answerAgent(
+  flag: string,
+  result: string,
+  answer: (request: string) => unknown,
+  timeout = 30_000,
+): Promise<string> {
+  let request: string | null = null;
+  await expect
+    .poll(
+      () => {
+        request = readBoxFile(flag);
+        return request;
+      },
+      { timeout, intervals: [200] },
+    )
+    .not.toBeNull();
+  const text = (request as unknown as string).trim();
+  writeBoxAnswer(result, answer(text), flag);
+  return text;
+}
+
+// bech32 (BIP 173), which `age` writes its keys in.
+function bech32(prefix: string, bytes: Uint8Array): string {
+  const alphabet = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+  const values: number[] = [];
+  let buffer = 0;
+  let bits = 0;
+  for (const byte of bytes) {
+    buffer = (buffer << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      values.push((buffer >> bits) & 31);
+    }
+    buffer &= (1 << bits) - 1;
+  }
+  if (bits > 0) {
+    values.push((buffer << (5 - bits)) & 31);
+  }
+  const generators = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
+  const codes = [...prefix].map((character) => character.charCodeAt(0));
+  let checksum = 1;
+  for (const value of [
+    ...codes.map((code) => code >> 5),
+    0,
+    ...codes.map((code) => code & 31),
+    ...values,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+  ]) {
+    const top = checksum >>> 25;
+    checksum = ((checksum & 0x1ffffff) << 5) ^ value;
+    for (let index = 0; index < 5; index++) {
+      if (((top >>> index) & 1) === 1) {
+        checksum ^= generators[index]!;
+      }
+    }
+  }
+  checksum ^= 1;
+  for (let index = 0; index < 6; index++) {
+    values.push((checksum >>> (5 * (5 - index))) & 31);
+  }
+  return `${prefix}1${values.map((value) => alphabet[value]).join("")}`;
+}
+
+// What a takeover needs of `age`, made when the test runs (no key is in the tree,
+// tasks/CONVENTIONS.md "Secrets"): `recipient`, the public half of a one-time X25519 key as the
+// agent offers it (`age1…`), and `identity`, a backup key as an admin card carries it
+// (`AGE-SECRET-KEY-1…`) — 32 random bytes that open nothing.
+export function takeoverKeys(): { recipient: string; identity: string } {
+  const { publicKey } = generateKeyPairSync("x25519");
+  const raw = publicKey.export({ type: "spki", format: "der" }).subarray(-32);
+  return {
+    recipient: bech32("age", raw),
+    identity: bech32("age-secret-key-", randomBytes(32)).toUpperCase(),
+  };
+}
+
 // `bcentral verify …` inside a hub container (P4-16): the CLI's exit code and its lines; `input`
 // goes to its stdin (`verify -`).
 export function hubVerify(
@@ -154,7 +274,9 @@ export function hubVerify(
 
 // --- the browser contexts -------------------------------------------------------------------
 
-// The options every context of a spec shares, from the project's `use`.
+// The options every context of a spec shares, from the project's `use`. No context sets the
+// page's Content-Security-Policy aside (P5-23): the browser enforces the header the hub serves,
+// as the staff's browsers do, and `watchPolicy` below records what it refuses.
 export function contextOptions(
   testInfo: TestInfo,
 ): Parameters<BrowserContext["browser"]>[0] & Record<string, unknown> {
@@ -164,8 +286,187 @@ export function contextOptions(
     viewport: use.viewport ?? undefined,
     locale: use.locale,
     timezoneId: use.timezoneId,
-    bypassCSP: use.bypassCSP,
+    ignoreHTTPSErrors: use.ignoreHTTPSErrors,
   };
+}
+
+// --- the page's Content-Security-Policy (P5-23) -----------------------------------------------
+
+// One thing a browser refused a page: the `securitypolicyviolation` event's own fields, or what
+// could be read out of the console's sentence about it (the engines word it differently; the
+// sentence is kept whole in `text`).
+export interface Refusal {
+  context: string;
+  via: "event" | "console";
+  directive: string;
+  blocked: string;
+  source: string;
+  line: number;
+  column: number;
+  page: string;
+  text: string;
+}
+
+// A refusal a step says it expects: this context, this directive, this origin, and why.
+interface Expected {
+  context: string;
+  directive: string;
+  origin: string;
+  why: string;
+}
+
+const refused: Refusal[] = [];
+const expected: Expected[] = [];
+const expectedSeen: Refusal[] = [];
+
+const POLICY_WORDS = /Content[- ]Security[- ]Policy/i;
+const DIRECTIVE =
+  /\b((?:default|script|style|img|font|connect|manifest|worker|frame|media|object|child)-src(?:-elem|-attr)?|frame-ancestors|base-uri|form-action)\b/;
+
+// A console sentence that names no directive says what was refused in words (Chromium, for a
+// fetch: "Refused to connect because it violates the document's Content Security Policy").
+function consoleDirective(text: string): string {
+  if (/Refused to connect/i.test(text)) {
+    return "connect-src";
+  }
+  if (/stylesheet|inline style/i.test(text)) {
+    return "style-src";
+  }
+  if (/script/i.test(text)) {
+    return "script-src";
+  }
+  return "unknown";
+}
+
+function isExpected(refusal: Refusal): boolean {
+  return expected.some(
+    (entry) =>
+      entry.context === refusal.context &&
+      refusal.directive.startsWith(entry.directive) &&
+      (refusal.blocked.startsWith(entry.origin) || refusal.text.includes(entry.origin)),
+  );
+}
+
+function record(refusal: Refusal): void {
+  if (isExpected(refusal)) {
+    expectedSeen.push(refusal);
+  } else {
+    refused.push(refusal);
+  }
+}
+
+// Every refusal of a context's pages is recorded from here on: the browser's own
+// `securitypolicyviolation` events, handed out of the page by an init script, and the console's
+// messages about the policy. Called once per context, before its first page is opened.
+export async function watchPolicy(context: BrowserContext, name: string): Promise<void> {
+  await context.exposeBinding(
+    "bcentralPolicyRefusal",
+    (
+      _source,
+      report: {
+        directive: string;
+        blocked: string;
+        source: string;
+        line: number;
+        column: number;
+        page: string;
+      },
+    ) => {
+      record({ context: name, via: "event", text: "", ...report });
+    },
+  );
+  await context.addInitScript(() => {
+    document.addEventListener("securitypolicyviolation", (event) => {
+      const report = (
+        globalThis as unknown as { bcentralPolicyRefusal: (report: unknown) => Promise<void> }
+      ).bcentralPolicyRefusal;
+      void report({
+        directive: event.effectiveDirective,
+        blocked: event.blockedURI,
+        source: event.sourceFile,
+        line: event.lineNumber,
+        column: event.columnNumber,
+        page: event.documentURI,
+      });
+    });
+  });
+  context.on("console", (message) => {
+    const text = message.text();
+    if (!POLICY_WORDS.test(text)) {
+      return;
+    }
+    const location = message.location();
+    record({
+      context: name,
+      via: "console",
+      directive: DIRECTIVE.exec(text)?.[1] ?? consoleDirective(text),
+      blocked: (/https?:\/\/[^\s'"“”‘’,)]+/.exec(text)?.[0] ?? "").replace(/\.$/, ""),
+      source: location.url,
+      line: location.lineNumber,
+      column: location.columnNumber,
+      page: message.page()?.url() ?? "",
+      text,
+    });
+  });
+}
+
+// A step says that `context` will be refused `directive` for `origin` from here on, and why;
+// the function it returns ends the expectation. Anything else a browser refuses fails the step.
+export function expectRefusal(
+  context: string,
+  directive: string,
+  origin: string,
+  why: string,
+): () => void {
+  const entry = { context, directive, origin, why };
+  expected.push(entry);
+  return () => {
+    const index = expected.indexOf(entry);
+    if (index >= 0) {
+      expected.splice(index, 1);
+    }
+  };
+}
+
+// The expected refusals recorded so far for a context (step 12c reads them: the refusal it is
+// about must have happened).
+export function expectedRefusals(context: string): readonly Refusal[] {
+  return expectedSeen.filter((refusal) => refusal.context === context);
+}
+
+export function describeRefusal(refusal: Refusal): string {
+  const where =
+    refusal.source === ""
+      ? "no source file"
+      : `${refusal.source}:${refusal.line}:${refusal.column}`;
+  const said = refusal.text === "" ? "" : ` — ${refusal.text}`;
+  return `${refusal.context}: ${refusal.directive} refused ${refusal.blocked === "" ? "(nothing named)" : refusal.blocked} at ${where} on ${refusal.page} [${refusal.via}]${said}`;
+}
+
+// The refusals nobody expected since the last call; a spec's afterEach hands them to
+// `failOnRefusals` once it has kept the screens.
+export function takeRefusals(): Refusal[] {
+  return refused.splice(0, refused.length);
+}
+
+export function failOnRefusals(unexpected: readonly Refusal[]): void {
+  if (unexpected.length === 0) {
+    return;
+  }
+  const lines = unexpected.map(describeRefusal);
+  for (const line of lines) {
+    console.log(`policy: ${line}`);
+  }
+  throw new Error(
+    `the browser refused the page ${unexpected.length} thing(s) under its Content-Security-Policy that the step did not expect:\n${lines.join("\n")}`,
+  );
+}
+
+// A spec ends: nothing expected is left over for the next spec in the same worker.
+export function endPolicyWatch(): void {
+  refused.splice(0, refused.length);
+  expected.splice(0, expected.length);
+  expectedSeen.splice(0, expectedSeen.length);
 }
 
 // What the staff's browser holds before the app starts: the operator's name and Danish; the
@@ -177,7 +478,10 @@ export async function prepareContext(context: BrowserContext, operator: string):
       localStorage.setItem("bcentral.settings", JSON.stringify({ operatorName: name }));
       localStorage.setItem("bcentral.language", "da");
     }
-    Object.defineProperty(navigator.storage, "persist", { value: async () => true });
+    // (An engine without the storage manager on this origin has nothing to promise.)
+    if (navigator.storage !== undefined) {
+      Object.defineProperty(navigator.storage, "persist", { value: async () => true });
+    }
   }, operator);
 }
 
@@ -298,6 +602,23 @@ export async function createIncident(page: Page, name: string, drill: boolean): 
   }
   await page.getByRole("button", { name: da["journal.incident.create"]!, exact: true }).click();
   await expect(page.locator(".compose-card")).toBeVisible();
+}
+
+// The one operation of a hub several specs share (`short`: screens.spec.ts, and smoke.spec.ts in
+// every engine): opened by the first to get there, picked by the rest, and left open — one is
+// open at a time, and a browser enrolled after an operation was closed does not offer a new one
+// (P5-23's report, follow-ups). Whether it exists is asked of the hub, not read off the page
+// (the page's list trails the sync): a spec's first browser calls this, its other browsers
+// pick the operation with `pickIncident`, which waits for the sync to bring it.
+export const SHORT_OPERATION = "Skærme og røgprøve";
+
+export async function openSharedIncident(page: Page): Promise<void> {
+  await expectSyncLive(page);
+  if ((await incidentNames(page)).includes(SHORT_OPERATION)) {
+    await pickIncident(page, SHORT_OPERATION);
+  } else {
+    await createIncident(page, SHORT_OPERATION, false);
+  }
 }
 
 // The incident is per browser: B picks the one A created once the sync has brought it in — the

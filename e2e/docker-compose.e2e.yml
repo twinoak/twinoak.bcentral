@@ -106,7 +106,11 @@ services:
   # A hub of its own for U3 of uninvited.spec.ts (P4-17, P5-07): a vouching code minted here dies
   # after 20 s instead of the contract's five minutes, so the harness proves the expiry without
   # waiting for it; every other hub of the stack keeps the contract's number. The knob can only
-  # shorten (deploy/README.md). Plain HTTP on localhost, its own association, paired with nobody.
+  # shorten (deploy/README.md). Its own association, paired with nobody — which also makes it the
+  # hub of the specs that must not meet the walkthrough's journal (P5-23): screens.spec.ts, and
+  # smoke.spec.ts in Chromium, WebKit and Firefox. HTTPS on https://localhost:8082 with the
+  # harness's certificate (it names localhost), because WebKit keeps the session's `Secure`
+  # cookie only from an https origin.
   short:
     image: bcentral-hub:e2e
     container_name: bcentral-e2e-short
@@ -117,13 +121,17 @@ services:
     environment:
       BCENTRAL_ROLE: internet
       BCENTRAL_NAME: e2e-short
-      BCENTRAL_PUBLIC_URL: http://localhost:${E2E_SHORT_PORT:-8082}
+      BCENTRAL_PUBLIC_URL: https://localhost:${E2E_SHORT_PORT:-8082}
       BCENTRAL_ASSOCIATION_ID: 01JEJ00000000000000000E2E3
       BCENTRAL_STAFF_PASSWORD_HASH: ${E2E_STAFF_HASH}
       BCENTRAL_ADMIN_PASSWORD_HASH: ${E2E_ADMIN_HASH}
       BCENTRAL_INVITATION_LIFETIME_SECONDS: "20"
+      ASPNETCORE_URLS: https://+:8080
+      ASPNETCORE_Kestrel__Certificates__Default__Path: /certs/hubs.pem
+      ASPNETCORE_Kestrel__Certificates__Default__KeyPath: /certs/hubs-key.pem
     volumes:
       - short-e2e-data:/data
+      - ./.certs:/certs:ro
 
   # A second box of the same image in setup mode (P4-18, first-device.spec.ts): a box before its
   # first apply, plain HTTP on 127.0.0.1:8081, no radio, its own association and data; the test
