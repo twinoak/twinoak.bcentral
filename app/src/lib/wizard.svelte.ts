@@ -32,6 +32,7 @@ import type {
   ApplyResult,
   BackupCopy,
   BoxStatus,
+  DisplayLanguage,
   Peer,
   Presence,
   TakeoverOffer,
@@ -166,6 +167,8 @@ export interface WizardDeps {
   now: () => number;
   // The browser's time zone, when it is one the contract accepts (lib/boxConfig.ts).
   timezone: string;
+  // The language the box's display speaks (P5-21): the browser's, by displayLanguageFor.
+  displayLanguage: DisplayLanguage;
   random?: Random;
   backupKeys?: BackupKeys;
   // How long the pairing waits for the uplink to come up after the apply (ms), and how often
@@ -246,7 +249,7 @@ export function createWizard(deps: WizardDeps): Wizard {
     encrypt: encryptBackupKey,
   };
   let step: WizardStep = $state("welcome");
-  const drafts: ConfigDrafts = $state(emptyDrafts(deps.timezone));
+  const drafts: ConfigDrafts = $state(emptyDrafts(deps.timezone, deps.displayLanguage));
   const pairing: PairingDrafts = $state({ url: "", code: "" });
   let domain = $state(DEFAULT_DOMAIN);
   let presence: Presence | null = $state.raw(null);

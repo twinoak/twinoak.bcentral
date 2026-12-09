@@ -69,7 +69,7 @@ describe("the sync chip", () => {
     expect(chip.sentences[0]).toEqual({ key: "popover.sync.live.box" });
     expect(chip.sentences[1]).toEqual({
       key: "sync.numbers",
-      params: { pulled: 11, pushed: 2, pending: 0 },
+      params: { n: 11, pushed: 2, pending: 0 },
     });
     expect(chip.action?.kind).toBe("syncNow");
   });
@@ -108,7 +108,7 @@ describe("the sync chip", () => {
     expect(chip.sentences[0]).toEqual({ key: "popover.sync.offline" });
     expect(chip.sentences).toContainEqual({
       key: "sync.numbers",
-      params: { pulled: 11, pushed: 2, pending: 3 },
+      params: { n: 11, pushed: 2, pending: 3 },
     });
     expect(chip.action?.kind).toBe("syncNow");
   });

@@ -352,7 +352,7 @@ describe("the journal screen", () => {
     expect(da["journal.point.reopen"]).toBe("Genåbn punkt");
     expect(da["journal.point.close"]).toBe("Luk punkt");
     expect(da["journal.points.title"]).toBe("Punkter");
-    expect(da["journal.points.openCount"]).toBe("{n} åbne");
+    expect(da["journal.points.openCount.other"]).toBe("{n} åbne");
   });
 
   // P4-14: one operation open at a time, radios assigned to points, every message tagged by
@@ -515,7 +515,7 @@ describe("the journal screen", () => {
       "register.assignedTo.help",
       "handover.points.statusRequestHelp",
       "handover.points.noRadios",
-      "handover.points.statusRequested",
+      "handover.points.statusRequested.other",
     ]) {
       expect(en[key], key).toBeDefined();
       expect(da[key], key).toBeDefined();
@@ -969,10 +969,10 @@ describe("the journal screen", () => {
     expect(read("pages/JournalPage.svelte")).toContain("{pausedCount}");
     const en = JSON.parse(read("i18n/en.json")) as Record<string, string>;
     const da = JSON.parse(read("i18n/da.json")) as Record<string, string>;
-    expect(en["journal.undelivered.paused"]).toBe(
+    expect(en["journal.undelivered.paused.other"]).toBe(
       "{n} wait for the radio: open one to give it up.",
     );
-    expect(da["journal.undelivered.paused"]).toContain("{n} venter");
+    expect(da["journal.undelivered.paused.other"]).toContain("{n} venter");
     expect(en["radio.error.transmitting"]).toBeDefined();
     expect(da["radio.error.transmitting"]).toBeDefined();
   });
@@ -1183,12 +1183,12 @@ describe("the journal screen", () => {
     const da = JSON.parse(read("i18n/da.json")) as Record<string, string>;
     for (const key of [
       "box.status.verify.action",
-      "box.status.verify.ok",
-      "box.status.verify.failed",
+      "box.status.verify.ok.other",
+      "box.status.verify.failed.other",
       "box.status.verify.reason.bad_signature",
       "box.status.verify.reason.unsigned",
       "box.status.verify.reason.unknown_device",
-      "box.status.verify.revoked",
+      "box.status.verify.revoked.other",
       "invite.forDevice",
       "invite.forDevice.new",
       "invite.forDevice.help",

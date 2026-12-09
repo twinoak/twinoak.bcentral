@@ -3633,7 +3633,11 @@ components:
             code, and never spells the passphrase out. `rotation` (P5-18) says which way up
             the panel sits in its enclosure: `0`, the picture as it is drawn, or `180`, the
             finished picture turned half a turn before it is sent to the glass. Nothing else
-            about a screen changes, and a changed rotation is drawn at once.
+            about a screen changes, and a changed rotation is drawn at once. `language` (P5-21,
+            docs/open-questions.md 4.23) is the language of the words on the screens, `da` or
+            `en`; without it the screens are Danish, the association's language. The wizard sets
+            it from the language of the browser that runs it (a tag starting with `da` gives
+            `da`, anything else `en`).
           properties:
             model:
               type: string
@@ -3646,6 +3650,10 @@ components:
               type: integer
               enum: [0, 180]
               default: 0
+            language:
+              type: string
+              enum: [da, en]
+              default: da
           additionalProperties: false
         power:
           type: object

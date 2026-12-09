@@ -1,6 +1,9 @@
 // The Updates card's rules (P5-11): what is listed, what may be installed, the typed sentence.
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
+import da from "../i18n/da.json";
+import en from "../i18n/en.json";
 import { hasText, setLanguage, t, tOr } from "../i18n/index.svelte.ts";
 import type { BoxRelease, BoxUpdateStatus } from "../sync/boxTypes.ts";
 import {
@@ -20,6 +23,36 @@ import {
 beforeAll(() => {
   setLanguage("en");
 });
+
+const catalogs: Record<"en" | "da", Record<string, string>> = { en, da };
+const CONTRACT = fileURLToPath(new URL("../../../contract/sync-api.openapi.yaml", import.meta.url));
+
+// The contract's UpdateReasonCode, read off the YAML's lines: the schema's block, its `enum:`,
+// then the list items until the next key.
+function contractUpdateReasonCodes(): string[] {
+  const lines = readFileSync(CONTRACT, "utf8").split(/\r?\n/);
+  const start = lines.findIndex((line) => line === "    UpdateReasonCode:");
+  const codes: string[] = [];
+  let inEnum = false;
+  for (const line of lines.slice(start + 1)) {
+    if (/^ {4}\S/.test(line)) {
+      break;
+    }
+    if (line === "      enum:") {
+      inEnum = true;
+      continue;
+    }
+    const item = /^ {8}- ([a-z_]+)$/.exec(line);
+    if (inEnum && item !== null) {
+      codes.push(item[1] ?? "");
+      continue;
+    }
+    if (inEnum) {
+      break;
+    }
+  }
+  return codes;
+}
 
 function release(version: string, state: BoxRelease["state"], prerelease = false): BoxRelease {
   return {
@@ -122,8 +155,7 @@ describe("a reason the box sends as a code (P5-19)", () => {
   });
 
   it("a code without one is the box's sentence, never the key", () => {
-    expect(hasText("box.updates.reason.trust_root_unreachable")).toBe(false);
-    expect(updateReasonText("trust_root_unreachable", boxSays)).toBe(boxSays);
+    expect(hasText("box.updates.reason.a_code_of_next_year")).toBe(false);
     expect(updateReasonText("a_code_of_next_year", boxSays)).toBe(boxSays);
     expect(updateReasonText("a_code_of_next_year", null)).toBe("");
     expect(updateReasonText(null, boxSays)).toBe(boxSays);
@@ -138,16 +170,58 @@ describe("a reason the box sends as a code (P5-19)", () => {
     expect(updateReasonText("schema_older", boxSays, { version: "1.4.0" })).toBe(boxSays);
   });
 
-  it("the same holds in Danish: a code the Danish catalog lacks is the box's sentence", () => {
+  it("the same holds in Danish: a code no catalog has is the box's sentence", () => {
     setLanguage("da");
     try {
-      expect(updateReasonText("trust_root_unreachable", boxSays)).toBe(boxSays);
+      expect(updateReasonText("a_code_of_next_year", boxSays)).toBe(boxSays);
       expect(updateReasonText("manifest_invalid", boxSays)).toBe(
         t("box.updates.reason.manifest_invalid"),
       );
     } finally {
       setLanguage("en");
     }
+  });
+
+  it("the facts of the one failure follow the app's sentence as the box said them (P5-21)", () => {
+    const text = updateReasonText("trust_root_unreachable", boxSays);
+    expect(text).toBe(t("box.updates.reason.trust_root_unreachable", { detail: boxSays }));
+    expect(text).toContain(`(${boxSays})`);
+    expect(text).not.toBe(boxSays);
+    // Without the box's sentence, the parentheses are left out rather than left empty.
+    const bare = updateReasonText("download_failed", null);
+    expect(bare).not.toContain("{");
+    expect(bare).not.toContain("()");
+    expect(bare.endsWith(".")).toBe(true);
+    setLanguage("da");
+    try {
+      expect(updateReasonText("no_space", "/data has 3 MB free, the update needs 900 MB")).toBe(
+        t("box.updates.reason.no_space", {
+          detail: "/data has 3 MB free, the update needs 900 MB",
+        }),
+      );
+    } finally {
+      setLanguage("en");
+    }
+  });
+
+  it("every UpdateReasonCode of the contract has a sentence in both languages (P5-21)", () => {
+    const codes = contractUpdateReasonCodes();
+    // The reader found the enum: the 26 codes of P5-19.
+    expect(codes.length).toBeGreaterThanOrEqual(26);
+    expect(codes).toContain("schema_older");
+    expect(codes).toContain("trial_not_started");
+    const missing = codes.flatMap((code) =>
+      (["en", "da"] as const)
+        .filter((lang) => catalogs[lang][`box.updates.reason.${code}`] === undefined)
+        .map((lang) => `${lang}: box.updates.reason.${code}`),
+    );
+    expect(missing).toEqual([]);
+    // And no sentence for a code the contract does not have.
+    const stale = Object.keys(catalogs.en)
+      .filter((key) => key.startsWith("box.updates.reason."))
+      .map((key) => key.slice("box.updates.reason.".length))
+      .filter((code) => !codes.includes(code));
+    expect(stale).toEqual([]);
   });
 
   it("tOr and hasText: the sentence when a catalog has the key, the fallback when none has", () => {

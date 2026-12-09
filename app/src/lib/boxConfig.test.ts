@@ -11,6 +11,7 @@ import {
   BOX_NAME_PATTERN,
   CERT_EMAIL_PATTERN,
   CERT_TOKEN_PATTERN,
+  DISPLAY_LANGUAGES,
   DISPLAY_MODELS,
   DISPLAY_ROTATIONS,
   PASSPHRASE_PATTERN,
@@ -28,6 +29,7 @@ import {
   checkSshKey,
   checkSsid,
   defaultSsid,
+  displayLanguageFor,
   draftsFrom,
   emptyDrafts,
   hasFaults,
@@ -64,6 +66,7 @@ describe("the configuration's rules", () => {
       certificate: { provider: "desec", token: "test-desec-token-not-real-0001" },
       timezone: "Europe/Copenhagen",
       ssh: { enabled: false },
+      display: { model: "none", showWifiQr: true, language: "da" },
     });
   });
 
@@ -116,29 +119,62 @@ describe("the configuration's rules", () => {
     expect(Object.keys(toBoxConfig(draftsFrom(toBoxConfig(example))))).not.toContain("backups");
   });
 
+  it("the display's language: the browser's for the wizard, Danish without a word, kept through a save (P5-21)", () => {
+    expect(displayLanguageFor(["da-DK", "en-US"])).toBe("da");
+    expect(displayLanguageFor(["da"])).toBe("da");
+    expect(displayLanguageFor(["DA"])).toBe("da");
+    expect(displayLanguageFor(["en-GB", "da"])).toBe("en");
+    expect(displayLanguageFor(["de-DE"])).toBe("en");
+    expect(displayLanguageFor(["nb-NO"])).toBe("en");
+    expect(displayLanguageFor([])).toBe("en");
+    expect(DISPLAY_LANGUAGES).toEqual(["da", "en"]);
+    expect(emptyDrafts().displayLanguage).toBe("da");
+    expect(emptyDrafts("Europe/Copenhagen", "en").displayLanguage).toBe("en");
+    // A stored configuration without the word reads as the box's default, Danish.
+    expect(
+      draftsFrom({ ...toBoxConfig(example), display: { model: "none" } }).displayLanguage,
+    ).toBe("da");
+    const english = draftsFrom({
+      ...toBoxConfig(example),
+      display: { model: "waveshare-5in", language: "en" },
+    });
+    expect(english.displayLanguage).toBe("en");
+    english.timezone = "Europe/Oslo";
+    expect(toBoxConfig(english).display?.language).toBe("en");
+  });
+
   it("the display's model and its QR switch are saved from the Box card; the power-loss pin goes through untouched (P5-13)", () => {
-    // No display, the code at its default: the configuration has no display block at all.
-    expect(Object.keys(toBoxConfig(example))).not.toContain("display");
+    // No display, the code at its default: the block still names the language (P5-21).
+    expect(toBoxConfig(example).display).toEqual({
+      model: "none",
+      showWifiQr: true,
+      language: "da",
+    });
     expect(emptyDrafts().displayModel).toBe("none");
     expect(emptyDrafts().displayShowWifiQr).toBe(true);
     expect(toBoxConfig({ ...example, displayModel: "waveshare-5in" }).display).toEqual({
       model: "waveshare-5in",
       showWifiQr: true,
+      language: "da",
     });
     const off = toBoxConfig({
       ...example,
       displayModel: "waveshare-2in9-v2",
       displayShowWifiQr: false,
     });
-    expect(off.display).toEqual({ model: "waveshare-2in9-v2", showWifiQr: false });
+    expect(off.display).toEqual({
+      model: "waveshare-2in9-v2",
+      showWifiQr: false,
+      language: "da",
+    });
     // Read back, the drafts are what was saved; a model alone reads as "show the code".
     const read = draftsFrom(off);
     expect([read.displayModel, read.displayShowWifiQr]).toEqual(["waveshare-2in9-v2", false]);
     expect(draftsFrom({ ...off, display: { model: "waveshare-5in" } }).displayShowWifiQr).toBe(
       true,
     );
-    // The rotation (P5-18) has no control yet: what the box holds is carried through a save of
-    // any card, and a panel the right way up is not named at all.
+    // The rotation (P5-18): what the box holds is carried through a save of any card, and a
+    // panel the right way up is not named at all.
     expect(emptyDrafts().displayRotation).toBe(0);
     expect(draftsFrom(off).displayRotation).toBe(0);
     expect(Object.keys(off.display ?? {})).not.toContain("rotation");
@@ -151,20 +187,23 @@ describe("the configuration's rules", () => {
     expect(toBoxConfig(turned).display).toEqual({
       model: "waveshare-5in",
       showWifiQr: true,
+      language: "da",
       rotation: 180,
     });
     expect(toBoxConfig({ ...turned, displayModel: "none" }).display).toEqual({
       model: "none",
       showWifiQr: true,
+      language: "da",
       rotation: 180,
     });
     expect(
       toBoxConfig(draftsFrom({ ...off, display: { model: "waveshare-5in", rotation: 0 } })).display,
-    ).toEqual({ model: "waveshare-5in", showWifiQr: true });
+    ).toEqual({ model: "waveshare-5in", showWifiQr: true, language: "da" });
     // The display taken out again with the code switched off: the switch is kept, not dropped.
     expect(toBoxConfig({ ...read, displayModel: "none" }).display).toEqual({
       model: "none",
       showWifiQr: false,
+      language: "da",
     });
     // The pin no form edits: a number and a null both survive an Apply of any card.
     for (const power of [{ lossGpio: 5 }, { lossGpio: null }, {}]) {
@@ -180,6 +219,9 @@ describe("the configuration's rules", () => {
     );
     expect(contract).toContain(`enum: [${DISPLAY_MODELS.join(", ")}]`);
     expect(contract).toContain(`enum: [${DISPLAY_ROTATIONS.join(", ")}]`);
+    expect(contract).toContain(
+      `            language:\n              type: string\n              enum: [${DISPLAY_LANGUAGES.join(", ")}]\n              default: da\n`,
+    );
   });
 
   it("the UPS is one choice of two; a pin set by hand is a third line, kept by any save (P5-20)", () => {

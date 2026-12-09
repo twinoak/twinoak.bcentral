@@ -41,8 +41,10 @@ EXAMPLE = {
     "uplink": {"kind": "wifi", "wifi": {"ssid": "Hjemmenet", "passphrase": "sommerhus2026"}},
     "certificate": {"provider": "desec"},
     "timezone": "Europe/Copenhagen",
-    "display": {"model": "waveshare-5in"},
+    "display": {"model": "waveshare-5in", "language": "en"},
 }
+LANGUAGES = ("en", "da")
+LETTERS_SSID = "Ærø Ålbæk Østergård"
 
 
 def clock(unix: float) -> str:
@@ -66,8 +68,38 @@ def on_battery(status: dict, percent=63, minutes=317) -> dict:
     return status
 
 
-def scenarios() -> dict:
-    """Every screen as the facts that give it, by the golden file's name."""
+def in_language(cfg, language: str):
+    """The configuration with `display.language` set (P5-21); None stays None."""
+    if cfg is None:
+        return None
+    return {**cfg, "display": {**(cfg.get("display") or {}), "language": language}}
+
+
+def scenarios(language: str = "en") -> dict:
+    """Every screen as the facts that give it, by the golden file's name, in one language. A box
+    before its wizard has no configuration, so no language but the default: that screen is in
+    the Danish set only, and the Danish set has one more, the letters æ, ø and å."""
+    named = {}
+    for name, given in english_scenarios().items():
+        if given["config"] is None and language != screens_default_language():
+            continue
+        named[name] = {**given, "config": in_language(given["config"], language)}
+    if language == "da":
+        # A wifi named with all six (25 bytes of UTF-8, the contract's SSID allows them), and the
+        # words: Strøm, dage tilbage.
+        letters = status_full()
+        letters["cert"]["daysLeft"] = 12
+        letters["ap"]["ssid"] = LETTERS_SSID
+        named["letters"] = facts(letters, cfg=in_language({**EXAMPLE, "wifi": {"ssid": LETTERS_SSID, "passphrase": "korrekt-hest-batteri-7"}}, "da"))
+    return named
+
+
+def screens_default_language() -> str:
+    return screens.DEFAULT_LANGUAGE if screens is not None else "da"
+
+
+def english_scenarios() -> dict:
+    """Every screen as the facts that give it, with the example's English display."""
     low = on_battery(status_full(), 9, 25)
     low["power"]["shutdown"] = {"at": "2025-12-06T05:46:40Z", "percent": 9, "reason": "battery at 9 %, below 10 %: clean power-off"}
     worried = on_battery(status_full())
@@ -430,18 +462,92 @@ def golden(name: str, actual: bytes) -> bytes:
 
 @unittest.skipUnless(PICTURES, "python3-pil, python3-qrcode and fonts-dejavu-core are needed")
 class Screens(unittest.TestCase):
-    def test_every_screen_on_both_displays_is_its_golden_picture(self):
+    def test_every_screen_on_both_displays_in_both_languages_is_its_golden_picture(self):
+        written = set()
         for model, size in SIZES.items():
-            for name, given in scenarios().items():
-                content = screens.content(given, size, clock)
-                image = screens.render(content, size, clock(NOW))
-                self.assertEqual(size, image.size)
-                self.assertEqual("1", image.mode)
-                actual = screens.pbm(image)
-                self.assertTrue(golden(f"{model}-{name}.pbm", actual) == actual, f"{model}-{name}.pbm differs (UPDATE_GOLDENS=1 writes it; look at it)")
+            for language in LANGUAGES:
+                for name, given in scenarios(language).items():
+                    content = screens.content(given, size, clock)
+                    image = screens.render(content, size, clock(NOW))
+                    self.assertEqual(size, image.size)
+                    self.assertEqual("1", image.mode)
+                    actual = screens.pbm(image)
+                    file = f"{model}-{language}-{name}.pbm"
+                    written.add(file)
+                    self.assertTrue(golden(file, actual) == actual, f"{file} differs (UPDATE_GOLDENS=1 writes it; look at it)")
+        # Every golden file is a picture of today's screens: none is left over from a renamed one.
+        self.assertEqual(sorted(written), sorted(name for name in os.listdir(GOLDEN) if name.endswith(".pbm")))
+        self.assertEqual(36, len(written))
+
+    def test_the_screens_speak_the_configured_language_and_danish_without_one(self):
+        # P5-21: the two tables hold the same words, each filled in the same way.
+        self.assertEqual(("da", "en"), screens.LANGUAGES)
+        self.assertEqual(config.DISPLAY_LANGUAGES, screens.LANGUAGES)
+        self.assertEqual("da", screens.DEFAULT_LANGUAGE)
+        self.assertEqual(set(screens.LANGUAGES), set(screens.TEXTS))
+        self.assertEqual(sorted(screens.TEXTS["en"]), sorted(screens.TEXTS["da"]), "a key missing from one table")
+        import string
+        for key in screens.TEXTS["en"]:
+            fields = {language: sorted(f for _, f, _, _ in string.Formatter().parse(screens.TEXTS[language][key]) if f) for language in screens.LANGUAGES}
+            self.assertEqual(fields["en"], fields["da"], key)
+            for language in screens.LANGUAGES:
+                self.assertTrue(screens.TEXTS[language][key].strip(), f"{language}: {key} is empty")
+                self.assertNotRegex(screens.TEXTS[language][key], r"\bP\d+-\d+", f"{language}: {key} holds a task id")
+        # The configuration's word picks the table; none, or a word the contract lacks, is Danish.
+        for cfg, language in ((None, "da"), ({}, "da"), (EXAMPLE, "en"), ({**EXAMPLE, "display": {"model": "waveshare-5in"}}, "da"),
+                              ({**EXAMPLE, "display": {"language": "da"}}, "da"), ({**EXAMPLE, "display": {"language": "de"}}, "da"),
+                              ({**EXAMPLE, "display": {"language": ["en"]}}, "da")):
+            self.assertEqual(language, screens.language_of(cfg), cfg)
+        size = SIZES["waveshare-5in"]
+        danish = screens.content(scenarios("da")["operational-battery-cert-uplink"], size, clock)
+        self.assertEqual([["pair", "power", "Strøm", "batteri 65 %, ca. 5 t"], ["pair", "uplink", "Internet", "nede"], ["pair", "cert", "Certifikat", "12 dage tilbage"]], danish["rows"][2:])
+        self.assertEqual("Opsætning", screens.content(scenarios("da")["setup-before-the-wizard"], size, clock)["title"])
+        self.assertEqual("Åben i 10 min efter knaptryk", screens.content(scenarios("da")["presence"], size, clock)["note"])
+        off = screens.content(scenarios("da")["powered-off"], size, clock)
+        self.assertEqual("Slukket 06:46", off["title"])
+        self.assertEqual(["Batteriet er tomt.", "Sæt strøm til, og tryk på knappen for at starte."], [row[2] for row in off["rows"]])
+        # One day is a day, in both languages; under one the certificate has run out.
+        self.assertEqual(["1 day left", "2 days left", "1 dag tilbage", "2 dage tilbage"],
+                         [screens.days_left(language, days) for language in ("en", "da") for days in (1, 2)])
+        self.assertEqual(["ca. 5 t", "ca. 1 t 50 min", "ca. 1 t", "ca. 50 min", "under 10 min"],
+                         [screens.about_left(minutes, "da") for minutes in (317, 119, 60, 59, 9)])
+
+    def test_the_note_at_the_foot_is_never_cut_in_either_language(self):
+        # The strip's note shares the line with the time; a Danish note longer than the English
+        # one would end in an ellipsis on the 2.9" display (P5-21 shortened it).
+        from PIL import ImageDraw
+        for model, size in SIZES.items():
+            lay = screens.layout_for(size)
+            draw = ImageDraw.Draw(Image.new("1", size, 1))
+            small = screens.font(False, lay.small)
+            room = size[0] - 2 * lay.margin - screens._width(draw, clock(NOW), small) - lay.gap
+            for language in LANGUAGES:
+                for name, given in scenarios(language).items():
+                    note = screens.content(given, size, clock)["note"]
+                    if note is not None:
+                        self.assertLessEqual(screens._width(draw, note, small), room, f"{model} {language} {name}: {note}")
+
+    def test_the_danish_letters_are_drawn_with_the_font_the_image_carries(self):
+        # The image installs fonts-dejavu-core (box/packages.txt); its DejaVu Sans has the three
+        # letters, each its own shape — not an empty box, not the a or the o it is built on.
+        self.assertEqual("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", screens.FONT_REGULAR)
+        for bold in (False, True):
+            face = screens.font(bold, 44)
+            masks = {letter: bytes(face.getmask(letter)) for letter in "æøåÆØÅaoAOe"}
+            for letter in "æøåÆØÅ":
+                self.assertTrue(any(masks[letter]), f"{letter} is drawn as nothing")
+            self.assertEqual(11, len(set(masks.values())), "two letters share a shape")
+            notdef = bytes(face.getmask(chr(0xE000)))  # a private-use code point: no font has it
+            for letter in "æøåÆØÅ":
+                self.assertNotEqual(notdef, masks[letter], f"{letter} is the font's missing-letter box")
+        # The letters screen holds all three, in the wifi's name and in the words.
+        content = screens.content(scenarios("da")["letters"], SIZES["waveshare-5in"], clock)
+        words = json.dumps(content["rows"], ensure_ascii=False)
+        for letter in "æøåÆØÅ":
+            self.assertIn(letter, words)
 
     def test_the_screen_the_facts_ask_for(self):
-        chosen = {name: screens.choose(given) for name, given in scenarios().items()}
+        chosen = {name: screens.choose(given) for name, given in english_scenarios().items()}
         self.assertEqual({
             "operational": "operational", "operational-battery-cert-uplink": "operational", "setup": "setup", "setup-before-the-wizard": "setup",
             "presence": "presence", "presence-qr-off": "presence", "presence-longest-wifi": "presence", "powered-off": "powered_off", "error": "error",
@@ -449,10 +555,10 @@ class Screens(unittest.TestCase):
         self.assertEqual(set(screens.SCREENS), set(chosen.values()))
         self.assertEqual(config.DISPLAY_SCREENS, screens.SCREENS)
         # The order: the power-off over everything; the error over a press; a press over the mode.
-        low = scenarios()["powered-off"]
+        low = english_scenarios()["powered-off"]
         self.assertEqual("powered_off", screens.choose({**low, "fallback": True, "pressedAt": NOW - 1}))
         self.assertEqual("error", screens.choose(facts(fallback=True, pressed=NOW - 1)))
-        self.assertEqual("presence", screens.choose({**scenarios()["setup"], "pressedAt": NOW - 1}))
+        self.assertEqual("presence", screens.choose({**english_scenarios()["setup"], "pressedAt": NOW - 1}))
         # The press shows for 60 s; the golden status's press was 100 s ago.
         self.assertEqual("presence", screens.choose(facts(pressed=NOW - 59)))
         self.assertEqual("operational", screens.choose(facts(pressed=NOW - 60)))
@@ -460,10 +566,10 @@ class Screens(unittest.TestCase):
 
     def test_what_the_operational_screen_says(self):
         size = SIZES["waveshare-5in"]
-        plain = screens.content(scenarios()["operational"], size, clock)
+        plain = screens.content(english_scenarios()["operational"], size, clock)
         self.assertEqual("gvf", plain["title"])
         self.assertEqual([["text", "url", "https://gvf.box.bcentral.dk"], ["pair", "wifi", "Wifi", "BCentral-GVF"], ["pair", "power", "Power", "mains"], ["pair", "uplink", "Internet", "up"]], plain["rows"])
-        worried = screens.content(scenarios()["operational-battery-cert-uplink"], size, clock)
+        worried = screens.content(english_scenarios()["operational-battery-cert-uplink"], size, clock)
         self.assertEqual([["pair", "power", "Power", "battery 65 %, about 5 h"], ["pair", "uplink", "Internet", "down"], ["pair", "cert", "Certificate", "12 days left"]], worried["rows"][2:])
         # 14 days left is not under 14; a box with no uplink configured has no uplink line.
         calm = status_full()
@@ -473,14 +579,14 @@ class Screens(unittest.TestCase):
 
     def test_the_rounding_keeps_the_screen_still(self):
         self.assertEqual([60, 65, 65, 65, 65, 65, 70], [screens.round_percent(p) for p in (62.4, 62.5, 63, 65, 66.9, 67.4, 67.5)])
-        self.assertEqual("about 5 h", screens.about_left(317))
-        self.assertEqual("about 5 h", screens.about_left(359))
-        self.assertEqual("about 2 h", screens.about_left(120))
-        self.assertEqual("about 1 h 50 min", screens.about_left(119))
-        self.assertEqual("about 1 h", screens.about_left(60))
-        self.assertEqual("about 50 min", screens.about_left(59))
-        self.assertEqual("under 10 min", screens.about_left(9))
-        self.assertIsNone(screens.about_left(None))
+        self.assertEqual("about 5 h", screens.about_left(317, "en"))
+        self.assertEqual("about 5 h", screens.about_left(359, "en"))
+        self.assertEqual("about 2 h", screens.about_left(120, "en"))
+        self.assertEqual("about 1 h 50 min", screens.about_left(119, "en"))
+        self.assertEqual("about 1 h", screens.about_left(60, "en"))
+        self.assertEqual("about 50 min", screens.about_left(59, "en"))
+        self.assertEqual("under 10 min", screens.about_left(9, "en"))
+        self.assertIsNone(screens.about_left(None, "en"))
         size = SIZES["waveshare-5in"]
         # On mains the charge is not on the screen at all: a charging battery redraws nothing.
         a = status_full()
@@ -495,18 +601,18 @@ class Screens(unittest.TestCase):
     def test_no_screen_spells_a_passphrase(self):
         secrets = ("korrekt-hest-batteri-7", "k" * 63, "sommerhus2026", "bcentral-setup")
         for model, size in SIZES.items():
-            for name, given in scenarios().items():
+            for name, given in english_scenarios().items():
                 content = screens.content(given, size, clock)
                 words = json.dumps({key: value for key, value in content.items() if key != "qr"}, ensure_ascii=False)
                 for secret in secrets:
                     self.assertNotIn(secret, words, f"{model} {name}")
                 if content["qr"] is not None:
                     self.assertEqual("presence", content["screen"], "the code is on the presence screen only")
-        self.assertIsNone(screens.content(scenarios()["presence-qr-off"], SIZES["waveshare-5in"], clock)["qr"])
-        self.assertIsNone(screens.content(scenarios()["setup-before-the-wizard"] | {"pressedAt": NOW - 1}, SIZES["waveshare-5in"], clock)["qr"], "the setup passphrase is never a code")
+        self.assertIsNone(screens.content(english_scenarios()["presence-qr-off"], SIZES["waveshare-5in"], clock)["qr"])
+        self.assertIsNone(screens.content(english_scenarios()["setup-before-the-wizard"] | {"pressedAt": NOW - 1}, SIZES["waveshare-5in"], clock)["qr"], "the setup passphrase is never a code")
 
     def test_the_power_off_screen_says_when_and_what_to_do(self):
-        content = screens.content(scenarios()["powered-off"], SIZES["waveshare-5in"], clock)
+        content = screens.content(english_scenarios()["powered-off"], SIZES["waveshare-5in"], clock)
         self.assertEqual("Switched off 06:46", content["title"])
         self.assertEqual(["Battery empty.", "Connect power; press the button to start."], [row[2] for row in content["rows"]])
         self.assertFalse(content["clock"], "its time is the time it was switched off")
@@ -517,7 +623,7 @@ class Screens(unittest.TestCase):
         left, top, right, bottom = screens.font(True, screens.LARGE.title[0]).getbbox("b")
         self.assertGreaterEqual((bottom - top) / px_per_mm, 14.0)
         # "gvf" is drawn at that size; a name too wide for it steps down, never under the smallest.
-        image = screens.render(screens.content(scenarios()["operational"], (960, 552), clock), (960, 552), "06:46")
+        image = screens.render(screens.content(english_scenarios()["operational"], (960, 552), clock), (960, 552), "06:46")
         rows = [y for y in range(552) if any(image.getpixel((x, y)) == 0 for x in range(16, 400))]
         self.assertGreaterEqual(rows[0], 16)
         self.assertEqual(4, len(screens.LARGE.title))
@@ -525,7 +631,7 @@ class Screens(unittest.TestCase):
 
     def test_what_does_not_fit_the_small_display_is_left_out_in_order(self):
         size = SIZES["waveshare-2in9-v2"]
-        content = screens.content(scenarios()["operational-battery-cert-uplink"], size, clock)
+        content = screens.content(english_scenarios()["operational-battery-cert-uplink"], size, clock)
         self.assertEqual(["url", "wifi", "power", "uplink", "cert"], [row[1] for row in content["rows"]])
         self.assertEqual(["url", "uplink", "wifi"], content["drop"])
         # Five rows of 18 px under a 36 px title do not fit 128 px less the 16 px strip: the
@@ -701,7 +807,7 @@ class Drivers(unittest.TestCase):
         import io
         glass = {"waveshare-5in": (epd5, (960, 552)), "waveshare-2in9-v2": (epd29, (128, 296))}
         names = sorted(name for name in os.listdir(GOLDEN) if name.endswith(".pbm"))
-        self.assertEqual(18, len(names))
+        self.assertEqual(36, len(names))  # both languages since P5-21
         seen = {model: 0 for model in glass}
         for name in names:
             model = next(m for m in glass if name.startswith(m + "-"))
@@ -727,7 +833,7 @@ class Drivers(unittest.TestCase):
             self.assertEqual(a.getpixel((0, 0)), b.getpixel((ram_size[0] - 1, ram_size[1] - 1)))
             self.assertEqual(a.getpixel((ram_size[0] - 1, 0)), b.getpixel((0, ram_size[1] - 1)))
             seen[model] += 1
-        self.assertEqual({"waveshare-5in": 9, "waveshare-2in9-v2": 9}, seen)
+        self.assertEqual({"waveshare-5in": 18, "waveshare-2in9-v2": 18}, seen)
 
     @unittest.skipUnless(PICTURES, "python3-pil is needed")
     def test_a_turned_panel_takes_the_same_sizes_and_nothing_but_half_a_turn(self):

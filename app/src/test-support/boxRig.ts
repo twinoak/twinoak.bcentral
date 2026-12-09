@@ -97,6 +97,8 @@ export async function boxRig(options: { mode?: "setup" | "operational" } = {}): 
     box: portal,
     now,
     timezone: "Europe/Copenhagen",
+    // An English browser: not the box's default, so a test sees the wizard's choice (P5-21).
+    displayLanguage: "en",
     random: steppingRandom(),
     pollMs: POLL_MS,
     uplinkWaitMs: 400,

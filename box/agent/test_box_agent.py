@@ -441,11 +441,15 @@ class ContractPatterns(unittest.TestCase):
         self.assertIn('lossGpio:\n              type: ["integer", "null"]\n              minimum: 0\n              maximum: 27\n', yaml.replace("\r\n", "\n"))
         self.assertEqual((0, 27), (config.GPIO_MIN, config.GPIO_MAX))
         for display in ({}, {"model": "none"}, {"model": "waveshare-5in"}, {"model": "waveshare-2in9-v2", "showWifiQr": False}, {"showWifiQr": True},
-                        {"rotation": 0}, {"rotation": 180}, {"model": "waveshare-5in", "showWifiQr": True, "rotation": 180}):
+                        {"rotation": 0}, {"rotation": 180}, {"model": "waveshare-5in", "showWifiQr": True, "rotation": 180},
+                        {"language": "da"}, {"language": "en"}, {"model": "waveshare-2in9-v2", "showWifiQr": True, "language": "en", "rotation": 180}):
             self.assertEqual(display, config.validate({**EXAMPLE, "display": display})["display"])
         # P5-18: the panel the right way up or turned half a turn, nothing between.
         self.assertIn("            rotation:\n              type: integer\n              enum: [0, 180]\n              default: 0\n", yaml.replace("\r\n", "\n"))
         self.assertEqual((0, 180), config.DISPLAY_ROTATIONS)
+        # P5-21: the screens' language, Danish without the field.
+        self.assertIn("            language:\n              type: string\n              enum: [da, en]\n              default: da\n", yaml.replace("\r\n", "\n"))
+        self.assertEqual(("da", "en"), config.DISPLAY_LANGUAGES)
         for power in ({}, {"lossGpio": None}, {"lossGpio": 6}, {"lossGpio": 0}, {"lossGpio": 27}):
             self.assertEqual(power, config.validate({**EXAMPLE, "power": power})["power"])
         self.assertEqual([0, 1, 4, 5, 6, 12, 14, 15, 16, 19, 20, 21, 22, 23, 26, 27], [pin for pin in range(-2, 40) if config.usable_gpio(pin)])
@@ -500,6 +504,12 @@ HOSTILE = [
     ("a rotation as a truth value", {**EXAMPLE, "display": {"rotation": True}}, "association", "/display/rotation"),
     ("a rotation with a fraction", {**EXAMPLE, "display": {"rotation": 180.0}}, "association", "/display/rotation"),
     ("no rotation where one is named", {**EXAMPLE, "display": {"rotation": None}}, "association", "/display/rotation"),
+    ("a display language the screens have no table for", {**EXAMPLE, "display": {"model": "waveshare-5in", "language": "de"}}, "association", "/display/language"),
+    ("a display language as a locale", {**EXAMPLE, "display": {"language": "da-DK"}}, "association", "/display/language"),
+    ("a display language in capitals", {**EXAMPLE, "display": {"language": "DA"}}, "association", "/display/language"),
+    ("a display language that is a path", {**EXAMPLE, "display": {"language": "../en"}}, "association", "/display/language"),
+    ("a display language as a list", {**EXAMPLE, "display": {"language": ["en"]}}, "association", "/display/language"),
+    ("no display language where one is named", {**EXAMPLE, "display": {"language": None}}, "association", "/display/language"),
     ("a power-loss pin off the header", {**EXAMPLE, "power": {"lossGpio": 28}}, "association", "/power/lossGpio"),
     ("a negative power-loss pin", {**EXAMPLE, "power": {"lossGpio": -1}}, "association", "/power/lossGpio"),
     ("a power-loss pin with an option after it", {**EXAMPLE, "power": {"lossGpio": "6 --bias=pull-down"}}, "association", "/power/lossGpio"),

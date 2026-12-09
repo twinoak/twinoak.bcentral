@@ -427,7 +427,7 @@ hub serves it: the build, `npm run preview` and the screenshots (`vite.config.ts
 
 | Path | Holds |
 | --- | --- |
-| `src/i18n/` | `en.json` (reference), `da.json`, and `t()` in `index.svelte.ts` |
+| `src/i18n/` | `en.json` (reference), `da.json`, and `t()` in `index.svelte.ts`; a key with `{n}` has the plural forms `<key>.one` (n is 1) and `<key>.other` (P5-21) |
 | `src/lib/settings.svelte.ts` | operator name, the device id the hub minted at enrolment with the origin it belongs to and the device's name (P4-06), the additional hubs, the quiet-radio minutes, the text size and high contrast (P1-09) |
 | `src/lib/deviceKey.ts` | the device key (P4-06, `docs/security.md`): the one place that touches it — an ECDSA P-256 pair generated with WebCrypto, the private key non-extractable, the `CryptoKey` objects kept in the store's `meta`; the public JWK for enrolment, the login signature (`r||s` base64url) over `nonce|origin|unixTime` |
 | `src/lib/jcs.ts` | RFC 8785, the JSON Canonicalization Scheme (P4-16): the one serialisation the app and the hub agree on — members sorted by UTF-16 code units, `JSON.stringify`'s primitives; the RFC's vectors in `contract/examples/jcs/` are its test |

@@ -218,6 +218,15 @@ public sealed class BoxTests
             Assert.Equal(turned, Fields.Serialize((JsonObject)(await HubClient.Json(await wizard.Get("/box/config")))["display"]!));
             Assert.Equal(turned, Fields.Serialize((JsonObject)Fields.ParseObject(File.ReadAllText(files.Config))["display"]!));
         }
+        // The screens' language (P5-21): da or en, stored and read back as sent.
+        foreach (var language in new[] { "en", "da" })
+        {
+            again["display"] = new JsonObject { ["model"] = "waveshare-5in", ["showWifiQr"] = true, ["language"] = language };
+            Assert.Equal(HttpStatusCode.OK, (await wizard.Send(HttpMethod.Put, "/box/config", again)).StatusCode);
+            var spoken = $$"""{"model":"waveshare-5in","showWifiQr":true,"language":"{{language}}"}""";
+            Assert.Equal(spoken, Fields.Serialize((JsonObject)(await HubClient.Json(await wizard.Get("/box/config")))["display"]!));
+            Assert.Equal(spoken, Fields.Serialize((JsonObject)Fields.ParseObject(File.ReadAllText(files.Config))["display"]!));
+        }
         again["power"] = new JsonObject { ["lossGpio"] = null };
         again["display"] = new JsonObject { ["model"] = "none" };
         Assert.Equal(HttpStatusCode.OK, (await wizard.Send(HttpMethod.Put, "/box/config", again)).StatusCode);
@@ -233,6 +242,10 @@ public sealed class BoxTests
             ("display", new JsonObject { ["model"] = "waveshare-5in", ["rotation"] = "180" }),
             ("display", new JsonObject { ["model"] = "waveshare-5in", ["rotation"] = true }),
             ("display", new JsonObject { ["rotation"] = null }),
+            ("display", new JsonObject { ["model"] = "waveshare-5in", ["language"] = "de" }),
+            ("display", new JsonObject { ["model"] = "waveshare-5in", ["language"] = "da-DK" }),
+            ("display", new JsonObject { ["model"] = "waveshare-5in", ["language"] = "DA" }),
+            ("display", new JsonObject { ["language"] = null }),
             ("power", new JsonObject { ["lossGpio"] = 28 }),
             ("power", new JsonObject { ["lossGpio"] = -1 }),
             ("power", new JsonObject { ["lossGpio"] = "6" }),

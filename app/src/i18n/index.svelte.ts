@@ -54,10 +54,33 @@ export function setLanguage(next: Language): void {
 
 export type Params = Record<string, string | number>;
 
+function lookup(key: string): string | undefined {
+  return catalogs[current][key] ?? catalogs.en[key];
+}
+
+// Plural forms (P5-21): a key may have the variants `<key>.one` and `<key>.other`. With a
+// number `n` in the params, `.one` is taken when n is exactly 1 and `.other` for every other
+// number; the bare key when the catalogs have neither. Danish and English have exactly these
+// two forms.
+export function pluralVariant(n: number): "one" | "other" {
+  return n === 1 ? "one" : "other";
+}
+
+function templateFor(key: string, params?: Params): string | undefined {
+  const n = params?.["n"];
+  if (typeof n === "number") {
+    const variant = lookup(`${key}.${pluralVariant(n)}`);
+    if (variant !== undefined) {
+      return variant;
+    }
+  }
+  return lookup(key);
+}
+
 // Looks the key up in the current language, then English, then returns the key itself.
 // `{name}` placeholders are replaced from params; unknown placeholders are left as they are.
 export function t(key: string, params?: Params): string {
-  const template = catalogs[current][key] ?? catalogs.en[key] ?? key;
+  const template = templateFor(key, params) ?? key;
   if (!params) {
     return template;
   }
@@ -68,8 +91,9 @@ export function t(key: string, params?: Params): string {
 }
 
 // Whether a catalog — the current language's or the English one — has a sentence for the key.
+// A key with plural forms counts by its `.other` variant.
 export function hasText(key: string): boolean {
-  return catalogs[current][key] !== undefined || catalogs.en[key] !== undefined;
+  return lookup(key) !== undefined || lookup(`${key}.other`) !== undefined;
 }
 
 // The key's sentence when a catalog has one, else `fallback` as it is (P5-19): a code the box

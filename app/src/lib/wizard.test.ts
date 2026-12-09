@@ -218,6 +218,8 @@ describe("the setup wizard (P4-10, P4-18)", () => {
       ssh: { enabled: false },
       // Only the public half goes to the box; the private half is on the cards alone.
       backups: { recipient: key.recipient },
+      // The display speaks the language of the browser that ran the wizard (P5-21).
+      display: { model: "none", showWifiQr: true, language: "en" },
     });
     expect(JSON.stringify(box.requests)).not.toContain("AGE-SECRET-KEY");
     expect(printedCards()).toEqual(wizard.cards());

@@ -236,15 +236,21 @@ untouched. Once a second it reads `/data/hub/status.json`, the applied configura
   tried again after 3 minutes.
 - **Status**: the service writes `/run/bcentral/display.json`; the agent carries it as
   `status.json`'s `display` (`model`, `screen`, `lastDrawnAt`, `qr`, `error`).
-- **Tests**: `agent/display-golden/` holds every screen on both displays as a PBM file (any
-  image viewer opens them); `UPDATE_GOLDENS=1` rewrites them — look at each one that changed.
+- **Tests**: `agent/display-golden/` holds every screen on both displays in both languages as a
+  PBM file (`<model>-<da|en>-<screen>.pbm`, any image viewer opens them), and one Danish
+  picture with æ, ø and å in the wifi's name and the words (`*-da-letters.pbm`);
+  `UPDATE_GOLDENS=1` rewrites them — look at each one that changed.
   `box/check.sh` reads the wifi code back off both presence pictures with `zbarimg`.
 - **Rotation** (P5-18): `display.rotation` in the configuration is `0` (the default, the picture
   as drawn) or `180` for a panel that sits the other way up in its enclosure. The driver turns
   the finished picture half a turn just before it packs the panel's RAM (`box_epd.turned`), so
-  no screen knows about it; a changed rotation is drawn at once. The portal has no control for
-  it yet (P5-20): `PUT /box/config` with the field, and the Box card carries it through a save.
-- The text is English only, and the picture is landscape.
+  no screen knows about it; a changed rotation is drawn at once. Settings → Box → Display has
+  the choice since P5-20.
+- **Language** (P5-21, `docs/open-questions.md` 4.23): `display.language` is `da` or `en`;
+  without it the screens are Danish. The words come from one table per language in
+  `box_display_screens.py` (`TEXTS`); the test fails on a key missing from either. The wizard
+  sets the language from the browser that runs it; Settings → Box → Display changes it. The
+  table above quotes the English. The picture is landscape.
 
 **Presence** (`box-presence`): a short press on the Pi 5's power button (or the J2 button) writes
 the time to `/data/presence`; the agent mirrors it into `status.json` as a 10-minute window; the

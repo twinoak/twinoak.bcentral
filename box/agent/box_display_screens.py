@@ -20,6 +20,10 @@ screen and nowhere else.
 What does not fit is left out in a fixed order (each screen's `drop` list), never drawn smaller
 than the layout's sizes; a line too wide for the screen continues on the next line.
 
+The words come from one table per language (`TEXTS`, P5-21): `display.language` in the
+configuration, `da` or `en`, Danish without it; test_box_display.py fails on a key missing from
+either table.
+
 Python 3 with Debian's python3-pil and python3-qrcode, fonts-dejavu-core for the letters.
 """
 
@@ -39,6 +43,98 @@ CERT_SOON_DAYS = 14
 # The setup AP as box/hostapd/hostapd-setup.conf names it, and the portal's address on it.
 SETUP_SSID = "BCentral-setup"
 SETUP_URL = "http://192.168.4.1"
+
+# --- the words, one table per language (P5-21) ------------------------------------------------------
+# BoxConfig.display.language: the contract's two, Danish the default (the association's language;
+# a box before its wizard has no configuration and speaks Danish too). `{word}` is filled in.
+LANGUAGES = ("da", "en")
+DEFAULT_LANGUAGE = "da"
+TEXTS = {
+    "en": {
+        "switchedOff": "Switched off",
+        "switchedOffAt": "Switched off {time}",
+        "batteryEmpty": "Battery empty.",
+        "connectPower": "Connect power; press the button to start.",
+        "error": "Error",
+        "noAdapter": "No wifi adapter.",
+        "portalOnEthernet": "The portal is on the Ethernet port:",
+        "plugLaptop": "plug a laptop into it.",
+        "wifi": "Wifi",
+        "scanCode": "Scan the code with a phone's camera.",
+        "passphraseTooLong": "The passphrase is too long for a code here: it is on the kit card.",
+        "passphraseOnCard": "The passphrase is on the kit card.",
+        "presenceOpen": "Presence window open — {minutes} min",
+        "setup": "Setup",
+        "power": "Power",
+        "internet": "Internet",
+        "up": "up",
+        "down": "down",
+        "certificate": "Certificate",
+        "daysLeft.one": "{n} day left",
+        "daysLeft.other": "{n} days left",
+        "expired": "expired",
+        "mains": "mains",
+        "battery": "battery",
+        "batteryPercent": "battery {percent} %",
+        "aboutHours": "about {h} h",
+        "aboutHourMinutes": "about 1 h {m} min",
+        "aboutHour": "about 1 h",
+        "aboutMinutes": "about {m} min",
+        "underTenMinutes": "under 10 min",
+        "box": "box",
+    },
+    "da": {
+        "switchedOff": "Slukket",
+        "switchedOffAt": "Slukket {time}",
+        "batteryEmpty": "Batteriet er tomt.",
+        "connectPower": "Sæt strøm til, og tryk på knappen for at starte.",
+        "error": "Fejl",
+        "noAdapter": "Ingen wifi-adapter.",
+        "portalOnEthernet": "Portalen er på netværksporten:",
+        "plugLaptop": "sæt en bærbar til den.",
+        "wifi": "Wifi",
+        "scanCode": "Scan koden med en telefons kamera.",
+        "passphraseTooLong": "Adgangskoden er for lang til en kode her: den står på kassens kort.",
+        "passphraseOnCard": "Adgangskoden står på kassens kort.",
+        "presenceOpen": "Åben i {minutes} min efter knaptryk",
+        "setup": "Opsætning",
+        "power": "Strøm",
+        "internet": "Internet",
+        "up": "oppe",
+        "down": "nede",
+        "certificate": "Certifikat",
+        "daysLeft.one": "{n} dag tilbage",
+        "daysLeft.other": "{n} dage tilbage",
+        "expired": "udløbet",
+        "mains": "lysnet",
+        "battery": "batteri",
+        "batteryPercent": "batteri {percent} %",
+        "aboutHours": "ca. {h} t",
+        "aboutHourMinutes": "ca. 1 t {m} min",
+        "aboutHour": "ca. 1 t",
+        "aboutMinutes": "ca. {m} min",
+        "underTenMinutes": "under 10 min",
+        "box": "boks",
+    },
+}
+
+
+def language_of(cfg) -> str:
+    """`display.language` of the applied configuration (P5-21), Danish without it or with a word
+    the contract does not have (the agent refuses one before it is applied)."""
+    shown = cfg.get("display") if isinstance(cfg, dict) else None
+    language = shown.get("language") if isinstance(shown, dict) else None
+    return language if language in LANGUAGES else DEFAULT_LANGUAGE
+
+
+def text(language: str, key: str, **words) -> str:
+    """A screen's word in the language, with `{word}` filled in."""
+    return TEXTS[language][key].format(**words)
+
+
+def days_left(language: str, days: int) -> str:
+    """`1 day left`, `12 days left`: the two plural forms both languages have."""
+    return text(language, "daysLeft.one" if days == 1 else "daysLeft.other", n=days)
 
 # --- the QR code ----------------------------------------------------------------------------------
 # The rule (tasks/phase-5/P5-13): the smallest version that holds the payload at error correction
@@ -139,30 +235,30 @@ def round_percent(percent) -> int:
     return int((float(percent) + 2.5) // 5) * 5
 
 
-def about_left(minutes) -> str | None:
+def about_left(minutes, language: str = DEFAULT_LANGUAGE) -> str | None:
     """`about 5 h` above two hours (whole hours), `about 1 h 40 min` under it (ten minutes)."""
     if minutes is None:
         return None
     minutes = int(minutes)
     if minutes >= 120:
-        return f"about {minutes // 60} h"
+        return text(language, "aboutHours", h=minutes // 60)
     tens = (minutes // 10) * 10
     if tens >= 60:
         rest = tens - 60
-        return "about 1 h" + (f" {rest} min" if rest else "")
-    return f"about {tens} min" if tens > 0 else "under 10 min"
+        return text(language, "aboutHourMinutes", m=rest) if rest else text(language, "aboutHour")
+    return text(language, "aboutMinutes", m=tens) if tens > 0 else text(language, "underTenMinutes")
 
 
-def power_text(power) -> str | None:
+def power_text(power, language: str = DEFAULT_LANGUAGE) -> str | None:
     if not isinstance(power, dict) or power.get("source") not in ("mains", "battery"):
         return None
     if power["source"] == "mains":
-        return "mains"
+        return text(language, "mains")
     if power.get("percent") is None:
-        return "battery"
-    text = f"battery {round_percent(power['percent'])} %"
-    left = about_left(power.get("minutesLeft"))
-    return text + (f", {left}" if left else "")
+        return text(language, "battery")
+    charge = text(language, "batteryPercent", percent=round_percent(power["percent"]))
+    left = about_left(power.get("minutesLeft"), language)
+    return charge + (f", {left}" if left else "")
 
 
 def choose(facts: dict) -> str:
@@ -196,58 +292,58 @@ def content(facts: dict, size: tuple, clock) -> dict:
     name = choose(facts)
     ap_ssid = (status.get("ap") or {}).get("ssid")
     qr_state, modules, px = wifi_qr(cfg, ap_ssid, size)
+    lang = language_of(cfg)
     screen = {"screen": name, "qrState": qr_state, "title": "", "rows": [], "drop": [], "qr": None, "note": None, "clock": True}
-    presence_note = f"Presence window open — {PRESENCE_WINDOW_MINUTES} min"
+    presence_note = text(lang, "presenceOpen", minutes=PRESENCE_WINDOW_MINUTES)
     if name == "powered_off":
         at = _unix((status["power"]["shutdown"] or {}).get("at"))
-        screen["title"] = "Switched off" + (f" {clock(at)}" if at is not None else "")
-        screen["rows"] = [["text", "why", "Battery empty."], ["text", "how", "Connect power; press the button to start."]]
+        screen["title"] = text(lang, "switchedOffAt", time=clock(at)) if at is not None else text(lang, "switchedOff")
+        screen["rows"] = [["text", "why", text(lang, "batteryEmpty")], ["text", "how", text(lang, "connectPower")]]
         screen["clock"] = False
     elif name == "error":
         address = next((i.get("ipv4") for i in status.get("interfaces") or [] if i.get("name") == "eth0" and i.get("ipv4")), None)
-        screen["title"] = "Error"
-        screen["rows"] = [["text", "what", "No wifi adapter."],
-                          ["text", "where", "The portal is on the Ethernet port:"],
-                          ["text", "address", f"http://{address}" if address else "plug a laptop into it."]]
+        screen["title"] = text(lang, "error")
+        screen["rows"] = [["text", "what", text(lang, "noAdapter")],
+                          ["text", "where", text(lang, "portalOnEthernet")],
+                          ["text", "address", f"http://{address}" if address else text(lang, "plugLaptop")]]
         if presence_showing(facts):
             screen["note"] = presence_note
     elif name == "presence":
         ssid = ap_ssid or ((cfg or {}).get("wifi") or {}).get("ssid") or SETUP_SSID
-        screen["title"] = "Wifi"
+        screen["title"] = text(lang, "wifi")
         screen["rows"] = [["text", "ssid", ssid]]
         if qr_state == "shown":
             screen["qr"] = {"modules": modules, "px": px}
-            screen["rows"].append(["text", "how", "Scan the code with a phone's camera."])
+            screen["rows"].append(["text", "how", text(lang, "scanCode")])
         elif qr_state == "too-long":
-            screen["rows"].append(["text", "how", "The passphrase is too long for a code here: it is on the kit card."])
+            screen["rows"].append(["text", "how", text(lang, "passphraseTooLong")])
         else:
-            screen["rows"].append(["text", "how", "The passphrase is on the kit card."])
+            screen["rows"].append(["text", "how", text(lang, "passphraseOnCard")])
         screen["drop"] = ["how"]
         screen["note"] = presence_note
     elif name == "setup":
-        screen["title"] = "Setup"
-        screen["rows"] = [["pair", "wifi", "Wifi", ap_ssid or SETUP_SSID], ["text", "url", SETUP_URL]]
-        battery = power_text(status.get("power"))
-        if battery is not None and battery != "mains":
-            screen["rows"].append(["pair", "power", "Power", battery])
+        screen["title"] = text(lang, "setup")
+        screen["rows"] = [["pair", "wifi", text(lang, "wifi"), ap_ssid or SETUP_SSID], ["text", "url", SETUP_URL]]
+        if (status.get("power") or {}).get("source") == "battery":
+            screen["rows"].append(["pair", "power", text(lang, "power"), power_text(status["power"], lang)])
         screen["drop"] = ["power"]
     else:
-        box_name = ((cfg or {}).get("association") or {}).get("boxName") or (status.get("system") or {}).get("hostname") or "box"
+        box_name = ((cfg or {}).get("association") or {}).get("boxName") or (status.get("system") or {}).get("hostname") or text(lang, "box")
         host = (status.get("cert") or {}).get("name") or f"{box_name}.box.{facts.get('domain') or 'bcentral.dk'}"
         screen["title"] = box_name
         rows = [["text", "url", f"https://{host}"]]
         ssid = ap_ssid or ((cfg or {}).get("wifi") or {}).get("ssid")
         if ssid:
-            rows.append(["pair", "wifi", "Wifi", ssid])
-        power = power_text(status.get("power"))
+            rows.append(["pair", "wifi", text(lang, "wifi"), ssid])
+        power = power_text(status.get("power"), lang)
         if power is not None:
-            rows.append(["pair", "power", "Power", power])
+            rows.append(["pair", "power", text(lang, "power"), power])
         uplink = status.get("uplink") or {}
         if uplink.get("kind", "none") != "none":
-            rows.append(["pair", "uplink", "Internet", "up" if uplink.get("up") else "down"])
+            rows.append(["pair", "uplink", text(lang, "internet"), text(lang, "up" if uplink.get("up") else "down")])
         days = (status.get("cert") or {}).get("daysLeft")
         if days is not None and days < CERT_SOON_DAYS:
-            rows.append(["pair", "cert", "Certificate", f"{days} days left" if days > 1 else ("1 day left" if days == 1 else "expired")])
+            rows.append(["pair", "cert", text(lang, "certificate"), days_left(lang, days) if days >= 1 else text(lang, "expired")])
         screen["rows"] = rows
         # What a small display leaves out first: the address (the name says it), then the uplink.
         screen["drop"] = ["url", "uplink", "wifi"]

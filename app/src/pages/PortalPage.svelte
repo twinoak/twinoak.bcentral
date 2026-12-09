@@ -1,7 +1,7 @@
 <script module lang="ts">
   // One wizard for the session (P4-10): it survives the trip to the cards page and back, and a
   // reload starts over (the box keeps what was saved; the secrets are shown once).
-  import { browserTimezone } from "../lib/boxConfig.ts";
+  import { browserTimezone, displayLanguageFor } from "../lib/boxConfig.ts";
   import { createWizard, type Wizard } from "../lib/wizard.svelte.ts";
   import { auth, boxPortal } from "../sync/index.ts";
 
@@ -13,6 +13,10 @@
       box: boxPortal,
       now: () => Date.now(),
       timezone: browserTimezone(Intl.DateTimeFormat().resolvedOptions().timeZone),
+      // The display speaks the language of the browser that sets the box up (P5-21).
+      displayLanguage: displayLanguageFor(
+        navigator.languages.length > 0 ? navigator.languages : [navigator.language],
+      ),
     });
     return instance;
   }
@@ -22,8 +26,8 @@
   // The setup wizard (P4-10, P4-18; contract/sync-protocol.md "Box lifecycle"): the only screen
   // a box in setup mode serves — five numbered steps on one card, Back and Next under them, the
   // faults of a field under it as it is typed (the contract's patterns, lib/boxConfig.ts), the
-  // generated secrets shown once in monospace with "generate again" and "print this" (the kit
-  // label). The welcome step watches the box's button live (the public presence window) and
+  // generated secrets shown once in monospace with "generate again" and "print this" (the two
+  // cards). The welcome step watches the box's button live (the public presence window) and
   // opens the password field once it was pressed. Apply shows the agent's per-item result
   // (ApplyProgress), then the done screen: reconnect to the staff wifi, open the box's address
   // and enrol the first device there with the admin password, with the certificate's state and
