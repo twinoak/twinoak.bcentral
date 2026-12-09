@@ -1,0 +1,38 @@
+﻿# P5-18 attempt 1 - exit 0 - 30 min - model default - session 478517fc-d4e1-47f8-8ff2-eebaf82621b7 - turns 217 - cost USD 16.032558599999998 - models used: claude-fable-5-2
+
+P5-18 is built and committed as `10694f2` on `task/P5-18-box-agent-second-round`; it is not merged and not pushed. The tree is clean and none of my containers or processes are running.
+
+All four Verify commands passed:
+
+| Command | Result |
+|---|---|
+| `box/check.sh` | all passed, including the loop mount |
+| `cd hub && dotnet build -warnaserror && dotnet test` | 0 warnings, 442 tests passed |
+| `cd app && npm run check && npm run test` | 0 errors, 838 tests passed |
+| `npm run e2e` | 26 passed |
+
+The e2e run was started in the background with a foreground wait on its log, not as a single foreground call.
+
+The seven scope items:
+
+- **Firewall set:** the reconcile reads the live `uplink` set as JSON and puts it back after a reload of nftables, counted with a reason starting `firewall set`. A set it cannot read is a failed round, never taken for empty.
+- **`box-apt`:** `apt-get` runs in the transient unit `box-apt.service`, whose `ExecStopPost` empties the chain. systemd does run in the check container, so the kill was tried there: the chain was empty 0.107 s after `kill -9`. That output is in the report.
+- **LED:** the agent writes `status.json` on the tick that sees the word change.
+- **`chronyc`:** one call, `chronyc -c -m sources tracking`; the parser fixture is a real answer from chronyd in the check container.
+- **`gnssFix`:** the word `unknown` is refused.
+- **No test code in the image:** `provision.sh` installs the agent's modules from an explicit list, and `verify-image.sh` fails an image with a `test_*.py` under `/usr/lib/bcentral`.
+- **`display.rotation`:** `0` or `180` in the contract, the validation and both drivers. Every 180 picture is its golden rotated pixel for pixel.
+
+Contract change: `BoxConfig.display.rotation` is new; the rest is description text. The app carries the value through a save but has no control for it (P5-20).
+
+Things to know:
+
+- **No image was built.** The new `verify-image.sh` assertions are only checked as text by `box/check.sh`; run `box/build.sh` and `box/verify-image.sh` before the next release.
+- **Sign of the GNSS offset.** chrony printed ÔêÆ0.400 for a companion fed as 0.4 s ahead, so `gnssOffsetMs` and `companionOffsetSeconds` disagree in sign for the same fact. It is a follow-up in the report, with a manual line to record both on the box.
+- **`provision.sh` still has the `kill -9` hole** for its own `apt-get` in a live re-provision; also a follow-up.
+- **Five `[P5-18]` manual checks are pending**, listed in the report and in `docs/manual-acceptance.md` (sections 5, 8 and 15).
+- **Beyond the literal scope:** I added four rows to `docs/decisions.md` and a note in `hardware/enclosure/README.md` that the lid decides the rotation value.
+
+The report is `tasks/phase-5/reports/P5-18.md`.
+
+## stderr
