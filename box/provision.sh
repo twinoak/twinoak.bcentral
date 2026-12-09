@@ -233,6 +233,8 @@ files() {
 	install_file "$SRC/agent/box-update" "$LIB/agent/box-update" 755
 	# One run of the backup to the USB stick (P5-12): box-backup.service.
 	install_file "$SRC/agent/box-backup" "$LIB/agent/box-backup" 755
+	# The e-paper panel (P5-13): box-display.service.
+	install_file "$SRC/agent/box-display" "$LIB/agent/box-display" 755
 	# Admin commands on the PATH.
 	for f in box-ssh box-overlay box-eeprom box-factory-reset box-apt box-slot; do
 		ln -sfn "$LIB/$f" "/usr/local/sbin/$f"
@@ -401,7 +403,7 @@ services() {
 	hostnamectl_or_file bcentral-box
 
 	for u in nftables box-data box-firstboot box-hub-image box-hub box-hostapd box-uplink box-docker-forward \
-		box-led box-presence box-agent dnsmasq caddy docker containerd chrony NetworkManager ModemManager; do
+		box-led box-presence box-agent box-display dnsmasq caddy docker containerd chrony NetworkManager ModemManager; do
 		systemctl enable "$u.service" > /dev/null 2>&1 || systemctl enable "$u.service"
 	done
 	# The daily certificate renewal check (P4-11); the service itself is started by the timer and

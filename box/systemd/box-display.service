@@ -1,0 +1,18 @@
+# The e-paper panel (P5-13; box/README.md, "The display"): box-display draws what the agent wrote
+# into status.json on the display the configuration names (`display.model`), and idles — no pin,
+# no SPI device touched — on a box without one. The power-off screen is drawn in the 20 s the agent
+# waits between writing `power.shutdown` and `systemctl poweroff`, so it is on the glass before
+# systemd stops anything.
+[Unit]
+Description=BCentral box: e-paper panel
+After=box-data.service box-agent.service
+
+[Service]
+Type=exec
+ExecStart=/usr/lib/bcentral/agent/box-display
+Restart=always
+RestartSec=10
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

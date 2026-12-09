@@ -198,6 +198,38 @@ public sealed class BoxTests
         again["certificate"] = new JsonObject { ["provider"] = "manual", ["email"] = "vagt uden snabel-a\n" };
         Assert.Equal(HttpStatusCode.BadRequest, (await wizard.Send(HttpMethod.Put, "/box/config", again)).StatusCode);
 
+        // The display and the UPS's power-loss pin (P5-13): stored and read back as they were
+        // sent; a model the contract does not name, a pin off the header and a field the
+        // contract does not have are refused.
+        again["certificate"] = new JsonObject { ["provider"] = "manual" };
+        again["display"] = new JsonObject { ["model"] = "waveshare-5in", ["showWifiQr"] = false };
+        again["power"] = new JsonObject { ["lossGpio"] = 6 };
+        Assert.Equal(HttpStatusCode.OK, (await wizard.Send(HttpMethod.Put, "/box/config", again)).StatusCode);
+        var withPanel = await HubClient.Json(await wizard.Get("/box/config"));
+        Assert.Equal("""{"model":"waveshare-5in","showWifiQr":false}""", Fields.Serialize((JsonObject)withPanel["display"]!));
+        Assert.Equal("""{"lossGpio":6}""", Fields.Serialize((JsonObject)withPanel["power"]!));
+        Assert.Equal("""{"lossGpio":6}""", Fields.Serialize((JsonObject)Fields.ParseObject(File.ReadAllText(files.Config))["power"]!));
+        again["power"] = new JsonObject { ["lossGpio"] = null };
+        again["display"] = new JsonObject { ["model"] = "none" };
+        Assert.Equal(HttpStatusCode.OK, (await wizard.Send(HttpMethod.Put, "/box/config", again)).StatusCode);
+        Assert.Equal("""{"lossGpio":null}""", Fields.Serialize((JsonObject)Fields.ParseObject(File.ReadAllText(files.Config))["power"]!));
+        foreach (var (key, bad) in new (string, JsonObject)[]
+        {
+            ("display", new JsonObject { ["model"] = "waveshare-7in5" }),
+            ("display", new JsonObject { ["model"] = "waveshare-5in", ["showWifiQr"] = "yes" }),
+            ("display", new JsonObject { ["model"] = "none", ["rotate"] = 90 }),
+            ("power", new JsonObject { ["lossGpio"] = 28 }),
+            ("power", new JsonObject { ["lossGpio"] = -1 }),
+            ("power", new JsonObject { ["lossGpio"] = "6" }),
+            ("power", new JsonObject { ["lossGpio"] = 6, ["chargeGpio"] = 16 }),
+        })
+        {
+            var config = (JsonObject)again.DeepClone();
+            config[key] = bad;
+            Assert.Equal(HttpStatusCode.BadRequest, (await wizard.Send(HttpMethod.Put, "/box/config", config)).StatusCode);
+        }
+        Assert.Equal("""{"model":"none"}""", Fields.Serialize((JsonObject)Fields.ParseObject(File.ReadAllText(files.Config))["display"]!));
+
         // No secret in the logs.
         foreach (var secret in new[] { "stab-kaffe-lygte-9-nord", "admin-regn-kort-4-vest", "test-desec-token-not-real-0001", "korrekt-hest-batteri-7", "sommerhus2026" })
         {

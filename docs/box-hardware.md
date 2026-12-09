@@ -13,7 +13,7 @@ in [`hardware/enclosure/`](../hardware/enclosure/README.md).
 | Computer | Raspberry Pi 5, 8 GB | Runs Docker, the hub, TLS and two radios without strain; PCIe for NVMe |
 | OS | Raspberry Pi OS Lite 64-bit, **Debian 13 "trixie", kernel 6.18 LTS** (the Lite image released 2026-10-06; `box/build.sh` builds it from pi-gen's `arm64` branch) | The in-tree `rtw88_8821au` driver for the primary adapter exists from kernel 6.13 and is good from 6.14; Bookworm's 6.12 (P4-08) has none. Both wifi drivers are modules in Raspberry Pi's 6.18 kernel configuration (`CONFIG_RTW88_8821AU=m`, `CONFIG_MT76x0U=m`), checked in `box/verify-image.sh` on every built image |
 | Storage | NVMe SSD (256 GB, M.2 2230/2242) on a **Geekworm X1001** board **on top** of the Pi, over the Active Cooler, on the PCIe ribbon | SD-card death on power loss is designed out. On top because the UPS is now under the Pi; the X1001 uses no GPIO |
-| UPS | **DFRobot FIT0992** (= **Geekworm X1202**) under the Pi on pogo pins, **4 × 18650** unprotected cells (LG INR18650-MJ1, one batch); 5.1 V/5 A out; in: USB-C 5 V/5 A or 6–18 V DC | 4 × 3.5 Ah × 3.6 V ≈ 50 Wh: **about 8 hours** at typical load, against 6–7 h with the old 10 Ah HAT. Uses no 40-pin header pin except its signals; the fuel gauge at I2C 0x36 is what the agent already reads; power-loss detect on a GPIO (P5-13, pin VERIFY). A power bank or a 12 V LiFePO4 on the DC input carries it further |
+| UPS | **DFRobot FIT0992** (= **Geekworm X1202**) under the Pi on pogo pins, **4 × 18650** unprotected cells (LG INR18650-MJ1, one batch); 5.1 V/5 A out; in: USB-C 5 V/5 A or 6–18 V DC | 4 × 3.5 Ah × 3.6 V ≈ 50 Wh: **about 8 hours** at typical load, against 6–7 h with the old 10 Ah HAT. Uses no 40-pin header pin except its signals; the fuel gauge at I2C 0x36 is what the agent already reads; power-loss detect on **GPIO6**, high while the input has power (P5-13, "The UPS's signals" below). A power bank or a 12 V LiFePO4 on the DC input carries it further |
 | Staff wifi (AP) — **primary** | [ALFA AWUS036ACS](https://alfa-network.eu/awus036acs) (Realtek **RTL8811AU**, USB id **`0bda:0811`**, one RP-SMA antenna, 2.4/5 GHz, 1T1R, USB 2.0), mounted inside the enclosure, antenna connector to a bulkhead feedthrough. **2× ordered 2026-12-05.** | In-tree `rtw88_8821au` (kernel 6.14+; the box runs 6.18) with hostapd AP mode on 5 GHz; firmware `rtw88/rtw8821a_fw.bin` from `firmware-realtek`; smaller and cheaper than the ACHM; ~0.3 A |
 | Staff wifi (AP) — **equal alternative** | [ALFA AWUS036ACHM](https://alfa-network.eu/awus036achm) (MediaTek **MT7610U**, USB id **`0e8d:7610`**, one RP-SMA antenna, 2.4/5 GHz, 1T1R, USB 2.0), same mounting | In-tree `mt76x0u` with full hostapd support; firmware `mediatek/mt7610u.bin` from `firmware-mediatek` (trixie split it out of `firmware-misc-nonfree`); ~0.35 A. Alternative for 2.4 GHz only: AWUS036NHA (Atheros AR9271, `ath9k_htc`) — not configured |
 | Uplink wifi (STA) | A second adapter of either model, same mounting | Two of one model means one spare on the shelf; the two models may also be mixed — the udev rule names by port, not by chipset, and the AP configuration is the same for both drivers |
@@ -75,11 +75,45 @@ reason for the 6.18 kernel requirement above.
   factory reset (`docs/security.md`); the enclosure carries a 16 mm momentary button wired to
   the Pi 5's **J2** 2-pin header (the same signal), labelled. It also switches the box on after
   a battery shutdown.
-- **Panel LED and display** (P5-13): `dtoverlay=gpio-led` on GPIO13 for the panel LED, driven
-  with the ACT LED's pattern; `dtparam=spi=on` and the Waveshare pins (DC 25, RST 17, BUSY 24,
-  PWR 18, CE0) for the display. The GPIO table is in `hardware/enclosure/BOM.md`.
   `logind` ignores it as a power key; what the firmware does on a second or a long press is
   verified on the real Pi (P4-08) and written into the wizard's text.
+- **Panel LED** (P5-13): `dtoverlay=gpio-led,gpio=13,label=bcentral-panel` makes the LED on
+  GPIO13 a kernel LED, `/sys/class/leds/bcentral-panel` (the overlay's parameters are `gpio`,
+  `label`, `active_low` and `trigger`; active high and no trigger by default, which is what the
+  panel's wiring wants — GPIO13 → resistor → LED → ground). `box-led` drives it and the Pi's
+  ACT LED with the same pattern; a box without the panel has no such LED and nothing changes.
+- **Display** (P5-13): `dtparam=spi=on` and the Waveshare HAT's pins (DC 25, RST 17, BUSY 24,
+  PWR 18, CE0 on GPIO 8, MOSI 10, SCLK 11) for the e-paper display; `box-display` drives it
+  with Debian's `python3-spidev` and `python3-libgpiod` and touches none of it while the box's
+  configuration names no display (`display.model`, portal → Settings → Box). The GPIO table is
+  in `hardware/enclosure/BOM.md`; what the display shows is in `box/README.md`, "The display".
+
+## The UPS's signals (P5-13)
+
+What the box relies on, and where each fact was read. The vendor's wiki could not be fetched
+when this was written; the pins come from Geekworm's own scripts for the X120x boards
+(`github.com/geekworm-com/x120x`, commit `f582098` of 2024-05-14: `pld.py`, `merged.py`).
+
+| Signal | Pin | Polarity | Read from | Used |
+| --- | --- | --- | --- | --- |
+| Power-loss detect | **GPIO 6** (header pin 31), input | **high = the input has power, low = it is lost** | `pld.py`: `PLD_PIN = 6`; value 1 prints "AC Power OK", 0 "Power Loss" | The agent reads it with `gpioget` every second: `power.source` is `mains` while it is high and `battery` when it is low, at once |
+| Fuel gauge | I2C bus 1, address **0x36** | registers 2 (cell voltage) and 4 (state of charge), MAX17043-style | `merged.py`, the same two words the agent has read since P4-09 | Percent, voltage, the history and the clean power-off |
+| Charge control | GPIO 16 (header pin 36) according to `merged.py` | **not settled**: the scripts drive it, the wiki that says which level stops the charge was out of reach | — | **Not used.** The box never requests GPIO 16 and never drives it; it stays an input, and the board charges as it does with nothing connected. A storage mode ("stop charging at 80 %") is not built until the level is read from the wiki and measured |
+
+- The pin is a setting, not a constant: the image's default is `BOX_POWER_LOSS_GPIO=6` in
+  `/data/box/agent.env`, and the configuration's `power.lossGpio` overrides it — a number for
+  another UPS, `null` for a UPS without the signal.
+- **A box with the first build's DFRobot 10 Ah HAT** has nothing on GPIO 6. A box that was set up
+  before P5-13 keeps its `agent.env` without the line and nothing changes; but such a HAT
+  under a *freshly flashed* image would read a floating pin, so its configuration must say
+  `"power": {"lossGpio": null}` (the portal has no control for it yet; `box.json` over SSH or
+  `PUT /box/config`). Mains or battery is then told from the charge's trend, as before.
+- Without the fuel gauge there is no power block at all, whatever the pin says: the pin tells
+  the source, never the charge.
+- Whether "DFRobot FIT0992" and "Geekworm X1202" are the same board in every respect is
+  DFRobot's own statement on its product page, not something read from a schematic: the
+  manual acceptance (pull the charger, watch the status) is what proves the pin on the board
+  that was bought.
 
 ## Power budget (indicative)
 
@@ -119,8 +153,14 @@ fix). `gps fix` on the CLI says what the hub will be told.
 
 ## Open
 
-- Verify the X1202's power-loss and charge-control pins and its output under the Pi 5's
-  5 V/5 A requirement with both wifi adapters transmitting (P5-13).
+- The X1202's power-loss pin is recorded above from the vendor's scripts and still wants its
+  manual acceptance on the real board (pull the charger: `battery` within 2 s). Its
+  charge-control pin (GPIO 16: which level stops the charge, and the default) is **not**
+  settled and the box leaves the pin alone. Its output under the Pi 5's 5 V/5 A requirement
+  with both wifi adapters transmitting is unmeasured.
+- The 5" display's controller, its real full-refresh time and which way up it sits in the lid
+  (the service draws landscape, connector side as Waveshare's demo has it; there is no
+  rotation setting) are read off the real panel at its manual acceptance.
 - The fit checklist in `hardware/enclosure/BOM.md` before any aluminium is cut.
 - Whether the companion board should be one of TwinOak's own (RAK4630 adapter) for a cleaner
   internal mount, or a stock WisBlock base for zero fabrication.

@@ -1,5 +1,6 @@
 #!/bin/bash
-# box-led: the Pi 5's activity LED as the box's display. Once a second it reads one field of
+# box-led: the box's status LED — the Pi 5's activity LED and, on a box with the panel, the panel
+# LED beside the button, both with the same pattern (P5-13). Once a second it reads one field of
 # /data/status.json — `led`, the word the agent decides from everything it knows (box/agent,
 # P5-05; the contract's BoxStatus.led) — and plays that word's pattern. It reads nothing else and
 # decides nothing: the priority order is the agent's (LED_STATES in box_agent.py).
@@ -16,25 +17,37 @@
 set -uo pipefail
 
 STATUS=/data/status.json
-LED=""
-for candidate in /sys/class/leds/ACT /sys/class/leds/led0; do
+# The LEDs that show the word, a fixed list (P5-13): the Pi 5's own ACT LED and the panel LED on
+# GPIO13 (`dtoverlay=gpio-led,gpio=13,label=bcentral-panel` in box/boot/bcentral.txt). Each one
+# that is there gets the same pattern at the same moment; one that is not — a box without the
+# panel — is left out without a word.
+LED_PATHS=(/sys/class/leds/ACT /sys/class/leds/bcentral-panel)
+LEDS=()
+for candidate in "${LED_PATHS[@]}"; do
 	if [ -d "$candidate" ]; then
-		LED=$candidate
-		break
+		LEDS+=("$candidate")
 	fi
 done
-if [ -z "$LED" ]; then
-	echo "box-led: no activity LED in /sys/class/leds; nothing to drive" >&2
+if [ "${#LEDS[@]}" -eq 0 ]; then
+	echo "box-led: none of ${LED_PATHS[*]} is there; nothing to drive" >&2
 	exit 0
 fi
 
 restore() {
-	echo mmc0 > "$LED/trigger" 2> /dev/null || echo none > "$LED/trigger" 2> /dev/null || true
-	echo 0 > "$LED/brightness" 2> /dev/null || true
+	local led
+	for led in "${LEDS[@]}"; do
+		if [ "$led" = /sys/class/leds/ACT ]; then
+			# The Pi's own LED goes back to the SD card's activity; the panel LED has no such job.
+			echo mmc0 > "$led/trigger" 2> /dev/null || echo none > "$led/trigger" 2> /dev/null || true
+		fi
+		echo 0 > "$led/brightness" 2> /dev/null || true
+	done
 }
 trap restore EXIT INT TERM
 
-echo none > "$LED/trigger"
+for led in "${LEDS[@]}"; do
+	echo none > "$led/trigger" 2> /dev/null || true
+done
 
 led_word() {
 	# Prints the agent's word, or setup when there is none to read.
@@ -72,7 +85,9 @@ while true; do
 			i=0
 		fi
 	fi
-	echo "${steps:$i:1}" > "$LED/brightness" 2> /dev/null || true
+	for led in "${LEDS[@]}"; do
+		echo "${steps:$i:1}" > "$led/brightness" 2> /dev/null || true
+	done
 	i=$(((i + 1) % ${#steps}))
 	tick=$((tick + 1))
 	sleep 0.1

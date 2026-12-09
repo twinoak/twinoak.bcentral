@@ -31,6 +31,17 @@ PATTERNS = {
 # BoxConfig.backups: the contract's minimum and maximum of each number, and its default.
 BACKUP_KEEP_RANGES = {"keepHours": (1, 8760), "keepDays": (0, 3650), "keepWeeks": (0, 520)}
 BACKUP_KEEP_DEFAULTS = {"keepHours": 48, "keepDays": 30, "keepWeeks": 52}
+# BoxConfig.display (P5-13): the e-paper panel's model, and BoxStatus.display.qr's three words.
+DISPLAY_MODELS = ("none", "waveshare-5in", "waveshare-2in9-v2")
+DISPLAY_QR_STATES = ("shown", "off", "too-long")
+DISPLAY_SCREENS = ("operational", "setup", "presence", "powered_off", "error")
+# BoxConfig.power.lossGpio (P5-13): a GPIO of the 40-pin header, the contract's 0 to 27 — and, the
+# agent's own rule, none of the pins the box itself uses (hardware/enclosure/BOM.md): I2C for the
+# fuel gauge (2, 3), SPI0 for the display (7 to 11), the panel LED (13), the display's RST, PWR,
+# BUSY and DC (17, 18, 24, 25). Reading one of those as an input would take it from its owner.
+GPIO_MIN = 0
+GPIO_MAX = 27
+GPIO_RESERVED = (2, 3, 7, 8, 9, 10, 11, 13, 17, 18, 24, 25)
 UPLINK_KINDS = ("none", "wifi", "ethernet", "tether", "lte")
 CERT_PROVIDERS = ("desec", "cloudflare", "manual")
 SSID_MAX_BYTES = 32
@@ -104,6 +115,11 @@ def _require_text(value, pointer: str, pattern: str, what: str, unsafe: set, max
     return text
 
 
+def usable_gpio(value) -> bool:
+    """A header GPIO the box does not use itself: what `power.lossGpio` may name."""
+    return not isinstance(value, bool) and isinstance(value, int) and GPIO_MIN <= value <= GPIO_MAX and value not in GPIO_RESERVED
+
+
 def validate(config) -> dict:
     """The configuration when every field passes; ConfigError on the first that does not."""
     if not isinstance(config, dict):
@@ -114,7 +130,7 @@ def validate(config) -> dict:
     _require_object(
         config,
         "",
-        ("association", "wifi", "uplink", "certificate", "timezone", "ssh", "updates", "backups"),
+        ("association", "wifi", "uplink", "certificate", "timezone", "ssh", "updates", "backups", "display", "power"),
         ("association", "wifi", "uplink", "certificate", "timezone"),
     )
 
@@ -188,4 +204,20 @@ def validate(config) -> dict:
                 value = backups[key]
                 if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
                     raise _fail(f"/backups/{key}", f"must be a whole number from {low} to {high}")
+    if "display" in config:
+        # The e-paper panel (P5-13): which of the supported displays is fitted — absent or `none`,
+        # the box has none — and whether a press of the button shows the staff wifi as a QR code.
+        display = config["display"]
+        _require_object(display, "/display", ("model", "showWifiQr"), ())
+        if "model" in display and display["model"] not in DISPLAY_MODELS:
+            raise _fail("/display/model", "must be one of " + ", ".join(DISPLAY_MODELS))
+        if "showWifiQr" in display and not isinstance(display["showWifiQr"], bool):
+            raise _fail("/display/showWifiQr", "must be true or false")
+    if "power" in config:
+        # The UPS's power-loss signal (P5-13): the GPIO it holds high while its input has power,
+        # or null for a UPS without one (mains or battery is then told from the charge's trend).
+        power = config["power"]
+        _require_object(power, "/power", ("lossGpio",), ())
+        if "lossGpio" in power and power["lossGpio"] is not None and not usable_gpio(power["lossGpio"]):
+            raise _fail("/power/lossGpio", f"must be null or a GPIO from {GPIO_MIN} to {GPIO_MAX} that the box does not use itself ({', '.join(str(p) for p in GPIO_RESERVED)})")
     return config

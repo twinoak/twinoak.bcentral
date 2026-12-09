@@ -124,6 +124,19 @@ box and never leaves it (`lego` on the box, DNS-01 with a token that can write e
 TXT record). The hub image is the one baked into the box image, referenced by digest. Setup mode and
 factory reset require the presence button.
 
+**The display (P5-13).** The e-paper panel in the lid shows **nothing that is not on the kit
+card**: the box's name and address, the staff wifi's name, mains or battery, whether the uplink
+is up, the certificate's days when they run low. The staff wifi's passphrase is never spelled
+out; it is shown **only as a QR code, only for 60 seconds after a press of the box's button** —
+to whoever stands at the box with a finger on it, which is who the kit card is for — and an
+admin can switch the code off (`display.showWifiQr`). The display **never shows a vouching code,
+an enrolment code, a password or the setup passphrase**: those go from one person to another,
+and a screen on a table is not a person. The display service reads the agent's status and the
+applied configuration and nothing else — the hub's database and its codes are out of its reach
+by construction — and `box/check.sh` holds that
+its source names none of those codes. The picture stays on the glass with the power off, which
+is why the rule is about what may be drawn at all, not about when it is cleared.
+
 **Updates (P5-11).** A box updates itself from a release on GitHub, and accepts one thing only:
 an update bundle with a valid keyless signature (cosign, Sigstore) made by **this repository's
 release workflow on that tag**. The agent runs a cosign binary that is in the image (pinned by

@@ -459,7 +459,9 @@ def max17043_percent(soc_word: int) -> float:
 def power_source(samples: list, now: float) -> str:
     """mains or battery from the ring buffer, by one rule: the cell is discharging — the state of
     charge is lower than it was a minute ago — means battery; anything else (rising, steady, or
-    less than a minute of samples) means mains. The fuel gauge reports no charger state."""
+    less than a minute of samples) means mains. The fuel gauge reports no charger state. Since
+    P5-13 this is the rule of a box with no power-loss pin configured (the old DFRobot HAT); a
+    box with one reads the pin (`power_source_from_pin`)."""
     if not samples:
         return "mains"
     latest = samples[-1]
@@ -468,6 +470,29 @@ def power_source(samples: list, now: float) -> str:
         return "mains"
     reference = older[-1]
     return "battery" if latest["soc"] < reference["soc"] else "mains"
+
+
+def gpiochip_by_label(text: str, label: str) -> str | None:
+    """`gpiodetect` (libgpiod 2): one chip a line, `gpiochip0 [pinctrl-rp1] (54 lines)`. The name
+    of the chip with this label — the number is the kernel's and has moved between releases — or
+    None when no chip carries it."""
+    for line in text.splitlines():
+        match = re.fullmatch(r"(gpiochip\d+) \[(.*)\] \(\d+ lines\)", line.strip())
+        if match and match.group(2) == label:
+            return match.group(1)
+    return None
+
+
+def gpio_value(text: str) -> int | None:
+    """`gpioget --numeric` for one line: `1` or `0`; None for anything else."""
+    value = text.strip()
+    return int(value) if value in ("0", "1") else None
+
+
+def power_source_from_pin(value: int) -> str:
+    """mains or battery from the UPS's power-loss signal (P5-13; docs/box-hardware.md): the
+    Geekworm X1202 holds the pin high while its input has power and low when it is lost."""
+    return "mains" if value == 1 else "battery"
 
 
 def minutes_left(samples: list) -> int | None:

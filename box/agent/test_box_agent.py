@@ -302,6 +302,24 @@ class ContractPatterns(unittest.TestCase):
     def test_the_example_validates(self):
         self.assertEqual(EXAMPLE, config.validate(json.loads(json.dumps(EXAMPLE))))
 
+    def test_the_display_and_the_power_pin_are_the_contracts(self):
+        # P5-13: the three models, the three words of the QR code, the header's GPIO numbers.
+        with open(CONTRACT, encoding="utf-8") as f:
+            yaml = f.read()
+        self.assertIn("enum: [none, waveshare-5in, waveshare-2in9-v2]", yaml)
+        self.assertEqual(("none", "waveshare-5in", "waveshare-2in9-v2"), config.DISPLAY_MODELS)
+        self.assertIn("enum: [shown, off, too-long]", yaml)
+        self.assertEqual(("shown", "off", "too-long"), config.DISPLAY_QR_STATES)
+        self.assertIn("enum: [operational, setup, presence, powered_off, error, null]", yaml)
+        self.assertEqual(("operational", "setup", "presence", "powered_off", "error"), config.DISPLAY_SCREENS)
+        self.assertIn('lossGpio:\n              type: ["integer", "null"]\n              minimum: 0\n              maximum: 27\n', yaml.replace("\r\n", "\n"))
+        self.assertEqual((0, 27), (config.GPIO_MIN, config.GPIO_MAX))
+        for display in ({}, {"model": "none"}, {"model": "waveshare-5in"}, {"model": "waveshare-2in9-v2", "showWifiQr": False}, {"showWifiQr": True}):
+            self.assertEqual(display, config.validate({**EXAMPLE, "display": display})["display"])
+        for power in ({}, {"lossGpio": None}, {"lossGpio": 6}, {"lossGpio": 0}, {"lossGpio": 27}):
+            self.assertEqual(power, config.validate({**EXAMPLE, "power": power})["power"])
+        self.assertEqual([0, 1, 4, 5, 6, 12, 14, 15, 16, 19, 20, 21, 22, 23, 26, 27], [pin for pin in range(-2, 40) if config.usable_gpio(pin)])
+
 
 # --- hostile inputs: rejected, nothing rendered ----------------------------------------------------
 
@@ -341,6 +359,19 @@ HOSTILE = [
     ("an SSH key with a newline in the comment", {**EXAMPLE, "ssh": {"enabled": True, "authorizedKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGb9 thomas\nevil"}}, "ssh", "/ssh/authorizedKey"),
     ("an uplink of kind wifi without the wifi object", {**EXAMPLE, "uplink": {"kind": "wifi"}}, "uplink", "/uplink/wifi"),
     ("an unknown uplink kind", {**EXAMPLE, "uplink": {"kind": "satellite"}}, "uplink", "/uplink/kind"),
+    ("a display the box has no driver for", {**EXAMPLE, "display": {"model": "waveshare-7in5"}}, "association", "/display/model"),
+    ("a display model that is a path", {**EXAMPLE, "display": {"model": "../box_agent"}}, "association", "/display/model"),
+    ("showWifiQr as a word", {**EXAMPLE, "display": {"model": "waveshare-5in", "showWifiQr": "yes"}}, "association", "/display/showWifiQr"),
+    ("a display field the contract does not have", {**EXAMPLE, "display": {"model": "none", "rotate": 90}}, "association", "/display/rotate"),
+    ("a display that is a string", {**EXAMPLE, "display": "waveshare-5in"}, "association", "/display"),
+    ("a power-loss pin off the header", {**EXAMPLE, "power": {"lossGpio": 28}}, "association", "/power/lossGpio"),
+    ("a negative power-loss pin", {**EXAMPLE, "power": {"lossGpio": -1}}, "association", "/power/lossGpio"),
+    ("a power-loss pin with an option after it", {**EXAMPLE, "power": {"lossGpio": "6 --bias=pull-down"}}, "association", "/power/lossGpio"),
+    ("a power-loss pin that is true", {**EXAMPLE, "power": {"lossGpio": True}}, "association", "/power/lossGpio"),
+    ("a power-loss pin and a half", {**EXAMPLE, "power": {"lossGpio": 6.5}}, "association", "/power/lossGpio"),
+    ("the display's reset pin as the power-loss pin", {**EXAMPLE, "power": {"lossGpio": 17}}, "association", "/power/lossGpio"),
+    ("the panel LED's pin as the power-loss pin", {**EXAMPLE, "power": {"lossGpio": 13}}, "association", "/power/lossGpio"),
+    ("a power field the contract does not have", {**EXAMPLE, "power": {"lossGpio": 6, "chargeGpio": 16}}, "association", "/power/chargeGpio"),
     ("not an object", ["gvf"], "association", ""),
 ]
 
@@ -602,6 +633,20 @@ class Parsers(unittest.TestCase):
         self.assertEqual("mains", parse.power_source(steady, NOW))
         self.assertEqual("mains", parse.power_source(samples[-3:], NOW), "less than a minute of samples")
         self.assertEqual("mains", parse.power_source([], NOW))
+
+    def test_the_power_loss_pin(self):
+        # P5-13. gpiodetect of libgpiod 2 on a Pi 5 (the RP1's chip was gpiochip4 on older kernels).
+        detected = "gpiochip0 [pinctrl-rp1] (54 lines)\ngpiochip10 [gpio-brcmstb@107d508500] (32 lines)\ngpiochip11 [gpio-brcmstb@107d517c00] (17 lines)\n"
+        self.assertEqual("gpiochip0", parse.gpiochip_by_label(detected, "pinctrl-rp1"))
+        self.assertEqual("gpiochip4", parse.gpiochip_by_label("gpiochip0 [gpio-brcmstb@107d508500] (32 lines)\ngpiochip4 [pinctrl-rp1] (54 lines)\n", "pinctrl-rp1"))
+        self.assertIsNone(parse.gpiochip_by_label(detected, "pinctrl-bcm2711"))
+        self.assertIsNone(parse.gpiochip_by_label("", "pinctrl-rp1"))
+        self.assertIsNone(parse.gpiochip_by_label("gpiochip0 [x pinctrl-rp1] (54 lines)\n", "pinctrl-rp1"), "the whole label")
+        self.assertEqual((1, 0), (parse.gpio_value("1\n"), parse.gpio_value("0\n")))
+        for other in ("", "\n", "active\n", '"6"=active\n', "1 0\n", "2\n"):
+            self.assertIsNone(parse.gpio_value(other), other)
+        # The X1202 holds the pin high while its input has power (docs/box-hardware.md).
+        self.assertEqual(("mains", "battery"), (parse.power_source_from_pin(1), parse.power_source_from_pin(0)))
 
     def test_minutes_left_from_an_hour_of_discharge(self):
         # 6 % in an hour from 60 %: ten hours left.
@@ -900,13 +945,16 @@ class Status(unittest.TestCase):
             {"name": "nvme0n1", "path": "/dev/nvme0n1", "type": "disk", "tran": "nvme", "fstype": None, "label": None, "uuid": None, "size": 256060514304},
             {"name": "sda", "path": "/dev/sda", "type": "disk", "tran": "usb", "fstype": None, "label": None, "uuid": None, "size": 31914983424, "children": [
                 {"name": "sda1", "path": "/dev/sda1", "type": "part", "tran": None, "fstype": "vfat", "label": "BACKUP", "uuid": "4A1B-9C3D", "size": 31913934848}]}]}))
+        # The e-paper panel drew the operational screen forty minutes ago (P5-13).
+        system.files[agent.DISPLAY_STATE] = json.dumps({"model": "waveshare-5in", "screen": "operational", "lastDrawnAt": parse.iso(NOW - 2400), "qr": "shown", "error": None})
         doc = box.status(NOW)
         text = json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
         self.assertEqual(json.loads(golden("status-full.json", text)), doc)
+        self.assertEqual({"model": "waveshare-5in", "screen": "operational", "lastDrawnAt": parse.iso(NOW - 2400), "qr": "shown", "error": None, "at": parse.iso(NOW)}, doc["display"])
         self.assertNotIn("mount", [c[0] for c in system.commands], "the status never mounts the box's own stick")
         self.assertEqual("operational", doc["mode"])
         self.assertEqual({"open": True, "until": parse.iso(NOW - 100 + 600)}, doc["presence"])
-        for name in ("interfaces", "ap", "uplink", "power", "time", "disk", "system", "radio", "cert", "update", "backup", "lastApply"):
+        for name in ("interfaces", "ap", "uplink", "power", "time", "disk", "system", "radio", "cert", "update", "backup", "display", "lastApply"):
             self.assertIn(name, doc, name)
         for name in ("ap", "uplink", "power", "time", "disk", "system", "radio", "cert"):
             self.assertEqual(parse.iso(NOW), doc[name]["at"], name)
@@ -1537,6 +1585,173 @@ class Loop(unittest.TestCase):
 
 
 # --- the presence reader ----------------------------------------------------------------------------------
+
+
+class PowerPin(unittest.TestCase):
+    """P5-13: mains or battery from the UPS's power-loss pin where one is configured, from the
+    charge's trend where none is."""
+
+    DETECT = "gpiochip0 [pinctrl-rp1] (54 lines)\ngpiochip10 [gpio-brcmstb@107d508500] (32 lines)\n"
+    PIN_ENV = AGENT_ENV_DEFAULT + "BOX_POWER_LOSS_GPIO=6\n"
+
+    def box(self, env=AGENT_ENV_DEFAULT, applied=None, pin=None, gauge=True, trend="falling"):
+        """A box whose charge is falling (the trend says battery), rising (mains) or just read."""
+        system = FakeSystem()
+        box_with_setup_files(system)
+        system.files[agent.AGENT_ENV] = env
+        if gauge:
+            system.i2c = [0x0012, 0xC9A0, 0x5B80]
+        step = {"falling": 1, "rising": -1}.get(trend)
+        if step is not None:
+            system.files[agent.POWER_LOG] = parse.power_log_lines([{"at": NOW - 120 + 10 * i, "voltage": 4.0, "percent": 91.5, "soc": 0x5B80 + step * (12 - i) * 13} for i in range(12)])
+        system.respond(["gpiodetect"], self.DETECT)
+        if pin is not None:
+            system.respond(["gpioget"], f"{pin}\n")
+        logs = []
+        box = agent.Agent(system, log=logs.append)
+        box.applied = applied
+        return system, box, logs
+
+    def test_the_decision_table(self):
+        cfg = lambda power: {**EXAMPLE, "power": power}  # noqa: E731
+        low, high = 0, 1
+        table = [
+            # (the case, agent.env, the applied configuration, the pin, the trend, the source, gpioget ran)
+            ("the image's pin, high, the charge falling", self.PIN_ENV, EXAMPLE, high, "falling", "mains", True),
+            ("the image's pin, low, the charge rising", self.PIN_ENV, EXAMPLE, low, "rising", "battery", True),
+            ("the image's pin, low, the first reading", self.PIN_ENV, EXAMPLE, low, None, "battery", True),
+            ("the image's pin before the wizard, low", self.PIN_ENV, None, low, "rising", "battery", True),
+            ("the configuration's pin, high, falling", AGENT_ENV_DEFAULT, cfg({"lossGpio": 5}), high, "falling", "mains", True),
+            ("the configuration's pin, low, rising", AGENT_ENV_DEFAULT, cfg({"lossGpio": 5}), low, "rising", "battery", True),
+            ("the configuration says no pin, over the image's: the trend, falling", self.PIN_ENV, cfg({"lossGpio": None}), high, "falling", "battery", False),
+            ("the configuration says no pin, over the image's: the trend, rising", self.PIN_ENV, cfg({"lossGpio": None}), low, "rising", "mains", False),
+            ("an empty power object leaves the image's pin", self.PIN_ENV, cfg({}), low, "rising", "battery", True),
+            ("no pin anywhere (a box set up before P5-13): falling", AGENT_ENV_DEFAULT, EXAMPLE, low, "falling", "battery", False),
+            ("no pin anywhere: rising", AGENT_ENV_DEFAULT, EXAMPLE, low, "rising", "mains", False),
+            ("no pin anywhere: the first reading", AGENT_ENV_DEFAULT, EXAMPLE, low, None, "mains", False),
+        ]
+        for label, env, applied, pin, trend, source, asked in table:
+            system, box, _ = self.box(env=env, applied=applied, pin=pin, trend=trend)
+            self.assertEqual(source, box.power_block(NOW)["source"], label)
+            self.assertEqual(asked, any(c[0] == "gpioget" for c in system.commands), label)
+            self.assertEqual(asked, ["gpiodetect"] in system.commands, label)
+
+    def test_the_pin_is_read_as_an_argument_list_from_the_chip_with_the_rp1s_label(self):
+        system, box, logs = self.box(env=self.PIN_ENV, pin=1)
+        box.power_block(NOW)
+        self.assertEqual([["gpiodetect"], ["gpioget", "--numeric", "-c", "gpiochip0", "6"]], [c for c in system.commands if c[0].startswith("gpio")])
+        self.assertEqual("pinctrl-rp1", agent.GPIO_CHIP_LABEL)
+        # The chip is found once; each reading after that is one command.
+        box.power_block(NOW + 10)
+        self.assertEqual(1, system.commands.count(["gpiodetect"]))
+        self.assertEqual(2, system.commands.count(["gpioget", "--numeric", "-c", "gpiochip0", "6"]))
+        self.assertEqual([], [line for line in logs if "GPIO" in line])
+        # The configuration's pin wins over the image's.
+        system, box, _ = self.box(env=self.PIN_ENV, applied={**EXAMPLE, "power": {"lossGpio": 26}}, pin=1)
+        box.power_block(NOW)
+        self.assertIn(["gpioget", "--numeric", "-c", "gpiochip0", "26"], system.commands)
+
+    def test_without_the_gauge_there_is_no_power_block_whatever_the_pin_says(self):
+        for pin in (0, 1):
+            system, box, _ = self.box(env=self.PIN_ENV, pin=pin, gauge=False)
+            self.assertIsNone(box.power_block(NOW))
+            self.assertNotIn("power", box.status(NOW))
+
+    def test_a_pin_that_cannot_be_read_falls_back_to_the_trend_and_says_so_once(self):
+        # No chip with the label (not a Pi 5), gpioget failing, gpioget answering nonsense.
+        cases = [
+            ("no chip", lambda s: s.respond(["gpiodetect"], "gpiochip0 [pinctrl-bcm2711] (58 lines)\n"), "no GPIO chip labelled pinctrl-rp1"),
+            ("gpiodetect missing", lambda s: s.respond(["gpiodetect"], "", code=127, err="gpiodetect: not found"), "no GPIO chip labelled pinctrl-rp1"),
+            ("gpioget fails", lambda s: s.respond(["gpioget"], "", code=1, err="gpioget: unable to request lines: Device or resource busy"), "Device or resource busy"),
+            ("gpioget says something else", lambda s: s.respond(["gpioget"], '"6"=active\n'), "gpioget on gpiochip0 line 6"),
+        ]
+        for label, breakage, said in cases:
+            system, box, logs = self.box(env=self.PIN_ENV, pin=1, trend="falling")
+            breakage(system)
+            self.assertEqual("battery", box.power_block(NOW)["source"], label + ": the trend")
+            self.assertEqual("battery", box.power_block(NOW + 10)["source"], label)
+            lines = [line for line in logs if "GPIO6" in line]
+            self.assertEqual(1, len(lines), label)
+            self.assertIn(said, lines[0], label)
+            self.assertIn("told from the charge's trend", lines[0], label)
+            # Repaired: the pin decides again, and the log says so.
+            system.respond(["gpiodetect"], self.DETECT)
+            system.respond(["gpioget"], "1\n")
+            self.assertEqual("mains", box.power_block(NOW + 20)["source"], label)
+            self.assertEqual("power: GPIO6 is read again", logs[-1], label)
+
+    def test_a_bad_pin_in_agent_env_is_no_pin(self):
+        for bad in ("17", "28", "-6", "six", "6 --bias=pull-down", ""):
+            system, box, _ = self.box(env=AGENT_ENV_DEFAULT + f"BOX_POWER_LOSS_GPIO={bad}\n", pin=0, trend="rising")
+            self.assertIsNone(box.power_loss_gpio(), bad)
+            self.assertEqual("mains", box.power_block(NOW)["source"], bad)
+            self.assertEqual([], [c for c in system.commands if c[0].startswith("gpio")], bad)
+
+    def test_pulling_the_charger_is_in_the_status_within_one_tick(self):
+        system, box, logs = self.box(env=self.PIN_ENV, applied=json.loads(json.dumps(EXAMPLE)), pin=1, trend=None)
+        box.tick(NOW)
+        self.assertEqual("mains", json.loads(system.files[agent.STATUS_JSON])["power"]["source"])
+        # A second later nothing has changed: the pin is read, the status is not written again.
+        system.writes.clear()
+        box.tick(NOW + 1)
+        self.assertNotIn(agent.STATUS_JSON, system.writes)
+        # The charger is pulled: the next tick, a second later, says battery — the charge has not moved.
+        system.respond(["gpioget"], "0\n")
+        box.tick(NOW + 2)
+        self.assertIn(agent.STATUS_JSON, system.writes)
+        status = json.loads(system.files[agent.STATUS_JSON])
+        self.assertEqual("battery", status["power"]["source"])
+        self.assertEqual(parse.iso(NOW + 2), status["at"])
+        self.assertIn("power: the UPS's input lost power (running on the battery)", logs)
+        # And back.
+        system.writes.clear()
+        system.respond(["gpioget"], "1\n")
+        box.tick(NOW + 3)
+        self.assertEqual("mains", json.loads(system.files[agent.STATUS_JSON])["power"]["source"])
+        self.assertIn("power: the UPS's input has power again", logs)
+
+    def test_a_box_without_a_pin_runs_no_gpio_command_in_its_loop(self):
+        system, box, _ = self.box(applied=json.loads(json.dumps(EXAMPLE)))
+        for second in range(30):
+            box.tick(NOW + second)
+        self.assertEqual([], [c for c in system.commands if c[0].startswith("gpio")])
+
+    def test_on_the_pin_a_low_charge_on_mains_does_not_power_off(self):
+        # 9.75 % and falling for a minute (a worn cell under load), the input powered: the trend
+        # alone would say battery and power the box off.
+        system, box, _ = self.box(env=self.PIN_ENV, pin=1, trend=None)
+        system.i2c = [0x0012, 0xB000, 0x09C0]
+        system.files[agent.POWER_LOG] = parse.power_log_lines([{"at": NOW - 70 + 10 * i, "voltage": 3.5, "percent": 10.0, "soc": 0x0B00 - i * 10} for i in range(7)])
+        box.tick(NOW)
+        self.assertNotIn(["systemctl", "poweroff"], system.commands)
+        self.assertEqual("mains", json.loads(system.files[agent.STATUS_JSON])["power"]["source"])
+        system.respond(["gpioget"], "0\n")
+        box.tick(NOW + 1)
+        self.assertEqual(["systemctl", "poweroff"], system.commands[-1], "the charger pulled at 10 %: at once")
+
+
+class DisplayBlock(unittest.TestCase):
+    """P5-13: what box-display wrote to /run/bcentral/display.json, as the status's `display`."""
+
+    def block(self, state):
+        system = FakeSystem()
+        if state is not None:
+            system.files[agent.DISPLAY_STATE] = state if isinstance(state, str) else json.dumps(state)
+        return agent.Agent(system, log=lambda text: None).display_block(NOW)
+
+    def test_the_block_is_the_services_state_with_the_time_it_was_read(self):
+        self.assertEqual("/run/bcentral/display.json", agent.DISPLAY_STATE)
+        self.assertEqual({"model": "none", "screen": None, "lastDrawnAt": None, "qr": "off", "error": None, "at": parse.iso(NOW)},
+                         self.block({"model": "none", "screen": None, "lastDrawnAt": None, "qr": "off", "error": None}))
+        self.assertEqual({"model": "waveshare-2in9-v2", "screen": "presence", "lastDrawnAt": "2025-12-06T05:46:00Z", "qr": "too-long", "error": None, "at": parse.iso(NOW)},
+                         self.block({"model": "waveshare-2in9-v2", "screen": "presence", "lastDrawnAt": "2025-12-06T05:46:00Z", "qr": "too-long", "error": None}))
+        failed = self.block({"model": "waveshare-5in", "screen": None, "lastDrawnAt": None, "qr": "shown", "error": "PanelError: BUSY stayed high for 30 s (is the display connected?)"})
+        self.assertEqual("PanelError: BUSY stayed high for 30 s (is the display connected?)", failed["error"])
+
+    def test_no_file_or_a_file_that_is_not_the_services_is_no_block(self):
+        for state in (None, "not json", [], {}, {"model": "a-television"}, {"screen": "operational"}):
+            self.assertIsNone(self.block(state), state)
+        self.assertEqual("off", self.block({"model": "waveshare-5in", "qr": "maybe"})["qr"])
 
 
 class PresenceReader(unittest.TestCase):
