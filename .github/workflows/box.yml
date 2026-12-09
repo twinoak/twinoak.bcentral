@@ -12,12 +12,18 @@
 #
 # Every action is pinned to a commit, the tag it was taken from in the comment beside it (P4-20);
 # .github/dependabot.yml proposes moves.
+#
+# A push that changes nothing but run logs builds nothing (P5-22, docs/open-questions.md 4.27): see
+# app.yml; the secret scan runs on every push (secrets.yml).
 
 name: Box
 
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "tasks/phase-*/RUN-LOG.md"
+      - "tasks/phase-*/reports/*.log"
   pull_request:
   workflow_call:
     inputs:
@@ -65,6 +71,20 @@ jobs:
       HUB_IMAGE: ${{ inputs.hub_image }}
       VERSION: ${{ inputs.version }}
     steps:
+      # The raw image is 14.2 GiB and pi-gen works beside it: the build needs about 30 GiB (P5-11).
+      # What the build does not use goes first, and the job stops here, with the number, when the
+      # runner still has less (P5-22; box/check.sh holds the step and the 30).
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          docker image prune -af
+          df -h /
+          free_gib=$(( $(df --output=avail -k / | tail -n 1) / 1048576 ))
+          if [ "$free_gib" -lt 30 ]; then
+            echo "::error::only $free_gib GiB free on /, the box image build needs 30 GiB"
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: The hub image is named by digest
         run: |
@@ -74,10 +94,6 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q skopeo
           skopeo login ghcr.io -u "${{ github.actor }}" --password-stdin <<< "${{ secrets.GITHUB_TOKEN }}"
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h /
       - name: Build the image
         run: |
           box/build.sh --version "$VERSION" --hub-image "$HUB_IMAGE"

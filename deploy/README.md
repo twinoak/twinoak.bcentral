@@ -21,9 +21,9 @@ docker buildx build --platform linux/amd64,linux/arm64 -f hub/Dockerfile .   # b
 
 `.github/workflows/hub.yml` builds and tests the hub on every push, runs the box's certificate
 flow against Pebble (`hub/dev/docker-compose.pebble.yml`), runs
-`dotnet list package --vulnerable --include-transitive` (fails on High or Critical) and the
-`gitleaks` binary over the whole history. On a `v*` tag `.github/workflows/release.yml` runs all of
-that and then pushes the multi-arch image to `ghcr.io/twinoak/bcentral-hub` with the version and
+`dotnet list package --vulnerable --include-transitive` (fails on High or Critical);
+`.github/workflows/secrets.yml` runs the `gitleaks` binary over the whole history on every push
+(P5-22). On a `v*` tag `.github/workflows/release.yml` runs all of that and then pushes the multi-arch image to `ghcr.io/twinoak/bcentral-hub` with the version and
 `sha` tags (and `major.minor` when it is not a pre-release; there is no `latest`), signs it and
 builds the box image around it: `docs/release.md`. A deployment references the image **by digest**
 (docs/security.md); the line for `.env` is in the GitHub release's notes and in `env.example`.
@@ -418,9 +418,12 @@ clicks it.
 
 ## The repository's own settings — `check-repo-settings.sh`
 
-The third layer of `SECURITY.md` is four GitHub settings, read back from the outside:
+The third layer of `SECURITY.md` is five GitHub settings, read back from the outside:
 `deploy/check-repo-settings.sh` (P4-20) asks the API with `gh api` under the admin's own login
-whether secret scanning, push protection, Dependabot alerts and private vulnerability reporting are
-on for `twinoak/twinoak.bcentral`, one line each, exit 1 when any is off. Run it after changing a
+whether secret scanning, push protection, Dependabot alerts, private vulnerability reporting and
+the dependency graph (P5-22; without it Dependabot alerts are on and never raised) are on for
+`twinoak/twinoak.bcentral`, one line each, exit 1 when any is off. The API has no field for the
+dependency graph; the script asks for the graph's SBOM export
+(`GET /repos/{owner}/{repo}/dependency-graph/sbom`), which answers only when the graph is on. Run it after changing a
 repository setting and once per review; the output goes into the task's report. The hooks and
 their CI test are in `README.md` ("Working on this repository").

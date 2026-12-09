@@ -296,7 +296,8 @@ The phone is paired with a second MeshCore radio. Use an operation that is **not
 
 ## 12. The repository
 
-- [ ] [P4-20] `deploy/check-repo-settings.sh`. Record: the four lines.
+- [ ] [P4-20] `deploy/check-repo-settings.sh`. Record: the five lines (P5-22 added the dependency graph).
+- [ ] [P5-22] The Actions list after a `tasks: run log - …` push: one "Secrets" run, no App, Hub, Box or E2E run.
 - [ ] [P4-20] Settings → Pages → Source: None; delete the `github-pages` environment; then
       `gh api repos/twinoak/twinoak.bcentral/environments --jq '.environments[].name'`.
       Record: the output (no `github-pages`).

@@ -306,7 +306,8 @@ staged changes, `.githooks/pre-push` over every commit leaving the machine — r
 pinned by version and digest and checked against the release's checksums, over the whole history,
 and tests the hooks on every push by committing and pushing a token-shaped value against them
 (`.github/scripts/test-hooks.sh`); GitHub's secret scanning with push protection is on for the
-repository, with Dependabot alerts and private vulnerability reporting, which
+repository, with Dependabot alerts, the dependency graph they need (P5-22) and private
+vulnerability reporting, which
 `deploy/check-repo-settings.sh` reads back with `gh api`. A fourth check is a test, not a scanner:
 `FixtureSecretsTests` reads every value assigned to a `token`, `apiKey`, `secret`, `*_TOKEN` or
 `*_KEY` in the fixture and example folders and fails on one that does not say `not-real`, and

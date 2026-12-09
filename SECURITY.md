@@ -23,7 +23,8 @@ only on the machine that uses them: `/data/box.env` on a box (mode 600), the int
 environment file, the administrator's own environment for `box-add.sh`. Three layers keep it
 so: a pre-commit hook and a pre-push hook running gitleaks on every clone that follows the
 runbook, gitleaks and dependency scanning in CI on every push, and GitHub's secret scanning
-with push protection on the repository. If a real credential ever lands anyway, it is
+with push protection on the repository. The secret scan runs on every push to every branch,
+including the pushes that carry nothing but run logs and that start no build (`.github/workflows/secrets.yml`). If a real credential ever lands anyway, it is
 **rotated first** and purged from history second — a rewrite does not un-leak anything.
 
 ## Supported versions

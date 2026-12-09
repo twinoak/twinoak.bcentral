@@ -2,9 +2,14 @@
 # deploy/check-repo-settings.sh [owner/repo] (P4-20): the third layer of SECURITY.md is a GitHub
 # setting, not a file in the tree, so it is checked from the outside with `gh api` under the
 # reviewer's own login (the repository's admin): secret scanning, push protection, Dependabot
-# alerts and private vulnerability reporting must all be on for twinoak/twinoak.bcentral. One
-# line per setting, exit 1 when any is off, 2 when gh is missing or not logged in. The output goes
-# into the task's report.
+# alerts, private vulnerability reporting and the dependency graph must all be on for
+# twinoak/twinoak.bcentral. One line per setting, exit 1 when any is off, 2 when gh is missing or
+# not logged in. The output goes into the task's report.
+#
+# The dependency graph (P5-22): Dependabot alerts can be switched on while the graph is off, and
+# then nothing is ever alerted (2026-12-09). The REST API has no field for the setting; the graph's
+# own export, GET /repos/{owner}/{repo}/dependency-graph/sbom (read access to the contents),
+# answers only when the graph is on, so any refusal is reported as off with GitHub's message.
 set -euo pipefail
 
 repo=${1:-twinoak/twinoak.bcentral}
@@ -57,9 +62,14 @@ true) report "private vulnerability reporting" on ;;
 false) report "private vulnerability reporting" off ;;
 *) report "private vulnerability reporting" "unknown: $reporting" ;;
 esac
+if sbom=$(gh api "repos/$repo/dependency-graph/sbom" --jq '.sbom.SPDXID' 2>&1); then
+	report "dependency graph" on
+else
+	report "dependency graph" "off: $(printf '%s\n' "$sbom" | head -n 1)"
+fi
 
 if [ "$failed" -ne 0 ]; then
 	echo "check-repo-settings: a setting is off"
 	exit 1
 fi
-echo "check-repo-settings: all four on"
+echo "check-repo-settings: all five on"

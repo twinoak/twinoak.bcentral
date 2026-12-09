@@ -4,13 +4,19 @@
 # traces, screenshots and the containers' logs are kept as an artefact when a step fails.
 #
 # Every action is pinned to a commit, the tag it was taken from in the comment beside it (P4-20);
-# .github/dependabot.yml proposes moves.
+# .github/dependabot.yml proposes moves. Node is the major in .node-version (P5-22).
+#
+# A push that changes nothing but run logs builds nothing (P5-22, docs/open-questions.md 4.27): see
+# app.yml; the secret scan runs on every push (secrets.yml).
 
 name: E2E
 
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "tasks/phase-*/RUN-LOG.md"
+      - "tasks/phase-*/reports/*.log"
   pull_request:
 
 permissions:
@@ -24,7 +30,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version-file: .node-version
           cache: npm
           cache-dependency-path: package-lock.json
       - run: npm ci
