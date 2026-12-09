@@ -8,6 +8,13 @@
 #   box/check.sh            auto: native when nft, hostapd, dnsmasq, caddy and shellcheck exist
 #   box/check.sh --docker   always in the container
 #   box/check.sh --native   never in the container (fails on a missing tool)
+# In the container the script runs twice (the two words below are for that, not for hand use):
+#   --in-container          everything but the backup's loop mount, with NET_ADMIN only
+#   --loop-mount            the backup's loop-mounted FAT image alone, in a --privileged container
+# Only that one test is privileged, for least privilege and for a reason found in CI (2026-12-09):
+# a privileged container is outside Docker's own AppArmor profile, so the host's profiles apply by
+# program path. GitHub's runner has one for /usr/sbin/chronyd, and it refused `chronyd -p` the
+# tree ("Permission denied") while every check ran privileged.
 #
 # The grep patterns below quote literal $ signs of nft defines and Caddy placeholders on purpose.
 # shellcheck disable=SC2016
@@ -22,6 +29,8 @@ mode=auto
 case "${1:-}" in
 --docker) mode=docker ;;
 --native) mode=native ;;
+--in-container) mode=in-container ;;
+--loop-mount) mode=loop-mount ;;
 '') ;;
 *)
 	echo "usage: box/check.sh [--docker|--native]" >&2
@@ -49,9 +58,17 @@ if [ "$mode" = docker ] || { [ "$mode" = auto ] && ! have_tools; }; then
 		src=$(cygpath -w "$REPO")
 	fi
 	docker build -q -t "$IMAGE" "$BOX/check" > /dev/null
-	# nft -c opens a netlink socket even for a dry run, and the backup's test attaches a FAT image
-	# to a loop device and mounts it (P5-12): hence --privileged. The tree is read-only.
-	MSYS_NO_PATHCONV=1 exec docker run --rm --privileged -v "$src:/repo:ro" "$IMAGE" box/check.sh --native
+	# Two containers, both with the tree read-only. The first runs everything but the loop mount:
+	# nft -c opens a netlink socket even for a dry run, hence NET_ADMIN and nothing more. The
+	# second runs the one test that attaches a FAT image to a loop device and mounts it (P5-12),
+	# hence --privileged, and nothing else. Both always run; either failing fails the check.
+	status=0
+	MSYS_NO_PATHCONV=1 docker run --rm --cap-add NET_ADMIN -v "$src:/repo:ro" "$IMAGE" box/check.sh --in-container || status=1
+	MSYS_NO_PATHCONV=1 docker run --rm --privileged -v "$src:/repo:ro" "$IMAGE" box/check.sh --loop-mount || status=1
+	if [ "$status" -ne 0 ]; then
+		echo "check: FAILED (see the FAIL lines above)"
+	fi
+	exit "$status"
 fi
 
 cd "$REPO"
@@ -91,6 +108,33 @@ absent_check() {
 }
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
+
+STICK_LOOP_LABEL="backup: a copy onto a loop-mounted FAT image, mounted nodev,nosuid,noexec, read back (real mount, real age)"
+stick_loop_test() {
+	# The one test that needs a real filesystem: a FAT image attached to a loop device and mounted
+	# by the code under test, with its own options; the copy is made with the real age.
+	local out image="$TMP/stick.img"
+	truncate -s 64M "$image"
+	mkfs.vfat -n BACKUP "$image" > /dev/null
+	out=$(cd box/agent && env PYTHONDONTWRITEBYTECODE=1 BOX_STICK_IMAGE="$image" python3 -m unittest -v test_box_backup.LoopMounted 2>&1) || {
+		printf '%s\n' "$out"
+		return 1
+	}
+	if printf '%s\n' "$out" | grep -q 'skipped'; then
+		printf '%s\n' "$out"
+		return 1
+	fi
+}
+if [ "$mode" = loop-mount ]; then
+	echo "backups to a USB stick (P5-12): the loop mount, alone in its privileged container"
+	check "$STICK_LOOP_LABEL" stick_loop_test
+	if [ "$failed" -ne 0 ]; then
+		echo "check: FAILED"
+		exit 1
+	fi
+	echo "check: the loop mount passed"
+	exit 0
+fi
 
 echo "shell scripts (shellcheck)"
 mapfile -t scripts < <(
@@ -963,23 +1007,10 @@ grep_check "agent golden: the backup block" '^  "backup": \{$' box/agent/golden/
 grep_check "contract: BoxStatus.backup" '^          \$ref: "#/components/schemas/BackupStatus"$' contract/sync-api.openapi.yaml
 grep_check "contract: the takeover routes ask for no session" '^  /box/backups/takeover:$' contract/sync-api.openapi.yaml
 grep_check "docs: the restore, step by step" '^# ' docs/restore.md
-stick_loop_test() {
-	# The one test that needs a real filesystem: a FAT image attached to a loop device and mounted
-	# by the code under test, with its own options; the copy is made with the real age.
-	local out image="$TMP/stick.img"
-	truncate -s 64M "$image"
-	mkfs.vfat -n BACKUP "$image" > /dev/null
-	out=$(cd box/agent && env PYTHONDONTWRITEBYTECODE=1 BOX_STICK_IMAGE="$image" python3 -m unittest -v test_box_backup.LoopMounted 2>&1) || {
-		printf '%s\n' "$out"
-		return 1
-	}
-	if printf '%s\n' "$out" | grep -q 'skipped'; then
-		printf '%s\n' "$out"
-		return 1
-	fi
-}
-if [ "$(id -u)" = 0 ]; then
-	check "backup: a copy onto a loop-mounted FAT image, mounted nodev,nosuid,noexec, read back (real mount, real age)" stick_loop_test
+if [ "$mode" = in-container ]; then
+	printf '  note the loop-mounted FAT image runs next, alone, in a privileged container\n'
+elif [ "$(id -u)" = 0 ]; then
+	check "$STICK_LOOP_LABEL" stick_loop_test
 else
 	printf '  note the loop-mounted FAT image needs root: box/check.sh --docker runs it\n'
 fi
