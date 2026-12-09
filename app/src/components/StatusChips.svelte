@@ -8,7 +8,7 @@
   // when no hub is reachable ("Not connected to the box"). The clock popover carries the
   // confirm checkbox itself (no trip to settings); storage is hidden while the browser keeps
   // the storage; update is hidden until a new build waits.
-  import { language, t } from "../i18n/index.svelte.ts";
+  import { language, t, tText } from "../i18n/index.svelte.ts";
   import { clockTrust, setClockConfirmed } from "../lib/clock.svelte.ts";
   import { formatElapsed } from "../lib/elapsed.ts";
   import { persistence } from "../lib/persistence.svelte.ts";
@@ -147,7 +147,7 @@
   });
 
   function say(text: Text): string {
-    return t(text.key, text.params);
+    return tText(text);
   }
 
   // The chip buttons, so a closed popover hands the focus back to its chip.

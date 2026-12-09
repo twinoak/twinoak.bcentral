@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using BCentral.Hub.Auth;
 using BCentral.Hub.Core.Journal;
 using BCentral.Hub.Core.Radio;
@@ -95,9 +96,30 @@ public sealed class BoxStatusReader
                 {
                     restored.Remove("oldBoxWatched");
                 }
+                // The box the copy is of (P5-25), from its manifest: a box name, or null; a value
+                // that is neither is not passed on, in either block.
+                if (restored.ContainsKey("previousBoxName"))
+                {
+                    var named = Fields.String(restored, "previousBoxName");
+                    var previousBoxName = named is not null && BoxNames.IsValid(named) ? named : null;
+                    restored["previousBoxName"] = previousBoxName;
+                    takeover["previousBoxName"] = previousBoxName;
+                }
             }
             status["takeover"] = takeover;
         }
         return status;
+    }
+}
+
+// The contract's BoxName (P5-25: the box a takeover's copy is of, as the agent reports it).
+internal static partial class BoxNames
+{
+    [GeneratedRegex(@"^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?\z")]
+    private static partial Regex Pattern();
+
+    public static bool IsValid(string value)
+    {
+        return Pattern().IsMatch(value);
     }
 }

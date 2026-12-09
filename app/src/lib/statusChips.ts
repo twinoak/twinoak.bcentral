@@ -22,6 +22,7 @@ import type { SyncPhase, SyncStats } from "../sync/syncClient.svelte.ts";
 import type { ClockTrust } from "../store/types.ts";
 import type { BackupWarning, CertChipState, UplinkChip } from "./boxStatus.ts";
 import type { IconName } from "./icons.ts";
+import type { CheckedParams, Params } from "../i18n/numberPlaceholders.ts";
 
 // The box's two chips (P4-10) sit after the radio: uplink (ok / warn / off) and the
 // certificate warning, which folds into the clock-like pattern — hidden while fine, warn
@@ -34,7 +35,7 @@ export type ChipTint = "neutral" | "ok" | "warn" | "danger";
 
 export interface Text {
   key: string;
-  params?: Record<string, string | number>;
+  params?: Params;
 }
 
 export type ChipActionKind =
@@ -140,7 +141,9 @@ export interface ChipInputs {
   update: UpdateInput;
 }
 
-function text(key: string, params?: Record<string, string | number>): Text {
+// The params are checked here, where they are made (P5-25: a number only as `{n}` or a listed
+// non-count), and rendered by tText().
+function text<P extends Params>(key: string, params?: P & CheckedParams<P>): Text {
   return params === undefined ? { key } : { key, params };
 }
 

@@ -74,7 +74,7 @@
       <dd>{printedAt === "" ? "" : formatDateTime(printedAt)}</dd>
     </dl>
     <p class="doc-meta">
-      {t("printRegister.count", { count: sorted.length, radios })}
+      {t("printRegister.count", { n: sorted.length, withRadio: radios })}
     </p>
   </header>
 

@@ -99,8 +99,8 @@
       const result = await importRegisterPreview(preview, fileName);
       onimported(
         t(result.note === null ? "register.import.imported" : "register.import.importedWithNote", {
-          count: result.entries.length,
-          radios: result.entries.filter(hasRadio).length,
+          n: result.entries.length,
+          withRadio: result.entries.filter(hasRadio).length,
           file: fileName,
         }),
       );
@@ -132,9 +132,9 @@
     <p class="msg" role="status">
       <Icon name="import" />{t("register.import.summary", {
         file: fileName,
-        radios: counts.withRadio,
+        withRadio: counts.withRadio,
         noRadios: counts.withoutRadio,
-        errors: counts.errors,
+        n: counts.errors,
       })}
     </p>
 
@@ -218,7 +218,7 @@
 
   <div class="form-actions">
     <button type="submit" class="btn btn-primary" disabled={!canImport}>
-      <Icon name="import" />{t("register.import.commit", { count: preview?.rows.length ?? 0 })}
+      <Icon name="import" />{t("register.import.commit", { n: preview?.rows.length ?? 0 })}
     </button>
     <button type="button" class="btn" onclick={oncancel}>{t("register.cancel")}</button>
   </div>

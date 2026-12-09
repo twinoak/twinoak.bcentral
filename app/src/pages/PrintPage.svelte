@@ -239,7 +239,7 @@
       <input type="checkbox" bind:checked={oldestFirst} />
       {t("print.oldestFirst")}
     </label>
-    <span class="chip" role="status">{t("print.rows", { count: rows.length })}</span>
+    <span class="chip" role="status">{t("print.rows", { n: rows.length })}</span>
     <span class="toolbar-end"></span>
     <button type="button" class="btn btn-primary" onclick={print} disabled={!loaded}>
       <Icon name="print" />{t("print.print")}
@@ -309,7 +309,7 @@
                 {@render timeCell(row.entry)}
                 <td>{row.entry.operator}</td>
                 <td>{t("journal.type.message_out")}</td>
-                <td class="label">{t("journal.batch.toAll", { count: row.counters.total })}</td>
+                <td class="label">{t("journal.batch.toAll", { n: row.counters.total })}</td>
                 <td class="doc-text">
                   {batchText(row.body, row.drill)}
                   <div class="doc-meta">{countersText(row.counters)}</div>

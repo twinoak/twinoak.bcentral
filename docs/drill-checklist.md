@@ -24,6 +24,12 @@ says the same in the staff's words.
       use (a password change prints the card it changed; a new backup key prints the admin card).
 - [ ] **The backup stick is in the box's black USB port**, and Settings → Box → Backups shows a
       good copy from the last 8 days (no backup chip in the top bar).
+- [ ] **The internet hub's backup key is where the association said it would be.** Its private
+      half (`bcentral-backup-key.txt`, `deploy/README.md` §6) is the only way to read the internet
+      hub's nightly copies; it is not the box's backup key on the admin card. Held by:
+      ______________________, kept at: ______________________ (the association fills both in
+      once, open question 3.16). Ask that person to show it — on paper or offline, never on the
+      host.
 - [ ] **The companion radio is charged and paired**, and the register holds every field radio.
 - [ ] **Paper**: the whiteboard, the register printout and the "first 30 minutes" sheet are in the
       kit (`README.md`, "What it is not").
@@ -39,6 +45,16 @@ says the same in the staff's words.
 - [ ] Print the journal, or export it; the box's data partition is the copy of record.
 - [ ] Close the incident.
 - [ ] Put the box back with its uplink reachable, or note the date: the 60 days start now.
+
+## Once a year
+
+- [ ] **Each box's deSEC token is replaced** (open question 3.19: a deSEC token never expires by
+      itself). On the admin workstation, with the management token: make a new token for the box
+      with the same one policy `deploy/box-add.sh` gives it (write `_acme-challenge.<short>` TXT,
+      everything else denied; `box-add.sh --dry-run` prints the requests), named
+      `box-<short>-<year>`. Type it under Settings → Box → Certificate and press Apply; after the
+      box's next renewal the card's last renewal line says ok. Then delete the old token at deSEC.
+      A token that may have been seen by someone else is replaced the same way at once.
 
 ## If the certificate has expired
 

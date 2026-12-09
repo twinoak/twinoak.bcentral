@@ -110,7 +110,12 @@ export interface Rejection {
 
 export type SyncNotice =
   | { kind: "registerReplaced"; count: number }
-  | { kind: "rejected"; count: number; reasons: string[] }
+  // afterAssociationChange: in the round that found the hub under another association (P5-25),
+  // so the sentence that says why goes with it.
+  | { kind: "rejected"; count: number; reasons: string[]; afterAssociationChange?: true }
+  // The hub is the same and its association another (P5-15): what this device keeps about it
+  // is dropped and read again; what was written here before stays here (P5-25).
+  | { kind: "associationChanged"; hub: KnownHub }
   | { kind: "switchedHub"; hub: KnownHub };
 
 // What the client needs of an EventSource; the browser's and the tests' fake both fit.
@@ -612,6 +617,7 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
       // not offered; the entries written in them are refused `unknown_incident` and stay here,
       // as every rejected object does, and in the export.
       const association = deps.association?.(hub.origin) ?? null;
+      let joinedAnother = false;
       if (association !== null) {
         if (
           marks.associationId !== null &&
@@ -633,6 +639,8 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
           await store.settleOwnEdits(null);
           deviceRows = [];
           devicesRead = false;
+          joinedAnother = true;
+          deps.onNotice?.({ kind: "associationChanged", hub });
         }
         marks.hubId = summary.hubId;
         marks.associationId = association;
@@ -854,6 +862,7 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
             kind: "rejected",
             count: rejected,
             reasons: [...new Set(result.rejected.map((r) => r.reason))],
+            ...(joinedAnother ? { afterAssociationChange: true as const } : {}),
           });
         }
         let newest = marks.pushedSince;

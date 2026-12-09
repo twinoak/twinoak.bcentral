@@ -14,6 +14,7 @@
 // turn"); inflightKey() names the key.
 
 import type { ActiveSend, QueueState, SendPhase } from "../sync/radioTypes.ts";
+import { checked, type Params } from "../i18n/numberPlaceholders.ts";
 
 export type SendState = "transmitting" | "waiting" | null;
 
@@ -48,7 +49,7 @@ export function sendStateOf(messageId: string, queue: QueueLike | null): SendSta
 // attempt, or "waiting for its turn"; null when nobody holds it.
 export interface InflightText {
   key: string;
-  params?: Record<string, string | number>;
+  params?: Params;
 }
 
 export function inflightText(messageId: string, queue: QueueLike | null): InflightText | null {
@@ -59,7 +60,7 @@ export function inflightText(messageId: string, queue: QueueLike | null): Inflig
   if (active !== null && active.messageId === messageId) {
     return {
       key: `send.inflight.${active.phase}`,
-      params: { attempt: active.attempt + 1, max: active.maxAttempts },
+      params: checked({ attempt: active.attempt + 1, max: active.maxAttempts }),
     };
   }
   if (queue.sending === messageId || queue.waiting.includes(messageId)) {

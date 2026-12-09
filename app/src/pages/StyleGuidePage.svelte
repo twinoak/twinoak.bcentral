@@ -340,7 +340,7 @@
       {/each}
       <li data-sample="batch">
         <span class="row-time">19.40.00</span>
-        <span class="row-who">→ {t("journal.batch.toAll", { count: SAMPLE_COUNTERS.total })}</span>
+        <span class="row-who">→ {t("journal.batch.toAll", { n: SAMPLE_COUNTERS.total })}</span>
         <span class="row-body">{t("handover.quiet.requestHelp")}</span>
         <StatusSlots counters={SAMPLE_COUNTERS} />
       </li>

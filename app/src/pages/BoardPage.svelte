@@ -24,7 +24,7 @@
   import LoginCard from "../components/LoginCard.svelte";
   import StatusColumnHead from "../components/StatusColumnHead.svelte";
   import StatusSlots from "../components/StatusSlots.svelte";
-  import { language, t } from "../i18n/index.svelte.ts";
+  import { language, t, tText } from "../i18n/index.svelte.ts";
   import {
     CURSOR_HIDE_MS,
     boardFreshness,
@@ -303,7 +303,7 @@
   });
 
   function say(text: Text): string {
-    return t(text.key, text.params);
+    return tText(text);
   }
 
   function label(entry: JournalEntry): string {
@@ -338,7 +338,7 @@
   // The status column's words while the hub holds the message (the slots' tooltips).
   function inflight(messageId: string): string | null {
     const text = inflightText(messageId, queue);
-    return text === null ? null : t(text.key, text.params);
+    return text === null ? null : tText(text);
   }
 
   // An undelivered row's state word: given up; the hub's own words while it holds the message
@@ -586,7 +586,7 @@
                 <span class="row-who">
                   <span class="row-dir" aria-hidden="true">{DIRECTION_GLYPH.out}</span
                   >{item.kind === "batch"
-                    ? t("journal.batch.toAll", { count: item.progress?.total ?? 0 })
+                    ? t("journal.batch.toAll", { n: item.progress?.total ?? 0 })
                     : (labels.get(item.counterpartyId ?? "") ?? "")}
                 </span>
                 <span
@@ -637,7 +637,7 @@
                   {@render whoCell(
                     row.entry,
                     "out",
-                    t("journal.batch.toAll", { count: row.counters.total }),
+                    t("journal.batch.toAll", { n: row.counters.total }),
                   )}
                   <span class="row-body">{batchText(row.body, row.drill)}</span>
                   <StatusSlots counters={row.counters} />
@@ -675,7 +675,7 @@
       <span>{t("handover.quiet.title")} <span class="count">{quiet.length}</span></span>
     </h2>
     {#if quiet.length === 0}
-      <span class="msg">{t("handover.quiet.empty", { minutes: settings.blindAfterMinutes })}</span>
+      <span class="msg">{t("handover.quiet.empty", { n: settings.blindAfterMinutes })}</span>
     {:else}
       <div class="board-quiet-chips">
         {#each quiet as row (row.entry.id)}

@@ -83,11 +83,15 @@ describe("the kit card", () => {
     for (const catalog of catalogs) {
       for (const kind of ["kit", "admin"] as const) {
         for (const rule of CARD_RULES[kind]) {
-          expect(catalog[`box.cards.${kind}.${rule}`]).toBeTruthy();
+          // A rule that counts days has its two forms (P5-25).
+          const key = `box.cards.${kind}.${rule}`;
+          expect(catalog[key] ?? catalog[`${key}.other`], key).toBeTruthy();
         }
       }
       // No sentence of the kit card tells how to reset the box or open a backup.
-      const kit = CARD_RULES.kit.map((rule) => catalog[`box.cards.kit.${rule}`]).join(" ");
+      const kit = CARD_RULES.kit
+        .map((rule) => catalog[`box.cards.kit.${rule}`] ?? catalog[`box.cards.kit.${rule}.other`])
+        .join(" ");
       expect(kit).not.toContain("192.168.4.1");
       expect(kit).not.toContain("BCentral-setup");
     }

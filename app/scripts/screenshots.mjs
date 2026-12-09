@@ -1055,10 +1055,32 @@ const BOX_UPDATES = {
   },
 };
 
+// The agent's golden status (box/agent/golden/status-full.json) is written at the agent tests'
+// own clock, a year before the captures'. Every time in it is moved by the same amount, so its
+// `at` is the capture clock's (P5-25): the copies, the certificate and the samples keep their
+// ages, and no capture shows a backup or certificate chip the golden's year would raise.
+const ISO_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/;
+
+function onCaptureClock(value, shiftMs) {
+  if (typeof value === "string" && ISO_TIME.test(value)) {
+    return new Date(Date.parse(value) + shiftMs).toISOString().replace(".000Z", "Z");
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => onCaptureClock(item, shiftMs));
+  }
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, onCaptureClock(item, shiftMs)]),
+    );
+  }
+  return value;
+}
+
 function goldenStatus() {
-  return JSON.parse(
+  const golden = JSON.parse(
     readFileSync(join(repoDir, "box", "agent", "golden", "status-full.json"), "utf8"),
   );
+  return onCaptureClock(golden, Date.parse(NOW) - Date.parse(golden.at));
 }
 
 // One mocked box hub per page: `state.mode` decides what /auth/me says; the routes are the
@@ -1342,10 +1364,28 @@ async function captureBox(browser, base, width, height, data) {
               cert: { name: "gvf.box.bcentral.dk", daysLeft: 89, notAfter: "2027-01-26T10:00:00Z" },
             }
           : {}),
+        // The manual provider (P5-25): the record the box waits for, until the certificate.
+        ...(this.applied && !this.certIssued && this.manual
+          ? {
+              cert: {
+                name: "gvf.box.bcentral.dk",
+                daysLeft: null,
+                provider: "manual",
+                pendingChallenge: {
+                  name: "_acme-challenge.gvf.box.bcentral.dk",
+                  type: "TXT",
+                  value: "acme-challenge-value-not-real-0001",
+                  since: "2026-10-28T19:44:00Z",
+                },
+              },
+            }
+          : {}),
         peers: [],
       };
     },
     certIssued: false,
+    // The wizard's last step is captured with the manual provider (P5-25).
+    manual: false,
     // A backup stick in the port (P5-20): another box's, with its three copies.
     offer: { recipient: RECIPIENT, stick: backupStick("foreign"), copies: BACKUP_COPIES },
   };
@@ -1448,11 +1488,18 @@ async function captureBox(browser, base, width, height, data) {
   await page.goBack();
   await page.locator('[data-wizard-step="passwords"]').waitFor();
 
-  // Apply: saved, applied; the done screen with the certificate issued and the first-device
-  // steps (the wizard enrols nobody, P4-18).
+  // Apply with the manual provider (P5-25): the done screen with the TXT record the box names,
+  // its two copy buttons; then the certificate issued and the first-device steps (the wizard
+  // enrols nobody, P4-18).
+  await page.locator('input[name="cert-provider"][value="manual"]').check();
+  setup.manual = true;
   await page.locator("[data-wizard-next]").click();
   await page.locator("[data-wizard-done]").waitFor();
   await page.locator("[data-first-device]").waitFor();
+  await page.locator("[data-done-record] [data-record-value]").waitFor();
+  await page.locator('[data-done-cert="manual"]').waitFor();
+  await page.locator("[data-done-record]").evaluate((record) => record.scrollIntoView());
+  await shot("wizard-done-record");
   setup.certIssued = true;
   await page.locator('[data-done-cert="issued"]').waitFor();
   await page.locator('[data-done-mode="operational"]').waitFor();
@@ -1509,6 +1556,8 @@ async function captureBox(browser, base, width, height, data) {
             message: null,
             oldBoxSeenAt: "2026-10-28T19:40:00Z",
             oldBoxBssid: "00:c0:ca:98:76:54",
+            oldBoxWatched: true,
+            previousBoxName: "gvf",
           },
         };
         status.takeover = {
@@ -1518,6 +1567,9 @@ async function captureBox(browser, base, width, height, data) {
           announced: true,
           oldBoxSeenAt: "2026-10-28T19:40:00Z",
           oldBoxBssid: "00:c0:ca:98:76:54",
+          oldBoxWatched: true,
+          // From the copy's manifest (P5-25): Settings → Box names the box.
+          previousBoxName: "gvf",
         };
       }
       return status;
@@ -1620,6 +1672,8 @@ async function captureBox(browser, base, width, height, data) {
     await cardShot("box-power", '[data-box-card="power"]', '[data-ups="signal"]');
     await cardShot("box-updates", "[data-box-updates]", "[data-release]");
     await cardShot("box-backups", "[data-box-backups]", "[data-backup-copy]");
+    // The Hubs table inside its card (P5-25), as the devices table is.
+    await cardShot("box-peers", "[data-box-peers]", "[data-peers-table] tbody tr");
     // A stick in a blue port (P5-19): the card's sentence, the bar's warning.
     operational.variant = "refused";
     await page.reload();

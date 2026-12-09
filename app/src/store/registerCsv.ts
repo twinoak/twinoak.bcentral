@@ -72,7 +72,7 @@ export function csvErrorText(error: CsvError): string {
     case "fieldCount":
       return t("register.import.error.fieldCount", {
         line: error.line,
-        found: error.found,
+        n: error.found,
         expected: error.expected,
       });
     case "labelMissing":

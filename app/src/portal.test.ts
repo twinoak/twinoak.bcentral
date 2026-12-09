@@ -101,6 +101,15 @@ describe("the box portal's screens (P4-10)", () => {
     expect(page).toContain('t("box.wizard.welcome.pressed")');
     // No placeholder of P4-06 is left.
     expect(page).not.toContain("portal.pending");
+    // P5-25: the last step shows the manual provider's TXT record from the status, each part
+    // with a copy button that works on plain HTTP; a step outside the five has no number.
+    expect(page).toContain("const record = $derived(wizard.pendingChallenge());");
+    expect(page).toContain("data-done-record");
+    expect(page).toContain('onclick={() => void copyRecord("name", record.name)}');
+    expect(page).toContain('onclick={() => void copyRecord("value", record.value)}');
+    expect(page).toMatch(/\{#if stepNumber !== null\}[\s\S]{0,200}data-wizard-step-of/);
+    expect(read("lib/copyText.ts")).toContain('document.execCommand("copy")');
+    expect(read("lib/wizard.svelte.ts")).toContain("status()?.cert?.pendingChallenge ?? null");
     const machine = read("lib/wizard.svelte.ts");
     expect(machine).toMatch(
       /export const WIZARD_STEPS: readonly WizardStep\[\] = \[\s*"welcome",\s*"association",\s*"wifi",\s*"uplink",\s*"passwords",?\s*\];/,
@@ -176,6 +185,12 @@ describe("the box portal's screens (P4-10)", () => {
     expect(page).toContain("<DevicesCard />");
     expect(page).toContain("boxPortal.pair(pairUrl, pairCode)");
     expect(page).toContain("boxPortal.syncPeerNow(peer.id)");
+    // P5-25: the Hubs table fits its card below 1440 px, as the devices table does; the takeover
+    // sentence names the box the copy is of once the agent has; no by-hand way out on the card.
+    expect(page).toContain('<table class="table" data-peers-table>');
+    expect(page).toMatch(/@media \(max-width: 89\.99rem\) \{\s*table\[data-peers-table\]/);
+    expect(page).toContain('"box.takeover.tookOverNamed"');
+    expect(page).toContain('name: takeover.previousBoxName ?? ""');
     expect(page).toContain("boxPortal.reboot()");
     expect(page).toContain("boxPortal.factoryReset(resetConfirm)");
     // The reset's guard and the second press on "Renew now" (P5-03, lib/boxGuards.svelte.ts).
@@ -233,7 +248,7 @@ describe("the box portal's screens (P4-10)", () => {
     expect(card).toContain('<span class="doc-blank" data-card-blank={line.key}');
     expect(card).toContain("<code data-card-value={line.key}>{line.value}</code>");
     expect(card).toContain("{#each CARD_RULES[kind] as rule, index (rule)}");
-    expect(card).toContain("t(`box.cards.${kind}.${rule}`, { days: ONLINE_WITHIN_DAYS })");
+    expect(card).toContain("t(`box.cards.${kind}.${rule}`, { n: ONLINE_WITHIN_DAYS })");
     // Dated, and the backup key as a QR code on the admin card only.
     expect(card).toContain('t("box.cards.printedOn", { date: card.printedOn })');
     // The admin card's QR code is the backup key, the kit card's the staff wifi.
@@ -288,7 +303,7 @@ describe("the box portal's screens (P4-10)", () => {
     expect(da["box.status.notFitted"]).toBe("ikke monteret");
     expect(da["box.wizard.apply"]).toBe("Anvend");
     expect(en["box.status.notFitted"]).toBe("not fitted");
-    expect(en["box.cards.kit.onlineWithin"]).toContain("{days} days");
+    expect(en["box.cards.kit.onlineWithin.other"]).toContain("{n} days");
     expect(en["portal.pending"]).toBeUndefined();
     // P4-18: the wizard enrols nobody, the button is watched live, the certificate renews now.
     expect(en["box.wizard.done.enrolSkipped"]).toBeUndefined();

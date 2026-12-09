@@ -194,6 +194,21 @@ public sealed class BoxBackupTests
             Assert.Equal(carried, Fields.Boolean((JsonObject)merged["takeover"]!, "oldBoxWatched"));
             Assert.Equal(carried, Fields.Boolean((JsonObject)merged["backup"]!["takeover"]!, "oldBoxWatched"));
         }
+
+        // P5-25: the box the copy is of, from its manifest, as the agent names it — a box name is
+        // carried into the hub's block, anything else is null in both; an agent that does not
+        // say leaves the field out.
+        Assert.False(both.ContainsKey("previousBoxName"));
+        foreach (var (said, carried) in new (JsonNode?, string?)[] { ("gvf", "gvf"), (null, null), ("GVF", null), ("<script>", null), (7, null) })
+        {
+            var status = Fields.ParseObject(File.ReadAllText(golden));
+            ((JsonObject)status["backup"]!)["takeover"] = new JsonObject { ["state"] = "done", ["copy"] = "20261209T181500Z-activity", ["message"] = "taken over", ["oldBoxSeenAt"] = null, ["oldBoxBssid"] = null, ["previousBoxName"] = said };
+            files.WriteJson(files.Status, status);
+            var merged = await HubClient.Json(await admin.Get("/box/status"));
+            Assert.True(contract.Check("BoxStatus", merged) is null, contract.Check("BoxStatus", merged) + ": " + Fields.Serialize(merged));
+            Assert.Equal(carried, Fields.String((JsonObject)merged["takeover"]!, "previousBoxName"));
+            Assert.Equal(carried, Fields.String((JsonObject)merged["backup"]!["takeover"]!, "previousBoxName"));
+        }
     }
 
     [Fact]

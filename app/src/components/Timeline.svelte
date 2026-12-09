@@ -967,7 +967,7 @@
               {@render whoCell(
                 row.entry,
                 "out",
-                t("journal.batch.toAll", { count: row.counters.total }),
+                t("journal.batch.toAll", { n: row.counters.total }),
               )}
               <span class="row-body">{batchText(row.body, row.drill)}</span>
               <StatusSlots counters={row.counters} />
@@ -989,7 +989,7 @@
                       class="btn btn-quiet"
                       onclick={() => retryAll(canRetryAll)}
                     >
-                      <Icon name="retry" />{t("queue.retryAll", { count: canRetryAll.length })}
+                      <Icon name="retry" />{t("queue.retryAll", { n: canRetryAll.length })}
                     </button>
                   {/if}
                 </div>

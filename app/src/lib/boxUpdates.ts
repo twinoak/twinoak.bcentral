@@ -3,7 +3,7 @@
 // while an operation is open, how far an install is. Pure: the card (BoxUpdatesCard.svelte)
 // reads the list from the hub and the progress from the `box` event.
 
-import { tOr, type Params } from "../i18n/index.svelte.ts";
+import { hasText, tText, type CheckedParams, type Params } from "../i18n/index.svelte.ts";
 import type { BoxRelease, BoxUpdateState, BoxUpdateStatus } from "../sync/boxTypes.ts";
 
 // Typed exactly to install while an operation is open: the contract's
@@ -64,17 +64,18 @@ export function progressPercent(update: BoxUpdateStatus | null | undefined): num
 // Where the facts of the one failure matter (what the download said, how much space is free),
 // the sentence ends in `({detail})`: the box's own sentence, in English. Without one the
 // parentheses are left out.
-export function updateReasonText(
+export function updateReasonText<P extends Params>(
   code: string | null | undefined,
   sentence: string | null | undefined,
-  params?: Params,
+  params?: P & CheckedParams<P>,
 ): string {
   const fallback = sentence ?? "";
   if (code === null || code === undefined || !/^[a-z][a-z0-9_]{0,40}$/.test(code)) {
     return fallback;
   }
   const withDetail: Params = fallback === "" ? { ...params } : { ...params, detail: fallback };
-  const text = tOr(`box.updates.reason.${code}`, fallback, withDetail).replace(
+  const key = `box.updates.reason.${code}`;
+  const text = (hasText(key) ? tText({ key, params: withDetail }) : fallback).replace(
     / \(\{detail\}\)/,
     "",
   );

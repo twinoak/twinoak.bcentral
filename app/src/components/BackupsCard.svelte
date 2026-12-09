@@ -287,10 +287,10 @@
       </div>
       <p class="msg">
         {t("box.backups.keep", {
-          hours: list.keep.hours,
-          days: list.keep.days,
-          weeks: list.keep.weeks,
-          updateDays: list.keep.beforeUpdateDays,
+          hourly: t("box.backups.keep.hours", { n: list.keep.hours }),
+          daily: t("box.backups.keep.days", { n: list.keep.days }),
+          weekly: t("box.backups.keep.weeks", { n: list.keep.weeks }),
+          beforeUpdate: t("box.backups.keep.beforeUpdate", { n: list.keep.beforeUpdateDays }),
         })}
       </p>
     {/if}

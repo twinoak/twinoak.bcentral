@@ -73,7 +73,7 @@
   {/if}
   {#each CARD_RULES[kind] as rule, index (rule)}
     <p class={index === 0 ? "msg msg-warn doc-rule" : "doc-meta doc-rule"} data-card-rule={rule}>
-      {t(`box.cards.${kind}.${rule}`, { days: ONLINE_WITHIN_DAYS })}
+      {t(`box.cards.${kind}.${rule}`, { n: ONLINE_WITHIN_DAYS })}
     </p>
   {/each}
 </article>

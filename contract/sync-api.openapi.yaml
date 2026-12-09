@@ -3946,7 +3946,9 @@ components:
         time:
           type: object
           description: |
-            `chronyc tracking` as the agent reads it: `source` is `gnss` when the selected source
+            chrony's tracking as the agent reads it, from its one call per look,
+            `chronyc -c -m sources tracking` (P5-18: the sources and the tracking in one answer, the
+            sources' lines first, tracking's last): `source` is `gnss` when the selected source
             is the companion's clock fed as a reference clock (P4-15), `ntp` for a server, `rtc`
             for chrony's orphan local source (the RTC-backed clock, stratum 10), `none` when not
             synchronised. `gnssFix` and `companionOffsetSeconds` come from the hub's latest
@@ -3956,7 +3958,7 @@ components:
             GNSS reference clock's last sample offset as chrony measured it.
             **One sign for both offsets (P5-24):** `companionOffsetSeconds` and `gnssOffsetMs`
             are positive when the other clock, the companion's, is ahead of the box's, and
-            negative when it is behind. `chronyc sources` prints the opposite sign; the agent
+            negative when it is behind. chronyc's sources lines print the opposite sign; the agent
             turns it.
           properties:
             source:
@@ -4686,6 +4688,11 @@ components:
             oldBoxWatched:
               type: boolean
               description: Whether the agent can know the old box on the wifi (P5-24), true when the copy's manifest carried the address of the old box's access point and it is not this box's own.
+            previousBoxName:
+              oneOf:
+                - $ref: "#/components/schemas/BoxName"
+                - type: "null"
+              description: The box the copy is of, as the copy's manifest names it (P5-25); null when the takeover's note carries no box name.
           required: [state, copy, message]
           additionalProperties: false
         at:
@@ -4730,6 +4737,11 @@ components:
         oldBoxWatched:
           type: boolean
           description: "`BackupStatus.takeover.oldBoxWatched` as the agent reports it (P5-24); absent until the agent has. False means the copy named no access point for the old box, and the wifi is not watched for it."
+        previousBoxName:
+          oneOf:
+            - $ref: "#/components/schemas/BoxName"
+            - type: "null"
+          description: "The name of the box taken over from (P5-25): `BackupStatus.takeover.previousBoxName` as the agent reports it, from the copy's manifest; absent until the agent has, null when what it reports is no box name. Settings → Box says it beside `previousHubId`."
       required: [at, backupAt, previousHubId, announced, oldBoxSeenAt]
       additionalProperties: false
 

@@ -33,7 +33,7 @@
   // Every text shown is the entry's current one — its latest correction's when it was
   // corrected (store/journalView.ts currentText, P3-02).
   import { tick } from "svelte";
-  import { t, language } from "../i18n/index.svelte.ts";
+  import { t, tText, language } from "../i18n/index.svelte.ts";
   import { clockTrust, now, setClockConfirmed } from "../lib/clock.svelte.ts";
   import { courierPrefill, replyPrefill, type ComposePrefill } from "../lib/composePrefill.ts";
   import { currentIncidentId, incidentRevision } from "../lib/currentIncident.svelte.ts";
@@ -298,7 +298,7 @@
   // The status column's words while the hub holds the message.
   function inflight(messageId: string): string | null {
     const text = inflightText(messageId, queue);
-    return text === null ? null : t(text.key, text.params);
+    return text === null ? null : tText(text);
   }
 
   // Transmitting, waiting or held by nobody (lib/sendState.ts, P3-08).
@@ -1004,12 +1004,12 @@
         <h2
           id="handover-quiet-heading"
           class="card-title"
-          title={t("handover.quiet.help", { minutes: settings.blindAfterMinutes })}
+          title={t("handover.quiet.help", { n: settings.blindAfterMinutes })}
         >
           <span>{t("handover.quiet.title")} <span class="count">{quiet.length}</span></span>
         </h2>
         {#if quiet.length === 0}
-          <p class="msg">{t("handover.quiet.empty", { minutes: settings.blindAfterMinutes })}</p>
+          <p class="msg">{t("handover.quiet.empty", { n: settings.blindAfterMinutes })}</p>
         {:else}
           <div class="rows-box list-box">
             <!-- Register rows, not journal rows: the one action sits on a line under the

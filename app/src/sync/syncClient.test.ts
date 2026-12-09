@@ -829,10 +829,14 @@ describe("the sync client", () => {
     expect(offered.entries.map((entry) => entry.id)).toEqual([note.id]);
     expect(rig.box.incidents.has(old.id)).toBe(false);
     expect(rig.box.entries.has(note.id)).toBe(false);
+    // P5-25: the client says why, in a sentence of its own, and the refusal of the same round
+    // carries it.
+    expect(rig.notices.map((notice) => notice.kind)).toEqual(["associationChanged", "rejected"]);
     expect(rig.notices).toContainEqual({
       kind: "rejected",
       count: 1,
       reasons: ["unknown_incident"],
+      afterAssociationChange: true,
     });
     const exported = await rig.store.exportEnvelope();
     expect(exported.incidents.map((incident) => incident.id)).toContain(old.id);

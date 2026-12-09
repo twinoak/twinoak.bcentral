@@ -33,6 +33,7 @@ import type {
   BackupCopy,
   BoxStatus,
   DisplayLanguage,
+  PendingChallenge,
   Peer,
   Presence,
   TakeoverOffer,
@@ -184,8 +185,9 @@ export interface PairingDrafts {
 
 export interface Wizard {
   step(): WizardStep;
-  // 1–5 for the numbered steps; 5 on apply and done.
-  stepNumber(): number;
+  // 1–5 for the numbered steps; 5 on apply and done (they finish step 5). The takeover is
+  // outside the five and has no number: null (P5-25).
+  stepNumber(): number | null;
   readonly drafts: ConfigDrafts;
   readonly pairing: PairingDrafts;
   // The hub's domain (`BCENTRAL_DOMAIN`), read from its identity; the default until then.
@@ -215,6 +217,10 @@ export interface Wizard {
   pairingWaitedSeconds(): number;
   pairingWaitSeconds(): number;
   certState(): CertState;
+  // The TXT record the manual provider waits for (P5-25), from the status the box reports
+  // (`cert.pendingChallenge`, the field Settings → Box and the status page show); null until the
+  // box has named one, and once the certificate is there.
+  pendingChallenge(): PendingChallenge | null;
   uplinkUp(): boolean;
   modeSwitched(): boolean;
   // The address to open after the switch, and the two cards with everything generated.
@@ -661,8 +667,11 @@ export function createWizard(deps: WizardDeps): Wizard {
   return {
     step: () => step,
     stepNumber: () => {
+      if (step === "apply" || step === "done") {
+        return WIZARD_STEPS.length;
+      }
       const index = WIZARD_STEPS.indexOf(step);
-      return index === -1 ? WIZARD_STEPS.length : index + 1;
+      return index === -1 ? null : index + 1;
     },
     drafts,
     pairing,
@@ -685,6 +694,7 @@ export function createWizard(deps: WizardDeps): Wizard {
     pairingWaitSeconds: () => Math.round(uplinkWaitMs / 1000),
     // A box switches only with its certificate in place.
     certState: () => (switched ? "issued" : certState(status(), drafts.certProvider === "manual")),
+    pendingChallenge: () => (switched ? null : (status()?.cert?.pendingChallenge ?? null)),
     uplinkUp: () => status()?.uplink?.up === true,
     modeSwitched: () => switched,
     boxUrl: () => boxUrl(drafts.boxName, domain),
