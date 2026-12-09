@@ -189,6 +189,14 @@
     "running": false,
     "at": "2025-12-06T05:46:40Z"
   },
+  "display": {
+    "model": "waveshare-5in",
+    "screen": "operational",
+    "lastDrawnAt": "2025-12-06T05:06:40Z",
+    "qr": "shown",
+    "error": null,
+    "at": "2025-12-06T05:46:40Z"
+  },
   "lastApply": {
     "at": "2025-12-06T05:36:40Z",
     "items": [

@@ -28,6 +28,23 @@ export interface BoxConfig {
   updates?: { repository?: string };
   // Backups to the USB stick (P5-12): the backup key's public half and the retention.
   backups?: { recipient?: string; keepHours?: number; keepDays?: number; keepWeeks?: number };
+  // The e-paper panel (P5-13): which display is fitted (absent or `none`: no display) and
+  // whether a press of the button shows the staff wifi as a QR code (default true).
+  display?: { model?: DisplayModel; showWifiQr?: boolean };
+  // The UPS's power-loss pin (P5-13): a header GPIO, or null for a UPS without the signal.
+  power?: { lossGpio?: number | null };
+}
+
+export type DisplayModel = "none" | "waveshare-5in" | "waveshare-2in9-v2";
+
+// What the display's service last reported (P5-13).
+export interface DisplayBlock {
+  model: DisplayModel;
+  screen: "operational" | "setup" | "presence" | "powered_off" | "error" | null;
+  lastDrawnAt: string | null;
+  qr: "shown" | "off" | "too-long";
+  error?: string | null;
+  at?: string;
 }
 
 export type ApplyItemName =
@@ -234,6 +251,7 @@ export interface BoxStatus {
   cert?: CertBlock;
   update?: BoxUpdateStatus;
   backup?: BackupStatus;
+  display?: DisplayBlock;
   takeover?: TakeoverStatus;
   peers?: Peer[];
 }

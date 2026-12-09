@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+"""box-display: the box's e-paper panel (box_display.py beside this file). Installed as
+/usr/lib/bcentral/agent/box-display and run as root by box-display.service. It draws what
+status.json says on the display the configuration names — the box's name and wifi, the wifi's QR
+code for a minute after a press of the button, the last screen before a battery power-off — and
+idles on a box whose configuration names no display."""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import box_display  # noqa: E402  (the path above must come first)
+
+sys.exit(box_display.main(sys.argv[1:]))

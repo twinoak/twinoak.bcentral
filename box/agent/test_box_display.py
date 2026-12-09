@@ -1,0 +1,653 @@
+"""Unit tests for the box's e-paper panel (P5-13; python3 -m unittest, run by box/check.sh in the
+check container): the QR code's text and its size, every screen against a committed golden PBM
+on both displays, the refresh rule as a decision table, the service against fake files and a fake
+panel, and the two drivers' byte sequences against a fake bus.
+
+The pictures need Debian's python3-pil, python3-qrcode and fonts-dejavu-core (the check container
+has them, and zbarimg to read a code back); without them the picture tests are skipped, and
+box/check.sh fails on a skip.
+
+UPDATE_GOLDENS=1 rewrites box/agent/display-golden/ (then look at every changed picture)."""
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+
+import box_agent_config as config
+import box_display as display
+import box_epd
+import box_epd_waveshare_5in as epd5
+
+try:
+    import box_display_screens as screens
+    import box_epd_waveshare_2in9_v2 as epd29
+    from PIL import Image
+    PICTURES = os.path.exists(screens.FONT_BOLD)
+except ImportError:
+    screens = None
+    PICTURES = False
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+GOLDEN = os.path.join(HERE, "display-golden")
+NOW = 1_765_000_000.0  # 2025-12-06T05:46:40Z, 06:46 in Copenhagen
+SIZES = {"waveshare-5in": (960, 552), "waveshare-2in9-v2": (296, 128)}
+EXAMPLE = {
+    "association": {"name": "Grundejerforeningen Vestre Fælled", "boxName": "gvf"},
+    "wifi": {"ssid": "BCentral-GVF", "passphrase": "korrekt-hest-batteri-7"},
+    "uplink": {"kind": "wifi", "wifi": {"ssid": "Hjemmenet", "passphrase": "sommerhus2026"}},
+    "certificate": {"provider": "desec"},
+    "timezone": "Europe/Copenhagen",
+    "display": {"model": "waveshare-5in"},
+}
+
+
+def clock(unix: float) -> str:
+    """The tests' time zone: one hour east of UTC, whatever the machine's is."""
+    return time.strftime("%H:%M", time.gmtime(unix + 3600))
+
+
+def status_full() -> dict:
+    """The agent's golden status: an operational box on mains with its uplink up."""
+    with open(os.path.join(HERE, "golden", "status-full.json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def facts(status=None, cfg=EXAMPLE, pressed=None, fallback=False, now=NOW) -> dict:
+    return {"status": status_full() if status is None else status, "config": cfg, "now": now,
+            "pressedAt": pressed, "fallback": fallback, "domain": "bcentral.dk"}
+
+
+def on_battery(status: dict, percent=63, minutes=317) -> dict:
+    status["power"].update({"source": "battery", "percent": percent, "minutesLeft": minutes})
+    return status
+
+
+def scenarios() -> dict:
+    """Every screen as the facts that give it, by the golden file's name."""
+    low = on_battery(status_full(), 9, 25)
+    low["power"]["shutdown"] = {"at": "2025-12-06T05:46:40Z", "percent": 9, "reason": "battery at 9 %, below 10 %: clean power-off"}
+    worried = on_battery(status_full())
+    worried["uplink"]["up"] = False
+    worried["cert"]["daysLeft"] = 12
+    setup = status_full()
+    setup["mode"] = "setup"
+    fresh = {"mode": "setup", "at": "2025-12-06T05:46:40Z", "presence": {"open": False, "until": None}, "led": "setup"}
+    error = status_full()
+    next(i for i in error["interfaces"] if i["name"] == "eth0")["ipv4"] = "169.254.17.42"
+    long_cfg = {**EXAMPLE, "wifi": {"ssid": "Grundejerforeningen Vestre Faelled", "passphrase": "k" * 63}}
+    long_status = status_full()
+    long_status["ap"]["ssid"] = long_cfg["wifi"]["ssid"]
+    return {
+        "operational": facts(),
+        "operational-battery-cert-uplink": facts(worried),
+        "setup": facts(setup),
+        "setup-before-the-wizard": facts(fresh, cfg=None),
+        "presence": facts(pressed=NOW - 5),
+        "presence-qr-off": facts(cfg={**EXAMPLE, "display": {"model": "waveshare-5in", "showWifiQr": False}}, pressed=NOW - 5),
+        "presence-longest-wifi": facts(long_status, cfg=long_cfg, pressed=NOW - 5),
+        "powered-off": facts(low),
+        "error": facts(error, fallback=True),
+    }
+
+
+# --- the refresh rule ---------------------------------------------------------------------------------
+
+
+def screen(name: str, **more) -> dict:
+    return {"screen": name, **more}
+
+
+class RefreshRule(unittest.TestCase):
+    def test_the_decision_table(self):
+        a = screen("operational", title="gvf")
+        b = screen("operational", title="gvf", power="battery 65 %")
+        presence = screen("presence")
+        off = screen("powered_off")
+        minute = 60
+        table = [
+            # (the case, now, wanted, last drawn, when, draw?, the word)
+            ("nothing drawn yet", 0, a, None, None, True, "first"),
+            ("the same screen a second later", 1, a, a, 0, False, "same"),
+            ("the same screen after 23 h 59 min", 24 * 3600 - 60, a, a, 0, False, "same"),
+            ("the same screen after 24 h: once against ghosting", 24 * 3600, a, a, 0, True, "ghosting"),
+            ("another screen after 2 min 59 s", 3 * minute - 1, b, a, 0, False, "wait"),
+            ("another screen after 3 min", 3 * minute, b, a, 0, True, "changed"),
+            ("the presence screen does not wait", 1, presence, a, 0, True, "urgent"),
+            ("the presence screen again, unchanged", 30, presence, presence, 1, False, "same"),
+            ("back from the presence screen does not wait", 61, a, presence, 1, True, "urgent"),
+            ("the power-off screen does not wait", 1, off, a, 0, True, "urgent"),
+            ("the power-off screen over the presence screen", 2, off, presence, 1, True, "urgent"),
+            ("after the power-off screen nothing is drawn", 600, a, off, 0, False, "final"),
+            ("… not against ghosting either", 48 * 3600, off, off, 0, False, "final"),
+        ]
+        for label, mono, wanted, last, last_mono, draw, word in table:
+            self.assertEqual((draw, word), display.decide(float(mono), wanted, last, None if last_mono is None else float(last_mono)), label)
+
+    def test_the_numbers_are_the_tasks(self):
+        self.assertEqual(180, display.MIN_REFRESH_SECONDS)
+        self.assertEqual(86400, display.GHOSTING_SECONDS)
+        self.assertEqual(("presence", "powered_off"), display.URGENT_SCREENS)
+
+
+# --- the service against fake files and a fake panel ---------------------------------------------------
+
+
+class FakeFiles:
+    def __init__(self):
+        self.files = {}
+        self.writes = []
+
+    def read_text(self, path):
+        return self.files.get(path)
+
+    def exists(self, path):
+        return path in self.files
+
+    def write_text(self, path, text):
+        self.files[path] = text
+        self.writes.append(path)
+
+    def clock(self, unix):
+        return clock(unix)
+
+
+class FakePanel:
+    def __init__(self, size, fail=False):
+        self.size = size
+        self.calls = []
+        self.shown = []
+        self.fail = fail
+        self.bus = self
+
+    def init(self):
+        self.calls.append("init")
+        if self.fail:
+            raise box_epd.PanelError("BUSY stayed high for 30 s (is the display connected?)")
+
+    def show(self, image):
+        self.calls.append("show")
+        self.shown.append(image)
+
+    def sleep(self):
+        self.calls.append("sleep")
+
+    def close(self):
+        self.calls.append("close")
+
+
+@unittest.skipUnless(PICTURES, "python3-pil, python3-qrcode and fonts-dejavu-core are needed")
+class Service(unittest.TestCase):
+    def setUp(self):
+        self.files = FakeFiles()
+        self.panels = []
+        self.logs = []
+        self.broken = False
+
+        def drivers(model):
+            panel = FakePanel(SIZES[model], fail=self.broken)
+            self.panels.append((model, panel))
+            return panel
+
+        self.display = display.Display(files=self.files, drivers=drivers, log=self.logs.append)
+
+    def box(self, cfg=EXAMPLE, status=None):
+        self.files.files[display.APPLIED_JSON] = json.dumps(cfg)
+        self.files.files[display.STATUS_JSON] = json.dumps(status_full() if status is None else status)
+        # The golden status has the button pressed 100 s before NOW: the minute is over.
+        self.files.files[display.PRESENCE_FILE] = f"{int(NOW) - 100}\n"
+
+    def state(self):
+        return json.loads(self.files.files[display.STATE_JSON])
+
+    def test_without_a_model_the_service_idles_and_builds_no_driver(self):
+        for cfg in (None, {k: v for k, v in EXAMPLE.items() if k != "display"}, {**EXAMPLE, "display": {"model": "none"}}, {**EXAMPLE, "display": {"model": "a-television"}}):
+            self.setUp()
+            if cfg is not None:
+                self.box(cfg)
+            for second in range(5):
+                self.assertEqual("idle", self.display.tick(NOW + second, float(second)))
+            self.assertEqual([], self.panels, "no driver, so no pin and no SPI device")
+            self.assertEqual({"model": "none", "screen": None, "lastDrawnAt": None, "qr": "off", "error": None}, self.state())
+            self.assertEqual([display.STATE_JSON], self.files.writes, "the state is written when it changes, not every second")
+
+    def test_the_default_model_is_none(self):
+        self.assertEqual("none", display.model_of({}))
+        self.assertEqual("none", display.model_of(None))
+        self.assertEqual(config.DISPLAY_MODELS, display.MODELS)
+
+    def test_the_first_look_draws_then_the_same_screen_is_left_alone(self):
+        self.box()
+        self.assertEqual("drawn", self.display.tick(NOW, 0.0))
+        model, panel = self.panels[0]
+        self.assertEqual("waveshare-5in", model)
+        self.assertEqual(["init", "show", "sleep"], panel.calls)
+        self.assertEqual((960, 552), panel.shown[0].size)
+        self.assertEqual({"model": "waveshare-5in", "screen": "operational", "lastDrawnAt": "2025-12-06T05:46:40Z", "qr": "shown", "error": None}, self.state())
+        # A minute later the clock in the corner would say 06:47: that alone redraws nothing.
+        for second in range(1, 600):
+            self.assertEqual("same", self.display.tick(NOW + second, float(second)))
+        self.assertEqual(1, len(panel.shown))
+        self.assertEqual(1, len(self.panels), "one driver for the life of the service")
+
+    def test_a_change_waits_three_minutes_and_a_day_redraws_once(self):
+        self.box()
+        self.display.tick(NOW, 0.0)
+        self.box(status=on_battery(status_full()))
+        self.assertEqual("wait", self.display.tick(NOW + 10, 10.0))
+        self.assertEqual("wait", self.display.tick(NOW + 179, 179.0))
+        self.assertEqual("drawn", self.display.tick(NOW + 180, 180.0))
+        self.assertEqual("same", self.display.tick(NOW + 181, 181.0))
+        # The charge moves from 63 % to 64 %: both are "65 %" on the glass.
+        self.box(status=on_battery(status_full(), 64, 310))
+        self.assertEqual("same", self.display.tick(NOW + 400, 400.0))
+        self.assertEqual("same", self.display.tick(NOW + 180 + 86399, 180.0 + 86399))
+        self.assertEqual("drawn", self.display.tick(NOW + 180 + 86400, 180.0 + 86400))
+        self.assertEqual(3, len(self.panels[0][1].shown))
+
+    def test_a_press_shows_the_wifi_at_once_and_a_minute_later_the_screen_is_back(self):
+        self.box()
+        self.display.tick(NOW, 0.0)
+        self.files.files[display.PRESENCE_FILE] = f"{int(NOW) + 20}\n"
+        self.assertEqual("drawn", self.display.tick(NOW + 20, 20.0))
+        self.assertEqual("presence", self.state()["screen"])
+        self.assertEqual("same", self.display.tick(NOW + 79, 79.0))
+        self.assertEqual("drawn", self.display.tick(NOW + 80, 80.0), "60 s after the press, not 3 min after the drawing")
+        self.assertEqual("operational", self.state()["screen"])
+
+    def test_the_power_off_screen_is_the_last_one(self):
+        self.box()
+        self.display.tick(NOW, 0.0)
+        low = on_battery(status_full(), 9, 25)
+        low["power"]["shutdown"] = {"at": "2025-12-06T05:46:50Z", "percent": 9, "reason": "battery at 9 %, below 10 %: clean power-off"}
+        self.box(status=low)
+        self.assertEqual("drawn", self.display.tick(NOW + 11, 11.0), "at once: the box halts in 20 s")
+        self.assertEqual("powered_off", self.state()["screen"])
+        self.box()
+        self.files.files[display.PRESENCE_FILE] = f"{int(NOW) + 12}\n"
+        self.assertEqual("final", self.display.tick(NOW + 12, 12.0))
+        self.assertEqual("final", self.display.tick(NOW + 90000, 90000.0))
+        self.assertEqual(2, len(self.panels[0][1].shown))
+
+    def test_a_panel_that_does_not_answer_is_said_and_tried_again_after_three_minutes(self):
+        self.broken = True
+        self.box()
+        self.assertEqual("failed", self.display.tick(NOW, 0.0))
+        panel = self.panels[0][1]
+        self.assertEqual(["init", "close"], panel.calls, "what was opened is let go")
+        self.assertEqual({"model": "waveshare-5in", "screen": None, "lastDrawnAt": None, "qr": "shown",
+                          "error": "PanelError: BUSY stayed high for 30 s (is the display connected?)"}, self.state())
+        self.assertEqual("failed", self.display.tick(NOW + 1, 1.0))
+        self.assertEqual("failed", self.display.tick(NOW + 179, 179.0))
+        self.assertEqual(["init", "close"], panel.calls, "not every second")
+        self.assertEqual(1, len([line for line in self.logs if "did not take" in line]), "said once")
+        panel.fail = False
+        self.assertEqual("drawn", self.display.tick(NOW + 180, 180.0))
+        self.assertIsNone(self.state()["error"])
+
+    def test_before_the_agents_first_status_nothing_is_drawn(self):
+        self.files.files[display.APPLIED_JSON] = json.dumps(EXAMPLE)
+        self.assertEqual("waiting", self.display.tick(NOW, 0.0))
+        self.assertEqual([], self.panels[0][1].calls)
+
+    def test_another_model_is_another_glass(self):
+        self.box()
+        self.display.tick(NOW, 0.0)
+        self.box({**EXAMPLE, "display": {"model": "waveshare-2in9-v2"}})
+        self.assertEqual("drawn", self.display.tick(NOW + 1, 1.0), "nothing is known about what the new display shows")
+        self.assertEqual(["waveshare-5in", "waveshare-2in9-v2"], [model for model, _ in self.panels])
+        self.assertEqual((296, 128), self.panels[1][1].shown[0].size)
+
+
+# --- the QR code ---------------------------------------------------------------------------------------
+
+
+@unittest.skipUnless(PICTURES, "python3-pil, python3-qrcode and fonts-dejavu-core are needed")
+class WifiCode(unittest.TestCase):
+    def test_the_payload_and_its_escaping(self):
+        self.assertEqual("WIFI:T:WPA;S:BCentral-GVF;P:korrekt-hest-batteri-7;;", screens.wifi_qr_payload("BCentral-GVF", "korrekt-hest-batteri-7"))
+        # Each of the five characters the format escapes, in the name and in the passphrase. (The
+        # contract refuses some of them in an SSID or a passphrase; the escaping does not rely on it.)
+        cases = [
+            (";", "\\;"), (",", "\\,"), (":", "\\:"), ("\\", "\\\\"), ('"', '\\"'),
+        ]
+        for raw, escaped in cases:
+            self.assertEqual(f"WIFI:T:WPA;S:a{escaped}b;P:12345678;;", screens.wifi_qr_payload(f"a{raw}b", "12345678"), raw)
+            self.assertEqual(f"WIFI:T:WPA;S:net;P:1234{escaped}5678;;", screens.wifi_qr_payload("net", f"1234{raw}5678"), raw)
+        self.assertEqual('WIFI:T:WPA;S:Caf\\: 4\\,5;P:\\"a\\:b\\,c\\"x1;;', screens.wifi_qr_payload("Caf: 4,5", '"a:b,c"x1'))
+        # Nothing else is touched: a space, a dash, a letter outside ASCII.
+        self.assertEqual("WIFI:T:WPA;S:Vestre Fælled;P:kaffe og kage 9;;", screens.wifi_qr_payload("Vestre Fælled", "kaffe og kage 9"))
+
+    def sized(self, ssid, passphrase, model):
+        modules = screens.qr_modules(screens.wifi_qr_payload(ssid, passphrase))
+        return len(modules), screens.qr_module_px(len(modules), SIZES[model][1])
+
+    def test_the_size_table(self):
+        # The staff wifi "BCentral-GVF" (12 characters) with a passphrase of 8, 24, 40 and 63:
+        # (modules a side, pixels a module) — None: no code, the name alone.
+        table = {
+            ("waveshare-5in", 8): (29, 10), ("waveshare-5in", 24): (33, 10), ("waveshare-5in", 40): (37, 10), ("waveshare-5in", 63): (41, 10),
+            ("waveshare-2in9-v2", 8): (29, 2), ("waveshare-2in9-v2", 24): (33, 2), ("waveshare-2in9-v2", 40): (37, 2), ("waveshare-2in9-v2", 63): (41, None),
+        }
+        for (model, length), expected in table.items():
+            self.assertEqual(expected, self.sized("BCentral-GVF", "k" * length, model), (model, length))
+
+    def test_the_module_rule(self):
+        # At most 10 px; the code and its 4-module quiet zone in the height less 32 px.
+        self.assertEqual(10, screens.qr_module_px(21, 552))
+        self.assertEqual(10, screens.qr_module_px(44, 552), "52 modules with the quiet zone: 520 px")
+        self.assertEqual(9, screens.qr_module_px(45, 552))
+        self.assertEqual(2, screens.qr_module_px(40, 128), "48 modules in 96 px")
+        self.assertIsNone(screens.qr_module_px(41, 128), "49 modules in 96 px is under 2 px")
+
+    def test_every_valid_wifi_fits_the_large_display_at_8_px_or_more(self):
+        # 32 characters of name, 63 of passphrase; then the same with every character one the
+        # format escapes (a name may hold `,` and `:`, a passphrase `,`, `:` and `"`).
+        modules, px = self.sized("N" * 32, "k" * 63, "waveshare-5in")
+        self.assertGreaterEqual(px, 8)
+        modules, px = self.sized("," * 32, ":" * 63, "waveshare-5in")
+        self.assertGreaterEqual(px, 8)
+        self.assertLessEqual((modules + 8) * px, 520)
+
+    def test_a_press_says_shown_off_or_too_long(self):
+        large, small = SIZES["waveshare-5in"], SIZES["waveshare-2in9-v2"]
+        self.assertEqual("shown", screens.wifi_qr(EXAMPLE, "BCentral-GVF", large)[0])
+        self.assertEqual("shown", screens.wifi_qr(EXAMPLE, "BCentral-GVF", small)[0])
+        long_cfg = {**EXAMPLE, "wifi": {"ssid": "BCentral-GVF", "passphrase": "k" * 63}}
+        self.assertEqual("shown", screens.wifi_qr(long_cfg, "BCentral-GVF", large)[0])
+        self.assertEqual(("too-long", None, None), screens.wifi_qr(long_cfg, "BCentral-GVF", small))
+        self.assertEqual("off", screens.wifi_qr({**EXAMPLE, "display": {"showWifiQr": False}}, "BCentral-GVF", large)[0])
+        self.assertEqual("off", screens.wifi_qr(None, "BCentral-setup", large)[0], "nothing applied: no staff wifi")
+        self.assertEqual("off", screens.wifi_qr(EXAMPLE, "BCentral-setup", large)[0], "the setup AP is on the air, not the staff wifi")
+        self.assertEqual(config.DISPLAY_QR_STATES, screens.QR_STATES)
+
+    @unittest.skipUnless(shutil.which("zbarimg"), "zbarimg (zbar-tools) is needed")
+    def test_a_phone_would_read_the_code_off_both_displays(self):
+        for model, size in SIZES.items():
+            content = screens.content(facts(pressed=NOW - 5), size, clock)
+            image = screens.render(content, size, clock(NOW))
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "presence.pbm")
+                with open(path, "wb") as f:
+                    f.write(screens.pbm(image))
+                # The 2 px modules of the small display are enlarged as a camera close to it would see them.
+                if size[1] < 400:
+                    Image.open(path).resize((size[0] * 4, size[1] * 4), Image.Resampling.NEAREST).save(path)
+                read = subprocess.run(["zbarimg", "--quiet", "--raw", path], capture_output=True, text=True, check=False)
+            self.assertEqual("WIFI:T:WPA;S:BCentral-GVF;P:korrekt-hest-batteri-7;;\n", read.stdout, model + ": " + read.stderr)
+
+
+# --- the screens ------------------------------------------------------------------------------------------
+
+
+def golden(name: str, actual: bytes) -> bytes:
+    path = os.path.join(GOLDEN, name)
+    if os.environ.get("UPDATE_GOLDENS") == "1":
+        os.makedirs(GOLDEN, exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(actual)
+    with open(path, "rb") as f:
+        return f.read()
+
+
+@unittest.skipUnless(PICTURES, "python3-pil, python3-qrcode and fonts-dejavu-core are needed")
+class Screens(unittest.TestCase):
+    def test_every_screen_on_both_displays_is_its_golden_picture(self):
+        for model, size in SIZES.items():
+            for name, given in scenarios().items():
+                content = screens.content(given, size, clock)
+                image = screens.render(content, size, clock(NOW))
+                self.assertEqual(size, image.size)
+                self.assertEqual("1", image.mode)
+                actual = screens.pbm(image)
+                self.assertTrue(golden(f"{model}-{name}.pbm", actual) == actual, f"{model}-{name}.pbm differs (UPDATE_GOLDENS=1 writes it; look at it)")
+
+    def test_the_screen_the_facts_ask_for(self):
+        chosen = {name: screens.choose(given) for name, given in scenarios().items()}
+        self.assertEqual({
+            "operational": "operational", "operational-battery-cert-uplink": "operational", "setup": "setup", "setup-before-the-wizard": "setup",
+            "presence": "presence", "presence-qr-off": "presence", "presence-longest-wifi": "presence", "powered-off": "powered_off", "error": "error",
+        }, chosen)
+        self.assertEqual(set(screens.SCREENS), set(chosen.values()))
+        self.assertEqual(config.DISPLAY_SCREENS, screens.SCREENS)
+        # The order: the power-off over everything; the error over a press; a press over the mode.
+        low = scenarios()["powered-off"]
+        self.assertEqual("powered_off", screens.choose({**low, "fallback": True, "pressedAt": NOW - 1}))
+        self.assertEqual("error", screens.choose(facts(fallback=True, pressed=NOW - 1)))
+        self.assertEqual("presence", screens.choose({**scenarios()["setup"], "pressedAt": NOW - 1}))
+        # The press shows for 60 s; the golden status's press was 100 s ago.
+        self.assertEqual("presence", screens.choose(facts(pressed=NOW - 59)))
+        self.assertEqual("operational", screens.choose(facts(pressed=NOW - 60)))
+        self.assertEqual("operational", screens.choose(facts(pressed=NOW + 5)), "a press in the future (the clock stepped back) shows nothing")
+
+    def test_what_the_operational_screen_says(self):
+        size = SIZES["waveshare-5in"]
+        plain = screens.content(scenarios()["operational"], size, clock)
+        self.assertEqual("gvf", plain["title"])
+        self.assertEqual([["text", "url", "https://gvf.box.bcentral.dk"], ["pair", "wifi", "Wifi", "BCentral-GVF"], ["pair", "power", "Power", "mains"], ["pair", "uplink", "Internet", "up"]], plain["rows"])
+        worried = screens.content(scenarios()["operational-battery-cert-uplink"], size, clock)
+        self.assertEqual([["pair", "power", "Power", "battery 65 %, about 5 h"], ["pair", "uplink", "Internet", "down"], ["pair", "cert", "Certificate", "12 days left"]], worried["rows"][2:])
+        # 14 days left is not under 14; a box with no uplink configured has no uplink line.
+        calm = status_full()
+        calm["cert"]["daysLeft"] = 14
+        calm["uplink"]["kind"] = "none"
+        self.assertEqual(["url", "wifi", "power"], [row[1] for row in screens.content(facts(calm), size, clock)["rows"]])
+
+    def test_the_rounding_keeps_the_screen_still(self):
+        self.assertEqual([60, 65, 65, 65, 65, 65, 70], [screens.round_percent(p) for p in (62.4, 62.5, 63, 65, 66.9, 67.4, 67.5)])
+        self.assertEqual("about 5 h", screens.about_left(317))
+        self.assertEqual("about 5 h", screens.about_left(359))
+        self.assertEqual("about 2 h", screens.about_left(120))
+        self.assertEqual("about 1 h 50 min", screens.about_left(119))
+        self.assertEqual("about 1 h", screens.about_left(60))
+        self.assertEqual("about 50 min", screens.about_left(59))
+        self.assertEqual("under 10 min", screens.about_left(9))
+        self.assertIsNone(screens.about_left(None))
+        size = SIZES["waveshare-5in"]
+        # On mains the charge is not on the screen at all: a charging battery redraws nothing.
+        a = status_full()
+        b = status_full()
+        b["power"]["percent"] = 40
+        self.assertEqual(screens.content(facts(a), size, clock), screens.content(facts(b), size, clock))
+        # On the battery 67 % and 63 %, 5 h 17 min and 5 h 10 min are one screen; a minute later too.
+        first = screens.content(facts(on_battery(status_full(), 67, 317)), size, clock)
+        second = screens.content(facts(on_battery(status_full(), 63, 310), now=NOW + 60), size, clock)
+        self.assertEqual(first, second)
+
+    def test_no_screen_spells_a_passphrase(self):
+        secrets = ("korrekt-hest-batteri-7", "k" * 63, "sommerhus2026", "bcentral-setup")
+        for model, size in SIZES.items():
+            for name, given in scenarios().items():
+                content = screens.content(given, size, clock)
+                words = json.dumps({key: value for key, value in content.items() if key != "qr"}, ensure_ascii=False)
+                for secret in secrets:
+                    self.assertNotIn(secret, words, f"{model} {name}")
+                if content["qr"] is not None:
+                    self.assertEqual("presence", content["screen"], "the code is on the presence screen only")
+        self.assertIsNone(screens.content(scenarios()["presence-qr-off"], SIZES["waveshare-5in"], clock)["qr"])
+        self.assertIsNone(screens.content(scenarios()["setup-before-the-wizard"] | {"pressedAt": NOW - 1}, SIZES["waveshare-5in"], clock)["qr"], "the setup passphrase is never a code")
+
+    def test_the_power_off_screen_says_when_and_what_to_do(self):
+        content = screens.content(scenarios()["powered-off"], SIZES["waveshare-5in"], clock)
+        self.assertEqual("Switched off 06:46", content["title"])
+        self.assertEqual(["Battery empty.", "Connect power; press the button to start."], [row[2] for row in content["rows"]])
+        self.assertFalse(content["clock"], "its time is the time it was switched off")
+
+    def test_the_name_is_14_mm_high_on_the_large_display(self):
+        # 960 px over 110.6 mm of glass; the tall letters of the title at its largest size.
+        px_per_mm = 960 / 110.6
+        left, top, right, bottom = screens.font(True, screens.LARGE.title[0]).getbbox("b")
+        self.assertGreaterEqual((bottom - top) / px_per_mm, 14.0)
+        # "gvf" is drawn at that size; a name too wide for it steps down, never under the smallest.
+        image = screens.render(screens.content(scenarios()["operational"], (960, 552), clock), (960, 552), "06:46")
+        rows = [y for y in range(552) if any(image.getpixel((x, y)) == 0 for x in range(16, 400))]
+        self.assertGreaterEqual(rows[0], 16)
+        self.assertEqual(4, len(screens.LARGE.title))
+        self.assertEqual(72, screens.LARGE.title[-1])
+
+    def test_what_does_not_fit_the_small_display_is_left_out_in_order(self):
+        size = SIZES["waveshare-2in9-v2"]
+        content = screens.content(scenarios()["operational-battery-cert-uplink"], size, clock)
+        self.assertEqual(["url", "wifi", "power", "uplink", "cert"], [row[1] for row in content["rows"]])
+        self.assertEqual(["url", "uplink", "wifi"], content["drop"])
+        # Five rows of 18 px under a 36 px title do not fit 128 px less the 16 px strip: the
+        # address goes first, and the picture without it is the golden one.
+        without = dict(content, rows=[row for row in content["rows"] if row[1] != "url"])
+        self.assertEqual(screens.pbm(screens.render(content, size, "06:46")), screens.pbm(screens.render(without, size, "06:46")))
+        with_all = dict(content, drop=[])
+        self.assertNotEqual(screens.pbm(screens.render(content, size, "06:46")), screens.pbm(screens.render(with_all, size, "06:46")))
+
+
+# --- the drivers against a fake bus -----------------------------------------------------------------------
+
+
+class FakeBus:
+    """What a driver does to the wires, in order."""
+
+    def __init__(self):
+        self.log = []
+
+    def open(self):
+        self.log.append(("open",))
+
+    def close(self):
+        self.log.append(("close",))
+
+    def reset(self, high_ms, low_ms, after_ms):
+        self.log.append(("reset", high_ms, low_ms, after_ms))
+
+    def command(self, byte):
+        self.log.append(("command", byte))
+
+    def data(self, values):
+        self.log.append(("data", bytes(values)))
+
+    def wait_idle(self):
+        self.log.append(("wait",))
+
+    def sleep_ms(self, ms):
+        self.log.append(("sleep", ms))
+
+    def frames(self):
+        """The log as (command, its data bytes) pairs, the waits and the rest between them."""
+        out = []
+        for entry in self.log:
+            if entry[0] == "command":
+                out.append([entry[1], b""])
+            elif entry[0] == "data":
+                out[-1][1] += entry[1]
+            else:
+                out.append(entry)
+        return [tuple(e) if isinstance(e, list) else e for e in out]
+
+
+class Drivers(unittest.TestCase):
+    def test_the_wires_are_the_enclosures(self):
+        self.assertEqual((17, 25, 24, 18), (box_epd.PIN_RST, box_epd.PIN_DC, box_epd.PIN_BUSY, box_epd.PIN_PWR))
+        self.assertEqual((0, 0), (box_epd.SPI_BUS, box_epd.SPI_DEVICE))
+        self.assertEqual("pinctrl-rp1", box_epd.GPIO_CHIP_LABEL)
+        for pin in (box_epd.PIN_RST, box_epd.PIN_DC, box_epd.PIN_BUSY, box_epd.PIN_PWR, 8, 10, 11, 13):
+            self.assertIn(pin, config.GPIO_RESERVED, "never offered as the power-loss pin")
+
+    def test_the_5_inch_init_is_the_reference_sequence(self):
+        bus = FakeBus()
+        panel = epd5.Panel(bus)
+        self.assertEqual((960, 552), panel.size)
+        panel.init()
+        self.assertEqual([
+            ("open",), ("reset", 20, 2, 20), ("wait",),
+            (0x12, b""), ("wait",),
+            (0x18, bytes([0x80])),
+            (0x0C, bytes([0xAE, 0xC7, 0xC3, 0xC0, 0x80])),
+            (0x01, bytes([0x27, 0x02, 0x02])),
+            (0x11, bytes([0x01])),
+            (0x44, bytes([0x00, 0x00, 0xBF, 0x03])),
+            (0x45, bytes([0x27, 0x02, 0x00, 0x00])),
+            (0x4E, bytes([0x00, 0x00])),
+            (0x4F, bytes([0x00, 0x00])),
+            ("wait",),
+            (0x3C, bytes([0x01])),
+        ], bus.frames())
+        # Each parameter is a transfer of its own, as the reference sends them.
+        self.assertIn(("data", bytes([0xAE])), bus.log)
+
+    @unittest.skipUnless(PICTURES, "python3-pil is needed")
+    def test_the_5_inch_shows_one_bit_a_pixel_and_sleeps(self):
+        bus = FakeBus()
+        panel = epd5.Panel(bus)
+        image = Image.new("1", (960, 552), 1)
+        image.putpixel((0, 0), 0)
+        image.putpixel((959, 551), 0)
+        panel.show(image)
+        frames = bus.frames()
+        self.assertEqual(0x24, frames[0][0])
+        ram = frames[0][1]
+        self.assertEqual(960 * 552 // 8, len(ram))
+        self.assertEqual((0x7F, 0xFE), (ram[0], ram[-1]), "black is a 0 bit; the first pixel is the top bit of the first byte")
+        self.assertEqual(ram.count(0xFF), len(ram) - 2)
+        self.assertEqual([(0x22, bytes([0xF7])), (0x20, b""), ("wait",)], frames[1:])
+        self.assertEqual(1, len([e for e in bus.log if e[0] == "data" and len(e[1]) > 1]), "the picture is one transfer")
+        bus.log.clear()
+        panel.sleep()
+        self.assertEqual([(0x10, bytes([0x01])), ("sleep", 2000), ("close",)], bus.frames())
+        with self.assertRaises(ValueError):
+            panel.show(Image.new("1", (296, 128), 1))
+
+    @unittest.skipUnless(PICTURES, "python3-pil is needed")
+    def test_the_2_9_inch_init_is_the_reference_sequence_with_its_waveform(self):
+        bus = FakeBus()
+        panel = epd29.Panel(bus)
+        self.assertEqual((296, 128), panel.size)
+        panel.init()
+        lut = bytes(epd29.WS_20_30)
+        self.assertEqual(159, len(lut))
+        self.assertEqual([
+            ("open",), ("reset", 50, 2, 50), ("wait",),
+            (0x12, b""), ("wait",),
+            (0x01, bytes([0x27, 0x01, 0x00])),
+            (0x11, bytes([0x03])),
+            (0x44, bytes([0x00, 0x0F])),
+            (0x45, bytes([0x00, 0x00, 0x27, 0x01])),
+            (0x21, bytes([0x00, 0x80])),
+            (0x4E, bytes([0x00])),
+            (0x4F, bytes([0x00, 0x00])),
+            ("wait",),
+            (0x32, lut[:153]), ("wait",),
+            (0x3F, bytes([0x22])),
+            (0x03, bytes([0x17])),
+            (0x04, bytes([0x41, 0x00, 0x32])),
+            (0x2C, bytes([0x36])),
+        ], bus.frames())
+        # The table as the reference file has it (its SHA-256, taken when it was copied).
+        import hashlib
+        self.assertEqual("4c4da91aa687006729d01d0fc2289c5d4767bf8608c40d3ce9befba42d9f5d53", hashlib.sha256(lut).hexdigest())
+
+    @unittest.skipUnless(PICTURES, "python3-pil is needed")
+    def test_the_2_9_inch_turns_the_lying_picture_upright(self):
+        bus = FakeBus()
+        panel = epd29.Panel(bus)
+        image = Image.new("1", (296, 128), 1)
+        # The reference getbuffer: a pixel at x, y of the lying picture is at y, 295 − x upright.
+        image.putpixel((0, 0), 0)      # → (0, 295): the last row, the first bit
+        image.putpixel((295, 127), 0)  # → (127, 0): the first row, the last bit
+        image.putpixel((10, 3), 0)     # → (3, 285)
+        panel.show(image)
+        frames = bus.frames()
+        ram = frames[0][1]
+        self.assertEqual((0x24, 128 * 296 // 8), (frames[0][0], len(ram)))
+        row = 128 // 8
+        self.assertEqual(0x7F, ram[295 * row])
+        self.assertEqual(0xFE, ram[row - 1])
+        self.assertEqual(0xEF, ram[285 * row])
+        self.assertEqual(ram.count(0xFF), len(ram) - 3)
+        self.assertEqual([(0x22, bytes([0xC7])), (0x20, b""), ("wait",)], frames[1:])
+        bus.log.clear()
+        panel.sleep()
+        self.assertEqual([(0x10, bytes([0x01])), ("sleep", 2000), ("close",)], bus.frames())
+
+
+if __name__ == "__main__":
+    unittest.main()

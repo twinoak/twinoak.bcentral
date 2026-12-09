@@ -14,6 +14,7 @@
   import { t, language } from "../i18n/index.svelte.ts";
   import {
     CERT_PROVIDERS,
+    DISPLAY_MODELS,
     UPLINK_KINDS,
     boxUrl,
     checkAssociation,
@@ -782,7 +783,7 @@
         {@render applyActions("certificate")}
       </form>
 
-      <!-- Time zone and SSH -->
+      <!-- Time zone, SSH and the display (P5-13) -->
       <form
         class="card section"
         onsubmit={(event) => {
@@ -832,6 +833,24 @@
                 ><Icon name="warning" />{faultText(faults.system, "sshKey")}</span
               >
             {/if}
+          </div>
+        {/if}
+        <div class="field">
+          <label for="box-display-model">{t("box.card.display")}</label>
+          <select id="box-display-model" bind:value={drafts.displayModel}>
+            {#each DISPLAY_MODELS as model (model)}
+              <option value={model}>{t(`box.display.model.${model}`)}</option>
+            {/each}
+          </select>
+          <span class="field-help">{t("box.card.displayHelp")}</span>
+        </div>
+        {#if drafts.displayModel !== "none"}
+          <div class="field">
+            <label class="check">
+              <input type="checkbox" bind:checked={drafts.displayShowWifiQr} />
+              {t("box.card.displayQr")}
+            </label>
+            <span class="field-help">{t("box.card.displayQrHelp")}</span>
           </div>
         {/if}
         {@render applyActions("system")}

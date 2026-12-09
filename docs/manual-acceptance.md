@@ -277,6 +277,35 @@ section 14, which ends the box.
       `multi-user.target` never comes). Record: whether the watchdog resets it, or it needs the
       power button.
 
+## 16. The panel: display, LED and the power-loss pin (P5-13)
+
+Needs the box in its enclosure: the X1202 under the Pi with its four cells, the 5" e-paper
+display on its 9-pin lead, the panel LED on GPIO13 and the button on J2. Settings → Box →
+*Display in the lid* → Waveshare 5 inch, Apply. Photograph every screen.
+
+- [ ] [P5-13] `gpiodetect`, `gpioget --numeric -c <the pinctrl-rp1 chip> 6` with the charger in
+      and out. Record: the chip's name, 1 with power and 0 without (the pin and its polarity
+      were read from Geekworm's scripts, not measured).
+- [ ] [P5-13] After boot. Record: the operational screen — name, address, wifi, power, the
+      time of drawing — the seconds the refresh takes, and which way up the picture is in the
+      lid.
+- [ ] [P5-13] A press of the button. Record: the wifi's QR code within a few seconds; an
+      iPhone and an Android phone each join from it; the normal screen is back after 60 s.
+- [ ] [P5-13] The panel LED beside the ACT LED through setup, presence and operational.
+      Record: the same pattern on both, and that the LED is off (not glowing) before the
+      service starts.
+- [ ] [P5-13] Pull the charger; put it back. Record: `power.source` on the status page is
+      `battery` within 2 s and `mains` within 2 s, and the display follows within 3 minutes.
+- [ ] [P5-13] Run the battery down to the power-off charge (or set `BOX_POWER_OFF_PERCENT` high
+      in `/data/box/agent.env`). Record: the "Switched off" screen is on the glass before the
+      box halts and stays there; with power back, a press on the button starts the box.
+- [ ] [P5-13] The display unplugged, the model still set. Record: `display.error` on
+      `/box/status` after 30 s, and that the box is otherwise untouched.
+- [ ] [P5-13] The 2.9" module instead (model *Waveshare 2.9 inch*). Record: the reduced
+      screen, and that the QR code of the kit's real passphrase scans (or says `too-long`).
+- [ ] [P5-13] The X1202's wiki on charge control. Record: which level on GPIO 16 stops the
+      charge, and that the box leaving the pin alone leaves the cells charging.
+
 ## 14. Last of all: the lost box
 
 - [ ] [P4-11] On the workstation, with `lego` installed: `deploy/box-remove.sh test`.

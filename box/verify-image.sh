@@ -11,6 +11,8 @@
 #     `data`, by partition label), autoboot.txt naming slot a, the command line (the slot's root
 #     by label, the overlay root, the regulatory domain, no first-boot root resize) and
 #     config.txt's include; the pinned cosign and the update units;
+#   - the panel (P5-13): SPI and the panel LED's overlay in bcentral.txt, the overlay's file, the
+#     display service with its Debian packages, gpioget for the power-loss pin;
 #   - the box's packages present with their versions, and what Pi OS Lite ships that the box must
 #     not run absent (cloud-init, Raspberry Pi Connect; netplan present but with no YAML);
 #   - the box's units enabled, trixie's first-boot root growth not, the hub archive baked in;
@@ -42,7 +44,7 @@ EXPECTED_CODENAME=trixie
 EXPECTED_KERNEL='6\.18\.'
 # `uname -r` on a Pi 5 and on the Pi 4 line: Raspberry Pi's two arm64 kernel packages.
 EXPECTED_FLAVOURS=(rpi-2712 rpi-v8)
-PRESENT=(docker-ce docker-ce-cli containerd.io docker-compose-plugin hostapd dnsmasq nftables iptables caddy chrony network-manager modemmanager lego overlayroot firmware-realtek firmware-mediatek iw wireless-regdb raspi-config raspi-firmware rpi-eeprom python3 openssl nvme-cli age)
+PRESENT=(docker-ce docker-ce-cli containerd.io docker-compose-plugin hostapd dnsmasq nftables iptables caddy chrony network-manager modemmanager lego overlayroot firmware-realtek firmware-mediatek iw wireless-regdb raspi-config raspi-firmware rpi-eeprom python3 openssl nvme-cli age gpiod python3-spidev python3-libgpiod python3-pil python3-qrcode fonts-dejavu-core)
 ABSENT=(cloud-init rpi-cloud-init-mods rpi-connect-lite rpi-connect dphys-swapfile raspberrypi-net-mods rpi-usb-gadget)
 # The pins, read from the script that applies them (one place to move a pin).
 pin() {
@@ -57,7 +59,7 @@ if [ -z "$PIN_DOCKER_CE" ] || [ -z "$PIN_COMPOSE" ] || [ -z "$PIN_KERNEL" ] || [
 	echo "verify-image: could not read the pins from $BOX/provision.sh" >&2
 	exit 1
 fi
-ENABLED=(box-data box-firstboot box-hub-image box-hub box-hostapd box-uplink box-docker-forward box-led box-presence box-agent box-update-commit nftables dnsmasq caddy docker chrony NetworkManager ModemManager)
+ENABLED=(box-data box-firstboot box-hub-image box-hub box-hostapd box-uplink box-docker-forward box-led box-presence box-agent box-display box-update-commit nftables dnsmasq caddy docker chrony NetworkManager ModemManager)
 
 failed=0
 pass() { printf '  ok   %s\n' "$1"; }
@@ -178,6 +180,10 @@ if [ "$(BOX_SLOT_CMDLINE="$CMDLINE" bash "$BOX/bin/box-slot" current)" = a ]; th
 absent_check "cmdline: no first-boot root resize (trixie's resize word removed)" '(^| )resize( |$)' "$CMDLINE"
 grep_check "config.txt includes bcentral.txt" '^include bcentral\.txt$' "$MNT/boot/firmware/config.txt"
 grep_check "bcentral.txt: onboard wifi off" '^dtoverlay=disable-wifi$' "$MNT/boot/firmware/bcentral.txt"
+# The panel (P5-13): SPI for the display, the panel LED's overlay with its file on the partition.
+grep_check "bcentral.txt: SPI on (the e-paper display)" '^dtparam=spi=on$' "$MNT/boot/firmware/bcentral.txt"
+grep_check "bcentral.txt: the panel LED on GPIO13" '^dtoverlay=gpio-led,gpio=13,label=bcentral-panel$' "$MNT/boot/firmware/bcentral.txt"
+if [ -f "$MNT/boot/firmware/overlays/gpio-led.dtbo" ]; then pass "overlays/gpio-led.dtbo is on the boot partition"; else fail "overlays/gpio-led.dtbo missing from the boot partition"; fi
 grep_check "fstab: the data partition by label" '^LABEL=data  /data  ext4' "$MNT/etc/fstab"
 grep_check "fstab: the root by the slot's partition label" '^PARTLABEL=root-a[[:space:]]+/[[:space:]]' "$MNT/etc/fstab"
 grep_check "fstab: the boot partition by the slot's partition label" '^PARTLABEL=boot-a[[:space:]]+/boot/firmware[[:space:]]' "$MNT/etc/fstab"
@@ -227,7 +233,10 @@ echo "the box's files and units"
 for f in /etc/bcentral/image.env /var/lib/bcentral/hub-image.tar /etc/nftables.conf /etc/dnsmasq.conf /etc/bcentral/hostapd/hostapd-setup.conf /etc/rpi/swap.conf.d/bcentral.conf /etc/udev/rules.d/70-bcentral-wifi.rules /usr/lib/bcentral/agent/box-agent \
 	/usr/lib/bcentral/agent/box-update /usr/lib/bcentral/agent/box_update.py /usr/lib/bcentral/box-slot /usr/lib/bcentral/box-update-commit /usr/lib/bcentral/cosign \
 	/etc/systemd/system/box-update.service /etc/systemd/system/box-update-check.service \
-	/usr/lib/bcentral/agent/box-backup /usr/lib/bcentral/agent/box_backup.py /etc/systemd/system/box-backup.service /etc/systemd/system/box-backup.timer /usr/bin/age /usr/bin/age-keygen; do
+	/usr/lib/bcentral/agent/box-backup /usr/lib/bcentral/agent/box_backup.py /etc/systemd/system/box-backup.service /etc/systemd/system/box-backup.timer /usr/bin/age /usr/bin/age-keygen \
+	/usr/lib/bcentral/agent/box-display /usr/lib/bcentral/agent/box_display.py /usr/lib/bcentral/agent/box_display_screens.py /usr/lib/bcentral/agent/box_epd.py \
+	/usr/lib/bcentral/agent/box_epd_waveshare_5in.py /usr/lib/bcentral/agent/box_epd_waveshare_2in9_v2.py /etc/systemd/system/box-display.service \
+	/usr/bin/gpioget /usr/bin/gpiodetect /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf; do
 	if [ -e "$MNT$f" ]; then pass "$f"; else fail "$f missing"; fi
 done
 grep_check "image.env: the version" '^BOX_IMAGE_VERSION=' "$MNT/etc/bcentral/image.env"

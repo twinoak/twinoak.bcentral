@@ -3447,6 +3447,39 @@ components:
               maximum: 520
               default: 52
           additionalProperties: false
+        display:
+          type: object
+          description: |
+            The e-paper panel in the lid (P5-13). `model` names the display that is fitted;
+            without the block, or with `none`, the box has no display and its service touches
+            no pin. `showWifiQr`: a press of the box's button shows the staff wifi as a QR
+            code for 60 seconds (the name and the passphrase — what is on the kit card, shown
+            to whoever stands at the box). The display never shows a vouching or enrolment
+            code, and never spells the passphrase out.
+          properties:
+            model:
+              type: string
+              enum: [none, waveshare-5in, waveshare-2in9-v2]
+              default: none
+            showWifiQr:
+              type: boolean
+              default: true
+          additionalProperties: false
+        power:
+          type: object
+          description: |
+            The UPS's power-loss signal (P5-13). `lossGpio` is the GPIO of the 40-pin header
+            that the UPS holds high while its input has power and low when it is lost;
+            `power.source` in the status is then that pin's reading. `null` says the UPS has
+            no such signal (the first build's DFRobot HAT): mains or battery is told from the
+            charge's trend, as before P5-13. Without the block the image's default applies
+            (GPIO 6, the Geekworm X1202). The agent refuses a pin the box uses itself.
+          properties:
+            lossGpio:
+              type: ["integer", "null"]
+              minimum: 0
+              maximum: 27
+          additionalProperties: false
       required: [association, wifi, uplink, certificate, timezone]
       additionalProperties: false
 
@@ -3473,10 +3506,12 @@ components:
         `uplink.scan` and `power.history` by P4-18; `interfaces[].driver` by P4-19; the `time`
         block's GNSS fields by P4-15) is named here and nothing else is allowed, so a field the
         agent adds is added here in the same commit (the hub's tests read the agent's golden
-        `status-full.json` through this shape). `power.source` is `battery` while the charge
-        has fallen over the agent's last samples and `mains` otherwise (the HAT reports no
-        charger state; P4-09's discharge rule). P5-05 added `led`, the uplink's three
-        `reconcile…` fields and `system.swapBytes`.
+        `status-full.json` through this shape). `power.source` is the UPS's power-loss pin
+        where one is configured (P5-13; `BoxConfig.power.lossGpio`): `mains` while the pin is
+        high, `battery` when it is low. Without a pin it is `battery` while the charge has
+        fallen over the agent's last samples and `mains` otherwise (P4-09's discharge rule).
+        P5-05 added `led`, the uplink's three `reconcile…` fields and `system.swapBytes`;
+        P5-13 added `display`.
       properties:
         mode:
           $ref: "#/components/schemas/HubMode"
@@ -3819,6 +3854,39 @@ components:
           $ref: "#/components/schemas/BoxUpdateStatus"
         backup:
           $ref: "#/components/schemas/BackupStatus"
+        display:
+          type: object
+          description: |
+            The e-paper panel as its service last reported it (P5-13). Absent before the
+            service has run. `screen` is what is on the glass (null: nothing was drawn, or the
+            model is `none`); the glass keeps its last picture without power, so
+            `powered_off` is what a box that halted on an empty battery still shows. `qr`
+            says what a press of the button shows of the staff wifi: `shown` (the QR code),
+            `off` (`showWifiQr` is false, or there is no staff wifi yet) or `too-long` (the
+            code would be too small to scan on this display; the name is shown without it).
+            `error` is the panel's last failure (it did not answer; the service tries again
+            after three minutes), null while it works.
+          properties:
+            model:
+              type: string
+              enum: [none, waveshare-5in, waveshare-2in9-v2]
+            screen:
+              type: ["string", "null"]
+              enum: [operational, setup, presence, powered_off, error, null]
+            lastDrawnAt:
+              type: ["string", "null"]
+              format: date-time
+            qr:
+              type: string
+              enum: [shown, off, too-long]
+            error:
+              type: ["string", "null"]
+              maxLength: 300
+            at:
+              type: string
+              format: date-time
+          required: [model, screen, lastDrawnAt, qr]
+          additionalProperties: false
         takeover:
           $ref: "#/components/schemas/TakeoverStatus"
         peers:

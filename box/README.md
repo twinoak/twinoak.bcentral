@@ -85,7 +85,9 @@ reconcileCount`, with `reconciledAt` and `reconcileReason`, in `status.json`, si
 started — and the log says a line when the outcome changes, not every minute.
 
 **The agent's settings** are in `/data/box/agent.env` (P5-05; written once by `box-data`, mode
-644): `BOX_POWER_OFF_PERCENT=10` today, whatever follows tomorrow. `/data/box.env` (600) is the
+644): `BOX_POWER_OFF_PERCENT=10`, and since P5-13 `BOX_POWER_LOSS_GPIO=6`, the image's default
+for the UPS's power-loss pin (a box set up before P5-13 has no such line and keeps the trend
+rule; the configuration's `power.lossGpio` overrides the line either way). `/data/box.env` (600) is the
 secrets' file — the setup passphrase, the DNS token — plus the certificate's own three values
 (`BOX_DOMAIN`, `BOX_CERT_PROVIDER`, `BOX_ACME_EMAIL`), which `box-cert` and Caddy read from it; a
 setting written there is not read.
@@ -100,9 +102,12 @@ clients from `hostapd_cli all_sta` and the dnsmasq leases),
 with its time and reason; in setup mode, and only while a client is on the box's wifi (`ap.clients`
 not empty, P5-05 — a box nobody is setting up does not scan), also `scan`,
 the networks the uplink adapter sees from `iw dev wlan-up scan` at most every 30 s — strongest
-first, one per name, hidden ones left out — for the wizard's uplink step, P4-18), `power` (the DFRobot UPS
-HAT's MAX17043 fuel gauge on I2C 0x36: voltage, percent, `source` by the discharge rule — the state
-of charge lower than a minute ago means battery — `minutesLeft` from the last hour of the 24-hour
+first, one per name, hidden ones left out — for the wizard's uplink step, P4-18), `power` (the UPS's
+MAX17043-style fuel gauge on I2C 0x36: voltage, percent, and `source` — on a box with a power-loss
+pin, P5-13, the pin alone: `gpioget` on the chip labelled `pinctrl-rp1`, GPIO 6 on the Geekworm
+X1202, high is mains and low is battery, read every second and written to the status at once when
+it changes; on a box without one, or while the pin cannot be read (one log line), the discharge
+rule — the state of charge lower than a minute ago means battery — `minutesLeft` from the last hour of the 24-hour
 ring buffer `/data/power.log`, and `history`, that buffer as `[{at, percent}]` one sample a minute
 for the status page's sparkline, P4-18; at `BOX_POWER_OFF_PERCENT` from `/data/box/agent.env`, default 10, on battery
 the agent writes `power.shutdown`, waits 20 s for the hub to journal the warning, and runs a clean
@@ -165,7 +170,9 @@ the file, a forced renewal with the reload, the manual provider, a failed run, t
 **No AP adapter**: when `wlan-ap` has not appeared within 30 s, `box-fallback` opens the portal on
 the Ethernet port (link-local address, `http://169.254.x.y`) and the LED shows the error pattern.
 
-**The LED** (`box-led`, the Pi 5's `ACT` LED) shows one word, and the agent decides it (P5-05):
+**The LED** (`box-led`: the Pi 5's `ACT` LED and, since P5-13, the panel LED beside the button —
+`/sys/class/leds/bcentral-panel`, GPIO13 through `dtoverlay=gpio-led` — a fixed list of two,
+each driven with the same pattern when it is there) shows one word, and the agent decides it (P5-05):
 `status.json`'s `led` is worked out from the same facts the status carries, and `box-led` reads
 that field once a second and nothing else — it knows eight patterns and no rule. The first that
 holds, in this order:
@@ -184,6 +191,46 @@ holds, in this order:
 A missing `status.json`, one without the field (an older agent) and a word `box-led` does not know
 all show as `setup`. The LED follows the agent's write: up to 10 s behind a change, 2 s for an
 apply.
+
+**The display** (`box-display.service`, P5-13; `agent/box_display.py`): an optional e-paper panel
+in the lid. The configuration names the model — `display.model`: `waveshare-5in` (960 × 552),
+`waveshare-2in9-v2` (296 × 128) or `none`, the default (portal → Settings → Box) — and with
+`none` the service idles: it opens no pin and no SPI device, so a box without a display is
+untouched. Once a second it reads `/data/hub/status.json`, the applied configuration and
+`/data/presence`, and draws one of five screens:
+
+| Screen | When | Shows |
+| --- | --- | --- |
+| `powered_off` | the agent wrote `power.shutdown` | "Switched off 06:46", "Battery empty.", "Connect power; press the button to start." — the last picture, and it stays on the glass |
+| `error` | no AP adapter (`box-fallback`) | "No wifi adapter." and the Ethernet port's address |
+| `presence` | for 60 s after a press of the button | the staff wifi as a QR code with its name beside it, "Presence window open — 10 min" |
+| `setup` | setup mode | "Setup", the wifi on the air (`BCentral-setup`), `http://192.168.4.1` |
+| `operational` | otherwise | the box name (14 mm letters on the 5"), `https://<name>.box.<domain>`, the staff wifi's name, mains or battery (percent to the nearest 5 and "about 5 h"), the uplink up or down, the certificate's days when under 14; the time of drawing in the corner |
+
+- **The QR code** is `WIFI:T:WPA;S:<ssid>;P:<passphrase>;;` with `\ ; , : "` escaped, one byte
+  segment at error correction M, the smallest version that holds it, a 4-module quiet zone. A
+  module is `min(10, (height − 32) / (modules + 8))` pixels, whole; under 2 px no code is drawn
+  and the screen says the passphrase is on the kit card (`display.qr` = `too-long`). Every valid
+  wifi fits the 5" at 8 px or more; on the 2.9" a 63-character passphrase does not.
+  `display.showWifiQr: false` switches the code off; the passphrase is never drawn as text.
+- **Refresh**: e-paper is drawn seldom. A picture is drawn when what it says changed (the time
+  in the corner alone redraws nothing; the charge is rounded so a percent does not) **and** 3
+  minutes have passed since the last drawing; the presence screen, the return from it and the
+  power-off screen do not wait; an unchanged screen is redrawn once every 24 h against
+  ghosting; after the power-off screen nothing is drawn. Every drawing is a full refresh, and
+  the panel is put to sleep after it.
+- **Drivers**: one module per model (`box_epd_waveshare_5in.py`, `box_epd_waveshare_2in9_v2.py`:
+  `size`, `init`, `show`, `sleep`) with the command sequences of Waveshare's reference code
+  (`github.com/waveshareteam/e-Paper`, commit `d28b3c4`: `epd5in0.py`, `epd2in9_V2.py`), over
+  `box_epd.py` — Debian's `python3-spidev` and `python3-libgpiod`, the chip found by its label,
+  no pip. A panel that does not answer (BUSY high for 30 s) is said in `display.error` and
+  tried again after 3 minutes.
+- **Status**: the service writes `/run/bcentral/display.json`; the agent carries it as
+  `status.json`'s `display` (`model`, `screen`, `lastDrawnAt`, `qr`, `error`).
+- **Tests**: `agent/display-golden/` holds every screen on both displays as a PBM file (any
+  image viewer opens them); `UPDATE_GOLDENS=1` rewrites them — look at each one that changed.
+  `box/check.sh` reads the wifi code back off both presence pictures with `zbarimg`.
+- The text is English only, and the picture is landscape with no rotation setting.
 
 **Presence** (`box-presence`): a short press on the Pi 5's power button (or the J2 button) writes
 the time to `/data/presence`; the agent mirrors it into `status.json` as a 10-minute window; the

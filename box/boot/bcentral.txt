@@ -16,6 +16,12 @@ dtparam=watchdog=on
 dtparam=rtc_bbat_vchg=3000000
 # The UPS HAT's fuel gauge is read over I2C (P4-09).
 dtparam=i2c_arm=on
+# The panel (P5-13; hardware/enclosure/BOM.md has the pins). SPI0 for the e-paper display's Driver
+# HAT (box-display; nothing uses it on a box without a display).
+dtparam=spi=on
+# The panel LED on GPIO13 as /sys/class/leds/bcentral-panel (box-led): the overlay's defaults are
+# active high and no trigger, so it is off until box-led drives it.
+dtoverlay=gpio-led,gpio=13,label=bcentral-panel
 # No camera, no display, no audio on a headless box.
 camera_auto_detect=0
 display_auto_detect=0

@@ -11,6 +11,7 @@ import {
   BOX_NAME_PATTERN,
   CERT_EMAIL_PATTERN,
   CERT_TOKEN_PATTERN,
+  DISPLAY_MODELS,
   PASSPHRASE_PATTERN,
   SSH_KEY_PATTERN,
   SSID_PATTERN,
@@ -108,6 +109,47 @@ describe("the configuration's rules", () => {
     expect(saved.wifi.ssid).toBe("BCentral-GVF-2");
     // A configuration without them gains neither.
     expect(Object.keys(toBoxConfig(draftsFrom(toBoxConfig(example))))).not.toContain("backups");
+  });
+
+  it("the display's model and its QR switch are saved from the Box card; the power-loss pin goes through untouched (P5-13)", () => {
+    // No display, the code at its default: the configuration has no display block at all.
+    expect(Object.keys(toBoxConfig(example))).not.toContain("display");
+    expect(emptyDrafts().displayModel).toBe("none");
+    expect(emptyDrafts().displayShowWifiQr).toBe(true);
+    expect(toBoxConfig({ ...example, displayModel: "waveshare-5in" }).display).toEqual({
+      model: "waveshare-5in",
+      showWifiQr: true,
+    });
+    const off = toBoxConfig({
+      ...example,
+      displayModel: "waveshare-2in9-v2",
+      displayShowWifiQr: false,
+    });
+    expect(off.display).toEqual({ model: "waveshare-2in9-v2", showWifiQr: false });
+    // Read back, the drafts are what was saved; a model alone reads as "show the code".
+    const read = draftsFrom(off);
+    expect([read.displayModel, read.displayShowWifiQr]).toEqual(["waveshare-2in9-v2", false]);
+    expect(draftsFrom({ ...off, display: { model: "waveshare-5in" } }).displayShowWifiQr).toBe(
+      true,
+    );
+    // The display taken out again with the code switched off: the switch is kept, not dropped.
+    expect(toBoxConfig({ ...read, displayModel: "none" }).display).toEqual({
+      model: "none",
+      showWifiQr: false,
+    });
+    // The pin no form edits: a number and a null both survive an Apply of any card.
+    for (const power of [{ lossGpio: 5 }, { lossGpio: null }, {}]) {
+      const kept = draftsFrom({ ...toBoxConfig(example), power });
+      kept.timezone = "Europe/Oslo";
+      expect(toBoxConfig(kept).power).toEqual(power);
+    }
+    expect(Object.keys(toBoxConfig(draftsFrom(toBoxConfig(example))))).not.toContain("power");
+    // The models are the contract's enum.
+    const contract = readFileSync(
+      new URL("../../../contract/sync-api.openapi.yaml", import.meta.url),
+      "utf8",
+    );
+    expect(contract).toContain(`enum: [${DISPLAY_MODELS.join(", ")}]`);
   });
 
   it("every pattern is the contract's, character for character", () => {

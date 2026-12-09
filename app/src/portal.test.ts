@@ -160,6 +160,12 @@ describe("the box portal's screens (P4-10)", () => {
     }
     expect(page).toContain("boxPortal.putConfig(toBoxConfig(drafts))");
     expect(page).toContain("boxPortal.apply()");
+    // The display's model and its QR switch on the system card (P5-13); the switch only with a display.
+    expect(page).toContain('<select id="box-display-model" bind:value={drafts.displayModel}>');
+    expect(page).toContain("{#each DISPLAY_MODELS as model (model)}");
+    expect(page).toMatch(
+      /\{#if drafts\.displayModel !== "none"\}[\s\S]{0,200}bind:checked=\{drafts\.displayShowWifiQr\}/,
+    );
     // The manual provider's TXT record to publish, on the certificate card (P4-11).
     expect(page).toContain("{#if status.cert.pendingChallenge}");
     expect(page).toContain("<dd><code>{status.cert.pendingChallenge.value}</code></dd>");

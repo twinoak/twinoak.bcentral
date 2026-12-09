@@ -31,6 +31,16 @@ nvme-cli
 # The backups to the USB stick are encrypted with age to the association's backup key, and a
 # takeover's one-time key is made with age-keygen (P5-12; box/agent/box_backup.py).
 age
+# The panel (P5-13). gpiod: `gpioget` reads the UPS's power-loss pin for the agent and `gpiodetect`
+# finds the GPIO chip by its label. The rest is box-display's, Debian packages only, no pip: the
+# SPI device and the GPIO lines of the e-paper display, the picture, the wifi's QR code, the
+# letters.
+gpiod
+python3-spidev
+python3-libgpiod
+python3-pil
+python3-qrcode
+fonts-dejavu-core
 openssh-server
 sudo
 usbutils

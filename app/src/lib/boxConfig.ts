@@ -6,7 +6,7 @@
 // the operator types, so the 400 never comes as a surprise; the hub stays the judge. Every
 // failure is an i18n key under box.invalid.*.
 
-import type { BoxConfig, CertificateProvider, UplinkKind } from "../sync/boxTypes.ts";
+import type { BoxConfig, CertificateProvider, DisplayModel, UplinkKind } from "../sync/boxTypes.ts";
 
 // The contract's patterns, verbatim (the test reads them out of the contract and compares). Some
 // exclude the control characters by code point, which is what the contract says and what
@@ -36,6 +36,12 @@ export const SSID_MAX_BYTES = 32;
 
 export const UPLINK_KINDS: readonly UplinkKind[] = ["none", "wifi", "ethernet", "tether", "lte"];
 export const CERT_PROVIDERS: readonly CertificateProvider[] = ["desec", "cloudflare", "manual"];
+// BoxConfig.display.model (P5-13): the e-paper displays the box has a driver for.
+export const DISPLAY_MODELS: readonly DisplayModel[] = [
+  "none",
+  "waveshare-5in",
+  "waveshare-2in9-v2",
+];
 export const DEFAULT_TIMEZONE = "Europe/Copenhagen";
 export const DEFAULT_DOMAIN = "bcentral.dk";
 
@@ -168,10 +174,14 @@ export interface ConfigDrafts {
   timezone: string;
   sshEnabled: boolean;
   sshKey: string;
+  // The e-paper panel (P5-13): the model fitted and whether a press shows the wifi's QR code.
+  displayModel: DisplayModel;
+  displayShowWifiQr: boolean;
   // The blocks no form edits (the update repository, P5-11; the backup key's public half and
-  // the retention, P5-12), carried from the read to the save so that an Apply of any card
-  // does not drop them: PUT /box/config replaces the whole configuration.
-  kept: Pick<BoxConfig, "updates" | "backups">;
+  // the retention, P5-12; the UPS's power-loss pin, P5-13), carried from the read to the save
+  // so that an Apply of any card does not drop them: PUT /box/config replaces the whole
+  // configuration.
+  kept: Pick<BoxConfig, "updates" | "backups" | "power">;
 }
 
 export function emptyDrafts(timezone = DEFAULT_TIMEZONE): ConfigDrafts {
@@ -192,6 +202,8 @@ export function emptyDrafts(timezone = DEFAULT_TIMEZONE): ConfigDrafts {
     timezone,
     sshEnabled: false,
     sshKey: "",
+    displayModel: "none",
+    displayShowWifiQr: true,
     kept: {},
   };
 }
@@ -215,9 +227,12 @@ export function draftsFrom(config: BoxConfig): ConfigDrafts {
     timezone: config.timezone,
     sshEnabled: config.ssh?.enabled ?? false,
     sshKey: config.ssh?.authorizedKey ?? "",
+    displayModel: config.display?.model ?? "none",
+    displayShowWifiQr: config.display?.showWifiQr ?? true,
     kept: {
       ...(config.updates === undefined ? {} : { updates: config.updates }),
       ...(config.backups === undefined ? {} : { backups: config.backups }),
+      ...(config.power === undefined ? {} : { power: config.power }),
     },
   };
 }
@@ -374,6 +389,11 @@ export function toBoxConfig(drafts: ConfigDrafts): BoxConfig {
   }
   if (drafts.sshEnabled && drafts.sshKey !== "") {
     config.ssh = { enabled: true, authorizedKey: drafts.sshKey };
+  }
+  // The display block only when it says something: a box without a display, with the code at
+  // its default, saves the configuration it saved before P5-13.
+  if (drafts.displayModel !== "none" || !drafts.displayShowWifiQr) {
+    config.display = { model: drafts.displayModel, showWifiQr: drafts.displayShowWifiQr };
   }
   return config;
 }

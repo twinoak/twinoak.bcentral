@@ -317,7 +317,7 @@ systemd_verify() {
 		install -m 755 "$f" "$root/usr/lib/bcentral/$(basename "$f")"
 	done
 	install -m 644 box/agent/*.py "$root/usr/lib/bcentral/agent/"
-	install -m 755 box/agent/box-agent box/agent/box-update box/agent/box-backup "$root/usr/lib/bcentral/agent/"
+	install -m 755 box/agent/box-agent box/agent/box-update box/agent/box-backup box/agent/box-display "$root/usr/lib/bcentral/agent/"
 	install -m 755 /dev/null "$root/usr/bin/python3"
 	systemd-analyze verify --root="$root" --recursive-errors=no --man=no "$root"/etc/systemd/system/box-*.service "$root"/etc/systemd/system/box-*.timer
 }
@@ -352,7 +352,7 @@ echo "python (agent, presence)"
 check "python3 syntax (ast.parse; the tree may be read-only)" python3 -c 'import ast, sys
 for f in sys.argv[1:]:
     with open(f, encoding="utf-8") as h:
-        ast.parse(h.read(), f)' box/agent/box-agent box/agent/box_agent.py box/agent/box_agent_config.py box/agent/box_agent_parse.py box/agent/box_agent_render.py box/agent/box_presence.py box/agent/test_box_agent.py box/agent/box-update box/agent/box_update.py box/agent/test_box_update.py box/agent/box-backup box/agent/box_backup.py box/agent/test_box_backup.py
+        ast.parse(h.read(), f)' box/agent/box-agent box/agent/box_agent.py box/agent/box_agent_config.py box/agent/box_agent_parse.py box/agent/box_agent_render.py box/agent/box_presence.py box/agent/test_box_agent.py box/agent/box-update box/agent/box_update.py box/agent/test_box_update.py box/agent/box-backup box/agent/box_backup.py box/agent/test_box_backup.py box/agent/box-display box/agent/box_display.py box/agent/box_display_screens.py box/agent/box_epd.py box/agent/box_epd_waveshare_5in.py box/agent/box_epd_waveshare_2in9_v2.py box/agent/test_box_display.py
 check "python3 -m unittest (the contract's patterns, hostile inputs, goldens, parsers, apply, status, the loop; P5-11: the release list, the decision table, the verifier, the install)" env PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s box/agent -p 'test_*.py' -q
 check "agent: no shell=True, no os.system, no string-built command" bash -c "! grep -nE 'shell=True|os\.system|os\.popen|subprocess\.(call|check_output|Popen)\(\"' box/agent/*.py"
 check "agent: the full status golden is JSON" python3 -m json.tool box/agent/golden/status-full.json
@@ -983,6 +983,67 @@ if [ "$(id -u)" = 0 ]; then
 else
 	printf '  note the loop-mounted FAT image needs root: box/check.sh --docker runs it\n'
 fi
+
+echo "the panel (P5-13: the display, the panel LED, the power-loss pin)"
+grep_check "config.txt: SPI on for the e-paper display" '^dtparam=spi=on$' box/boot/bcentral.txt
+grep_check "config.txt: the panel LED on GPIO13 as a kernel LED" '^dtoverlay=gpio-led,gpio=13,label=bcentral-panel$' box/boot/bcentral.txt
+check "config.txt: both lines are in the [pi5] section, before [all]" bash -c "sed -n '/^\[pi5\]\$/,/^\[all\]\$/p' box/boot/bcentral.txt | grep -c -E '^(dtparam=spi=on|dtoverlay=gpio-led,gpio=13,label=bcentral-panel)\$' | grep -qx 2"
+grep_check "verify-image: SPI on" "'\^dtparam=spi=on\\\$'" box/verify-image.sh
+grep_check "verify-image: the panel LED's overlay line" "'\^dtoverlay=gpio-led,gpio=13,label=bcentral-panel\\\$'" box/verify-image.sh
+grep_check "verify-image: the overlay's file is on the boot partition" 'overlays/gpio-led\.dtbo' box/verify-image.sh
+grep_check "verify-image: box-display enabled" '^ENABLED=\(.* box-display .*\)$' box/verify-image.sh
+for p in gpiod python3-spidev python3-libgpiod python3-pil python3-qrcode fonts-dejavu-core; do
+	grep_check "provision: $p (Debian's package, no pip)" "^$p\$" box/packages.txt
+	grep_check "verify-image: $p installed" "^PRESENT=\(.* ${p}[ )]" box/verify-image.sh
+done
+check "the display imports nothing from pip (no vendor library, no RPi.GPIO, gpiozero or lgpio)" bash -c "! grep -nE '^\s*(import|from) +(waveshare_epd|epdconfig|RPi|gpiozero|lgpio|pigpio)' box/agent/box-display box/agent/box_display.py box/agent/box_display_screens.py box/agent/box_epd.py box/agent/box_epd_waveshare_5in.py box/agent/box_epd_waveshare_2in9_v2.py"
+absent_check "provision: nothing is installed with pip" '(^|[^a-z])pip3? +install' box/provision.sh
+grep_check "box-led: the fixed list, the Pi's ACT LED and the panel LED" '^LED_PATHS=\(/sys/class/leds/ACT /sys/class/leds/bcentral-panel\)$' box/bin/box-led
+grep_check "box-led: the same step to every LED that is there" '^	for led in "\$\{LEDS\[@\]\}"; do$' box/bin/box-led
+check "box-led: no LED path outside the list" bash -c "[ \"\$(grep -c '/sys/class/leds/' box/bin/box-led | tr -d ' ')\" = \"\$(grep -cE '^(LED_PATHS=|.*\\\$led\" = /sys/class/leds/ACT )' box/bin/box-led | tr -d ' ')\" ]"
+grep_check "box-display.service: runs box-display" '^ExecStart=/usr/lib/bcentral/agent/box-display$' box/systemd/box-display.service
+grep_check "box-display.service: after the data partition and the agent" '^After=box-data\.service box-agent\.service$' box/systemd/box-display.service
+grep_check "provision: box-display installed executable" 'install_file "\$SRC/agent/box-display" "\$LIB/agent/box-display" 755' box/provision.sh
+grep_check "provision: box-display enabled" '^		box-led box-presence box-agent box-display ' box/provision.sh
+grep_check "display: the default model is none" '^    return model if model in MODELS else MODEL_NONE$' box/agent/box_display.py
+grep_check "display: three minutes between refreshes" '^MIN_REFRESH_SECONDS = 180$' box/agent/box_display.py
+grep_check "display: one full refresh a day against ghosting" '^GHOSTING_SECONDS = 24 \* 3600$' box/agent/box_display.py
+grep_check "display: the presence and the power-off screens do not wait" '^URGENT_SCREENS = \("presence", "powered_off"\)$' box/agent/box_display.py
+grep_check "display: the wifi shows for 60 s after a press" '^PRESENCE_SCREEN_SECONDS = 60$' box/agent/box_display_screens.py
+grep_check "display: the QR code's quiet zone is 4 modules" '^QR_QUIET_MODULES = 4$' box/agent/box_display_screens.py
+grep_check "display: no QR code under 2 px a module" '^QR_MIN_MODULE_PX = 2$' box/agent/box_display_screens.py
+absent_check "display: no vouching, enrolment or invite code is ever read" 'vouch|enrol|invite|staffPassword|adminPassword' box/agent/box_display_screens.py
+absent_check "display: the service reads no code either" 'vouch|enrol|invite|staffPassword|adminPassword' box/agent/box_display.py
+grep_check "display: the GPIO chip is found by its label" '^GPIO_CHIP_LABEL = "pinctrl-rp1"$' box/agent/box_epd.py
+absent_check "display: no chip number or path is assumed" 'gpiochip[0-9]' box/agent/box_epd.py
+check "display: a golden picture of every screen on both displays (18)" bash -c '[ "$(find box/agent/display-golden -name "*.pbm" | wc -l | tr -d " ")" = 18 ]'
+grep_check "agent: the power-loss pin's chip is found by its label" '^GPIO_CHIP_LABEL = "pinctrl-rp1"$' box/agent/box_agent.py
+grep_check "agent: the pin is read with gpioget, as an argument list" '\["gpioget", "--numeric", "-c", self\.gpio_chip, str\(pin\)\]' box/agent/box_agent.py
+grep_check "agent: the configuration's pin (or its null) over the image's default" 'if isinstance\(power, dict\) and "lossGpio" in power:$' box/agent/box_agent.py
+grep_check "agent: the pin is watched every tick" '^        self\.watch_power_pin\(now\)$' box/agent/box_agent.py
+grep_check "agent: the box's own pins are never the power-loss pin" '^GPIO_RESERVED = \(2, 3, 7, 8, 9, 10, 11, 13, 17, 18, 24, 25\)$' box/agent/box_agent_config.py
+grep_check "box-data: the X1202's power-loss pin in a new agent.env" '^		echo "BOX_POWER_LOSS_GPIO=6"$' box/bin/box-data
+grep_check "agent golden: the display block" '^  "display": \{$' box/agent/golden/status-full.json
+grep_check "contract: BoxConfig.display.model" '^              enum: \[none, waveshare-5in, waveshare-2in9-v2\]$' contract/sync-api.openapi.yaml
+grep_check "contract: BoxStatus.display.qr" '^              enum: \[shown, off, too-long\]$' contract/sync-api.openapi.yaml
+grep_check "contract: BoxConfig.power.lossGpio" '^            lossGpio:$' contract/sync-api.openapi.yaml
+grep_check "docs: the power-loss pin and its polarity are recorded" 'GPIO ?6' docs/box-hardware.md
+grep_check "docs: what the display may show" 'kit card' docs/security.md
+display_tests() {
+	# The pictures and the code read back: skipped where PIL, qrcode, the fonts or zbarimg are
+	# missing, and a skip is a failure here — the check container has them all.
+	local out
+	out=$(cd box/agent && env PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v test_box_display 2>&1) || {
+		printf '%s\n' "$out"
+		return 1
+	}
+	if printf '%s\n' "$out" | grep -q 'skipped'; then
+		printf '%s\n' "$out" | grep 'skipped'
+		return 1
+	fi
+	printf '%s\n' "$out" | grep -q '^test_a_phone_would_read_the_code_off_both_displays .* ok$'
+}
+check "display: every screen is its golden picture, and zbarimg reads the wifi code off both displays (nothing skipped)" display_tests
 
 if [ "$failed" -ne 0 ]; then
 	echo "check: FAILED"

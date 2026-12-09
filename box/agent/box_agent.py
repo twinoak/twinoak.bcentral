@@ -97,7 +97,12 @@ HOSTS_D_NAME = RUN + "/hosts.d/box"
 UPLINK_NFT = RUN + "/uplink.nft"
 LEASES_FILE = RUN + "/dnsmasq.leases"
 FALLBACK_FLAG = RUN + "/fallback"
+# What box-display last drew (P5-13; box_display.py writes it, the status carries it as `display`).
+DISPLAY_STATE = RUN + "/display.json"
 I2C_BUS = "/dev/i2c-1"
+# The UPS's power-loss signal (P5-13): the header's GPIOs are the lines of the chip with this
+# label on a Pi 5; the chip's number is found from it (`gpiodetect`), never assumed.
+GPIO_CHIP_LABEL = "pinctrl-rp1"
 MESHCORE_DEVICE = "/dev/meshcore"
 LIB = "/usr/lib/bcentral"
 SYS_NET = "/sys/class/net"
@@ -302,6 +307,11 @@ class Agent:
         self.power_appended = 0
         self.shutdown = None
         self.powered_off = False
+        # The power-loss pin (P5-13): the GPIO chip's name once found, the value the loop last
+        # saw, and what the log last said about a pin that cannot be read.
+        self.gpio_chip = None
+        self.power_pin_seen = None
+        self.power_pin_said = None
         # The last wifi scan and when it was taken (setup mode, P4-18).
         self.scan = None
         self.scan_at = None
@@ -674,6 +684,7 @@ class Agent:
             ("cert", lambda: self.cert_block(now, cfg)),
             ("update", lambda: self.updates.block(now)),
             ("backup", lambda: self.backups.block(now)),
+            ("display", lambda: self.display_block(now)),
         )
         for name, read in blocks:
             try:
@@ -834,7 +845,10 @@ class Agent:
             self.power_appended = 0
         else:
             self.system.append_text(POWER_LOG, parse.power_log_lines([sample]), 0o644)
-        source = parse.power_source(self.power_samples, now)
+        # From the pin alone when one is configured and can be read (P5-13); the charge's trend is
+        # the rule of a box without a pin.
+        pin = self.read_power_pin()
+        source = parse.power_source_from_pin(pin) if pin is not None else parse.power_source(self.power_samples, now)
         block = {
             "source": source,
             "percent": int(round(sample["percent"])),
@@ -850,6 +864,71 @@ class Agent:
         if self.shutdown is not None:
             block["shutdown"] = self.shutdown
         return block
+
+    def power_loss_gpio(self) -> int | None:
+        """The GPIO the UPS signals a lost input on, or None for a box without such a pin. The
+        applied configuration decides when it says anything (`power.lossGpio`: a number, or null
+        for "no pin"); else the image's default, BOX_POWER_LOSS_GPIO in agent.env (box-data writes
+        the X1202's pin there; a box set up before P5-13 has no such line and keeps the trend)."""
+        power = (self.applied or {}).get("power")
+        if isinstance(power, dict) and "lossGpio" in power:
+            return power["lossGpio"]
+        value = self.env(AGENT_ENV).get("BOX_POWER_LOSS_GPIO", "")
+        if value.isdigit() and config.usable_gpio(int(value)):
+            return int(value)
+        return None
+
+    def read_power_pin(self) -> int | None:
+        """1 (the UPS's input has power) or 0 (it is lost) from the configured pin, read with
+        Debian's `gpioget`; None when no pin is configured or it cannot be read — said once in the
+        log, and the charge's trend decides for as long as that lasts."""
+        pin = self.power_loss_gpio()
+        if pin is None:
+            return None
+        value = None
+        problem = None
+        if self.gpio_chip is None:
+            detected = self.system.run(["gpiodetect"])
+            self.gpio_chip = parse.gpiochip_by_label(detected.out, GPIO_CHIP_LABEL) if detected.code == 0 else None
+            if self.gpio_chip is None:
+                problem = f"no GPIO chip labelled {GPIO_CHIP_LABEL} (gpiodetect: {detected.first_line})"
+        if self.gpio_chip is not None:
+            got = self.system.run(["gpioget", "--numeric", "-c", self.gpio_chip, str(pin)])
+            value = parse.gpio_value(got.out) if got.code == 0 else None
+            if value is None:
+                problem = f"gpioget on {self.gpio_chip} line {pin}: {got.first_line}"
+                # The chip is looked up again next time: a name that changed is found.
+                self.gpio_chip = None
+        said = f"power: GPIO{pin} cannot be read ({problem}); mains or battery is told from the charge's trend" if problem else None
+        if said != self.power_pin_said:
+            self.power_pin_said = said
+            self.log(said or f"power: GPIO{pin} is read again")
+        return value
+
+    def watch_power_pin(self, now: float) -> None:
+        """Every tick (P5-13): a pin that changed is in the status at once, not ten seconds later."""
+        if self.power_loss_gpio() is None:
+            return
+        value = self.read_power_pin()
+        if value != self.power_pin_seen:
+            first = self.power_pin_seen is None
+            self.power_pin_seen = value
+            if value is not None and not first:
+                self.log("power: the UPS's input " + ("has power again" if value == 1 else "lost power (running on the battery)"))
+                self.write_status(now)
+
+    def display_block(self, now: float) -> dict | None:
+        """What box-display says it drew (P5-13): the model, the screen on the glass and when it
+        was drawn, what a press shows of the wifi (`qr`) and the panel's last error. None before
+        the service has written anything."""
+        state = self.read_json(DISPLAY_STATE)
+        if not isinstance(state, dict) or state.get("model") not in config.DISPLAY_MODELS:
+            return None
+        error = state.get("error")
+        return {"model": state["model"], "screen": state.get("screen") if state.get("screen") in config.DISPLAY_SCREENS else None,
+                "lastDrawnAt": state.get("lastDrawnAt") if isinstance(state.get("lastDrawnAt"), str) else None,
+                "qr": state.get("qr") if state.get("qr") in config.DISPLAY_QR_STATES else "off",
+                "error": error[:300] if isinstance(error, str) else None, "at": parse.iso(now)}
 
     def power_off_percent(self) -> int:
         value = self.env(AGENT_ENV).get("BOX_POWER_OFF_PERCENT", "")
@@ -1069,6 +1148,7 @@ class Agent:
         if now - self.reconciled_at >= RECONCILE_SECONDS:
             self.reconcile(now)
         self.feed_gnss(now)
+        self.watch_power_pin(now)
         if self.updates.tick(now):
             self.write_status(now)
         if self.backups.tick(now):
