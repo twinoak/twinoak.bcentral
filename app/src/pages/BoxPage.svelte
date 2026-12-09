@@ -15,6 +15,11 @@
   import {
     CERT_PROVIDERS,
     DISPLAY_MODELS,
+    DISPLAY_ROTATIONS,
+    UPS_LOSS_GPIO,
+    customGpio,
+    upsChoice,
+    withUps,
     UPLINK_KINDS,
     boxUrl,
     checkAssociation,
@@ -32,6 +37,7 @@
     toBoxConfig,
     type ConfigDrafts,
     type Faults,
+    type UpsChoice,
   } from "../lib/boxConfig.ts";
   import {
     RENEW_AGAIN_MS,
@@ -64,7 +70,8 @@
   import DevicesCard from "../components/DevicesCard.svelte";
   import Icon from "../components/Icon.svelte";
 
-  type CardName = "association" | "wifi" | "uplink" | "certificate" | "system";
+  type CardName =
+    "association" | "wifi" | "uplink" | "certificate" | "system" | "display" | "power";
 
   // How long the typed address rests before the box is asked to read that hub's identity.
   const PREVIEW_DELAY_MS = 500;
@@ -119,7 +126,19 @@
     uplink: checkUplink(drafts),
     certificate: checkCertificate(drafts, true),
     system: checkSystem(drafts),
+    display: {},
+    power: {},
   });
+  // The UPS (P5-20): the choice as the drafts hold it, and a pin set by hand as it was read —
+  // shown as a third line and put back when it is chosen again.
+  let readCustom: number | null = $state(null);
+  const ups = $derived(upsChoice(drafts.kept.power));
+  function chooseUps(choice: UpsChoice) {
+    drafts.kept = { ...drafts.kept, power: withUps(drafts.kept.power, choice, readCustom) };
+  }
+  // The takeover this box did (P5-12, P5-19): the hub's block, and the copy from the agent's.
+  const takeover = $derived(status?.takeover ?? null);
+  const takeoverCopy = $derived(status?.backup?.takeover?.copy ?? null);
   const pairFaults = $derived({
     url: pairUrl === "" ? null : checkPairingUrl(pairUrl),
     code: pairCode === "" ? null : checkPairingCode(pairCode),
@@ -181,6 +200,7 @@
         configMissing = true;
       } else {
         Object.assign(drafts, draftsFrom(config));
+        readCustom = customGpio(config.power);
       }
       const identity = await boxPortal.identity();
       if (typeof identity.domain === "string" && identity.domain !== "") {
@@ -496,6 +516,31 @@
         <dt>{t("box.status.updated")}</dt>
         <dd>{status === null ? t("box.status.noStatus") : formatAt(status.at)}</dd>
       </dl>
+      {#if takeover !== null}
+        <!-- This box took over from a backup (P5-12): from which box, when, from which copy;
+             the old box's warning when it has been seen since (P5-19). -->
+        <p class="msg" role="status" data-box-takeover>
+          <Icon name="storage" />{t("box.takeover.tookOver", {
+            previous: takeover.previousHubId,
+            at: formatInstant(takeover.at),
+            backupAt: formatInstant(takeover.backupAt),
+            copy: takeoverCopy ?? t("box.status.none"),
+          })}
+        </p>
+        {#if takeover.oldBoxSeenAt !== null}
+          <p class="msg msg-danger" role="alert" data-box-takeover-old-box>
+            <Icon name="warning" />{t(
+              takeover.oldBoxBssid === null || takeover.oldBoxBssid === undefined
+                ? "box.takeover.oldBoxSeen"
+                : "box.takeover.oldBoxSeenOnWifi",
+              {
+                at: formatInstant(takeover.oldBoxSeenAt),
+                bssid: takeover.oldBoxBssid ?? "",
+              },
+            )}
+          </p>
+        {/if}
+      {/if}
       {#if loadError !== null}
         <p class="msg msg-danger" role="alert"><Icon name="warning" />{loadError}</p>
       {:else if configMissing}
@@ -833,7 +878,7 @@
         {@render applyActions("certificate")}
       </form>
 
-      <!-- Time zone, SSH and the display (P5-13) -->
+      <!-- Time zone and SSH -->
       <form
         class="card section"
         onsubmit={(event) => {
@@ -885,6 +930,20 @@
             {/if}
           </div>
         {/if}
+        {@render applyActions("system")}
+      </form>
+
+      <!-- Display (P5-13, P5-20): the panel fitted, the QR switch and which way up it sits. -->
+      <form
+        class="card section"
+        onsubmit={(event) => {
+          event.preventDefault();
+          void applyCard("display");
+        }}
+        aria-labelledby="box-display-heading"
+        data-box-card="display"
+      >
+        <h2 id="box-display-heading" class="card-title">{t("box.card.displayTitle")}</h2>
         <div class="field">
           <label for="box-display-model">{t("box.card.display")}</label>
           <select id="box-display-model" bind:value={drafts.displayModel}>
@@ -902,8 +961,79 @@
             </label>
             <span class="field-help">{t("box.card.displayQrHelp")}</span>
           </div>
+          <div class="field" role="radiogroup" aria-labelledby="box-display-rotation-label">
+            <span class="field-label" id="box-display-rotation-label"
+              >{t("box.card.displayRotationLabel")}</span
+            >
+            <div class="options">
+              {#each DISPLAY_ROTATIONS as rotation (rotation)}
+                <label class="check">
+                  <input
+                    type="radio"
+                    name="box-display-rotation"
+                    value={rotation}
+                    bind:group={drafts.displayRotation}
+                    data-display-rotation={rotation}
+                  />
+                  {t(`box.card.displayRotation.${rotation}`)}
+                </label>
+              {/each}
+            </div>
+            <span class="field-help">{t("box.card.displayRotationHelp")}</span>
+          </div>
         {/if}
-        {@render applyActions("system")}
+        {@render applyActions("display")}
+      </form>
+
+      <!-- Power (P5-13, P5-20): which UPS is fitted, as one choice; no pin number to type. -->
+      <form
+        class="card section"
+        onsubmit={(event) => {
+          event.preventDefault();
+          void applyCard("power");
+        }}
+        aria-labelledby="box-power-card-heading"
+        data-box-card="power"
+      >
+        <h2 id="box-power-card-heading" class="card-title">{t("box.card.power")}</h2>
+        <div class="field" role="radiogroup" aria-labelledby="box-ups-label">
+          <span class="field-label" id="box-ups-label">{t("box.card.upsLabel")}</span>
+          <label class="check">
+            <input
+              type="radio"
+              name="box-ups"
+              checked={ups === "signal"}
+              onchange={() => chooseUps("signal")}
+              data-ups="signal"
+            />
+            {t("box.card.ups.signal", { pin: UPS_LOSS_GPIO })}
+          </label>
+          <label class="check">
+            <input
+              type="radio"
+              name="box-ups"
+              checked={ups === "none"}
+              onchange={() => chooseUps("none")}
+              data-ups="none"
+            />
+            {t("box.card.ups.none")}
+          </label>
+          {#if readCustom !== null}
+            <!-- A pin set by hand in box.json: shown, never typed here, kept on save. -->
+            <label class="check">
+              <input
+                type="radio"
+                name="box-ups"
+                checked={ups === "custom"}
+                onchange={() => chooseUps("custom")}
+                data-ups="custom"
+              />
+              {t("box.card.ups.custom", { pin: readCustom })}
+            </label>
+          {/if}
+          <span class="field-help">{t("box.card.upsHelp")}</span>
+        </div>
+        {@render applyActions("power")}
       </form>
     {/if}
 
@@ -1185,6 +1315,13 @@
     flex-direction: column;
     gap: var(--s-4);
     max-width: 44rem;
+  }
+
+  /* From 1440 px the devices table shows every column (P5-20): the column is wider there. */
+  @media (min-width: 90rem) {
+    .column {
+      max-width: 60rem;
+    }
   }
 
   .card,

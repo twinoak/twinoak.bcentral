@@ -922,7 +922,10 @@ async function captureSize(browser, base, data, width, height) {
 // uplink picked from the agent's scan, the passwords), the apply and the done screen with the
 // certificate issued, and the two cards (P5-12) — then an operational box as an admin device:
 // Settings → Box and the box status page with the agent's full golden status.json
-// (box/agent/golden, every block populated), the uplink chip in the bar.
+// (box/agent/golden, every block populated), the uplink chip in the bar. P5-20 added the first
+// screen with a backup stick in the port and the takeover step it opens, and on Settings → Box
+// the display and power cards, the updates card (P5-11), the backups card with a stick in use and
+// with one refused in a blue port, and the box after a takeover with the old box seen again.
 
 const API_PREFIXES = [
   "/auth",
@@ -940,6 +943,117 @@ const SETUP_PASSWORD = "bcentral-setup";
 const BOX_HUB_ID = "01JEJ00000000000000000B0X1";
 const NET_HUB_ID = "01JEJ00000000000000000N3T1";
 const ADMIN_DEVICE_ID = "01JB8ZK3QX9V2M4N6P8R0T2W4Y";
+
+// A copy on the stick (P5-12), as the agent lists it.
+function backupCopy(id, at, reason, entries) {
+  return {
+    id,
+    at,
+    reason,
+    boxName: "gvf",
+    sizeBytes: 2_400_000 + entries * 1_000,
+    entries,
+    incidents: 2,
+    register: 27,
+    hubVersion: "0.5.0",
+    schemaVersion: 7,
+  };
+}
+
+const BACKUP_COPIES = [
+  backupCopy("20261028T183000Z-activity", "2026-10-28T18:30:00Z", "activity", 212),
+  backupCopy("20261027T030000Z-weekly", "2026-10-27T03:00:00Z", "weekly", 148),
+  backupCopy("20261020T100000Z-before-update", "2026-10-20T10:00:00Z", "before-update", 97),
+];
+
+// The stick in the port: in use by box gvf, or refused in a blue port (P5-19).
+function backupStick(state) {
+  return state === "refused"
+    ? {
+        state: "refused",
+        reason: "superspeed",
+        label: null,
+        filesystem: null,
+        sizeBytes: null,
+        freeBytes: null,
+        boxName: null,
+        adoptedAt: null,
+      }
+    : {
+        state,
+        reason: null,
+        label: "BACKUP",
+        filesystem: "exfat",
+        sizeBytes: 32_000_000_000,
+        freeBytes: 31_000_000_000,
+        boxName: "gvf",
+        adoptedAt: "2026-10-20T10:00:00Z",
+      };
+}
+
+// An age recipient's shape (the public half of a key: no secret).
+const RECIPIENT = "age1" + "q".repeat(58);
+
+// GET /box/updates (P5-11): a newer release, the one running, an older one.
+const BOX_UPDATES = {
+  running: { version: "0.5.0", slot: "a" },
+  repository: "twinoak/twinoak.bcentral",
+  checkedAt: "2026-10-28T19:30:00Z",
+  checkError: null,
+  dataSchemaVersion: 7,
+  operationOpen: true,
+  releases: [
+    {
+      tag: "v0.6.0",
+      version: "0.6.0",
+      name: "0.6.0",
+      publishedAt: "2026-10-27T12:00:00Z",
+      prerelease: false,
+      notes: "Backups to a USB stick, the panel display.",
+      sizeBytes: 812_000_000,
+      schemaVersion: 7,
+      state: "newer",
+      reasonCode: null,
+      reason: null,
+    },
+    {
+      tag: "v0.5.0",
+      version: "0.5.0",
+      name: "0.5.0",
+      publishedAt: "2026-10-15T12:00:00Z",
+      prerelease: false,
+      notes: null,
+      sizeBytes: 798_000_000,
+      schemaVersion: 7,
+      state: "installed",
+      reasonCode: null,
+      reason: null,
+    },
+    {
+      tag: "v0.4.2",
+      version: "0.4.2",
+      name: "0.4.2",
+      publishedAt: "2026-10-01T12:00:00Z",
+      prerelease: false,
+      notes: null,
+      sizeBytes: 790_000_000,
+      schemaVersion: 6,
+      state: "older",
+      reasonCode: null,
+      reason: null,
+    },
+  ],
+  last: {
+    tag: "v0.5.0",
+    version: "0.5.0",
+    fromVersion: "0.4.2",
+    slot: "a",
+    result: "installed",
+    message: null,
+    reasonCode: null,
+    at: "2026-10-20T10:05:00Z",
+  },
+};
 
 function goldenStatus() {
   return JSON.parse(
@@ -1046,6 +1160,22 @@ async function mockBoxHub(page, origin, state) {
       }
       if (path === "/box/status") {
         return json(route, state.status());
+      }
+      if (path === "/box/backups/takeover" && method === "GET") {
+        // Setup mode, the button pressed, no session (P5-12): the stick's copies.
+        return state.mode === "setup" && state.offer !== undefined
+          ? json(route, state.offer)
+          : error(route, 404, "not_found");
+      }
+      if (path === "/box/backups" && method === "GET") {
+        return state.backups === undefined
+          ? error(route, 404, "not_found")
+          : json(route, state.backups());
+      }
+      if (path === "/box/updates" && method === "GET") {
+        return state.updates === undefined
+          ? error(route, 404, "not_found")
+          : json(route, state.updates);
       }
       if (path === "/box/config" && method === "GET") {
         return state.config === null ? error(route, 404, "not_found") : json(route, state.config);
@@ -1216,6 +1346,8 @@ async function captureBox(browser, base, width, height, data) {
       };
     },
     certIssued: false,
+    // A backup stick in the port (P5-20): another box's, with its three copies.
+    offer: { recipient: RECIPIENT, stick: backupStick("foreign"), copies: BACKUP_COPIES },
   };
   const context = await browser.newContext({
     viewport: { width, height },
@@ -1262,6 +1394,16 @@ async function captureBox(browser, base, width, height, data) {
   await shot("wizard-welcome");
   await page.getByRole("button", { name: da["box.wizard.welcome.login"] }).click();
   await page.locator('[data-presence="open"]').waitFor();
+  // The first screen with a stick (P5-20): what it holds, before the takeover step is opened.
+  await page.locator('[data-wizard-stick="copies"]').waitFor();
+  await page.locator("[data-wizard-takeover]").waitFor();
+  await shot("wizard-welcome-stick");
+  // The takeover step (P5-12): the copies, the newest picked, the backup key's field; then back.
+  await page.locator("[data-wizard-takeover]").click();
+  await page.locator('[data-takeover="choosing"] [data-takeover-copy]').first().waitFor();
+  await shot("wizard-takeover");
+  await page.locator("[data-takeover-back]").click();
+  await page.locator('[data-wizard-step="welcome"]').waitFor();
   await page.locator("[data-wizard-new]").click();
 
   // 2. Association.
@@ -1330,15 +1472,78 @@ async function captureBox(browser, base, width, height, data) {
       certificate: { provider: "desec" },
       timezone: "Europe/Copenhagen",
       ssh: { enabled: false },
+      // The panel and the UPS (P5-13, P5-20): the 5-inch display turned half a turn, a Geekworm.
+      display: { model: "waveshare-5in", showWifiQr: true, rotation: 180 },
+      power: { lossGpio: 6 },
     },
+    // The variant of the box (P5-20): "" as the golden says, "refused" a stick in a blue port,
+    // "takeover" a box that took over from a copy and has seen the old box on the wifi since.
+    variant: "",
     status() {
-      return {
+      const status = {
         ...golden,
         mode: "operational",
         radio: { ...golden.radio, state: "connected" },
+        // The hub's word on the radio's receiver (P5-17): switched off, as the firmware ships.
+        time: { ...golden.time, gnssFixReason: "receiver_off" },
         peers: [peer],
       };
+      if (this.variant === "refused") {
+        status.backup = {
+          ...golden.backup,
+          stick: {
+            present: false,
+            known: true,
+            label: null,
+            freeBytes: null,
+            refused: "superspeed",
+          },
+        };
+      }
+      if (this.variant === "takeover") {
+        status.backup = {
+          ...golden.backup,
+          takeover: {
+            state: "done",
+            copy: "20261028T183000Z-activity",
+            message: null,
+            oldBoxSeenAt: "2026-10-28T19:40:00Z",
+            oldBoxBssid: "00:c0:ca:98:76:54",
+          },
+        };
+        status.takeover = {
+          at: "2026-10-28T19:05:00Z",
+          backupAt: "2026-10-28T18:30:00Z",
+          previousHubId: "01JEJ00000000000000000B0X0",
+          announced: true,
+          oldBoxSeenAt: "2026-10-28T19:40:00Z",
+          oldBoxBssid: "00:c0:ca:98:76:54",
+        };
+      }
+      return status;
     },
+    backups() {
+      const refused = this.variant === "refused";
+      return {
+        recipient: RECIPIENT,
+        known: true,
+        stick: backupStick(refused ? "refused" : "adopted"),
+        copies: refused ? [] : BACKUP_COPIES,
+        last: {
+          at: "2026-10-28T18:30:00Z",
+          result: "ok",
+          reason: "activity",
+          copy: "20261028T183000Z-activity",
+          sizeBytes: 2_612_000,
+          message: null,
+        },
+        newestGoodAt: "2026-10-28T18:30:00Z",
+        nextCheckAt: "2026-10-28T20:30:00Z",
+        running: false,
+        keep: { hours: 48, days: 30, weeks: 52, beforeUpdateDays: 90 },
+      };
+    },
+    updates: BOX_UPDATES,
     // What this hub refuses of a push (P5-16, the "sync-rejected" capture): the two notes typed
     // for the capture — one for its key, one for its operation — and the first contact.
     refuse(body) {
@@ -1401,6 +1606,34 @@ async function captureBox(browser, base, width, height, data) {
     if (width === 1280) {
       await shot("box-settings-full", { fullPage: true });
     }
+    // One card at the top of the screen: scrolled to, then the viewport captured.
+    const cardShot = async (name, selector, ready = selector) => {
+      await page.locator(ready).first().waitFor();
+      await page
+        .locator(selector)
+        .first()
+        .evaluate((card) => card.scrollIntoView({ block: "start" }));
+      await page.evaluate(() => document.activeElement?.blur());
+      await shot(name);
+    };
+    await cardShot("box-display", '[data-box-card="display"]', "[data-display-rotation]");
+    await cardShot("box-power", '[data-box-card="power"]', '[data-ups="signal"]');
+    await cardShot("box-updates", "[data-box-updates]", "[data-release]");
+    await cardShot("box-backups", "[data-box-backups]", "[data-backup-copy]");
+    // A stick in a blue port (P5-19): the card's sentence, the bar's warning.
+    operational.variant = "refused";
+    await page.reload();
+    await page.locator('[data-box-card="association"]').waitFor();
+    await cardShot("box-backups-refused", "[data-box-backups]", '[data-backup-stick="refused"]');
+    // A box that took over from a copy (P5-12, P5-19): from which box, when, from which copy,
+    // and the old box seen on the wifi.
+    operational.variant = "takeover";
+    await page.reload();
+    await page.locator("[data-box-takeover-old-box]").waitFor();
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await shot("box-takeover");
+    operational.variant = "";
+
     await page.goto(`${base}#/box/status`);
     await page.locator('[data-status-block="network"][data-fitted="true"]').waitFor();
     await page.locator('[data-status-block="power"] .sparkline').waitFor();

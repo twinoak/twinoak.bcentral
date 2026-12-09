@@ -12,6 +12,7 @@ import { setLanguage } from "../i18n/index.svelte.ts";
 import type { BoxStatus, CertBlock } from "../sync/boxTypes.ts";
 import {
   BLOCK_IDS,
+  GNSS_FIX_REASONS,
   backupWarning,
   blockText,
   certChip,
@@ -174,6 +175,88 @@ describe("the backup block and its warning (P5-12)", () => {
         at,
       ),
     ).toBe("oldBox");
+  });
+});
+
+describe("what the box reports since P5-05 (P5-20)", () => {
+  it("the uplink's reconcile count with its last reason and time, a dash while it is 0", () => {
+    const network = rows(golden, "network");
+    expect(network["uplinkReconcileCount"]).toBe("1");
+    expect(network["uplinkReconcileReason"]).toMatch(
+      / · box-uplink-wifi: was not active, brought up$/,
+    );
+    const quiet = rows(
+      {
+        ...golden,
+        uplink: {
+          ...golden.uplink!,
+          reconcileCount: 0,
+          reconciledAt: null,
+          reconcileReason: null,
+        },
+      },
+      "network",
+    );
+    expect(quiet["uplinkReconcileCount"]).toBe("0");
+    expect(quiet["uplinkReconcileReason"]).toBe("—");
+    // An agent older than P5-05 writes neither: no row.
+    const older = { ...golden.uplink! };
+    delete older.reconcileCount;
+    expect(Object.keys(rows({ ...golden, uplink: older }, "network"))).not.toContain(
+      "uplinkReconcileCount",
+    );
+  });
+
+  it("swap is a warning row above 0 and nothing at 0 or absent", () => {
+    expect(Object.keys(rows(golden, "system"))).not.toContain("swap");
+    const status = { ...golden, system: { ...golden.system!, swapBytes: 536_870_912 } };
+    const block = statusBlocks(status).find((item) => item.id === "system")!;
+    const swap = block.rows.find((row) => row.key === "swap");
+    expect(swap?.warn).toBe(true);
+    expect(swap?.value).toMatch(/switched on — the box runs without swap/);
+    expect(block.rows.filter((row) => row.warn === true)).toHaveLength(1);
+  });
+
+  it("the display block: model, screen, last drawn, QR, and the error as a warning while it is set", () => {
+    const display = rows(golden, "display");
+    expect(display["displayModel"]).toBe("Waveshare 5 inch e-paper (960 × 552)");
+    expect(display["displayScreen"]).toBe("the box in use");
+    expect(display["displayDrawnAt"]).not.toBe("—");
+    expect(display["displayQr"]).toBe("shown on a press of the button");
+    expect(Object.keys(display)).not.toContain("displayError");
+    const failing = statusBlocks({
+      ...golden,
+      display: { ...golden.display!, screen: null, qr: "too-long", error: "panel did not answer" },
+    }).find((item) => item.id === "display")!;
+    expect(failing.rows.find((row) => row.key === "displayScreen")?.value).toBe("—");
+    expect(failing.rows.find((row) => row.key === "displayError")).toEqual({
+      key: "displayError",
+      value: "panel did not answer",
+      warn: true,
+    });
+    const none = { ...golden };
+    delete none.display;
+    expect(statusBlocks(none).find((item) => item.id === "display")?.fitted).toBe(false);
+  });
+
+  it("the GNSS receiver reads as a sentence for each of its five words, and no reading without a radio", () => {
+    const sentences = GNSS_FIX_REASONS.map(
+      (reason) =>
+        rows({ ...golden, time: { ...golden.time!, gnssFixReason: reason } }, "time")[
+          "timeGnssFixReason"
+        ],
+    );
+    expect(new Set(sentences).size).toBe(5);
+    expect(sentences[2]).toContain("gps on");
+    expect(sentences[2]).toContain("docs/box-hardware.md");
+    expect(rows(golden, "time")["timeGnssFixReason"]).toBe("No reading: no radio connected");
+  });
+
+  it("the LED's word is not a row", () => {
+    for (const block of statusBlocks(golden)) {
+      expect(block.rows.map((row) => row.key)).not.toContain("led");
+      expect(block.rows.map((row) => row.value)).not.toContain(golden.led);
+    }
   });
 });
 

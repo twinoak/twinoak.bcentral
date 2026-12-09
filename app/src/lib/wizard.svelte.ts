@@ -103,6 +103,42 @@ export interface BackupKeys {
   encrypt(identity: string, recipient: string): Promise<string>;
 }
 
+// What the first screen says about the USB stick before the takeover step is opened (P5-20),
+// from the box's offer (GET /box/backups/takeover, no session, the button pressed):
+//   unknown     the box offers nothing (not asked yet, the window closed, or not answered)
+//   none        no stick in the port
+//   refused     a stick in a blue port: the box reads nothing from it there (P5-19)
+//   unusable    a stick the box cannot read
+//   notAdopted  a stick no box has adopted: it holds no backups
+//   empty       an adopted stick with no complete copy on it
+//   copies      an adopted stick with copies: how many, the newest one's time and box
+export type StickSummary =
+  | { kind: "unknown" | "none" | "refused" | "unusable" | "notAdopted" | "empty" }
+  | { kind: "copies"; count: number; newestAt: string; boxName: string };
+
+export function stickSummary(offer: TakeoverOffer | null): StickSummary {
+  if (offer === null) {
+    return { kind: "unknown" };
+  }
+  const stick = offer.stick;
+  if (stick === null) {
+    return { kind: "none" };
+  }
+  if (stick.state === "refused" || stick.state === "unusable") {
+    return { kind: stick.state };
+  }
+  const newest = offer.copies[0];
+  if (newest === undefined) {
+    return { kind: stick.state === "new" ? "notAdopted" : "empty" };
+  }
+  return {
+    kind: "copies",
+    count: offer.copies.length,
+    newestAt: newest.at,
+    boxName: newest.boxName,
+  };
+}
+
 // Polls without an answer after which a box that was restoring is taken to have left the setup
 // wifi (it restarts its access point under the staff wifi's name).
 export const TAKEOVER_AWAY_POLLS = 20;
@@ -185,6 +221,10 @@ export interface Wizard {
   // private half onto the admin card. Null until the passwords step has made it.
   backupKey(): BackupKey | null;
   readonly takeover: WizardTakeover;
+  // The first screen's word on the USB stick (P5-20), read once the button has been pressed
+  // and again on readStick(); "unknown" until the box has answered.
+  stick(): StickSummary;
+  readStick(): Promise<void>;
   start(): Promise<void>;
   stop(): void;
   login(setupPassword: string): Promise<boolean>;
@@ -229,6 +269,8 @@ export function createWizard(deps: WizardDeps): Wizard {
   let takeoverError: BoxActionError | null = $state.raw(null);
   let takeoverMessage: string | null = $state(null);
   let takeoverAway = 0;
+  let stickOffer: TakeoverOffer | null = $state.raw(null);
+  let stickAsked = false;
 
   const status = () => deps.box.status();
 
@@ -474,7 +516,21 @@ export function createWizard(deps: WizardDeps): Wizard {
       takeoverMessage = progress?.message ?? null;
       takeoverPhase = "done";
       switched = true;
+      deps.box.noteSwitched();
       stop();
+    }
+  }
+
+  // The stick (P5-20): the offer is served only while the window is open, so it is asked for
+  // once the window is first seen open on the first screen; "Read the stick again" asks again.
+  async function readStick(): Promise<void> {
+    stickAsked = true;
+    stickOffer = await deps.box.takeoverOffer().catch(() => null);
+  }
+
+  async function firstStickRead(): Promise<void> {
+    if (!stickAsked && step === "welcome" && presenceOpen() === true) {
+      await readStick();
     }
   }
 
@@ -520,8 +576,10 @@ export function createWizard(deps: WizardDeps): Wizard {
     if (!loggedIn) {
       // Before a session the window is the one public fact of a box in setup mode.
       presence = await deps.box.presence();
+      await firstStickRead();
       return;
     }
+    await firstStickRead();
     if (step === "takeover") {
       if (takeoverPhase === "running") {
         await watchTakeover();
@@ -532,6 +590,7 @@ export function createWizard(deps: WizardDeps): Wizard {
     if (applyPhase === "watching") {
       if (await hasSwitched(current)) {
         switched = true;
+        deps.box.noteSwitched();
         stop();
       }
       return;
@@ -655,6 +714,8 @@ export function createWizard(deps: WizardDeps): Wizard {
         }
       },
     },
+    stick: () => stickSummary(stickOffer),
+    readStick,
     start,
     stop,
     login,

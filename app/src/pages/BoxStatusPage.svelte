@@ -1,7 +1,7 @@
 <script lang="ts">
   // The box status page, "Boksens tilstand" (P4-10, `#/box/status`): everything the agent
-  // knows, in nine cards — network, power, time, storage, backup (P5-12), system, radio,
-  // certificate, peers
+  // knows, in ten cards — network, power, time, storage, backup (P5-12), system, display (P5-20),
+  // radio, certificate, peers
   // — live over the `box` event, each value with its unit and each card with its time of
   // measurement; a block the agent did not report says "not fitted", never an error. Copy on
   // every card puts the block as text on the clipboard for a support message; Download status
@@ -226,7 +226,13 @@
             <dl class="dl">
               {#each block.rows as row (row.key)}
                 <dt>{t(`box.status.row.${row.key}`)}</dt>
-                <dd data-status-row={row.key}>{row.value}</dd>
+                <dd data-status-row={row.key} data-status-warn={row.warn === true}>
+                  {#if row.warn === true}
+                    <span class="msg msg-warn"><Icon name="warning" />{row.value}</span>
+                  {:else}
+                    {row.value}
+                  {/if}
+                </dd>
               {/each}
             </dl>
           {/if}
@@ -426,6 +432,12 @@
     .grid {
       grid-template-columns: minmax(0, 1fr);
     }
+  }
+
+  /* The network card holds the two wide tables (interfaces, wifi clients): it spans both
+     columns, so they fit inside it at 1280 px with no sideways scroll (P5-20). */
+  .block[data-status-block="network"] {
+    grid-column: 1 / -1;
   }
 
   .block {

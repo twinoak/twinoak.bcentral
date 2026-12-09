@@ -10,7 +10,7 @@ import { Decrypter } from "age-encryption";
 import { AGE_IDENTITY, AGE_RECIPIENT, generateBackupKey } from "./backupKey.ts";
 import { PASSPHRASE_PATTERN } from "./boxConfig.ts";
 import { cards as printedCards } from "./cards.svelte.ts";
-import { WIZARD_STEPS } from "./wizard.svelte.ts";
+import { WIZARD_STEPS, stickSummary } from "./wizard.svelte.ts";
 import { boxRig, type BoxRig } from "../test-support/boxRig.ts";
 import { NET } from "../test-support/syncRig.ts";
 
@@ -369,6 +369,104 @@ describe("the setup wizard (P4-10, P4-18)", () => {
     box.mode = "operational";
     await rig.until(() => takeover.phase() === "done");
     expect(wizard.modeSwitched()).toBe(true);
+    // The top bar reads this (P5-20): no longer "in setup".
+    expect(rig.portal.switched()).toBe(true);
+  });
+
+  it("the first screen says what the stick holds before the takeover step is opened (P5-20)", async () => {
+    rig = await boxRig();
+    const { wizard, box } = rig;
+    const copy = (id: string, at: string) => ({
+      id,
+      at,
+      reason: "activity" as const,
+      boxName: "gvf",
+      sizeBytes: 1,
+      entries: 1,
+      incidents: 0,
+      register: 0,
+      hubVersion: null,
+      schemaVersion: null,
+    });
+    const stick = (state: string) => ({
+      state,
+      reason: null,
+      label: "BACKUP",
+      filesystem: "exfat",
+      sizeBytes: 32_000_000_000,
+      freeBytes: 31_000_000_000,
+      boxName: state === "new" ? null : "gvf",
+      adoptedAt: null,
+    });
+    box.takeoverOffer = {
+      recipient: (await generateBackupKey()).recipient,
+      stick: stick("foreign"),
+      copies: [
+        copy("20261208T181500Z-activity", "2026-12-08T18:15:00Z"),
+        copy("20261201T030000Z-weekly", "2026-12-01T03:00:00Z"),
+      ],
+    };
+    await wizard.start();
+    // The offer is served only while the window is open: nothing is said before the press.
+    expect(wizard.stick()).toEqual({ kind: "unknown" });
+    box.pressButton();
+    await rig.until(() => wizard.stick().kind !== "unknown");
+    expect(wizard.step()).toBe("welcome");
+    expect(wizard.stick()).toEqual({
+      kind: "copies",
+      count: 2,
+      newestAt: "2026-12-08T18:15:00Z",
+      boxName: "gvf",
+    });
+    // Asked once; "Read the stick again" asks again.
+    box.takeoverOffer = { ...box.takeoverOffer, stick: null, copies: [] };
+    await wizard.readStick();
+    expect(wizard.stick()).toEqual({ kind: "none" });
+  });
+
+  it("the stick's sentence from the offer: none, refused, unusable, not adopted, empty, copies (P5-20)", () => {
+    const offer = (state: string | null, copies: number) =>
+      ({
+        recipient: "age1",
+        stick:
+          state === null
+            ? null
+            : {
+                state,
+                reason: null,
+                label: null,
+                filesystem: null,
+                sizeBytes: null,
+                freeBytes: null,
+                boxName: null,
+                adoptedAt: null,
+              },
+        copies: Array.from({ length: copies }, (_, index) => ({
+          id: `c${index}`,
+          at: `2026-12-0${index + 1}T00:00:00Z`,
+          reason: "weekly",
+          boxName: "gvf",
+          sizeBytes: 1,
+          entries: 1,
+          incidents: 0,
+          register: 0,
+          hubVersion: null,
+          schemaVersion: null,
+        })),
+      }) as Parameters<typeof stickSummary>[0];
+    expect(stickSummary(null).kind).toBe("unknown");
+    expect(stickSummary(offer(null, 0)).kind).toBe("none");
+    expect(stickSummary(offer("refused", 0)).kind).toBe("refused");
+    expect(stickSummary(offer("unusable", 0)).kind).toBe("unusable");
+    expect(stickSummary(offer("new", 0)).kind).toBe("notAdopted");
+    expect(stickSummary(offer("adopted", 0)).kind).toBe("empty");
+    expect(stickSummary(offer("foreign", 0)).kind).toBe("empty");
+    expect(stickSummary(offer("adopted", 3))).toEqual({
+      kind: "copies",
+      count: 3,
+      newestAt: "2026-12-01T00:00:00Z",
+      boxName: "gvf",
+    });
   });
 
   it("a takeover the box gives up on after accepting it says why (P5-12)", async () => {

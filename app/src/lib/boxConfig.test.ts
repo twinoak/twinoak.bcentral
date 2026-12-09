@@ -12,7 +12,12 @@ import {
   CERT_EMAIL_PATTERN,
   CERT_TOKEN_PATTERN,
   DISPLAY_MODELS,
+  DISPLAY_ROTATIONS,
   PASSPHRASE_PATTERN,
+  UPS_LOSS_GPIO,
+  customGpio,
+  upsChoice,
+  withUps,
   SSH_KEY_PATTERN,
   SSID_PATTERN,
   TIMEZONE_PATTERN,
@@ -174,6 +179,30 @@ describe("the configuration's rules", () => {
       "utf8",
     );
     expect(contract).toContain(`enum: [${DISPLAY_MODELS.join(", ")}]`);
+    expect(contract).toContain(`enum: [${DISPLAY_ROTATIONS.join(", ")}]`);
+  });
+
+  it("the UPS is one choice of two; a pin set by hand is a third line, kept by any save (P5-20)", () => {
+    // Without the block, or with GPIO 6: the Geekworm X1202 / DFRobot FIT0992.
+    expect(upsChoice(undefined)).toBe("signal");
+    expect(upsChoice({})).toBe("signal");
+    expect(upsChoice({ lossGpio: UPS_LOSS_GPIO })).toBe("signal");
+    expect(upsChoice({ lossGpio: null })).toBe("none");
+    expect(upsChoice({ lossGpio: 5 })).toBe("custom");
+    expect(customGpio({ lossGpio: 5 })).toBe(5);
+    expect(customGpio({ lossGpio: 6 })).toBeNull();
+    expect(customGpio({ lossGpio: null })).toBeNull();
+    expect(customGpio(undefined)).toBeNull();
+    // The two options set the pin to 6 or null; choosing the third again puts back what was read.
+    expect(withUps(undefined, "signal", null)).toEqual({ lossGpio: 6 });
+    expect(withUps({ lossGpio: 5 }, "none", 5)).toEqual({ lossGpio: null });
+    expect(withUps({ lossGpio: null }, "custom", 5)).toEqual({ lossGpio: 5 });
+    expect(withUps({ lossGpio: null }, "custom", null)).toEqual({ lossGpio: null });
+    // A pin set by hand goes through an Apply of the Power card untouched.
+    const custom = draftsFrom({ ...toBoxConfig(example), power: { lossGpio: 5 } });
+    expect(toBoxConfig(custom).power).toEqual({ lossGpio: 5 });
+    custom.kept = { ...custom.kept, power: withUps(custom.kept.power, "signal", 5) };
+    expect(toBoxConfig(custom).power).toEqual({ lossGpio: 6 });
   });
 
   it("every pattern is the contract's, character for character", () => {

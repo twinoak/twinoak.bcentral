@@ -124,6 +124,11 @@ export interface UplinkBlock extends Timed {
   publicIp?: string | null;
   since?: string | null;
   reason?: string | null;
+  // The agent's once-a-minute reconcile (P5-05): how many looks had to put something back,
+  // when the last did, and what it did in the agent's words.
+  reconcileCount?: number;
+  reconciledAt?: string | null;
+  reconcileReason?: string | null;
   scan?: WifiScanEntry[];
 }
 
@@ -185,6 +190,8 @@ export interface SystemBlock extends Timed {
   load?: number[];
   memFreeBytes?: number;
   memTotalBytes?: number;
+  // The swap the kernel has switched on (P5-05): anything but 0 is an image that came out wrong.
+  swapBytes?: number;
   overlayRoot?: boolean;
   watchdog?: boolean;
 }
@@ -270,6 +277,8 @@ export interface BoxStatus {
   mode: HubMode;
   at: string;
   presence: Presence;
+  // What the status LED shows (P5-05). Not shown by the portal: the LED shows it (P5-20).
+  led?: string;
   interfaces?: InterfaceBlock[];
   lastApply?: ApplyResult;
   ap?: ApBlock;

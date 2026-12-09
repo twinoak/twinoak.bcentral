@@ -135,7 +135,7 @@
     <p class="msg">{t("box.devices.empty")}</p>
   {:else if devices !== null}
     <div class="table-box">
-      <table class="table">
+      <table class="table" data-devices-table>
         <thead>
           <tr>
             <th scope="col">{t("box.devices.column.name")}</th>
@@ -143,8 +143,8 @@
             <th scope="col">{t("box.devices.column.vouchedBy")}</th>
             <th scope="col">{t("box.devices.column.hub")}</th>
             <th scope="col">{t("box.devices.column.lastSeen")}</th>
-            <th scope="col" class="num">{t("box.devices.column.sessions")}</th>
-            <th scope="col">{t("box.devices.column.actions")}</th>
+            <th scope="col" class="num wide-only">{t("box.devices.column.sessions")}</th>
+            <th scope="col" class="wide-only">{t("box.devices.column.actions")}</th>
           </tr>
         </thead>
         <tbody>
@@ -155,15 +155,21 @@
                 {#if device.deviceId === myDeviceId}
                   <span class="row-meta">· {t("box.devices.thisDevice")}</span>
                 {/if}
+                <!-- Below 1440 px the sessions sit under the name (P5-20). -->
+                <span class="row-meta under" data-sessions-under
+                  >{t("box.devices.sessionsUnder", {
+                    n: device.sessions ?? t("box.status.none"),
+                  })}</span
+                >
               </td>
               <td>{t(`box.devices.role.${device.role}`)}</td>
               <td>{voucherText(device)}</td>
               <td>{hubName(device.enrolledOnHub)}</td>
               <td>{formatInstant(device.lastSeenAt)}</td>
-              <td class="num" data-sessions={device.sessions}
+              <td class="num wide-only" data-sessions={device.sessions}
                 >{device.sessions ?? t("box.status.none")}</td
               >
-              <td>
+              <td class="actions">
                 {#if device.revoked}
                   <span class="chip chip-danger"
                     ><Icon name="close" />{t("box.devices.revokedAt", {
@@ -298,6 +304,53 @@
 
   .table-box {
     max-height: 20rem;
+  }
+
+  /* Tables that fit (P5-20): at 1440 px and up every column; below, the row is a grid of the
+     five that remain, the sessions under the name and the actions on a line of their own under
+     the row — inside the card, no sideways scroll. */
+  .under {
+    display: none;
+  }
+
+  @media (max-width: 89.99rem) {
+    table[data-devices-table],
+    table[data-devices-table] thead,
+    table[data-devices-table] tbody {
+      display: block;
+    }
+
+    table[data-devices-table] tr {
+      display: grid;
+      grid-template-columns:
+        minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, 0.5fr)
+        minmax(0, 1fr);
+    }
+
+    table[data-devices-table] .wide-only {
+      display: none;
+    }
+
+    table[data-devices-table] .label {
+      white-space: normal;
+    }
+
+    table[data-devices-table] td {
+      overflow-wrap: anywhere;
+    }
+
+    table[data-devices-table] .under {
+      display: block;
+    }
+
+    table[data-devices-table] tbody td:not(.actions) {
+      border-bottom-width: 0;
+    }
+
+    table[data-devices-table] td.actions {
+      grid-column: 1 / -1;
+      padding-top: 0;
+    }
   }
 
   .field {

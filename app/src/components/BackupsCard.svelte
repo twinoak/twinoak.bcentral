@@ -78,6 +78,7 @@
   $effect(() => {
     void backup?.stick.present;
     void backup?.stick.known;
+    void backup?.stick.refused;
     void backup?.copies;
     void backup?.last?.at;
     void backup?.running;
@@ -142,6 +143,14 @@
 
   {#if list === null && missing}
     <p class="msg" data-backups-missing>{t("box.backups.missing")}</p>
+  {/if}
+
+  {#if backup?.stick.refused === "superspeed" && stick?.state !== "refused"}
+    <!-- P5-19, P5-20: the status says a stick is in a blue port before the list has been read
+         again; the sentence is said at once. -->
+    <p class="msg msg-warn" role="status" data-backup-refused>
+      <Icon name="warning" />{t("box.backups.state.refused")}
+    </p>
   {/if}
 
   {#if list !== null}

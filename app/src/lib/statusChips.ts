@@ -87,6 +87,9 @@ export interface SyncInput {
   // The hub list has an origin the page's own Content-Security-Policy does not (P5-16,
   // lib/hubReload.svelte.ts): the page has to be loaded again before it can fail over to it.
   reloadForHub?: boolean;
+  // The setup wizard saw the box leave setup mode (P5-20): the page is still the setup portal's
+  // and nothing syncs, but the box is no longer "in setup".
+  boxSwitched?: boolean;
 }
 
 export interface RadioInput {
@@ -267,6 +270,19 @@ export function syncChip(sync: SyncInput): ChipModel {
         action: { kind: "login", label: text("login.action") },
       };
     case "setup":
+      if (sync.boxSwitched === true) {
+        return {
+          id: "sync",
+          visible: true,
+          tint: "neutral",
+          icon: "check",
+          label: text("sync.switched"),
+          detail: null,
+          title,
+          sentences: [text("popover.sync.switched")],
+          action: null,
+        };
+      }
       return {
         id: "sync",
         visible: true,

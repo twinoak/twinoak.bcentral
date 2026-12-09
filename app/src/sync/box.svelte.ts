@@ -89,6 +89,10 @@ export interface BoxPortal {
   // Whether the box has left setup mode (P5-03), asked without a session: GET /box/presence is
   // 404 in every other state. Null when the box cannot be asked.
   leftSetup(): Promise<boolean | null>;
+  // The setup wizard has seen the box leave setup mode (P5-20): the top bar stops saying "in
+  // setup" — this page's hub no longer answers as one, and no round will say so.
+  switched(): boolean;
+  noteSwitched(): void;
   // POST /box/certificate/renew (P4-18): the agent starts `box-cert force`; the cert block as
   // it stands (the outcome lands in the status later).
   renewCertificate(): Promise<CertBlock>;
@@ -193,6 +197,7 @@ export function createBoxPortal(deps: BoxPortalDeps): BoxPortal {
   let revision = $state(0);
   let listRevision = $state(0);
   let peers: Peer[] | null = $state.raw(null);
+  let switched = $state(false);
 
   function set(next: BoxStatus) {
     status = next;
@@ -361,6 +366,10 @@ export function createBoxPortal(deps: BoxPortalDeps): BoxPortal {
     refreshStatus,
     presence,
     leftSetup,
+    switched: () => switched,
+    noteSwitched: () => {
+      switched = true;
+    },
     renewCertificate: () => call<CertBlock>((client) => client.post("/box/certificate/renew")),
     applyStatus: set,
     startPolling,
