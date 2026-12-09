@@ -1,23 +1,26 @@
-# The hub (P4-03): on every push and pull request, build and test the hub, scan the dependencies
-# for known vulnerabilities and the repository for secrets, and test the git hooks. On a version
-# tag the Release workflow calls this one (P5-09): the same jobs, and then the multi-arch image is
-# pushed to GHCR and its digest handed back. A push to a task branch runs the `test` job alone
-# (P5-07, docs/open-questions.md 3.15); the rest, Pebble and the image included, stays on main,
-# tags and pull requests.
+# The hub (P4-03): on every push and pull request, build and test the hub and scan the dependencies
+# for known vulnerabilities. On a version tag the Release workflow calls this one (P5-09): the same
+# jobs, and then the multi-arch image is pushed to GHCR and its digest handed back. A push to a task
+# branch runs the `test` job alone (P5-07, docs/open-questions.md 3.15); the rest, Pebble and the
+# image included, stays on main, tags and pull requests.
 #
-# The security scans are the repository's (docs/security.md, SECURITY.md): `dotnet list package
-# --vulnerable --include-transitive` fails the job on High or Critical; the gitleaks binary (not
-# the licensed GitHub action), pinned and verified against the release's checksums by
-# .github/scripts/install-gitleaks.sh, runs over the whole history; and the `hooks` job commits
-# and pushes against .githooks/pre-commit and pre-push to prove they refuse a token-shaped value
-# (P4-20, .github/scripts/test-hooks.sh). Every action is pinned to a commit, the tag it was taken
-# from in the comment beside it; .github/dependabot.yml proposes moves.
+# `dotnet list package --vulnerable --include-transitive` fails the job on High or Critical
+# (docs/security.md, SECURITY.md). The secret scan and the hooks test were jobs here until P5-22;
+# they are secrets.yml now, which has no path filter and runs on every push, while this workflow
+# skips a push that changes nothing but run logs (docs/open-questions.md 4.27; GitHub skips it only
+# when every file of the push matches, so the push that carries a task's merge runs it). The
+# Release workflow runs secrets.yml before it calls this one. Every action is pinned to a commit,
+# the tag it was taken from in the comment beside it; .github/dependabot.yml proposes moves. Node
+# is the major in .node-version (P5-22).
 
 name: Hub
 
 on:
   push:
     branches: [main, "task/**"]
+    paths-ignore:
+      - "tasks/phase-*/RUN-LOG.md"
+      - "tasks/phase-*/reports/*.log"
   pull_request:
   workflow_call:
     outputs:
@@ -42,7 +45,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version-file: .node-version
           cache: npm
           cache-dependency-path: app/package-lock.json
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
@@ -95,35 +98,11 @@ jobs:
             exit 1
           fi
 
-  secrets:
-    if: ${{ !startsWith(github.ref, 'refs/heads/task/') }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      # The gitleaks binary, pinned by version and digest and checked against the release's
-      # checksums file (.github/scripts/install-gitleaks.sh), over the whole history.
-      - run: .github/scripts/install-gitleaks.sh
-      - run: gitleaks git --config .gitleaks.toml --redact --verbose --exit-code 1 .
-
-  # The hooks are tested, not trusted (P4-20): the same gitleaks, `shellcheck -s sh` over the hooks,
-  # the executable bit in the index, then a repository with `core.hooksPath .githooks` set as
-  # README.md says, in which a token-shaped value is refused at the commit and at the push and a
-  # value that says not-real goes through.
-  hooks:
-    if: ${{ !startsWith(github.ref, 'refs/heads/task/') }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: .github/scripts/install-gitleaks.sh
-      - run: shellcheck -x -S style .github/scripts/install-gitleaks.sh .github/scripts/install-actionlint.sh .github/scripts/test-hooks.sh
-      - run: .github/scripts/test-hooks.sh
-
   image:
     # Only a version tag publishes; the amd64 image is also built on every push to prove the
-    # Dockerfile. On a task branch the jobs it needs are skipped, and so is this one.
-    needs: [test, vulnerabilities, secrets, hooks]
+    # Dockerfile. On a task branch the jobs it needs are skipped, and so is this one. On a tag the
+    # secret scan and the hooks test have passed before the Release workflow calls this one.
+    needs: [test, vulnerabilities]
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -1029,8 +1029,97 @@ check "workflows: every uses: is a 40-hex commit with the tag in a comment" bash
 check "workflows: permissions: at the top of every workflow" bash -c 'for f in .github/workflows/*.yml; do grep -q "^permissions:" "$f" || { echo "$f"; exit 1; }; done'
 absent_check "workflows: no Pages deployment" 'deploy-pages|upload-pages-artifact|pages: write' .github/workflows/app.yml
 grep_check "workflows: the app job is check, lint, test, build, screenshots" '^\s*(- )?run: npm run screenshots$' .github/workflows/app.yml
-grep_check "workflows: the hooks job runs the hook test" '^\s*- run: \.github/scripts/test-hooks\.sh$' .github/workflows/hub.yml
-grep_check "workflows: gitleaks installed by the verified script in both jobs" '^\s*- run: \.github/scripts/install-gitleaks\.sh$' .github/workflows/hub.yml
+grep_check "workflows: the hooks job runs the hook test" '^\s*- run: \.github/scripts/test-hooks\.sh$' .github/workflows/secrets.yml
+check "workflows: gitleaks installed by the verified script in both jobs" bash -c '[ "$(grep -cE "^\s*- run: \.github/scripts/install-gitleaks\.sh$" .github/workflows/secrets.yml)" = 2 ]'
+# P5-22 (docs/open-questions.md 4.27): a push of nothing but run logs builds nothing, and the secret
+# scan runs on every push all the same — in a workflow of its own that has no path filter.
+for wf in app hub box e2e; do
+	check "workflows: $wf.yml skips a push of only run logs and attempt logs" bash -c "grep -qxF '      - \"tasks/phase-*/RUN-LOG.md\"' .github/workflows/$wf.yml && grep -qxF '      - \"tasks/phase-*/reports/*.log\"' .github/workflows/$wf.yml && grep -qx '    paths-ignore:' .github/workflows/$wf.yml"
+done
+check "workflows: the secret scan is in secrets.yml and nowhere else" bash -c '[ "$(grep -l "gitleaks git --config" .github/workflows/*.yml)" = .github/workflows/secrets.yml ]'
+absent_check "workflows: no path filter on the workflow with the secret scan" '^\s*(paths|paths-ignore|branches-ignore):' .github/workflows/secrets.yml
+grep_check "workflows: secrets.yml runs on a push to any branch" '^    branches: \["\*\*"\]$' .github/workflows/secrets.yml
+check "workflows: secrets.yml has no job condition that could skip a push" bash -c '! grep -qE "^    if:" .github/workflows/secrets.yml'
+grep_check "release: the secret scan and the hooks test pass before the hub is built" '^    needs: secrets$' .github/workflows/release.yml
+# P5-22 (docs/open-questions.md 4.28): one Node version, the major in .node-version.
+node_is_one() {
+	local want from tag
+	want=$(cat .node-version)
+	[[ "$want" =~ ^[0-9]+$ ]] || {
+		echo ".node-version is not a bare major: '$want'"
+		return 1
+	}
+	from=$(sed -n 's/^FROM .* node:\([0-9][0-9]*\)-[^@ ]*@sha256:.*/\1/p' hub/Dockerfile)
+	[ "$from" = "$want" ] || {
+		echo "hub/Dockerfile builds the app on node '$from', .node-version says $want"
+		return 1
+	}
+	tag=$(sed -n 's/^FROM .* node:\([^@ ]*\)@sha256:.*/\1/p' hub/Dockerfile)
+	grep -qx "# node:$tag" hub/Dockerfile || {
+		echo "the comment above hub/Dockerfile's node stage does not name node:$tag"
+		return 1
+	}
+}
+check "node: hub/Dockerfile builds the app on the major in .node-version, and its comment names the tag" node_is_one
+setup_node_reads_the_file() {
+	local files=(.github/workflows/*.yml .github/actions/*/action.yml) uses reads
+	uses=$(awk '/uses: actions\/setup-node@/ { n++ } END { print n + 0 }' "${files[@]}")
+	reads=$(awk '/^[ \t]*node-version-file: \.node-version$/ { n++ } END { print n + 0 }' "${files[@]}")
+	if [ "$uses" -eq 0 ] || [ "$uses" -ne "$reads" ]; then
+		echo "$uses setup-node steps, $reads read .node-version"
+		return 1
+	fi
+	! grep -nE "^\s*node-version:" "${files[@]}"
+}
+check "node: every setup-node reads .node-version" setup_node_reads_the_file
+# P5-22 (P5-09): Dependabot sees every pin. The directories come from the tree: a `docker` entry for
+# every directory with a Dockerfile, `docker-compose` for every compose file that pins an image by
+# digest, `npm` for every lockfile. The cosign digest in deploy/README.md and box/build.md is in no
+# ecosystem; cosign_agrees below holds it to release.yml's version.
+dependabot_sees_every_pin() {
+	local entries missing=0 dir
+	entries=$(awk '/^  - package-ecosystem:/ { e = $3 } /^    directory:/ { print e " " $2 }' .github/dependabot.yml)
+	pin_dirs() {
+		# pin_dirs <find predicates...>: the directories of the matching files, as Dependabot names them.
+		find . \( -name .git -o -name node_modules -o -name dist -o -name bin -o -name obj -o -path ./app/dev-dist -o -path ./box/build -o -path ./e2e/test-results -o -path ./e2e/playwright-report \) -prune -o -type f "$@" -printf '%h\n' | sed 's|^\.||; s|^$|/|' | sort -u
+	}
+	while IFS= read -r dir; do
+		grep -qx "docker $dir" <<< "$entries" || {
+			echo "no docker entry for $dir"
+			missing=1
+		}
+	done < <(pin_dirs -name '*Dockerfile*')
+	while IFS= read -r dir; do
+		grep -qx "docker-compose $dir" <<< "$entries" || {
+			echo "no docker-compose entry for $dir"
+			missing=1
+		}
+	done < <(pin_dirs -name '*compose*.yml' -exec grep -qE '^\s*image: [^ ]+@sha256:[0-9a-f]{64}' {} \;)
+	while IFS= read -r dir; do
+		grep -qx "npm $dir" <<< "$entries" || {
+			echo "no npm entry for $dir"
+			missing=1
+		}
+	done < <(pin_dirs -name package-lock.json)
+	return "$missing"
+}
+check "dependabot: an entry for every directory with a Dockerfile, a digest-pinned compose file or a lockfile" dependabot_sees_every_pin
+# P5-22 (P5-11): the box image job has room. Its first step frees what the build does not use and
+# stops the job, with the number, below 30 GiB.
+image_job_first_step() {
+	local first
+	first=$(awk '/^  image:/ { j = 1 } j && /^    steps:/ { s = 1; next } s && /^      - / { print; exit }' .github/workflows/box.yml)
+	[ "$first" = "      - name: Free disk space" ] || {
+		echo "the image job's first step is: $first"
+		return 1
+	}
+}
+check "box workflow: the image job's first step frees disk space" image_job_first_step
+check "box workflow: df -h / before and after" bash -c '[ "$(grep -cE "^\s*df -h /$" .github/workflows/box.yml)" = 2 ]'
+grep_check "box workflow: the preinstalled toolchains are removed" '^\s*sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL$' .github/workflows/box.yml
+grep_check "box workflow: … and the runner's images" '^\s*docker image prune -af$' .github/workflows/box.yml
+grep_check "box workflow: less than 30 GiB free stops the job" '^\s*if \[ "\$free_gib" -lt 30 \]; then$' .github/workflows/box.yml
+grep_check "box workflow: … with an error that names the number" '^\s*echo "::error::only \$free_gib GiB free on /, the box image build needs 30 GiB"$' .github/workflows/box.yml
 grep_check "install-gitleaks: the release's checksums file with --ignore-missing" 'sha256sum -c --ignore-missing "\$checksums"' .github/scripts/install-gitleaks.sh
 grep_check "install-gitleaks: the tarball under its release name" '^asset="gitleaks_\$\{GITLEAKS_VERSION\}_linux_x64\.tar\.gz"$' .github/scripts/install-gitleaks.sh
 grep_check "install-gitleaks: the digest pinned beside the version" '^GITLEAKS_SHA256=\$\{GITLEAKS_SHA256:-[0-9a-f]{64}\}$' .github/scripts/install-gitleaks.sh
@@ -1057,12 +1146,12 @@ cosign_agrees() {
 	done
 }
 check "release: deploy/README.md and box/build.md verify with the workflow's cosign, by digest" cosign_agrees
-# check-repo-settings.sh against a fake gh: the four calls it makes, answered on or off.
+# check-repo-settings.sh against a fake gh: the five calls it makes, answered on or off.
 mkdir -p "$TMP/bin"
 cat > "$TMP/bin/gh" << 'FAKE_GH'
 #!/bin/bash
 # A fake gh for box/check.sh: answers the calls deploy/check-repo-settings.sh makes; FAKE_GH_OFF
-# names the one setting that is off (scanning, push, alerts, reporting).
+# names the one setting that is off (scanning, push, alerts, reporting, graph).
 args="$*"
 off=${FAKE_GH_OFF:-}
 case "$args" in
@@ -1071,12 +1160,15 @@ case "$args" in
 *secret_scanning.status*) if [ "$off" = scanning ]; then echo disabled; else echo enabled; fi ;;
 */vulnerability-alerts*) if [ "$off" = alerts ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi ;;
 */private-vulnerability-reporting*) if [ "$off" = reporting ]; then echo false; else echo true; fi ;;
+*/dependency-graph/sbom*) if [ "$off" = graph ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; else echo SPDXRef-DOCUMENT; fi ;;
 *) echo "fake gh: unexpected call: $args" >&2; exit 2 ;;
 esac
 FAKE_GH
 chmod 755 "$TMP/bin/gh"
-check "check-repo-settings.sh: all four on is exit 0" env PATH="$TMP/bin:$PATH" deploy/check-repo-settings.sh twinoak/twinoak.bcentral
-for off in scanning push alerts reporting; do
+check "check-repo-settings.sh: all five on is exit 0" env PATH="$TMP/bin:$PATH" deploy/check-repo-settings.sh twinoak/twinoak.bcentral
+check "check-repo-settings.sh: the dependency graph is one of the five" bash -c "env PATH='$TMP/bin:$PATH' deploy/check-repo-settings.sh twinoak/twinoak.bcentral | grep -qx '  on   dependency graph'"
+check "check-repo-settings.sh: a graph that is off says so, with GitHub's answer" bash -c "env PATH='$TMP/bin:$PATH' FAKE_GH_OFF=graph deploy/check-repo-settings.sh twinoak/twinoak.bcentral | grep -qxF '  OFF  dependency graph (off: gh: Not Found (HTTP 404))'"
+for off in scanning push alerts reporting graph; do
 	check "check-repo-settings.sh: $off off is exit 1" bash -c "! env PATH='$TMP/bin:$PATH' FAKE_GH_OFF=$off deploy/check-repo-settings.sh twinoak/twinoak.bcentral > /dev/null"
 done
 check "check-repo-settings.sh: a name that is not owner/repo is refused" bash -c "! env PATH='$TMP/bin:$PATH' deploy/check-repo-settings.sh 'not a repo' > /dev/null 2>&1"

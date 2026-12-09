@@ -4,6 +4,13 @@
 # The hub stays on .NET 10 LTS (docs/decisions.md, 2026-12-05; global.json pins the major), so
 # major bumps of the .NET images and the Microsoft.* packages are not proposed; minor and patch
 # updates within 10.x are. Dependabot ignores by semver range, which is what "LTS line" means.
+#
+# Every pin is seen (P5-22): a `docker` entry for every directory with a Dockerfile, a
+# `docker-compose` entry for every directory with a compose file that pins an image by digest (the
+# `docker` ecosystem does not read compose files), an `npm` entry for every directory with a
+# package-lock.json. box/check.sh lists those directories from the tree and fails when one is
+# missing here. The cosign digest quoted in deploy/README.md and box/build.md is in no ecosystem;
+# box/check.sh holds it to the workflow's cosign version.
 version: 2
 updates:
   - package-ecosystem: nuget
@@ -33,6 +40,11 @@ updates:
     directory: /contract
     schedule:
       interval: weekly
+  # The e2e harness (the root package.json; P5-22, it had none).
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
   - package-ecosystem: docker
     directory: /hub
     schedule:
@@ -42,13 +54,35 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: "dotnet/sdk"
         update-types: ["version-update:semver-major"]
+  # The fake companion and the certificate test (hub/dev/Dockerfile.fake, Dockerfile.box-cert).
   - package-ecosystem: docker
+    directory: /hub/dev
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: "dotnet/aspnet"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "dotnet/sdk"
+        update-types: ["version-update:semver-major"]
+  # box/check.sh's toolchain container.
+  - package-ecosystem: docker
+    directory: /box/check
+    schedule:
+      interval: weekly
+  # The internet hub's Caddy (deploy/docker-compose.yml); a `docker` entry until P5-22, which read
+  # no file here.
+  - package-ecosystem: docker-compose
     directory: /deploy
     schedule:
       interval: weekly
     ignore:
       - dependency-name: "dotnet/aspnet"
         update-types: ["version-update:semver-major"]
+  # Pebble, its challenge server and CoreDNS (hub/dev/docker-compose.pebble.yml).
+  - package-ecosystem: docker-compose
+    directory: /hub/dev
+    schedule:
+      interval: weekly
   - package-ecosystem: github-actions
     directory: /
     schedule:

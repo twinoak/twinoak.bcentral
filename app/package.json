@@ -49,6 +49,12 @@
     "typescript-eslint": "^8.74.0",
     "vite": "^7.0.0",
     "vite-plugin-pwa": "^2.0.0",
-    "vitest": "^3.2.0"
+    "vitest": "^4.1.12"
+  },
+  "//overrides": "P5-22: workbox-build 7.4 (under vite-plugin-pwa 2) asks for glob ^11, and every glob up to 14.0.5 carries GHSA-3g3m-2fjr-6pw4 and GHSA-c6wh-w8c3-cv3g, its minimatch up to 11.0.7 GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4; glob 14.0.9 has the same glob() API. Drop this when workbox-build asks for a fixed glob itself.",
+  "overrides": {
+    "workbox-build": {
+      "glob": "^14.0.9"
+    }
   }
 }

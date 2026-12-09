@@ -1,6 +1,8 @@
 # The release (P5-09, docs/release.md): on a version tag, in this order,
 #
-#   hub       the Hub workflow: every test and scan, then the multi-arch image pushed to GHCR
+#   secrets   the Secrets workflow: gitleaks over the whole history and the hooks test (P5-22)
+#   hub       the Hub workflow: every test and the dependency scan, then the multi-arch image
+#             pushed to GHCR
 #   sign-hub  cosign signs the image's digest, keyless, and verifies it the way a reader would
 #   box       the Box workflow: box/check.sh, then pi-gen with that digest baked in, then
 #             box/verify-image.sh on the result
@@ -35,7 +37,13 @@ env:
   ISSUER: https://token.actions.githubusercontent.com
 
 jobs:
+  secrets:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/secrets.yml
+
   hub:
+    needs: secrets
     permissions:
       contents: read
       packages: write
