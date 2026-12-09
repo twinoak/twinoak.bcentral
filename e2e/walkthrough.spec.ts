@@ -5,8 +5,9 @@
 // DOM: the hub's SSE events land in the store and the rows re-render, and the test asserts the
 // rendered state with an explicit timeout; there is no sleep. The fake is driven over its
 // control port (hub/BCentral.Hub.FakeCompanion, `--control-port`); the hub container is stopped
-// and started with docker compose. Steps 10–12 (P4-12) add the internet hub of the stack and a
-// third context, C, a laptop at home: the box pairs with the internet hub, the test plays the
+// and started with docker compose. Step 1a (P5-15) pairs the box — still without a journal, and
+// started under another association id than the internet hub's — in the portal; steps 10–12
+// (P4-12) add a third context, C, a laptop at home: the test plays the
 // box agent by writing the uplink flag into the box's status.json, and a note typed at the
 // table reaches C within 90 s of the uplink coming up — and one typed at home reaches the table.
 // D (P5-07) is the projector: a fourth context on #/board that nobody touches after it was let in,
@@ -24,6 +25,7 @@ import {
   STAFF_PASSWORD,
   addNote,
   addRadioContact,
+  associationOf,
   changeIncidentState,
   chip,
   chipLabel,
@@ -42,8 +44,9 @@ import {
   fake,
   hubVerify,
   incidentNames,
+  me,
   mintInvitation,
-  pair,
+  pairInPortal,
   pairingCode,
   pickIncident,
   prepareContext,
@@ -59,6 +62,9 @@ const RADIOS = [
   ["Peter", "11".repeat(32)],
   ["Anne", "12".repeat(32)],
 ] as const;
+// The ids docker-compose.e2e.yml starts the two hubs with (P5-15): two associations.
+const BOX_ASSOCIATION = "01JEJ00000000000000000E2E1";
+const INTERNET_ASSOCIATION = "01JEJ00000000000000000E2E4";
 const INCIDENT = "Gennemgang fase 4";
 const DRILL = "Stormflodsøvelse";
 const ORDER = "Meld status for Søndergade";
@@ -149,6 +155,45 @@ test("1. two contexts log in: A as the first device, B with A's invitation code"
   await enrolWithCode(b, code, "E2E B");
   await expectSyncLive(b);
   await expectRadio(b, "connected");
+});
+
+// The association id travels with the pairing (P5-15): the two hubs of the stack start as two
+// associations, and the box — paired before it is taken into use, as the portal says — takes the
+// internet hub's id. A and B were let in under the box's first id and stay in. From here the
+// table knows two hubs; the uplink flag says down until step 11, so nothing crosses yet.
+test("1a. the box, still without a journal, is paired in the portal and takes the internet hub's association id; A and B stay logged in", async () => {
+  // C's browser opens the internet hub (nobody is let in there yet): its identity is public.
+  await c.goto("/#/journal");
+  await expect(c.locator("[data-enrol-card]")).toBeVisible();
+  expect(await associationOf(a)).toBe(BOX_ASSOCIATION);
+  expect(await associationOf(c)).toBe(INTERNET_ASSOCIATION);
+  expect((await me(b)).associationId).toBe(BOX_ASSOCIATION);
+  const deviceA = await deviceIdOf(a);
+  const deviceB = await deviceIdOf(b);
+  // The code from the internet hub's CLI, typed by the box's admin (A) under Settings → Box;
+  // the card says before Pair that the box will join the internet hub's association.
+  const code = pairingCode();
+  await pairInPortal(a, INTERNET_URL, code, "willJoin");
+  // The agent says the uplink is down: no round runs.
+  setUplink(false);
+  // Both hubs now name the same id, the internet hub's own.
+  expect(await associationOf(a)).toBe(INTERNET_ASSOCIATION);
+  expect(await associationOf(c)).toBe(INTERNET_ASSOCIATION);
+  await expect(a.locator('[data-pair-advice="willJoin"]')).toHaveCount(0);
+  // Nobody was logged out: the same devices, the same sessions, under the id the box took.
+  await a.goto("/#/journal");
+  for (const [page, deviceId] of [
+    [a, deviceA],
+    [b, deviceB],
+  ] as const) {
+    await expectSyncLive(page, 60_000);
+    await expect(page.locator("[data-enrol-card]")).toHaveCount(0);
+    expect(await me(page)).toMatchObject({
+      authenticated: true,
+      associationId: INTERNET_ASSOCIATION,
+      deviceId,
+    });
+  }
 });
 
 test("1b. A opens the incident and binds the fake's three radios; B sees both", async () => {
@@ -262,8 +307,10 @@ test("5. A sends to all three: both see one batch row draining to 3/3", async ()
   ).toEqual(["to 101010101010… ", "to 111111111111… ", "to 121212121212… "]);
 });
 
-test("6. the hub container stopped: both say not connected, B adds a note; started: A sees it", async () => {
-  compose("stop", "hub");
+// The table knows the internet hub since the pairing (step 1a), so "no hub" is both of them
+// away: the box stopped, and the internet out of reach (step 12c is the box alone).
+test("6. both hub containers stopped: both say not connected, B adds a note; started: A sees it", async () => {
+  compose("stop", "hub", "internet");
   const stopped = Date.now();
   for (const page of [a, b]) {
     await expect(chip(page, "sync")).toHaveAttribute("data-tint", "danger", { timeout: 90_000 });
@@ -280,7 +327,7 @@ test("6. the hub container stopped: both say not connected, B adds a note; start
   await addNote(b, NOTE_OFFLINE);
   await expect(timelineRow(b, NOTE_OFFLINE)).toBeVisible();
   await expect(timelineRow(a, NOTE_OFFLINE)).toHaveCount(0);
-  compose("start", "hub");
+  compose("start", "internet", "hub");
   const started = Date.now();
   await expect(timelineRow(a, NOTE_OFFLINE)).toBeVisible({ timeout: 120_000 });
   const arrived = Date.now() - started;
@@ -400,14 +447,10 @@ test("8. a drill incident: the fake receives the text with the ØVELSE prefix", 
   await expect(a.locator(".compose-card")).toBeVisible();
 });
 
-test("10. the box pairs with the internet hub; while the uplink is down nothing crosses", async () => {
-  // The code from the internet hub's CLI, redeemed by the box's admin device (A).
-  const code = pairingCode();
+test("10. the box is paired with the internet hub (step 1a); while the uplink is down nothing crosses", async () => {
   await a.goto("/#/journal");
   await expectSyncLive(a);
-  const peer = await pair(a, INTERNET_URL, code);
-  expect(peer.url).toBe(INTERNET_URL);
-  // The agent says the uplink is down: no round runs.
+  // The agent has said the uplink is down since the pairing: no round has run.
   setUplink(false);
   // C, at home, is the first device of the internet hub; it holds no incident of the table's.
   await enrolAdmin(c, "E2E C (hjemme)");
@@ -633,8 +676,8 @@ test("12b. every entry verifies on both hubs and in the export; a tampered expor
 // with the pairing, the device rows and the password hashes with the peer rounds, so B's key and
 // the staff password are all the internet hub needs.
 test("12c. the box stops: B goes on via the internet hub; the box is back with B's note, and so is everyone", async () => {
-  // A client reads the hub list off /auth/me, once a round. B has been live on the stream since
-  // before the pairing; "Sync now" in the sync chip's popover is the round that tells it.
+  // A client reads the hub list off /auth/me, once a round. B has had rounds since the pairing
+  // (step 1a closed its stream); "Sync now" in the sync chip's popover is one more, by hand.
   await chip(b, "sync").locator("button.chip").click();
   await b.getByRole("button", { name: da["sync.now"]!, exact: true }).click();
   await expect
@@ -657,11 +700,12 @@ test("12c. the box stops: B goes on via the internet hub; the box is back with B
   await addNote(b, NOTE_FAILOVER);
   await expect(timelineRow(b, NOTE_FAILOVER)).toBeVisible();
   // C, at home on the internet hub, has it at once. A is asked for the password too and nobody
-  // types it; the wall, which has not had a round since the pairing, knows the box alone.
+  // types it; so is the wall, which was let in after the pairing and knows both hubs — it has
+  // no card to show (the board is the whole screen) and says it is not logged in.
   await expect(timelineRow(c, NOTE_FAILOVER)).toBeVisible();
   await expect(a.locator("[data-login-card]")).toBeVisible();
   await expect(timelineRow(a, NOTE_FAILOVER)).toHaveCount(0);
-  await expectBoard(d, "offline");
+  await expectBoard(d, "loggedOut", 90_000);
 
   compose("start", "hub");
   const started = Date.now();

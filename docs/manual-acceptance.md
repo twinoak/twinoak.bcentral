@@ -43,7 +43,9 @@ off until it is turned on under Settings → Box; "on the workstation" is the ad
 
 ## 3. Wizard and first device, from an iPad
 
-The wizard is run **without a pairing code**; section 4 says why.
+The wizard is run **with a pairing code** (P5-15): mint it first, as section 4's second line
+says, and type it in the wizard's "Internet hub" step. The box is paired before it is taken into
+use; section 4 checks what the pairing did.
 
 - [ ] [P4-10] The whole path with a clock: join `BCentral-setup`, wizard, apply, join the staff
       wifi, print the two cards. Record: minutes (ten is the goal), iPad model, iPadOS version.
@@ -60,25 +62,63 @@ The wizard is run **without a pairing code**; section 4 says why.
 
 ## 4. Pairing: the same association id on both hubs
 
-The box's compose file passes no `BCENTRAL_ASSOCIATION_ID` and the wizard has no field for it, so
-the box mints its own id on first start. An internet hub with another id refuses the box's devices
-and entries. Until that is fixed, the internet hub takes the box's id. These steps come from
-reading the code and have not been run.
+Each hub mints its own association id at its first start, so a fresh box and the internet hub
+begin as two associations. The id travels with the pairing (P5-15): a box that holds no journal
+entry, no operation and no register entry takes the internet hub's id when it is paired, and the
+internet hub's id never changes. Nobody copies an id from one machine to the other, and nobody
+edits `hub.env`. An association id is not a secret. These steps have not been run on hardware.
 
-- [ ] [P4-11] Turn SSH on under Settings → Box (paste a public key), then on the box:
-      `sudo docker logs bcentral-hub 2>&1 | grep 'for association'`.
-      Record: the association id (it is not a secret).
-- [ ] [P4-11] On the internet hub host: `sudo bcentral box list`. Record: the output. **Go on only
-      if no box is paired and the hub holds no journal**; the next step deletes its store.
-- [ ] [P4-11] `cd /opt/bcentral && sudo docker compose down && sudo docker volume rm bcentral_hub-data`,
-      put `BCENTRAL_ASSOCIATION_ID=<the box's id>` in `hub.env`, then `sudo docker compose up -d`
-      and `sudo docker compose logs hub | grep 'for association'`.
-      Record: the id in the log (the same as the box's).
-- [ ] [P4-11] On the workstation: `ssh hub.bcentral.dk sudo bcentral box add test`, and type the
-      fresh code under Settings → Box. Record: seconds until it was paired.
+- [ ] [P5-15] Before the wizard, on the workstation:
+      `curl -s https://hub.bcentral.dk/.well-known/bcentral-hub.json`.
+      Record: the internet hub's `associationId`.
+- [ ] [P5-15] `ssh hub.bcentral.dk sudo bcentral box add test` (the code lives 24 hours), then run
+      the wizard of section 3 and type the code in its "Internet hub" step.
+      Record: the id in the line `box add` printed (the same as above), and what the wizard's last
+      step said about the pairing (expected: paired with hub, the box took its association id).
+- [ ] [P5-15] Once the box answers on its name:
+      `curl -s https://test.box.bcentral.dk/.well-known/bcentral-hub.json`.
+      Record: the box's `associationId` (it must be the internet hub's), and its `hubId`.
+- [ ] [P5-15] Turn SSH on under Settings → Box (paste a public key), then on the box:
+      `sudo docker logs bcentral-hub 2>&1 | grep -E 'for association|left for'`.
+      Record: the id the box minted at its first start, and the line that says it left it.
+- [ ] [P5-15] Settings → Box, the card "Hubs", with the internet hub's address in the field.
+      Record: whether the card shows any association id (expected: none, the ids are equal), and
+      the peer row's name and address.
 - [ ] [P4-12] Write a note on the box, then `ssh hub.bcentral.dk sudo bcentral box list` and log in
       on `https://hub.bcentral.dk` with the association's staff password.
       Record: seconds until the note was there, the chip's text.
+
+A box set up without a code is paired later under Settings → Box, with a code from
+`bcentral box add`; the card says before Pair what the pairing will do. The devices let in before
+the pairing keep their ids, keys and sessions.
+
+- [ ] [P5-15] Only if a box was set up without a code: pair it under Settings → Box **before** an
+      operation is opened or a radio is added to the register. Record: the card's sentence before
+      Pair (both ids, "the box will join"), and whether any device had to log in again (expected:
+      none).
+
+### A box that already has a journal
+
+Such a box keeps its id: the pairing is refused (`association_mismatch`), the card shows both ids,
+and the code is not spent. There are two ways out, and neither is run for a fresh box.
+
+1. **The box starts again.** Export the journal (Settings → Box asks for a fresh export),
+   factory-reset the box, run the wizard with a pairing code. The exported journal stays a file.
+2. **The internet hub takes the box's id, by hand** — only for an internet hub that holds no
+   journal and no other box, because the procedure deletes its store:
+   - on the workstation: `curl -s https://test.box.bcentral.dk/.well-known/bcentral-hub.json`, and note
+     its `associationId`;
+   - on the internet hub host: `sudo bcentral box list`. **Go on only if no box is paired and the
+     hub holds no journal**;
+   - `cd /opt/bcentral && sudo docker compose down && sudo docker volume rm bcentral_hub-data`, put
+     `BCENTRAL_ASSOCIATION_ID=<the box's id>` in `hub.env` (it is read at a hub's first start
+     only), then `sudo docker compose up -d` and
+     `sudo docker compose logs hub | grep 'for association'`: the id in the log is the box's;
+   - `ssh hub.bcentral.dk sudo bcentral box add test`, and type the fresh code under
+     Settings → Box.
+
+- [ ] [P4-11] Only if the by-hand way was needed. Record: the two ids before, the id in the
+      internet hub's log after, seconds until the box was paired.
 
 ## 5. The box from the inside
 

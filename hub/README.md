@@ -181,9 +181,19 @@ mark is void and the tail is offered once more. A refusal that may pass (a confl
 stops the mark short of its entry, which is offered again next round. `DELETE /peers/{id}` removes
 every `peer.<peerId>.*` row with the peer.
 
-Two hubs of one association must share `BCENTRAL_ASSOCIATION_ID` (deploy/README.md): a device row
-names its association, and a peer rejects another tenant's devices, so with different ids the
-box's entries would be `unknown_device` at the internet hub. A box without an agent — the dev
+Two hubs of one association serve one association id: a device row names its association, and a
+peer rejects another tenant's devices. The id travels with the pairing (P5-15,
+`contract/sync-protocol.md` "Pairing"): a box that holds no journal entry, incident or register
+row takes the internet hub's id in `POST /peers/pair`, before the code is spent — one transaction
+(`SqliteStore.AdoptAssociation`) re-keys the devices (and the id inside each device's JSON), the
+sessions, the peers, the audit rows, the association's own row, the event ring and the used
+invitation codes, deletes the unused codes, writes the new id and the former one to `meta`
+(`hub.associationId`, `hub.formerAssociationIds`) and an `association_adopted` audit row. The
+running hub reads the id from one holder (`HomeAssociation`), so nothing restarts; a session
+cookie made under the former id still names its session, and the open event streams are closed
+so every client reads the hub again. A box that holds a journal answers 409
+`association_mismatch`. `BCENTRAL_ASSOCIATION_ID` chooses an id before the first start only
+(deploy/README.md). A box without an agent — the dev
 compose, a hub run from source — has no `status.json` and so no uplink: write one by hand with
 `{"uplink": {"kind": "ethernet", "up": true}}` (plus `mode`, `at`, `presence`) to let the rounds
 run, as `e2e/walkthrough.spec.ts` does.

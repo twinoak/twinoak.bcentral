@@ -92,11 +92,62 @@ carry — one key, one row, on every hub of the association (P4-12 had the inter
 second id for the same key). `bcentral box list` shows that row and `bcentral box revoke`
 revokes it, and with it every entry the box signs from that moment. A box that pairs again
 with the same id and the same key (a new code after its peer row was removed) is taken as the
-same device; a revoked one is refused `device_revoked`. Before it spends the code the box
-compares the association id in the peer's identity document
-(`GET /.well-known/bcentral-hub.json` → `associationId`) with its own: two hubs of different
-associations are refused 409 `association_mismatch` at `POST /peers/pair`, with nothing sent
-(P4-12 let the pairing through and every later round failed with `unknown_incident`).
+same device; a revoked one is refused `device_revoked`.
+
+### Pairing
+
+Every hub mints its own association id at its first start (or is given one:
+`BCENTRAL_ASSOCIATION_ID` chooses the id before the first start and nothing after it), so a
+fresh box and the internet hub it is to pair with begin as two associations. Nobody copies an
+id from one machine to the other (P5-15; before it somebody did, by hand):
+
+> **The internet hub's association is the one that stays.** Before it spends the code, the box
+> compares the association id in the peer's identity document
+> (`GET /.well-known/bcentral-hub.json` → `associationId`) with its own. When they differ, the
+> box **adopts** the peer's id if, and only if, its own store holds **no journal entry, no
+> incident and no register row**. Otherwise it answers 409 `association_mismatch`, with
+> nothing sent and the code unspent.
+
+Nothing else decides: there is no setting and no override. The rule is what keeps two
+journals from being merged by a typed code — a box that has been used is somebody's journal.
+
+- **Adoption** is one transaction on the box: the three counts are taken under the write lock;
+  every row keyed by the old id is re-keyed — the devices (the id is in the `Device` shape
+  too), their sessions, the peers, the audit rows, the association's own row with the password
+  hashes and `requireSignatures`, the event ring, the used invitation codes — the unused
+  invitation codes are deleted, the hub's own identity row names the new id, and an audit row
+  `association_adopted` with the detail `from <old id> to <new id>` is written under the new
+  id. A fault anywhere leaves the old id and an unspent code. The running hub holds the id in
+  one place, so every part of it — sessions, the radio's journal, the peer rounds, the box
+  routes — uses the new id before `POST /peers/pair` is answered; no restart. The open event
+  streams are closed, and the answer carries `associationAdopted: true`.
+- **The devices enrolled before the pairing keep their ids, keys and sessions.** The first
+  device comes in right after the wizard, and the pairing may happen later under Settings →
+  Box. A session cookie names the id it was made under; the box maps an id it has left to
+  the one it took, so nobody is logged out.
+- **A client is a cache of the hub.** A client that meets the same `hubId` under another
+  `associationId` (`GET /auth/me`) drops what it keeps about that hub — its watermarks, the
+  last event id, the device list — and reads the hub again from nothing. What it wrote while
+  the box had its old id and never pushed belongs to the association the box has left: the
+  client does not offer those incidents and register entries to the hub, so the entries
+  written in them are refused `unknown_incident`, as any object of another association is
+  ("The ownership rule"). They stay on the device, as every rejected object does, and are in
+  its export. That is why the portal says **pair before the box is taken into use**.
+- **The internet hub checks nothing new.** After an adoption the ids are equal and the
+  enrolment goes on as before. Its own id never changes: nothing a box sends can change it.
+- **The refusal** (`association_mismatch`) carries `details`: `reason` (`box_not_empty`), `ours`,
+  `theirs` and `adoptable: false`. The way out for a box that already has a journal is by
+  hand and on the internet hub's side, before *its* first start — `docs/manual-acceptance.md`,
+  section 4. `POST /peers/pair/preview {url}` answers the same two ids and `adoptable` before
+  a code is typed, changing nothing; the portal's pairing card shows them when they differ.
+- A code the internet hub then refuses (`bad_code`, `name_mismatch`, expired) leaves the box
+  under the id it took — it still holds no journal, and the next pairing finds the ids equal.
+  An adoption needs an admin session on the box (or the wizard's setup session, which needs
+  the button on the box); it can never touch a box that holds a journal, and never the
+  internet hub.
+
+(P4-12 let a pairing of two associations through and every later round failed with
+`unknown_incident`; P5-02 refused it at `POST /peers/pair`.)
 
 Enrolment answers with the `deviceId` **and**, for a staff device, a session in the same step,
 so the newcomer is journaling the moment the code is accepted.
@@ -524,7 +575,9 @@ Rules that follow from the table:
   done from the wizard, but the first round runs when the box is operational and the uplink
   is up. Pairing itself already logs the box in on the internet hub once and exchanges the
   association data (`POST /sync/association`), so the same passwords log in on both from that
-  moment. The two hubs must be of one association (409 `association_mismatch` otherwise).
+  moment. The two hubs must be of one association: a box that holds no journal — every box in
+  the wizard — takes the internet hub's id in that call, any other is refused 409
+  `association_mismatch` ("Pairing" above).
 - **Updates (P5-11).** A box updates itself from the releases its repository publishes on
   GitHub (`BoxConfig.updates.repository`, default `twinoak/twinoak.bcentral`). The agent reads
   the list at most once an hour while the uplink is up, and when `POST /box/updates/check` asks;

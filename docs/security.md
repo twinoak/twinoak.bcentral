@@ -57,6 +57,35 @@ Per-person accounts are not needed for a staff of ten at a table; the operator n
 entry is who typed it, the enrolled device is where. If an association later wants
 individual logins, the device model stays and accounts come in front of it (phase 5).
 
+## The association id and the pairing
+
+Each hub mints its own association id at its first start, and a box **takes its internet hub's
+id when it is paired** (P5-15; `contract/sync-protocol.md`, "Pairing"), so that nobody copies an
+id between machines. An adoption changes which association a box's devices, sessions, audit rows
+and password hashes belong to, so who can cause one is narrow, and what it can do is narrower:
+
+- **Who can cause it.** Only `POST /peers/pair` on the box does it, and that call needs an
+  **admin session on the box** — or, in setup mode, the wizard's session, which exists only
+  **inside the presence window** (a press on the box's button within the last ten minutes) —
+  together with a **pairing code minted on the internet hub's host** (`bcentral box add`, root on
+  that host; 24 hours, single use, bound to the box's name). The box reads the id from the
+  internet hub's identity document over TLS against the public CA chain, at the address the
+  admin typed. Someone with an admin session on the box who names a hub of their own can make an
+  empty box join it; an admin session already owns everything on that box, and the box holds
+  nothing yet.
+- **What it can never do.** It cannot touch a box that has a journal: one journal entry, one
+  operation or one register entry, counted in the same transaction as the change, and the box
+  keeps its id and answers `association_mismatch` with the code unspent — there is no setting and
+  no override, so two journals are never merged by a typed code. It cannot change the internet
+  hub: that hub checks what it always checked, and nothing a box sends changes its id. It
+  cannot log a device in or out: the devices keep their ids, keys and sessions, and the unused
+  invitation codes of the old id are deleted.
+- **What is left behind.** An audit row `association_adopted` with both ids, under the new id; the
+  box remembers the id it left (a session cookie names the id it was made under) and treats it as
+  its own former name, nothing more. What a device wrote while the box had its old id and had not
+  sent is not offered to the box afterwards; it stays on that device and in its export — which is
+  why the portal says to pair before the box is taken into use.
+
 ## Device keys, sessions and cookies
 
 A device is a **key pair**, not a token: at enrolment the app generates an ECDSA P-256 pair

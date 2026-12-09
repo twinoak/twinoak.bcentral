@@ -233,9 +233,10 @@ public sealed class PeerTests
         Assert.Contains(audit["rows"]!.AsArray(), r => Fields.String((JsonObject)r!, "event") == AuditEvents.PeerSyncFailed && (Fields.String((JsonObject)r!, "detail") ?? "").StartsWith("association ", StringComparison.Ordinal));
     }
 
-    // P5-02: the identity document carries the association, and a box refuses a peer of another
-    // one before it spends the code or sends anything of its own (P4-12 let the pairing through
-    // and every round after it failed).
+    // P5-02: the identity document carries the association, and a box that holds a journal
+    // refuses a peer of another one before it spends the code or sends anything of its own
+    // (P4-12 let the pairing through and every round after it failed). A box without a journal
+    // takes the peer's id instead (P5-15, AssociationAdoptionTests).
     [Fact]
     public async Task Pairing_two_hubs_of_different_associations_is_association_mismatch_and_nothing_is_spent()
     {
@@ -249,6 +250,9 @@ public sealed class PeerTests
 
         var admin = stranger.NewClient();
         await admin.EnrollWithAdminPassword();
+        // The stranger has been in use: one contact in its register.
+        var contact = new JsonObject { ["id"] = Ulids.New(), ["label"] = "Hans", ["createdAt"] = "2026-12-09T10:00:00Z", ["createdOnDevice"] = admin.DeviceId, ["updatedAt"] = "2026-12-09T10:00:00Z" };
+        Assert.Empty((await admin.Push(Fixtures.Envelope(admin.DeviceId!, [], [contact], [])))["rejected"]!.AsArray());
         stranger.ResetPeerRequests();
         var refused = await admin.Post("/peers/pair", new JsonObject { ["url"] = InternetUrl, ["code"] = code });
         Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);

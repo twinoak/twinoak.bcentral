@@ -17,7 +17,9 @@ info:
 
     Tenancy: every token, session and row belongs to one **association** (`associationId`,
     a ULID). A request that names another association's id answers **404**, never 403, so
-    nothing can be enumerated.
+    nothing can be enumerated. A hub mints its id at the first start; a box that holds no
+    journal takes its internet hub's id at pairing (`POST /peers/pair`, P5-15), so nobody
+    copies an id from one machine to the other.
 
     CSRF: every state-changing route (POST, PUT, DELETE) requires the header
     `X-BCentral-Request: 1`; without it the answer is 403 `csrf_header_missing`.
@@ -91,9 +93,9 @@ paths:
       summary: This hub's published identity
       description: |
         Read by a box during pairing (`POST /peers/pair`) to learn and store the peer's
-        `hubId`, name and public key — and to check that the peer serves the box's own
-        association (`associationId`, P5-02) before it spends the pairing code — and by anyone
-        to check a hub's signing key. Public.
+        `hubId`, name and public key — and its `associationId`, which a box without a journal
+        takes as its own and a box with one must already share (P5-02, P5-15), before the
+        pairing code is spent — and by anyone to check a hub's signing key. Public.
       security: []
       responses:
         "200":
@@ -1216,13 +1218,23 @@ paths:
       description: |
         Run on the **box**, which initiates every connection. With the one-time pairing code the
         internet hub's CLI printed (`bcentral box add <short>`: 16 base32 characters, 24 h,
-        single use), the box fetches `url + /.well-known/bcentral-hub.json`, checks that the
-        peer serves **the box's own association** (the identity's `associationId`; another one
-        is 409 `association_mismatch`, and the code is not spent — P5-02: before this a
-        mismatch showed a minute later as `unknown_device` rejections), enrols its own key
-        pair there as a device of role `hub` **under its own `hubId`** (`POST /auth/enroll` with
-        the code and `deviceId`), stores the peer's `hubId`, name and published key, and answers
-        with the peer row. The internet hub, in the same enrolment, adds the box's name to its
+        single use), the box fetches `url + /.well-known/bcentral-hub.json` and compares the
+        identity's `associationId` with its own. **The internet hub's association is the one
+        that stays** (P5-15): when the ids differ, a box that holds **no journal entry, no
+        incident and no register row** takes the peer's id — every row of its store keyed by
+        the old id is re-keyed in one transaction, the unused invitation codes are deleted, an
+        audit row `association_adopted` names both ids, the open event streams close — before
+        the code is spent; the devices enrolled on the box keep their ids, keys and sessions. A
+        box that holds any of the three keeps its id and answers 409 `association_mismatch`
+        with both ids in `details`, and the code is not spent (P5-02: before this a mismatch
+        showed a minute later as `unknown_device` rejections). Nothing else decides — no
+        setting, no override — and the internet hub checks nothing new: after an adoption the
+        ids are equal. The box then enrols its own key pair there as a device of role `hub`
+        **under its own `hubId`** (`POST /auth/enroll` with the code and `deviceId`), stores the
+        peer's `hubId`, name and published key, and answers with the peer row and
+        `associationAdopted`. A refusal of the code after an adoption leaves the box — still
+        without a journal — under the id it took; the next pairing finds the ids equal. The
+        internet hub, in the same enrolment, adds the box's name to its
         CORS allowlist and lists the box in its `hubs` under the box's `hubId`. Both hubs then
         announce each other in `/auth/me`. Admin role; the wizard's setup session may call it
         in setup mode.
@@ -1239,7 +1251,7 @@ paths:
               $ref: "#/components/schemas/PairRequest"
       responses:
         "201":
-          description: Paired.
+          description: Paired. `associationAdopted` says whether the box took the peer's association id in this call.
           content:
             application/json:
               schema:
@@ -1258,17 +1270,75 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "409":
-          description: "`already_paired` with that `hubId`; `association_mismatch`: the peer's identity names another association than this box's (set the same `BCENTRAL_ASSOCIATION_ID` on both hubs)."
+          description: |
+            `already_paired` with that `hubId`; `association_mismatch`: the peer's identity
+            names another association than this box's and the box holds a journal, so it keeps
+            its id. `details` carries `reason` (`box_not_empty`), `ours` (this box's
+            association id), `theirs` (the peer's) and `adoptable` (`false`); the portal shows
+            both with the by-hand way out (`docs/manual-acceptance.md`, section 4).
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+              examples:
+                boxNotEmpty:
+                  value:
+                    code: association_mismatch
+                    message: "The peer serves another association than this box, and this box holds a journal: it keeps its own."
+                    details:
+                      reason: box_not_empty
+                      ours: "01JEJ00000000000000000GVF1"
+                      theirs: "01JEJ00000000000000000GVF2"
+                      adoptable: false
         "410":
           description: "`code_used` or `code_expired`, as the peer answered."
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "502":
+          description: "`peer_unreachable`: the url did not answer, or answered without a valid identity."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /peers/pair/preview:
+    post:
+      tags: [peers]
+      operationId: previewPairing
+      summary: What a pairing with this internet hub would do to the box's association id
+      description: |
+        Run on the **box** before a pairing code is typed (P5-15): the box fetches
+        `url + /.well-known/bcentral-hub.json`, as `POST /peers/pair` does, and answers with
+        the peer's name and the two association ids — `ours` and `theirs` — and `adoptable`:
+        whether this box holds no journal entry, no incident and no register row, the one
+        condition under which a pairing makes it take `theirs`. Nothing is changed and nothing
+        of the box is sent. The portal's pairing card shows the ids when they differ, with what
+        the pairing will do. A browser cannot read the peer's identity itself: the box's
+        content security policy and the peer's CORS allowlist name paired hubs only. Admin
+        role; not served in setup mode (the wizard pairs a box that has no journal yet).
+      parameters:
+        - $ref: "#/components/parameters/csrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PairPreviewRequest"
+      responses:
+        "200":
+          description: The peer as the box read it, and what a pairing would do.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PairPreview"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "502":
           description: "`peer_unreachable`: the url did not answer, or answered without a valid identity."
           content:
@@ -2237,7 +2307,8 @@ components:
         them); `message` is English for logs and support, never shown to the staff as is;
         `details` carries the code's facts (`bytes` and `max` for `text_too_long`,
         `radioHubUrl` for `no_radio_here`, `pointer` for `invalid_body`, `retryAfterSeconds`
-        for 429). Nothing in it says what exists in another tenant.
+        for 429, `reason`, `ours`, `theirs` and `adoptable` for `association_mismatch`).
+        Nothing in it says what exists in another tenant.
       properties:
         code:
           type: string
@@ -2265,7 +2336,7 @@ components:
           $ref: "#/components/schemas/HubRole"
         associationId:
           $ref: "#/components/schemas/Ulid"
-          description: The association this hub serves (one per hub; `BCENTRAL_ASSOCIATION_ID`, or minted at the first start). A box reads it at pairing and refuses a peer of another association (409 `association_mismatch`, P5-02). An id, not a secret — nothing is reachable by knowing it.
+          description: The association this hub serves (one per hub; `BCENTRAL_ASSOCIATION_ID` chooses it before the first start, else it is minted then). A box reads it at pairing — a box without a journal takes the internet hub's id as its own (P5-15), a box with one refuses a peer of another association (409 `association_mismatch`, P5-02) — so a box's id can change once, at its first pairing. An id, not a secret — nothing is reachable by knowing it.
         publicKey:
           $ref: "#/components/schemas/DevicePublicKey"
         domain:
@@ -2607,6 +2678,7 @@ components:
             - factory_reset
             - signatures_changed
             - hub_taken_over
+            - association_adopted
         deviceId:
           $ref: "#/components/schemas/Ulid"
         voucherDeviceId:
@@ -2617,7 +2689,7 @@ components:
           type: string
         detail:
           type: string
-          description: The reason code of a failure, the peer's hubId, `for device <id>` on an invitation minted for a device, `on by cli` / `off by cli` on `signatures_changed` (P5-10), …; never a secret.
+          description: The reason code of a failure, the peer's hubId, `for device <id>` on an invitation minted for a device, `on by cli` / `off by cli` on `signatures_changed` (P5-10), `from <old id> to <new id>` on `association_adopted` (P5-15 — the box took its internet hub's association id at pairing; the row's device is the admin who paired, absent from the wizard), …; never a secret.
       required: [id, at, event]
       additionalProperties: false
 
@@ -3246,7 +3318,46 @@ components:
         updatedAt:
           type: string
           format: date-time
+        associationAdopted:
+          type: boolean
+          description: In the answer of `POST /peers/pair` only (P5-15) — whether the box took this peer's association id in that call. The stored row, `GET /peers` and the `peer` event do not carry it.
       required: [id, url, hubId, name, role, publicKey, pairedAt, lastAttempt, lastSuccessAt, syncing, updatedAt]
+      additionalProperties: false
+
+    PairPreviewRequest:
+      type: object
+      properties:
+        url:
+          type: string
+          format: uri
+          pattern: "^https://[A-Za-z0-9.-]+(:[0-9]{2,5})?$"
+          description: The internet hub's origin; `https://` only.
+      required: [url]
+      additionalProperties: false
+
+    PairPreview:
+      type: object
+      description: What the box read from the peer's identity document, and what a pairing would do (P5-15).
+      properties:
+        hubId:
+          $ref: "#/components/schemas/Ulid"
+        name:
+          type: string
+        role:
+          $ref: "#/components/schemas/HubRole"
+        ours:
+          $ref: "#/components/schemas/Ulid"
+          description: This box's association id.
+        theirs:
+          $ref: "#/components/schemas/Ulid"
+          description: The peer's association id. Equal to `ours`, the pairing changes no id.
+        adoptable:
+          type: boolean
+          description: Whether this box holds no journal entry, no incident and no register row. When the ids differ, `true` means a pairing makes the box take `theirs`, `false` that it is refused 409 `association_mismatch`.
+        alreadyPaired:
+          type: boolean
+          description: Whether this box holds a peer row for that `hubId` (a pairing would answer 409 `already_paired`).
+      required: [hubId, name, role, ours, theirs, adoptable, alreadyPaired]
       additionalProperties: false
 
     PairRequest:

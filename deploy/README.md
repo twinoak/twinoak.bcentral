@@ -97,7 +97,7 @@ publicKey}`) and is an admin; it mints invitation codes for the staff devices
 | `BCENTRAL_STAFF_PASSWORD_HASH` | — | the staff password's hash, **first-start bootstrap only**: after the first start the hashes live in the store, `POST /admin/password` changes them without a restart, and a box that pairs pushes the association's hashes (P4-11), so the passwords set in the wizard log in here too |
 | `BCENTRAL_ADMIN_PASSWORD_HASH` | — | the admin password's hash, likewise |
 | `BCENTRAL_SETUP_PASSWORD_HASH` | — | the admin card's setup password, checked by the setup-mode login on a box |
-| `BCENTRAL_ASSOCIATION_ID` | minted on first start | the association (tenant) this hub serves in phase 4; a ULID. Set it on both hubs of one association, or let the first hub mint it and copy it |
+| `BCENTRAL_ASSOCIATION_ID` | minted on first start | the association (tenant) this hub serves; a ULID. It is the way to **choose an id before a hub's first start**, on either role, and it decides nothing after that: the id is in the store from then on. Nobody needs to set it — a box takes its internet hub's id when it is paired (P5-15, below) — and a hub whose store holds another id than the variable names refuses to start, except a box that was started with an id and has since taken its internet hub's |
 | `BCENTRAL_TRUSTED_PROXIES` | none | comma-separated addresses or networks whose `X-Forwarded-For` / `X-Forwarded-Proto` are believed (Caddy on the compose network in `docker-compose.yml`: `172.31.0.0/24`); without it the connection's own address is the client's |
 | `BCENTRAL_IMAGE_VERSION` | — | the box image's version, shown in `GET /version` (P4-08 sets it) |
 | `BCENTRAL_RADIO` | `none` | the companion radio: `serial:/dev/ttyACM0` on the box, `tcp:<host>:<port>` for the fake companion, `none` on the internet hub; with `none` the radio routes answer 503 `no_radio_here` |
@@ -116,8 +116,24 @@ start except the role, mode, names, paths, proxies and the radio settings.
 
 The box syncs with this hub by itself (P4-12, `hub/README.md` "Peer sync"): a round every 60 s
 while the box's agent reports the uplink up, at once when it comes up, never while it is down;
-the internet hub initiates nothing. Both hubs of an association must carry the same
-`BCENTRAL_ASSOCIATION_ID`, or the box's devices and entries are another tenant's to this hub.
+the internet hub initiates nothing.
+
+**The association id travels with the pairing (P5-15).** Each hub mints its own id at its first
+start, so a fresh box and this hub begin as two associations, and nobody copies an id from one
+machine to the other: when the box is paired (`bcentral box add <short>` here, the code typed in
+the box's wizard or under Settings → Box), the box reads this hub's id from
+`/.well-known/bcentral-hub.json` and **takes it as its own** — if, and only if, the box holds no
+journal entry, no operation and no register entry. A box that has been used keeps its id and
+refuses the pairing (409 `association_mismatch`, both ids shown in the portal, the code not
+spent); that is why the portal says to pair before the box is taken into use. This hub's id never
+changes, and nothing a box sends can change it. Both hubs then print the same id:
+
+    sudo docker compose logs hub | grep 'for association'
+
+`BCENTRAL_ASSOCIATION_ID` in `hub.env` is for the one case the pairing does not cover: an
+internet hub that is to serve the id of a box that already has a journal. It has to be set
+before this hub's **first** start — `docs/manual-acceptance.md`, section 4, has the procedure,
+which deletes this hub's store.
 
 The internet hub's own `clockTrust` (`GET /auth/me`, and what the hub itself writes) follows its
 host's NTP state (P5-04, no variable): the hub reads the kernel's clock status — the fact

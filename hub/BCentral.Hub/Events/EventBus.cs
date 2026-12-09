@@ -100,6 +100,25 @@ public sealed class EventBus
         }
     }
 
+    // Every stream of an association closes (P5-15: the box took another id; a client that
+    // reconnects runs a round and reads the hub again under the new one).
+    public void CloseStreamsOf(string associationId)
+    {
+        List<Subscription> closing;
+        lock (gate)
+        {
+            closing = subscriptions.Where(s => s.AssociationId == associationId).ToList();
+            foreach (var subscription in closing)
+            {
+                subscriptions.Remove(subscription);
+            }
+        }
+        foreach (var subscription in closing)
+        {
+            subscription.Close();
+        }
+    }
+
     public int OpenStreams(string associationId, string deviceId)
     {
         lock (gate)

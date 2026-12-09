@@ -233,6 +233,32 @@ export interface Peer {
   lastSuccessAt: string | null;
   syncing: boolean;
   updatedAt: string;
+  // In the answer of POST /peers/pair only (P5-15): the box took this peer's association id.
+  associationAdopted?: boolean;
+}
+
+// POST /peers/pair/preview (P5-15): the peer as the box read it, the two association ids, and
+// whether the box holds no journal — the one condition under which it takes `theirs`.
+export interface PairPreview {
+  hubId: string;
+  name: string;
+  role: "box" | "internet";
+  ours: string;
+  theirs: string;
+  adoptable: boolean;
+  alreadyPaired: boolean;
+}
+
+// What the pairing card says before Pair: nothing while the ids are equal, that the box will
+// join the internet hub's association (a box without a journal), or that it cannot (a box
+// with one: the pairing would be refused `association_mismatch`).
+export type PairingAdvice = "same" | "willJoin" | "cannot";
+
+export function pairingAdvice(preview: PairPreview): PairingAdvice {
+  if (preview.ours === preview.theirs) {
+    return "same";
+  }
+  return preview.adoptable ? "willJoin" : "cannot";
 }
 
 export interface BoxStatus {

@@ -135,6 +135,7 @@ export const sync = createSyncClient({
   hubs: () => hubList(ownOrigin, auth.announcedHubs(), settings.additionalHubs),
   client: hubClient,
   ensureSession: auth.ensureSession,
+  association: (origin) => auth.me(origin)?.associationId ?? null,
   openStream,
   now: () => Date.now(),
   onRadio: (hub, state) => {
@@ -205,9 +206,14 @@ export function boxErrorText(error: unknown): string {
   const translated = error instanceof BoxActionError ? error : translateBoxError(error);
   const key = `box.error.${translated.code}`;
   const pointer = translated.details["pointer"];
+  // association_mismatch names the two ids (P5-15).
+  const ours = translated.details["ours"];
+  const theirs = translated.details["theirs"];
   const params = {
     pointer: typeof pointer === "string" ? pointer : "",
     error: translated.message,
+    ours: typeof ours === "string" ? ours : "",
+    theirs: typeof theirs === "string" ? theirs : "",
   };
   const known = t(key, params);
   if (known !== key) {

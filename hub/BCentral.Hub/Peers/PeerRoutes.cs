@@ -86,6 +86,8 @@ public static class PeerRoutes
             .Operation("listPeers", [(200, "Peer[]"), (401, "Error")]);
         app.MapPost("/peers/pair", Pair)
             .Operation("pairPeer", [(201, "Peer"), (400, "Error"), (401, "Error"), (403, "Error"), (409, "Error"), (410, "Error"), (502, "Error")], body: "PairRequest");
+        app.MapPost("/peers/pair/preview", Preview)
+            .Operation("previewPairing", [(200, "PairPreview"), (400, "Error"), (401, "Error"), (403, "Error"), (502, "Error")], body: "PairPreviewRequest");
         app.MapDelete("/peers/{peerId}", Remove)
             .Operation("removePeer", [(204, null), (401, "Error"), (403, "Error"), (404, "Error")]);
         app.MapPost("/peers/{peerId}/sync-now", SyncNow)
@@ -104,7 +106,75 @@ public static class PeerRoutes
         return Wire.Ok(new JsonArray(peers.Select(p => (JsonNode)p).ToArray()));
     }
 
-    // The box side: read the peer's identity, enrol our key there with the code, keep the row.
+    // The peer's identity document, or the 502 that says why there is none.
+    private static async Task<(JsonObject? Identity, IResult? Error)> ReadIdentity(HttpClient client, string url, OpenApiContract contract, CancellationToken cancel)
+    {
+        try
+        {
+            using var identityResponse = await client.GetAsync(new Uri(url + "/.well-known/bcentral-hub.json"), cancel);
+            if (!identityResponse.IsSuccessStatusCode)
+            {
+                return (null, new ErrorResult(502, ErrorCodes.PeerUnreachable, "The peer did not answer with its identity."));
+            }
+            var identity = Fields.ParseObject(await identityResponse.Content.ReadAsStringAsync(cancel));
+            if (contract.Check("HubIdentity", identity) is not null)
+            {
+                return (null, new ErrorResult(502, ErrorCodes.PeerUnreachable, "The peer answered without a valid identity."));
+            }
+            return (identity, null);
+        }
+        catch (Exception reached) when (reached is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            return (null, new ErrorResult(502, ErrorCodes.PeerUnreachable, "The peer did not answer."));
+        }
+    }
+
+    // What a pairing with `url` would do to this box's association id (P5-15), before a code is
+    // typed: the peer's identity is read as the pairing reads it and nothing is changed. The
+    // portal's pairing card shows the two ids when they differ, with what will happen.
+    private static async Task<IResult> Preview(HttpContext context, SqliteStore store, OpenApiContract contract, HubOptions options, HomeAssociation home, IHttpClientFactory clients)
+    {
+        var (session, error) = Guard.Admin(context);
+        if (error is not null)
+        {
+            return error;
+        }
+        var (body, bodyError) = await Bodies.Shaped(context, "PairPreviewRequest");
+        if (bodyError is not null)
+        {
+            return bodyError;
+        }
+        var url = Fields.RequireString(body!, "url").TrimEnd('/');
+        using var client = clients.CreateClient(HttpClientName);
+        client.Timeout = TimeSpan.FromSeconds(10);
+        var (identity, identityError) = await ReadIdentity(client, url, contract, context.RequestAborted);
+        if (identityError is not null)
+        {
+            return identityError;
+        }
+        var ours = session!.AssociationId;
+        var peerHubId = Fields.RequireString(identity!, "hubId");
+        return Wire.Ok(new JsonObject
+        {
+            ["hubId"] = peerHubId,
+            ["name"] = Fields.RequireString(identity!, "name"),
+            ["role"] = Fields.RequireString(identity!, "hubRole"),
+            ["ours"] = ours,
+            ["theirs"] = Fields.RequireString(identity!, "associationId"),
+            ["adoptable"] = MayAdopt(options, home, ours) && store.CountJournal(ours).Empty,
+            ["alreadyPaired"] = store.PeerByHubId(ours, peerHubId) is not null,
+        });
+    }
+
+    // Only a box re-keys itself, and only its home association (the one its store's identity row
+    // names); whether it holds a journal is the store's question.
+    private static bool MayAdopt(HubOptions options, HomeAssociation home, string associationId)
+    {
+        return options.Role == HubOptions.RoleBox && associationId == home.AssociationId;
+    }
+
+    // The box side: read the peer's identity, take its association id when this box holds no
+    // journal (P5-15), enrol our key there with the code, keep the row.
     private static async Task<IResult> Pair(
         HttpContext context,
         SqliteStore store,
@@ -114,6 +184,8 @@ public static class PeerRoutes
         PeerDirectory peers,
         EventBus events,
         Audit audit,
+        HomeAssociation home,
+        AdoptionSteps adoption,
         IHttpClientFactory clients,
         TimeProvider clock,
         ILogger<PeerSyncService> logger)
@@ -134,35 +206,48 @@ public static class PeerRoutes
 
         using var client = clients.CreateClient(HttpClientName);
         client.Timeout = TimeSpan.FromSeconds(10);
-        JsonObject identity;
-        try
+        var (read, identityError) = await ReadIdentity(client, url, contract, context.RequestAborted);
+        if (identityError is not null)
         {
-            using var identityResponse = await client.GetAsync(new Uri(url + "/.well-known/bcentral-hub.json"), context.RequestAborted);
-            if (!identityResponse.IsSuccessStatusCode)
-            {
-                return new ErrorResult(502, ErrorCodes.PeerUnreachable, "The peer did not answer with its identity.");
-            }
-            identity = Fields.ParseObject(await identityResponse.Content.ReadAsStringAsync(context.RequestAborted));
-            if (contract.Check("HubIdentity", identity) is not null)
-            {
-                return new ErrorResult(502, ErrorCodes.PeerUnreachable, "The peer answered without a valid identity.");
-            }
+            return identityError;
         }
-        catch (Exception reached) when (reached is HttpRequestException or TaskCanceledException or JsonException)
-        {
-            return new ErrorResult(502, ErrorCodes.PeerUnreachable, "The peer did not answer.");
-        }
+        var identity = read!;
         var peerHubId = Fields.RequireString(identity, "hubId");
         if (store.PeerByHubId(associationId, peerHubId) is not null)
         {
             return Errors.Conflict(ErrorCodes.AlreadyPaired, "Already paired with that hub.");
         }
-        if (Fields.RequireString(identity, "associationId") != associationId)
+        var theirs = Fields.RequireString(identity, "associationId");
+        var adopted = false;
+        if (theirs != associationId)
         {
             // Two hubs of different associations share nothing: every later round would refuse
-            // every object (P4-12 found it a minute after the pairing). Said here, before the
-            // code is spent and before anything of this box is sent.
-            return Errors.Conflict(ErrorCodes.AssociationMismatch, "The peer serves another association than this box; set the same BCENTRAL_ASSOCIATION_ID on both.");
+            // every object (P4-12 found it a minute after the pairing). The internet hub's
+            // association is the one that stays (P5-15): a box that holds no entry, no incident
+            // and no register row takes its id here, in one transaction, before the code is
+            // spent and before anything of this box is sent; a box with a journal is refused
+            // with both ids. Nothing else decides.
+            var outcome = MayAdopt(options, home, associationId)
+                ? store.AdoptAssociation(associationId, theirs, clock.GetUtcNow(), session.IsSetup ? null : session.DeviceId, Audit.ClientIp(context), adoption.Step)
+                : new AdoptionOutcome(false, store.CountJournal(associationId));
+            if (!outcome.Adopted)
+            {
+                return Errors.Conflict(ErrorCodes.AssociationMismatch, "The peer serves another association than this box, and this box holds a journal: it keeps its own.", new JsonObject
+                {
+                    ["reason"] = "box_not_empty",
+                    ["ours"] = associationId,
+                    ["theirs"] = theirs,
+                    ["adoptable"] = false,
+                });
+            }
+            // The store is re-keyed: the one holder of the id follows before anything else reads
+            // it, and the streams opened under the old id close — their clients come back with
+            // the cookie they hold, which the holder maps, and read the hub again.
+            home.Adopt(theirs);
+            events.CloseStreamsOf(associationId);
+            logger.LogInformation("association {Former} left for {Adopted}: this box holds no journal and takes the id of the internet hub it pairs with", associationId, theirs);
+            associationId = theirs;
+            adopted = true;
         }
 
         // The box enrols under its own hubId (P5-02): the row the internet hub makes is the row
@@ -246,7 +331,11 @@ public static class PeerRoutes
                 store.UpsertPeer(associationId, peer);
             }
             events.Publish(associationId, EventNames.Peer, peer);
-            return Wire.Ok(peer, 201);
+            // The answer alone says whether this pairing changed the box's association id; the
+            // stored row and the event do not carry it.
+            var answered = Fields.Clone(peer);
+            answered["associationAdopted"] = adopted;
+            return Wire.Ok(answered, 201);
         }
     }
 

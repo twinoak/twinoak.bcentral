@@ -14,9 +14,12 @@
 # *.localhost name to 127.0.0.1 by itself; on the compose network `hub.bcentral.localhost` is an
 # alias of the internet hub.
 #
-# The two hubs serve one association (BCENTRAL_ASSOCIATION_ID on both, as deploy/README.md says
-# for a real pair); the box's uplink flag is the agent's status.json under the box's /data, which
-# the test writes (there is no agent here).
+# The two hubs start as two associations, as a fresh box and a deployed internet hub do (P5-15):
+# BCENTRAL_ASSOCIATION_ID gives each its own id before its first start — fixed ones, so the
+# walkthrough can name them. The box takes the internet hub's id when it is paired (step 1a,
+# before it holds a journal) and keeps it across the restarts of the later steps, although its
+# environment still names the id it started with. The box's uplink flag is the agent's
+# status.json under the box's /data, which the test writes (there is no agent here).
 #
 # The passwords are seeded as their hashes, and the hashes are computed when the stack starts
 # (P4-21): e2e/run.mjs runs the hub image's own `hash-password` over the fixture passwords of
@@ -89,7 +92,8 @@ services:
       # The internet hub knows a paired box as https://<short>.box.<domain> — its CORS allowlist and
       # its `hubs` — so the domain carries the box's published port here (P5-07).
       BCENTRAL_DOMAIN: bcentral.localhost:${E2E_HUB_PORT:-8080}
-      BCENTRAL_ASSOCIATION_ID: 01JEJ00000000000000000E2E1
+      # Another id than the box's (P5-15): the pairing is what makes them one association.
+      BCENTRAL_ASSOCIATION_ID: 01JEJ00000000000000000E2E4
       BCENTRAL_STAFF_PASSWORD_HASH: ${E2E_STAFF_HASH}
       BCENTRAL_ADMIN_PASSWORD_HASH: ${E2E_ADMIN_HASH}
       ASPNETCORE_URLS: https://+:8443

@@ -5,9 +5,10 @@
 
 import { describe, expect, it } from "vitest";
 import { boxRig } from "../test-support/boxRig.ts";
-import { ADMIN_PASSWORD } from "../test-support/fakeHub.ts";
-import { NET } from "../test-support/syncRig.ts";
+import { ADMIN_PASSWORD, DEFAULT_ASSOCIATION, SETUP_PASSWORD } from "../test-support/fakeHub.ts";
+import { BOX, BOX_ID, NET, NET_ID } from "../test-support/syncRig.ts";
 import { BoxActionError, createBoxPortal, translateBoxError } from "./box.svelte.ts";
+import { pairingAdvice } from "./boxTypes.ts";
 import { HubRequestError, HubUnreachableError } from "./hubClient.ts";
 
 const config = {
@@ -346,6 +347,107 @@ describe("the box portal", () => {
     box.reachable = false;
     const offline = await portal.listDevices().catch((error: unknown) => error);
     expect((offline as BoxActionError).code).toBe("offline");
+  });
+
+  it("the pairing card's two states (P5-15): a box without a journal will join the internet hub's association and does, a box with one cannot and keeps its id and the code", async () => {
+    const theirs = "01JEJ00000000000000000GVF2";
+    // The same id on both: the card says nothing.
+    const same = await boxRig({ mode: "operational" });
+    await same.auth.start();
+    await same.auth.enrolWithAdminPassword(ADMIN_PASSWORD, "Admin laptop");
+    const equal = await same.portal.previewPairing(NET);
+    expect(equal).toMatchObject({ ours: DEFAULT_ASSOCIATION, theirs: DEFAULT_ASSOCIATION });
+    expect(pairingAdvice(equal)).toBe("same");
+    same.net.pairingCodes.add("ABCDEFGHIJKLMNOP");
+    expect((await same.portal.pair(NET, "ABCDEFGHIJKLMNOP")).associationAdopted).toBe(false);
+    expect((await same.portal.previewPairing(NET)).alreadyPaired).toBe(true);
+
+    // A fresh box: the internet hub minted another id at its first start.
+    const fresh = await boxRig({ mode: "operational" });
+    fresh.net.associationId = theirs;
+    await fresh.auth.start();
+    await fresh.auth.enrolWithAdminPassword(ADMIN_PASSWORD, "Admin laptop");
+    expect(fresh.auth.me(BOX)?.associationId).toBe(DEFAULT_ASSOCIATION);
+    const unreachable = await fresh.portal
+      .previewPairing("https://nowhere.example")
+      .catch((error: unknown) => error);
+    expect((unreachable as BoxActionError).code).toBe("peer_unreachable");
+    const willJoin = await fresh.portal.previewPairing(NET);
+    expect(willJoin).toEqual({
+      hubId: NET_ID,
+      name: "hub",
+      role: "internet",
+      ours: DEFAULT_ASSOCIATION,
+      theirs,
+      adoptable: true,
+      alreadyPaired: false,
+    });
+    expect(pairingAdvice(willJoin)).toBe("willJoin");
+    // The preview changed nothing.
+    expect(fresh.box.associationId).toBe(DEFAULT_ASSOCIATION);
+    fresh.box.mintInvitation("483920", "2026-12-05T10:05:00Z");
+    fresh.net.pairingCodes.add("ABCDEFGHIJKLMNOP");
+    const peer = await fresh.portal.pair(NET, "ABCDEFGHIJKLMNOP");
+    expect(peer.associationAdopted).toBe(true);
+    expect(fresh.box.associationId).toBe(theirs);
+    expect(fresh.box.auditKinds).toContain("association_adopted");
+    expect(fresh.box.invitations.size).toBe(0);
+    // The association's own data went to the internet hub right after (POST /sync/association).
+    expect(fresh.net.requestsTo("/sync/association")).toHaveLength(1);
+    expect(fresh.net.associationPushes).toHaveLength(1);
+    // The admin's device kept its session, and now reads the id the box took.
+    expect(await fresh.auth.ensureSession(BOX)).toBe("ok");
+    expect(fresh.auth.me(BOX)?.associationId).toBe(theirs);
+    expect(fresh.auth.me(BOX)?.deviceId).toBe(fresh.deviceId());
+    // A staff or admin session is never let into the hubs' own route.
+    const refusedRoute = await fresh
+      .client(BOX)
+      .post("/sync/association", fresh.box.associationData)
+      .catch((error: unknown) => error);
+    expect((refusedRoute as HubRequestError).code).toBe("hub_role_required");
+
+    // A box that has been used: one register row is a journal.
+    const used = await boxRig({ mode: "operational" });
+    used.net.associationId = theirs;
+    await used.auth.start();
+    await used.auth.enrolWithAdminPassword(ADMIN_PASSWORD, "Admin laptop");
+    used.box.holdRegister(
+      {
+        id: "01JB8ZK3QX9V2M4N6P8R0T2W50",
+        label: "Hans",
+        publicKey: "a".repeat(64),
+        origin: "issued",
+        createdAt: "2026-12-05T09:00:00Z",
+        createdOnDevice: BOX_ID,
+        updatedAt: "2026-12-05T09:00:00Z",
+      },
+      false,
+    );
+    const cannot = await used.portal.previewPairing(NET);
+    expect(cannot.adoptable).toBe(false);
+    expect(pairingAdvice(cannot)).toBe("cannot");
+    used.net.pairingCodes.add("ABCDEFGHIJKLMNOP");
+    const refused = await used.portal
+      .pair(NET, "ABCDEFGHIJKLMNOP")
+      .catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(BoxActionError);
+    expect((refused as BoxActionError).code).toBe("association_mismatch");
+    expect((refused as BoxActionError).status).toBe(409);
+    expect((refused as BoxActionError).details).toEqual({
+      reason: "box_not_empty",
+      ours: DEFAULT_ASSOCIATION,
+      theirs,
+      adoptable: false,
+    });
+    expect(used.box.associationId).toBe(DEFAULT_ASSOCIATION);
+    expect(used.net.pairingCodes.has("ABCDEFGHIJKLMNOP")).toBe(true);
+    expect(used.box.peerRows).toHaveLength(0);
+    // The preview is the admin's, and not served in setup mode (the wizard's box has no journal).
+    const setup = await boxRig();
+    setup.box.pressButton();
+    await setup.auth.setupLogin(SETUP_PASSWORD);
+    const early = await setup.portal.previewPairing(NET).catch((error: unknown) => error);
+    expect((early as BoxActionError).code).toBe("setup_mode");
   });
 
   it("verifies the journal on the box (P4-16): every signed entry passes, an unsigned or tampered one is named", async () => {

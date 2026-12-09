@@ -45,7 +45,7 @@ public sealed class Sessions
     private readonly SqliteStore store;
     private readonly TimeProvider clock;
     private readonly HubOptions options;
-    private readonly string homeAssociationId;
+    private readonly HomeAssociation home;
     private readonly Dictionary<string, DateTimeOffset> setupSessions = new(StringComparer.Ordinal);
     private readonly object gate = new();
 
@@ -54,7 +54,7 @@ public sealed class Sessions
         this.store = store;
         this.clock = clock;
         this.options = options;
-        homeAssociationId = home.AssociationId;
+        this.home = home;
     }
 
     // Creates the row and sets the cookie; returns the session.
@@ -119,7 +119,7 @@ public sealed class Sessions
             Path = "/",
             Expires = expiresAt,
         });
-        return new Session(homeAssociationId, "", Roles.Setup, "setup", token, expiresAt);
+        return new Session(home.AssociationId, "", Roles.Setup, "setup", token, expiresAt);
     }
 
     // The session of this request, or why there is none. The result is cached on the request.
@@ -156,7 +156,7 @@ public sealed class Sessions
             {
                 if (setupSessions.TryGetValue(setupToken, out var expiresAt) && expiresAt > now)
                 {
-                    return Resolution.Ok(new Session(homeAssociationId, "", Roles.Setup, "setup", setupToken, expiresAt));
+                    return Resolution.Ok(new Session(home.AssociationId, "", Roles.Setup, "setup", setupToken, expiresAt));
                 }
                 setupSessions.Remove(setupToken);
             }
@@ -172,7 +172,9 @@ public sealed class Sessions
         {
             return Resolution.Fail(ErrorCodes.SessionRequired, "Log in.");
         }
-        var associationId = cookie[..dot];
+        // The cookie names the id the session was made under; after an adoption (P5-15) the
+        // row is under the id the box took, and the device keeps its session.
+        var associationId = home.Current(cookie[..dot]);
         var id = HashToken(cookie[(dot + 1)..]);
         var row = store.Session(associationId, id);
         if (row is null)
@@ -247,8 +249,61 @@ public sealed class Sessions
 }
 
 // The hub's home association in phase 4 (one per hub): every bootstrap (admin password, setup
-// wizard, the CLI's pairing codes) enrols into it.
-public sealed record HomeAssociation(string AssociationId);
+// wizard, the CLI's pairing codes) enrols into it. The one place the running hub holds the id
+// (P5-15): a box that takes its internet hub's id at pairing calls Adopt after the store's
+// transaction, and every component — the sessions, the radio's journal, the peer rounds, the box
+// routes — reads the new id on its next use, with no restart. The ids the store left are kept:
+// a session cookie names the id it was made under, and Current maps it.
+public sealed class HomeAssociation
+{
+    private readonly object gate = new();
+    private string associationId;
+    private HashSet<string> former;
+
+    public HomeAssociation(string associationId, IEnumerable<string>? former = null)
+    {
+        this.associationId = associationId;
+        this.former = new HashSet<string>(former ?? [], StringComparer.Ordinal);
+    }
+
+    public string AssociationId
+    {
+        get
+        {
+            lock (gate)
+            {
+                return associationId;
+            }
+        }
+    }
+
+    // The id as it reads today: an id this hub had before an adoption is the home association.
+    public string Current(string id)
+    {
+        lock (gate)
+        {
+            return former.Contains(id) ? associationId : id;
+        }
+    }
+
+    public void Adopt(string adopted)
+    {
+        lock (gate)
+        {
+            var next = new HashSet<string>(former, StringComparer.Ordinal) { associationId };
+            next.Remove(adopted);
+            former = next;
+            associationId = adopted;
+        }
+    }
+}
+
+// A fault injected into the adoption's transaction (P5-15): the tests register one that throws
+// at a named step; the hub's own does nothing.
+public sealed class AdoptionSteps
+{
+    public Action<string>? Step { get; set; }
+}
 
 // Who may do what, per route. Every handler starts with one of these; the error is the answer.
 public static class Guard

@@ -14,6 +14,16 @@ public sealed record DeviceRow(string AssociationId, JsonObject Device, string? 
 public sealed record SessionRow(string DeviceId, DateTimeOffset ExpiresAt, JsonObject Session, JsonObject Device);
 
 // The association's hashes and when either was last set (the wire spelling; a peer's push wins by it).
+// What a store holds of the journal (P5-15): a box that holds none of the three may take its
+// internet hub's association id at pairing.
+public sealed record JournalCounts(long Entries, long Incidents, long Register)
+{
+    public bool Empty => Entries == 0 && Incidents == 0 && Register == 0;
+}
+
+// SqliteStore.AdoptAssociation: whether the store was re-keyed, and the counts that decided.
+public sealed record AdoptionOutcome(bool Adopted, JournalCounts Counts);
+
 public sealed record AssociationRow(string? StaffPasswordHash, string? AdminPasswordHash, bool RequireSignatures, string UpdatedAt);
 
 // One open enrolment code (invitation or pairing), read hub-wide for the constant-time compare.
