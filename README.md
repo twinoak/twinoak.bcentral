@@ -157,10 +157,11 @@ tests is [docs/threat-model.md](docs/threat-model.md).
   assigned to points, GNSS time, signed journal entries, a threat model with an adversarial
   test suite, and the CI and secret hygiene for a public repository. The browser radio layer of
   phases 0–3 is retired to the branch `archive/browser-radio`.
-- **Phase 5a** — the review of phase 4 — has run P5-00 … P5-10 (the reports are in
-  [tasks/phase-5/reports/](tasks/phase-5/reports/)); P5-11 (box updates from GitHub releases),
-  P5-12 (backups to a USB stick, a spare box taking over) and P5-13 (the panel display, LED
-  and power signal) are written and not yet run ([spec/ROADMAP.md](spec/ROADMAP.md)).
+- **Phase 5a** — the review of phase 4, plus box updates from GitHub releases, backups to a
+  USB stick with a spare box taking over, and the panel display — has run (P5-00 … P5-13;
+  the reports are in [tasks/phase-5/reports/](tasks/phase-5/reports/)). Its own review is a
+  second round, P5-14 … P5-22, written and not yet run ([spec/ROADMAP.md](spec/ROADMAP.md),
+  [docs/open-questions.md](docs/open-questions.md) §4).
 - **Hardware**: the box's parts list and two enclosures, printed and Peli 1400, are in
   [hardware/enclosure/](hardware/enclosure/) — a first pass, to be fitted against the real
   parts.

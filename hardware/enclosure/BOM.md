@@ -32,7 +32,7 @@ The core includes the PSU, a backup stick and the power bank that lives in the k
 | C1 | 1 | Raspberry Pi 5 8 GB | SC1432 | [TME SC1432](https://www.tme.eu/dk/en/katalog/?queryPhrase=SC1432) | 161.07 | 161.07 | TME DK net 2026-12-08 |  |
 | C2 | 1 | Raspberry Pi 5 Active Cooler | SC1148 | [TME SC1148](https://www.tme.eu/dk/en/katalog/?queryPhrase=SC1148) | 4.51 | 4.51 | TME DK net 2026-12-08 |  |
 | C3 | 1 | RTC battery ML2020 with J5 lead | SC1163 | [TME SC1163](https://www.tme.eu/dk/en/katalog/?queryPhrase=SC1163) | 4.60 | 4.60 | TME DK net 2026-12-08 |  |
-| C4 | 1 | UPS board under the Pi: DFRobot FIT0992 (= Geekworm X1202) 4x18650 5.1 V/5 A pogo-pin | FIT0992 | [TME DF-FIT0992](https://www.tme.eu/dk/en/katalog/?queryPhrase=DF-FIT0992) | 69.03 | 69.03 | TME DK net 2026-12-08 | Fuel gauge MAX17043-class at I2C 0x36 (the agent's existing reader); power-loss signal GPIO6 and charge control GPIO16 VERIFY |
+| C4 | 1 | UPS board under the Pi: DFRobot FIT0992 (= Geekworm X1202) 4x18650 5.1 V/5 A pogo-pin | FIT0992 | [TME DF-FIT0992](https://www.tme.eu/dk/en/katalog/?queryPhrase=DF-FIT0992) | 69.03 | 69.03 | TME DK net 2026-12-08 | Fuel gauge MAX17043-class at I2C 0x36 (the agent's existing reader); power-loss signal on GPIO6 (high = power present; from the vendor's scripts and read by the agent since P5-13); charge control GPIO16 level VERIFY |
 | C5 | 4 | 18650 cell unprotected flat-top 3500 mAh (one batch) | LG INR18650-MJ1 | [TME ACCU-INR18650-MJ1](https://www.tme.eu/dk/en/katalog/?queryPhrase=ACCU-INR18650-MJ1) | 6.91 | 27.64 | TME DK net 2026-12-08 (2+) | Buy 4 from one batch; unprotected cells are what the X1202 expects |
 | C6 | 1 | NVMe board on top of the Pi: Geekworm X1001 (PCIe FFC; fits under the Active Cooler) | X1001 | geekworm.com | 14.00 | 14.00 | est. | Replaces the Pimoroni NVMe Base (it sits under the Pi where the UPS now is) |
 | C7 | 1 | NVMe SSD 256 GB M.2 2230/2242 |  | any | 30.00 | 30.00 | est. |  |
@@ -105,7 +105,7 @@ The core includes the PSU, a backup stick and the power bank that lives in the k
 | e-paper SPI MOSI / SCLK / CS (Driver HAT's 9-pin lead) | GPIO10 / 11 / 8 (pins 19 / 23 / 24) | box-display, `dtparam=spi=on` |
 | e-paper DC / RST / BUSY / PWR | GPIO25 / 17 / 24 / 18 (pins 22 / 11 / 18 / 12) | box-display (Waveshare's defaults) |
 | UPS fuel gauge | I2C1 SDA/SCL (GPIO2/3) via pogo pins, 0x36 | box agent (exists) |
-| UPS power-loss detect | GPIO6 (pin 31) | box agent (P5-13) VERIFY |
+| UPS power-loss detect | GPIO6 (pin 31), high = input power present, low = lost (from Geekworm's `pld.py`; `docs/box-hardware.md`) | box agent (P5-13); confirm on the board |
 | UPS charge control | GPIO16 (pin 36) | left alone (charging on) VERIFY |
 
 GPIO5, 12, 19–23, 26 and 27 stay free.
@@ -135,6 +135,7 @@ drawing read off a screen, or estimated. Check them on the real parts:
    and the depth each body needs behind the panel.
 4. Peli 1400PF: the panel outline, corner radius, frame opening, the ten insert positions and
    the insert screw size — all estimated so far — from Peli's 1400PF DXF (CAD downloads).
-5. The X1202's power-loss and charge-control GPIOs, and whether a 5 A rating holds through
-   the USB-C panel feed-through.
+5. The X1202's power-loss pin on the real board (GPIO6, high = power present, is from the
+   vendor's scripts), the level of its charge-control pin, and whether a 5 A rating holds
+   through the USB-C panel feed-through.
 6. The T096 GNSS resistor and whether the IPEX GNSS port feeds an active antenna.

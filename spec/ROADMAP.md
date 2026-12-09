@@ -157,6 +157,25 @@ Each task names its model (`tasks/RUNBOOK.md`, "Which model runs a task").
 | P5-12 | Backups to a USB stick in the box: weekly no matter what (also right after a long time off), hourly while the journal changes, many copies thinned by age, `age`-encrypted to the key on the admin card (the kit label split into a kit card and an admin card), mounted only while writing, complete enough that a spare box takes over from it with no uplink (same name, certificate, wifi, journal and devices; the hub identity rotated, the dead box revoked) | P5-05, P5-10 | default |
 | P5-13 | The box's panel: the 5" e-paper display (2.9" as the fallback; status readable across the table, the wifi QR for 60 s on a button press, the last word before a battery power-off), the panel LED on GPIO13 next to the ACT LED, the presence button on J2, the UPS's power-loss pin as the power source | P5-05 | default |
 
+### Second round — the review of phase 5a's own reports (planned 2026-12-09)
+
+P5-00 … P5-13 ran on 2026-12-07 … 2026-12-09. Their 14 reports' *Follow-ups* and *Open
+questions* are consolidated here; the assumptions are `docs/open-questions.md` §4, what was
+left without a task is in `tasks/phase-5/FOLLOWUPS.md`. Same folder, same command
+(`.\tasks\run-all.ps1 -Phase 5`): the tasks already on `main` are skipped.
+
+| Task | Delivers | Depends on | Model |
+|---|---|---|---|
+| P5-14 | The ledger and the docs, second round: decisions rows from the reports, the statements they found wrong, `docs/manual-acceptance.md` with every pending check (a section for backups and the takeover, P5-05's real-box checks, the hardware's open points), §3's questions marked with how they ended | — | Opus |
+| P5-15 | The association id travels with the pairing: a fresh box adopts the internet hub's id (never a box with a journal), instead of an id copied by hand into `hub.env` | — | default |
+| P5-16 | The sync client, second round: a live client learns the internet hub at once after pairing, the CSP notice and the board's reload, a device's own edits stop toasting, refusals listed with their reasons, the enrol card says "new device", an old tab no longer blocks the database upgrade silently | P5-15 | default |
+| P5-17 | Hub robustness, second round: the migration race at the first start, one undelivered rule for hub and app, `known` before the signature, patterns that .NET, ajv and Python read alike, the request limit and the invitation pause in the contract and the audit, both spellings of the GNSS fix line and the reason there is no fix | — | default |
+| P5-18 | The box agent, second round: the firewall's uplink set held against the live set, `box-apt` closing port 80 however it ends, the LED at once, `chronyc` once, no test code in the image, the display turned 180° | P5-17 | default |
+| P5-19 | Updates and backups, second round: audit rows for an update, refusal reasons as codes, a stick at SuperSpeed refused, a takeover staged so a power cut cannot leave it half done, the old box seen on the wifi | P5-18 | default |
+| P5-20 | The portal follows: status rows for what the box reports, the UPS choice, the display's rotation, the takeover line and the stick on the wizard's first screen, tables that fit at 1280 px, the screenshots redone | P5-17, P5-18, P5-19 | Opus |
+| P5-21 | Strings, second pass: plural forms in `t()`, the six unclear English strings, one name for each of the two cards, Danish for everything phase 5 added, the update reasons translated, the display in Danish or English | P5-16, P5-20 | Opus |
+| P5-22 | CI and dependencies: one Node version, Dependabot on every pinned image, the image job checks its disk, a run-log push builds nothing and is still scanned | — | Opus |
+
 ## Phase 5b — more than one association (after the hardware acceptance and the next drill)
 
 Accounts and data separation on the internet hub; a second box at one table (the single-writer

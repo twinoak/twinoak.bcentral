@@ -89,3 +89,48 @@ questions marked *staff* need the association, not the maintainer.
 | 3.25 | Does a backup carry the secrets (wifi passphrases, DNS token, certificate key, the hub's private key)? (P5-12, 2026-12-08) | — | **Yes, all of them**, inside the `age` encryption: a spare box must take over with no uplink, no admin workstation and no re-enrolment. The price: the backup key is now the key to everything on the stick, so it is on the admin card, kept like the admin password (decided 2026-12-08: kit card and admin card) |
 | 3.26 | Does the spare clone the dead box's hub identity or rotate it? (P5-12) | — | **Rotate**: a new `hubId` and key, the old one revoked through the successor mechanism. A half-dead box that wrote after the copy can never collide with the spare's numbering |
 | 3.27 | Should the box's display show a fresh "let someone in" code on a button press? (P5-13, 2026-12-08) | Vouching needs an enrolled device | **No.** Anyone who can press the button would get into the journal with the staff password alone; today it takes an enrolled person. The display shows the wifi QR only. Revisit if a drill shows the table needs it |
+
+## 4. Review of phase 5a (2026-12-09): the questions the reports raised
+
+Collected from the 14 phase-5 reports' *Follow-ups* and *Open questions*. As in §3: each row
+names what is built, and the **assumption the second round's tasks (P5-14 … P5-22) are
+written against** — change the assumption and the task file before the run, otherwise that
+is what gets built. *staff* marks the association's questions; *hardware* marks the ones
+only the real box answers (they are lines in `docs/manual-acceptance.md`).
+
+| # | Question | Built today | Assumed for the second round |
+| --- | --- | --- | --- |
+| 4.1 | How does the association id get from one hub to the other? (P5-00, P5-02) | Each hub mints its own; pairing refuses a mismatch; somebody copies the box's id into the internet hub's `hub.env` | **The box adopts the internet hub's id at pairing, only while it holds no entry, incident or register row**; a box with a journal is refused with both ids shown and the by-hand way stays documented (P5-15) |
+| 4.2 | Is "the hub that received it last wins" right for the register? An edit made offline at 10:00 and pushed at 12:00 replaces one made and pushed at 11:00 (P5-02) | Yes, since P5-02 | **Kept**: hubs have trusted time, clients do not. The app follows the hub's stamp and stops toasting about a device's own edits (P5-16) |
+| 4.3 | Should the staff see when each device was last seen? (P5-01) | A "last seen" that is empty for most rows, because it is per hub and not synced | **No**: the staff's line shows name and state; last seen stays in the admin's list (P5-16) |
+| 4.4 | One source of hub time in the app, the heartbeat, also for the journal? (P5-01) | The board uses the heartbeat, the journal the `Date` header | **Kept, both**; the contract's "Time" says which is which (P5-14) |
+| 4.5 | A page loaded before the pairing cannot reach the internet hub: its CSP does not name it (P5-07) | Nobody is told; failover fails until a reload | **The board reloads itself; any other page shows a notice with a Reload button** and never reloads under someone's typing (P5-16) |
+| 4.6 | Should the queue's "Retry all" skip messages that went by courier? (P5-03) | It includes them: the hub does not know the handoff rule | **Skip them**: one undelivered rule, proven on one fixture by hub and app (P5-17) |
+| 4.7 | Should hitting the invitation cap be audited? (P5-02) | No | **One audit row when a pause begins** (P5-17) |
+| 4.8 | Keep `POST /sync/passwords` as an alias for a hub of the previous version? (P5-02) | Renamed to `/sync/association`, no alias | **No alias**: no hub of the old version is deployed |
+| 4.9 | Should a message closed as `hub stopped` be offered differently from any other given-up message? (P5-04) | The same, with that text | **Kept** |
+| 4.10 | The per-device limit of 1200 requests a minute: the number wanted, and named in the contract? (P5-04) | In `Limits.cs`, enforced since P5-04 | **Kept, and named in the contract** (P5-17) |
+| 4.11 | The GNSS receiver is off by default in the firmware: does the hub send `gps on`? (P5-06) | No; a box whose radio was never told reads "no fix" for ever | **No**: the hub changes no setting on a radio. It reports *why* there is no fix, the portal says the receiver is off, and `gps on` is a line of the kit-building checklist (P5-17, P5-20) |
+| 4.12 (hardware) | Is `filter 1` on the GNSS reference clock good enough? (P5-06) | `filter 1`: every whole-second reading goes into chrony | **Kept until the hour of offsets is recorded outdoors** (manual list, "Time under the sky") |
+| 4.13 | A code minted for a device decides the id for whoever types it. Should the browser have to name that id too? (P5-10) | The voucher's pick is the whole proof | **Kept**: a browser that lost its key cannot prove an id; the voucher sees whom they let in |
+| 4.14 | Is it right that a hub's push and a peer's page are not held to a key's `validUntil`? (P5-10) | Not held | **Kept**: what a hub offers was accepted by a hub already; the other reading strands a long-offline box's entries |
+| 4.15 | `bcentral signatures on\|off` under the narrow sudoers line? (P5-10) | Needs full sudo on the host | **Kept**: a rare switch stays behind full sudo |
+| 4.16 | Does an update leave an audit row, or a note in an open operation's journal? (P5-11) | Neither | **Audit rows for started, committed and rolled back; no journal entry** — the journal is the staff's communication (P5-19) |
+| 4.17 | Ship Sigstore's trust root in the image, so an update needs GitHub only? (P5-11) | Fetched at the first verification and cached on `/data` | **No**: a shipped root goes stale and then refuses every update. The refusal names the host that could not be reached (P5-19) |
+| 4.18 | Render a release's notes as markdown? (P5-11) | Plain text | **Plain text, kept**: text fetched from the internet is not turned into markup in the admin's portal |
+| 4.19 | Does a drill count as an open operation for the typed confirmation before an update? (P5-11) | Yes | **Kept** |
+| 4.20 | The takeover page asks for the setup passphrase before it shows its buttons, one step more than P5-12 described | Asked | **Kept**: the passphrase is on the admin card, which the takeover needs anyway |
+| 4.21 | A backup stick in a blue (USB 3) port (P5-12) | Accepted; the box cannot tell from the stick | **Refused while the stick runs at SuperSpeed** (sysfs `speed` 5000 or more), with "move it to a black port"; a USB 3 stick in a black port runs at 480 and is fine (P5-19) |
+| 4.22 | The display on a box that has no configuration yet (P5-13) | Blank through the wizard | **Kept**: no model can be known before the wizard; the "Setup" screen shows on a box that waits for its certificate |
+| 4.23 | Which language does the display speak? (P5-13) | English | **`display.language`, `da` or `en`, set by the wizard from the browser's language** and changeable in Settings (P5-21) |
+| 4.24 (staff) | "Tavlen" for the projector board (a staff room has a whiteboard too) or "Storskærmen"? "Løsn" for releasing a contact from a point, or "Frigør"? (P5-08) | Tavlen, Løsn | **Kept until the staff say otherwise** (ask at the next drill) |
+| 4.25 (staff) | The board's `xl` type scale on a 1920 × 1080 projector shows two full journal rows: keep it or fall back to `l`? (P5-03) | `xl` | **Kept**; judged on the real projector (manual list, "The projector") |
+| 4.26 | Which display goes in the box: the Waveshare 5", the 4.26", or the LilyGo T5 4.7" already in the drawer? (maintainer, 2026-12-09) | Drivers for the Waveshare 5" and 2.9" | **Undecided; nothing in this round depends on it.** A T5 is a small computer of its own and needs a firmware and a serial link — a task of its own when chosen |
+| 4.27 | Should a push that only adds a line to the run log start CI? (2026-12-09: `run-all.ps1` pushes after every outcome) | Four workflows per run-log commit | **No build or test for a push that changes only `RUN-LOG.md` and attempt logs; the secret scan still runs on every push** (P5-22) |
+| 4.28 | One Node version (P5-09) | The hub image builds the app on 26, CI tests on 22 | **26 everywhere, from one `.node-version` file**; if a tool does not run on 26, the highest version on which everything does (P5-22) |
+
+Left where they are, with no task (each is a line in `tasks/phase-5/FOLLOWUPS.md`): the peer
+pull's watermark with a second box (phase 5b), keeping the verification report across a hub
+restart, a per-message `earliestAt`, periodic GNSS mode and `GPS_GUARD`, more than 30
+releases in the list, the retention of `before-update` copies as a setting, a storage mode
+through the UPS's charge pin, an e2e takeover.

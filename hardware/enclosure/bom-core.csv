@@ -2,7 +2,7 @@ ref,qty,item,manufacturer_part,supplier,supplier_part,unit_eur,price_basis,notes
 C1,1,Raspberry Pi 5 8 GB,SC1432,TME,SC1432,161.07,TME DK net 2026-12-08,
 C2,1,Raspberry Pi 5 Active Cooler,SC1148,TME,SC1148,4.51,TME DK net 2026-12-08,
 C3,1,RTC battery ML2020 with J5 lead,SC1163,TME,SC1163,4.60,TME DK net 2026-12-08,
-C4,1,UPS board under the Pi: DFRobot FIT0992 (= Geekworm X1202) 4x18650 5.1 V/5 A pogo-pin,FIT0992,TME,DF-FIT0992,69.03,TME DK net 2026-12-08,Fuel gauge MAX17043-class at I2C 0x36 (the agent's existing reader); power-loss signal GPIO6 and charge control GPIO16 VERIFY
+C4,1,UPS board under the Pi: DFRobot FIT0992 (= Geekworm X1202) 4x18650 5.1 V/5 A pogo-pin,FIT0992,TME,DF-FIT0992,69.03,TME DK net 2026-12-08,Fuel gauge MAX17043-class at I2C 0x36 (the agent's existing reader); power-loss signal on GPIO6 (high = power present; from the vendor's scripts and read by the agent since P5-13); charge control GPIO16 level VERIFY
 C5,4,18650 cell unprotected flat-top 3500 mAh (one batch),LG INR18650-MJ1,TME,ACCU-INR18650-MJ1,6.91,TME DK net 2026-12-08 (2+),Buy 4 from one batch; unprotected cells are what the X1202 expects
 C6,1,NVMe board on top of the Pi: Geekworm X1001 (PCIe FFC; fits under the Active Cooler),X1001,geekworm.com,X1001,14.00,est.,Replaces the Pimoroni NVMe Base (it sits under the Pi where the UPS now is)
 C7,1,NVMe SSD 256 GB M.2 2230/2242,any,any,,30.00,est.,
