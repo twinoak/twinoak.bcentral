@@ -1218,6 +1218,10 @@ button.chip:hover {
   color: var(--ink-2);
 }
 
+.reject-retry {
+  align-self: flex-start;
+}
+
 /* --- Empty state: one sentence in ink-2 and one button, centred in the space the content
    would fill. */
 .empty {

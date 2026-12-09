@@ -381,6 +381,9 @@ export interface BackupStatus {
     // The agent's own sighting of the box this one replaced, on the wifi (P5-19).
     oldBoxSeenAt?: string | null;
     oldBoxBssid?: string | null;
+    // Whether the copy's manifest named the old box's access point (P5-24): without an address
+    // the wifi is not watched for it.
+    oldBoxWatched?: boolean;
   } | null;
   at?: string;
 }
@@ -395,6 +398,9 @@ export interface TakeoverStatus {
   // The old box's access point as the agent's scan saw it (P5-19); null when the old box was
   // seen by an entry only, or not at all.
   oldBoxBssid?: string | null;
+  // The agent's word on whether it has an address to know the old box by on the wifi (P5-24);
+  // absent until the agent has reported.
+  oldBoxWatched?: boolean;
 }
 
 export interface TakeoverOffer {

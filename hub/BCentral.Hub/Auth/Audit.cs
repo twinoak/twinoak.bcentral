@@ -31,10 +31,12 @@ public static class AuditEvents
     public const string AssociationAdopted = "association_adopted";
     // P5-19: a box's own update, written from the agent's record of it (Box/UpdateAudit.cs), each
     // once per update: started ("from <version> to <version>", the admin's device), then
-    // committed, or rolled back ("<reason code>, from <version> to <version>").
+    // committed, or — "<reason code>, from <version> to <version>" — rolled back (a trial boot
+    // that was undone) or failed (P5-24: the update never reached the trial boot).
     public const string BoxUpdateStarted = "box_update_started";
     public const string BoxUpdateCommitted = "box_update_committed";
     public const string BoxUpdateRolledBack = "box_update_rolled_back";
+    public const string BoxUpdateFailed = "box_update_failed";
 
     // The detail of an invitation minted for a device (P5-10): "for device <deviceId>".
     public const string ForDevice = "for device ";

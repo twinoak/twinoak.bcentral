@@ -179,6 +179,21 @@ public sealed class BoxBackupTests
         var both = await Block("2026-12-10T09:05:00Z", "00:c0:ca:11:22:33");
         Assert.Equal("2026-12-10T08:30:00Z", Fields.String(both, "oldBoxSeenAt"));
         Assert.Equal("00:c0:ca:11:22:33", Fields.String(both, "oldBoxBssid"));
+
+        // P5-24: whether the agent has an address to know the old box by — the copy's manifest
+        // carried one or it did not — is the agent's yes or no, carried as it is; an agent that
+        // does not say, or says something else, leaves the hub's block without the field.
+        Assert.False(both.ContainsKey("oldBoxWatched"));
+        foreach (var (said, carried) in new (JsonNode?, bool?)[] { (true, true), (false, false), ("yes", null), (1, null) })
+        {
+            var status = Fields.ParseObject(File.ReadAllText(golden));
+            ((JsonObject)status["backup"]!)["takeover"] = new JsonObject { ["state"] = "done", ["copy"] = "20261209T181500Z-activity", ["message"] = "taken over", ["oldBoxSeenAt"] = null, ["oldBoxBssid"] = null, ["oldBoxWatched"] = said };
+            files.WriteJson(files.Status, status);
+            var merged = await HubClient.Json(await admin.Get("/box/status"));
+            Assert.True(contract.Check("BoxStatus", merged) is null, contract.Check("BoxStatus", merged) + ": " + Fields.Serialize(merged));
+            Assert.Equal(carried, Fields.Boolean((JsonObject)merged["takeover"]!, "oldBoxWatched"));
+            Assert.Equal(carried, Fields.Boolean((JsonObject)merged["backup"]!["takeover"]!, "oldBoxWatched"));
+        }
     }
 
     [Fact]

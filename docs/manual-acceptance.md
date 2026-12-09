@@ -245,7 +245,9 @@ The phone is paired with a second MeshCore radio. Use an operation that is **not
       `sudo jq .time /data/status.json`. Record: the answer's lines (one for each source, then
       tracking's as the last), the status's `source`, `stratum`, `offsetMs` and `gnssOffsetMs`,
       and the sign of the GNSS line's offset beside the sign of `companionOffsetSeconds` (in the check
-      container chrony printed −0.400 for a companion 0.4 s ahead of the box).
+      container chrony printed −0.400 for a companion 0.4 s ahead of the box; since P5-24 the
+      status turns chrony's sign, so `gnssOffsetMs` and `companionOffsetSeconds` are both positive
+      for a companion that is ahead — record that they agree).
 - [ ] [P5-06] The T096's firmware: `sudo docker logs bcentral-hub 2>&1 | grep -E "companion:|gnss:"`.
       Record: firmware version and protocol (14 or more expected), every `gnss:` line with its time
       (`fix, not yet settled`, then `fix; the companion's clock is GNSS time` a minute later, is
@@ -491,7 +493,8 @@ its log to `journalctl -u box-backup`; Settings → Box → Backups shows the st
       page, and that the address is the old box's `wlan-ap` (`iw dev wlan-ap info` there).
 - [ ] [P5-19] After an update from the portal, and after one that rolled back (section
       14): the audit export has `box_update_started` with the admin's device and both versions,
-      and `box_update_committed` or `box_update_rolled_back` with its reason code, each once.
+      and `box_update_committed`, or `box_update_rolled_back` (a trial boot undone) or
+      `box_update_failed` (never reached the trial boot) with its reason code, each once.
 
 Never run outside tests (P5-12): each of these was only ever exercised against written examples
 or in a container.

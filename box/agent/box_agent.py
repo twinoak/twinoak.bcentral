@@ -1022,7 +1022,10 @@ class Agent:
         if block is None:
             return None
         # The companion's clock as the hub last read it (P4-15), what the agent did with it, and
-        # how chrony sees the GNSS reference clock it was fed as.
+        # how chrony sees the GNSS reference clock it was fed as. One sign for both offsets
+        # (P5-24): positive when the other clock — the companion's — is ahead of the box's. The
+        # hub's reading is the companion's time minus the hub's, so it is that already; chrony's
+        # number is turned where it is read (parse.chrony_sources_gnss).
         sample = parse.companion_clock(self.system.read_text(COMPANION_CLOCK_JSON))
         block["gnssFix"] = sample["gnssFix"] if sample else None
         block["companionOffsetSeconds"] = round(sample["offsetMs"] / 1000, 3) if sample else None

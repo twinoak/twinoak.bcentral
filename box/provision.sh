@@ -102,15 +102,20 @@ installed_version() {
 	dpkg-query -W -f '${db:Status-Status} ${Version}\n' "$1" 2> /dev/null | sed -n 's/^installed //p'
 }
 
+# apt_net <apt-get arguments>: an apt-get run of this script that fetches from the mirrors.
 # On a box that is already provisioned the firewall lets no plain HTTP out (the chain `apt` of
-# box/nftables/bcentral.nft is empty outside box-apt); a re-provision on a live box opens it for
-# its own apt runs and empties it again. In the build chroot there is no nft table to ask.
-apt_port() {
-	[ "$MODE" = live ] || return 0
-	nft list chain inet bcentral apt > /dev/null 2>&1 || return 0
-	nft flush chain inet bcentral apt
-	if [ "$1" = open ]; then
-		nft add rule inet bcentral apt tcp dport 80 accept
+# box/nftables/bcentral.nft is empty outside box-apt), so a re-provision on a live box runs each
+# of them through box-apt — the one beside this script, the version being installed: apt-get in
+# the transient unit box-apt.service, which opens outbound port 80 when it starts and whose
+# ExecStopPost closes it however the run ends, this script killed included (P5-24; a shell trap
+# here promised that before and cannot keep it against kill -9). This script adds no rule and
+# sets no trap. In the build chroot, and on a root that has no such chain yet (a first provision,
+# where nothing is closed), there is no unit to run and no port to open: plain apt-get.
+apt_net() {
+	if [ "$MODE" = live ] && nft list chain inet bcentral apt > /dev/null 2>&1; then
+		bash "$SRC/bin/box-apt" "$@"
+	else
+		apt-get "$@"
 	fi
 }
 
@@ -147,13 +152,11 @@ packages() {
 		echo "provision: this root is Debian '$release', the box is built on $EXPECTED_CODENAME (box/build.md)" >&2
 		exit 1
 	fi
-	trap 'apt_port close' EXIT
-	apt_port open
-	apt-get update -q
+	apt_net update -q
 
 	# The packages of box/packages.txt (trixie's own).
 	mapfile -t list < <(sed -e 's/#.*//' -e '/^[[:space:]]*$/d' "$SRC/packages.txt")
-	apt-get install -y -q --no-install-recommends "${list[@]}"
+	apt_net install -y -q --no-install-recommends "${list[@]}"
 
 	# Docker Engine and the compose plugin from Docker's repository, key fingerprint checked.
 	install -d -m 755 /etc/apt/keyrings
@@ -166,8 +169,8 @@ packages() {
 	fi
 	echo "deb [arch=$arch signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $release stable" \
 		> /etc/apt/sources.list.d/docker.list
-	apt-get update -q
-	apt-get install -y -q --no-install-recommends \
+	apt_net update -q
+	apt_net install -y -q --no-install-recommends \
 		"docker-ce${DOCKER_CE_VERSION:+=$DOCKER_CE_VERSION}" \
 		"docker-ce-cli${DOCKER_CE_VERSION:+=$DOCKER_CE_VERSION}" \
 		containerd.io \
@@ -198,8 +201,6 @@ packages() {
 	# only network configuration on the box (a live install may carry cloud-init's leftover file).
 	rm -f /etc/netplan/*.yaml
 	apt-get clean
-	apt_port close
-	trap - EXIT
 	check_pins
 }
 

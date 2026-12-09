@@ -130,6 +130,16 @@
   // again when the popover closes.
   const rejections = $derived(sync.rejections());
   let rejectionsOpen = $state(false);
+  // "Try again" on a refused entry (P5-24): one at a time, the buttons wait for the round.
+  let retrying: string | null = $state(null);
+  async function retry(id: string) {
+    retrying = id;
+    try {
+      await sync.retry(id);
+    } finally {
+      retrying = null;
+    }
+  }
   $effect(() => {
     if (!isPopoverOpen("sync")) {
       rejectionsOpen = false;
@@ -248,6 +258,23 @@
                         <span class="reject-text">{firstCharacters(rejection.text)}</span>
                       </span>
                       <span class="reject-why">{t(rejectReasonKey(rejection.reason))}</span>
+                      <span class="reject-why" data-rejected-at>
+                        {t("sync.rejected.refusedAt", {
+                          time: formatDateTime(rejection.refusedAt),
+                        })}
+                      </span>
+                      {#if rejection.kind === "entry" && rejection.id !== ""}
+                        <!-- That one entry, offered once more (P5-24); nothing else sends it. -->
+                        <button
+                          type="button"
+                          class="btn btn-quiet reject-retry"
+                          data-rejected-retry={rejection.id}
+                          disabled={retrying !== null}
+                          onclick={() => retry(rejection.id)}
+                        >
+                          {t("sync.rejected.retry")}
+                        </button>
+                      {/if}
                     </li>
                   {/each}
                 </ul>

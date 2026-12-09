@@ -194,6 +194,10 @@ class Rig:
         self.set_speed("480")
         for folder in (self.paths.hub, os.path.join(self.data, "box"), self.paths.run, self.stick):
             os.makedirs(folder)
+        # This box's own access point's address as sysfs holds it (P5-24): a copy's manifest
+        # carries it. Every rig is the box that makes the copies until a test says otherwise.
+        self.paths.ap_address = os.path.join(self.sys, "net", "wlan-ap", "address")
+        self.set_ap("00:c0:ca:98:76:54")
         self.system = DiskSystem(self.paths.hub)
         self.lines = []
         if configured:
@@ -217,6 +221,15 @@ class Rig:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
+
+    def set_ap(self, address: str | None) -> None:
+        """The access point's adapter with this address, as the kernel prints it; None: no adapter."""
+        if address is None:
+            shutil.rmtree(os.path.dirname(self.paths.ap_address), ignore_errors=True)
+            return
+        os.makedirs(os.path.dirname(self.paths.ap_address), exist_ok=True)
+        with open(self.paths.ap_address, "w", encoding="utf-8") as f:
+            f.write(address + "\n")
 
     def set_speed(self, speed: str | None, disk: str = "sda") -> None:
         """sysfs as the kernel lays it out for a USB disk: /sys/block/<disk> is a link into the
@@ -491,6 +504,8 @@ class Runs(unittest.TestCase):
         self.assertEqual({"entries": 412, "incidents": 3, "register": 27}, manifest["counts"])
         self.assertEqual(rig.system.info["devices"], manifest["devices"])
         self.assertEqual(ASSOCIATION, manifest["associationId"])
+        # The box's own access point's address (P5-24): what a box that takes over looks for.
+        self.assertEqual("00:c0:ca:98:76:54", manifest["apBssid"])
         for name, _ in backup.COPY_FILES:
             self.assertEqual(backup.sha256_of(os.path.join(folder, name)), manifest["files"][name]["sha256"])
             self.assertEqual(os.path.getsize(os.path.join(folder, name)), manifest["files"][name]["sizeBytes"])
@@ -855,6 +870,8 @@ class Takeover(unittest.TestCase):
     def spare(self, dead: Rig, presence: bool = True, mode: str = "setup") -> tuple:
         """A fresh box in setup mode with the dead box's stick in its port."""
         rig = Rig(self, adopted=False, configured=False)
+        # Another machine: its own adapters, its own access point's address.
+        rig.set_ap("00:c0:ca:11:22:33")
         shutil.rmtree(rig.stick)
         shutil.copytree(dead.stick, rig.stick)
         rig.write(os.path.join(rig.data, "box.env"), "BOX_SETUP_PASSPHRASE=bcentral-setup\nBOX_DOMAIN=bcentral.dk\n")
@@ -1206,6 +1223,8 @@ class Speed(unittest.TestCase):
         dead = Rig(self, keygen(identity))
         copy = dead.run()["copy"]
         rig = Rig(self, adopted=False, configured=False)
+        # Another machine: its own adapters, its own access point's address.
+        rig.set_ap("00:c0:ca:11:22:33")
         shutil.rmtree(rig.stick)
         shutil.copytree(dead.stick, rig.stick)
         rig.set_speed("10000")
@@ -1327,6 +1346,8 @@ class Switch(unittest.TestCase):
             self.assertEqual(b"not-real host key of the spare\n", mine["ssh/host/ssh_host_ed25519_key"], "the spare keeps its own host key")
             self.assertEqual((UUID, "gvf"), (load(rig.paths.known)["uuid"], load(rig.paths.known)["boxName"]))
             self.assertEqual("done", load(rig.paths.takeover)["state"])
+            # The dead box's access point, out of the copy's manifest: what the watch looks for.
+            self.assertEqual("00:c0:ca:98:76:54", load(rig.paths.takeover)["oldBoxApBssid"])
             self.assertNotIn("hub/bcentral.sqlite-wal", mine)
             self.assertNotIn("box/backup-state.json", mine)
             # Nothing of the staging is left to move: what is there is empty directories.
@@ -1586,6 +1607,8 @@ class Switch(unittest.TestCase):
 
 
 OWN_AP = "00:c0:ca:11:22:33"
+# The access point of the box this one took over from, as the copy's manifest carried it (P5-24).
+OLD_AP = "00:c0:ca:98:76:54"
 SSID = EXAMPLE["wifi"]["ssid"]
 
 
@@ -1599,7 +1622,7 @@ class OldBox(unittest.TestCase):
         """A box that took over `days_ago` days ago, its agent watching the wifi."""
         rig = Rig(self, "age1" + "q" * 58)
         doc = {"state": "done", "copy": "20251205T054640Z-weekly", "message": "restored", "at": backup.iso(NOW - days_ago * DAY), "box": "gvf", "backupAt": backup.iso(NOW - DAY),
-               "associationId": ASSOCIATION, "stamp": "20251206T054640Z", "oldBoxSeenAt": None, "oldBoxBssid": None}
+               "associationId": ASSOCIATION, "stamp": "20251206T054640Z", "oldBoxSeenAt": None, "oldBoxBssid": None, "oldBoxApBssid": OLD_AP}
         doc.update(note)
         rig.write(rig.paths.takeover, json.dumps(doc))
         rig.wifi = ("wlan-up", SSID, {OWN_AP})
@@ -1609,25 +1632,68 @@ class OldBox(unittest.TestCase):
     def scans(self, rig: Rig) -> int:
         return rig.system.commands.count(["iw", "dev", "wlan-up", "scan"])
 
-    def test_the_three_scans(self):
-        own = {OWN_AP}
-        self.assertIsNone(backup.old_box_bss(scan_fixture("own-bssid-only"), SSID, own), "this box's own access point is not another box")
-        self.assertEqual("00:c0:ca:98:76:54", backup.old_box_bss(scan_fixture("other-bssid-same-ssid"), SSID, own), "lower case, whatever iw printed")
-        self.assertIsNone(backup.old_box_bss(scan_fixture("other-ssid"), SSID, own), "another name, a longer name, another case, a name inside an element: none is this box's")
-        self.assertIsNone(backup.old_box_bss("", SSID, own))
-        # The rule alone cannot tell this box from another without its own address — so the
-        # watch does not scan at all while it does not know it (the test of the busy adapter).
-        self.assertEqual(OWN_AP, backup.old_box_bss(scan_fixture("own-bssid-only"), SSID, set()))
+    def test_the_scans(self):
+        # P5-24 (open-questions 4.31): the old box is known by its access point's address.
+        self.assertEqual(OLD_AP, backup.old_box_bss(scan_fixture("old-bssid"), SSID, OLD_AP), "lower case, whatever iw printed")
+        # Another address with the same name — a neighbour's network — is not the old box; and
+        # the old address under another name is the old box after its factory reset.
+        self.assertIn("BSS 00:C0:CA:55:44:32", scan_fixture("other-bssid-same-ssid"))
+        self.assertIn("BSS 00:c0:ca:98:76:54", scan_fixture("other-bssid-same-ssid"))
+        self.assertIsNone(backup.old_box_bss(scan_fixture("other-bssid-same-ssid"), SSID, OLD_AP), "the name alone raises nothing")
+        self.assertIsNone(backup.old_box_bss(scan_fixture("own-bssid-only"), SSID, OLD_AP), "this box's own access point is not another box")
+        self.assertIsNone(backup.old_box_bss(scan_fixture("other-ssid"), SSID, OLD_AP), "another name, a longer name, another case, a name inside an element: none is this box's")
+        self.assertIsNone(backup.old_box_bss("", SSID, OLD_AP))
+        # No address to look for: nothing is seen, whatever is on the air.
+        for scan in ("old-bssid", "other-bssid-same-ssid", "own-bssid-only", "other-ssid"):
+            self.assertIsNone(backup.old_box_bss(scan_fixture(scan), SSID, None), scan)
+        # An address as the contract spells one, or none.
+        self.assertEqual(OLD_AP, backup.bssid_of("00:C0:CA:98:76:54\n"))
+        for bad in (None, 7, "", "00:c0:ca:98:76", "00:c0:ca:98:76:54:00", "00-c0-ca-98-76-54", "zz:c0:ca:98:76:54", "00:c0:ca:98:76:54\nBSS"):
+            self.assertIsNone(backup.bssid_of(bad), repr(bad))
         # A name as iw prints it: Danish letters as bytes, a space inside as a space.
         self.assertEqual("BCentral-GVF", backup.iw_ssid("BCentral-GVF"))
         self.assertEqual("Vestre F\\xc3\\xa6lled 2", backup.iw_ssid("Vestre Fælled 2"))
         self.assertEqual("\\x20kant\\x20", backup.iw_ssid(" kant "))
         self.assertEqual("a\\x5cb", backup.iw_ssid("a\\b"))
         scan = "BSS 02:00:00:00:00:01(on wlan-up)\n\tfreq: 2412\n\tSSID: Vestre F\\xc3\\xa6lled 2\n"
-        self.assertEqual("02:00:00:00:00:01", backup.old_box_bss(scan, "Vestre Fælled 2", own))
-        self.assertIsNone(backup.old_box_bss(scan, "Vestre Faelled 2", own))
+        self.assertEqual("02:00:00:00:00:01", backup.old_box_bss(scan, "Vestre Fælled 2", "02:00:00:00:00:01"))
+        self.assertIsNone(backup.old_box_bss(scan, "Vestre Faelled 2", "02:00:00:00:00:01"))
         # A line that is no access point's first line starts none.
-        self.assertIsNone(backup.old_box_bss("BSS Load:\n\tSSID: BCentral-GVF\n", SSID, own))
+        self.assertIsNone(backup.old_box_bss("BSS Load:\n\tSSID: BCentral-GVF\n", SSID, OLD_AP))
+
+    def test_a_neighbours_network_with_the_same_name_raises_nothing(self):
+        rig, side = self.taken_over()
+        rig.system.scan = scan_fixture("other-bssid-same-ssid")
+        for seconds in range(0, 3000, 300):
+            self.assertFalse(side.watch_old_box(NOW + seconds))
+            side.tick(NOW + seconds)
+        self.assertEqual(10, self.scans(rig), "watched for all the same")
+        note = load(rig.paths.takeover)
+        self.assertEqual((None, None), (note["oldBoxSeenAt"], note["oldBoxBssid"]))
+        self.assertEqual([], [line for line in rig.lines if "took over from" in line])
+        self.assertTrue(side.block(NOW + 3000)["takeover"]["oldBoxWatched"])
+
+    def test_a_copy_without_the_address_is_not_watched_for_and_the_status_says_so(self):
+        # A copy from before the manifest carried the address, one whose box had no adapter to
+        # say it, a value that is no address — and the old box's adapter moved into this box.
+        for carried in (None, "", "BCentral-GVF", "00:c0:ca:98:76", OWN_AP):
+            rig, side = self.taken_over(oldBoxApBssid=carried)
+            rig.system.scan = scan_fixture("old-bssid")
+            for seconds in range(0, 1500, 300):
+                self.assertFalse(side.watch_old_box(NOW + seconds), repr(carried))
+                side.tick(NOW + seconds)
+            self.assertEqual(0, self.scans(rig), repr(carried))
+            block = side.block(NOW + 1500)["takeover"]
+            self.assertEqual((False, None, None), (block["oldBoxWatched"], block["oldBoxSeenAt"], block["oldBoxBssid"]), repr(carried))
+        rig, side = self.taken_over()
+        del_note = load(rig.paths.takeover)
+        del del_note["oldBoxApBssid"]
+        rig.write(rig.paths.takeover, json.dumps(del_note))
+        rig.system.scan = scan_fixture("old-bssid")
+        self.assertFalse(side.watch_old_box(NOW))
+        side.tick(NOW)
+        self.assertEqual(0, self.scans(rig))
+        self.assertFalse(side.block(NOW)["takeover"]["oldBoxWatched"])
 
     def test_the_old_box_is_noted_once_with_its_address_and_the_status_carries_it(self):
         rig, side = self.taken_over()
@@ -1635,7 +1701,7 @@ class OldBox(unittest.TestCase):
         self.assertFalse(side.watch_old_box(NOW))
         self.assertEqual(1, self.scans(rig))
         block = side.block(NOW)["takeover"]
-        self.assertEqual((None, None), (block["oldBoxSeenAt"], block["oldBoxBssid"]))
+        self.assertEqual((None, None, True), (block["oldBoxSeenAt"], block["oldBoxBssid"], block["oldBoxWatched"]))
         # Every five minutes, not sooner — also while the uplink is associated (the scan says so).
         for seconds in range(2, 300, 2):
             side.tick(NOW + seconds)
@@ -1646,7 +1712,7 @@ class OldBox(unittest.TestCase):
         self.assertIsNone(load(rig.paths.takeover)["oldBoxSeenAt"])
 
         # The old box is switched on beside the spare: at the next scan, within five minutes.
-        rig.system.scan = scan_fixture("other-bssid-same-ssid")
+        rig.system.scan = scan_fixture("old-bssid")
         self.assertFalse(side.tick(NOW + 400))
         self.assertTrue(side.tick(NOW + 600), "the status is written at once")
         note = load(rig.paths.takeover)
@@ -1668,21 +1734,21 @@ class OldBox(unittest.TestCase):
     def test_the_watch_lasts_14_days_and_only_on_a_box_that_took_over(self):
         self.assertEqual((14 * DAY, 300), (backup.OLD_BOX_WATCH_SECONDS, backup.OLD_BOX_SCAN_SECONDS))
         rig, side = self.taken_over(days_ago=13.9)
-        rig.system.scan = scan_fixture("other-bssid-same-ssid")
+        rig.system.scan = scan_fixture("old-bssid")
         self.assertTrue(side.watch_old_box(NOW))
         rig, side = self.taken_over(days_ago=14.1)
-        rig.system.scan = scan_fixture("other-bssid-same-ssid")
+        rig.system.scan = scan_fixture("old-bssid")
         self.assertFalse(side.watch_old_box(NOW))
         self.assertEqual(0, self.scans(rig), "after 14 days the adapter is left alone")
         # A takeover that failed, one under way, a box that never took over: no scan.
         for note in ({"state": "failed"}, {"state": "restoring"}, {"at": "not a time"}, {"at": backup.iso(NOW + DAY)}):
             rig, side = self.taken_over(**note)
-            rig.system.scan = scan_fixture("other-bssid-same-ssid")
+            rig.system.scan = scan_fixture("old-bssid")
             self.assertFalse(side.watch_old_box(NOW), note)
             self.assertEqual(0, self.scans(rig), note)
         plain = Rig(self, "age1" + "q" * 58)
         side = backup.Backups(plain.system, plain.paths, log=plain.lines.append, wifi=lambda: ("wlan-up", SSID, {OWN_AP}))
-        plain.system.scan = scan_fixture("other-bssid-same-ssid")
+        plain.system.scan = scan_fixture("old-bssid")
         side.tick(NOW)
         self.assertEqual(0, self.scans(plain))
         self.assertNotIn("takeover", side.block(NOW))
@@ -1693,7 +1759,7 @@ class OldBox(unittest.TestCase):
         self.assertFalse(side.watch_old_box(NOW))
         self.assertFalse(side.watch_old_box(NOW + 10))
         self.assertEqual(1, self.scans(rig))
-        rig.system.scan = scan_fixture("other-bssid-same-ssid")
+        rig.system.scan = scan_fixture("old-bssid")
         self.assertTrue(side.watch_old_box(NOW + backup.OLD_BOX_RETRY_SECONDS))
         self.assertEqual(2, self.scans(rig))
         for wifi in (None, ("wlan-up", SSID, set())):
@@ -1701,7 +1767,7 @@ class OldBox(unittest.TestCase):
             # beacon would be taken for the old box's.
             rig, side = self.taken_over()
             rig.wifi = wifi
-            rig.system.scan = scan_fixture("other-bssid-same-ssid")
+            rig.system.scan = scan_fixture("old-bssid")
             self.assertFalse(side.watch_old_box(NOW))
             self.assertEqual(0, self.scans(rig))
             self.assertIsNone(load(rig.paths.takeover)["oldBoxSeenAt"])

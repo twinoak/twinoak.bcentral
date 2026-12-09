@@ -42,6 +42,10 @@ export const META_DEVICES = "devices";
 export const META_REGISTER_WRITTEN_HERE = "registerWrittenHere";
 // The same for the incidents (P5-16).
 export const META_INCIDENTS_WRITTEN_HERE = "incidentsWrittenHere";
+// What a hub refused of this device's pushes and has not taken since (P5-24, sync/refused.ts),
+// as a JSON list: each object's kind, id, time and text, the hub's reason and when it refused.
+// A refused entry on this list is not offered again by itself, so the list outlives the page.
+export const META_REFUSED = "refused";
 
 // The device key as `meta` holds it: the pair, and the device id the hub minted at enrolment.
 export interface StoredDeviceKey {

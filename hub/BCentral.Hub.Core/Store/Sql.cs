@@ -281,6 +281,8 @@ internal static class Sql
         VALUES (@association_id, @id, @at, @event, @device_id, @voucher_device_id, @role, @ip, @detail)
         """;
 
+    public const string AuditNewest = "SELECT MAX(id) FROM audit WHERE association_id = @association_id";
+
     public const string AuditPage = """
         SELECT id, at, event, device_id, voucher_device_id, role, ip, detail FROM audit
         WHERE association_id = @association_id AND id < @before

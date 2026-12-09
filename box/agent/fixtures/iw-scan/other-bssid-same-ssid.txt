@@ -19,19 +19,28 @@ BSS 11:22:33:44:55:66(on wlan-up) -- associated
 	signal: -58.00 dBm
 	last seen: 0 ms ago
 	SSID: Hjemmenet
-BSS 00:C0:CA:98:76:54(on wlan-up)
-	TSF: 301234567 usec (0d, 00:05:01)
-	freq: 5180
+BSS 00:C0:CA:55:44:32(on wlan-up)
+	TSF: 7701234567 usec (0d, 02:08:21)
+	freq: 2437
 	beacon interval: 100 TUs
-	capability: ESS Privacy SpectrumMgmt (0x0111)
-	signal: -47.00 dBm
-	last seen: 860 ms ago
+	capability: ESS Privacy ShortSlotTime (0x0411)
+	signal: -74.00 dBm
+	last seen: 1540 ms ago
 	SSID: BCentral-GVF
-	DS Parameter set: channel 36
+	DS Parameter set: channel 6
 	RSN:	 * Version: 1
 		 * Group cipher: CCMP
 		 * Pairwise ciphers: CCMP
 		 * Authentication suites: PSK
+BSS 00:c0:ca:98:76:54(on wlan-up)
+	TSF: 301234567 usec (0d, 00:05:01)
+	freq: 5180
+	beacon interval: 100 TUs
+	capability: ESS (0x0001)
+	signal: -47.00 dBm
+	last seen: 860 ms ago
+	SSID: BCentral-setup
+	DS Parameter set: channel 36
 BSS aa:bb:cc:dd:ee:ff(on wlan-up)
 	TSF: 912345678 usec (0d, 00:15:12)
 	freq: 2412

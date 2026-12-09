@@ -71,6 +71,16 @@ public sealed class PeerSyncService : BackgroundService
         }
     }
 
+    // Both facts at one moment (P5-24): whether a round with the peer is running — what
+    // sync-now's 409 is decided by — and what the peer row says. Never (true, false).
+    public (bool Running, bool Syncing) State(string peerId)
+    {
+        lock (gate)
+        {
+            return (running.Contains(peerId), store.Peer(home.AssociationId, peerId) is { } peer && (Fields.Boolean(peer, "syncing") ?? false));
+        }
+    }
+
     // DELETE /peers/{id}: the session with the peer, its schedule and a pending request go.
     public void Forget(string peerId)
     {
@@ -156,15 +166,13 @@ public sealed class PeerSyncService : BackgroundService
         if (!up)
         {
             // A request accepted a moment before the uplink went: nothing runs, the row says so.
-            List<string> dropped;
             lock (gate)
             {
-                dropped = requested.ToList();
+                foreach (var peerId in requested)
+                {
+                    SetSyncing(peerId, false);
+                }
                 requested.Clear();
-            }
-            foreach (var peerId in dropped)
-            {
-                SetSyncing(peerId, false);
             }
             return;
         }
@@ -197,14 +205,18 @@ public sealed class PeerSyncService : BackgroundService
     {
         var peerId = Fields.RequireString(peer, "id");
         var name = Fields.RequireString(peer, "name");
+        // The row's `syncing` is set and cleared under the lock that decides 409 sync_running
+        // (P5-24): whoever reads the row as not syncing is not then refused as running, at the
+        // start of a round as little as at its end.
         lock (gate)
         {
             running.Add(peerId);
             requested.Remove(peerId);
+            SetSyncing(peerId, true);
         }
+        var recorded = false;
         try
         {
-            SetSyncing(peerId, true);
             var loginDeviceId = store.GetMeta(Peering.LoginDeviceKey(peerId));
             PeerRound.Result result;
             string? announceError = null;
@@ -244,13 +256,25 @@ public sealed class PeerSyncService : BackgroundService
                 client.Timeout = Limits.PeerRequestTimeout;
                 result = await new PeerRound(store, contract, events, radio, hub, clock, logger, home.AssociationId, peer, session, client, token).Run();
             }
-            Record(peerId, name, result);
+            lock (gate)
+            {
+                // The outcome on the row (syncing: false) and the round over, as one step.
+                running.Remove(peerId);
+                Record(peerId, name, result);
+                recorded = true;
+            }
         }
         finally
         {
-            lock (gate)
+            if (!recorded)
             {
-                running.Remove(peerId);
+                // A round that ended without an outcome (the hub is stopping, the store threw):
+                // over all the same, and the row says so.
+                lock (gate)
+                {
+                    running.Remove(peerId);
+                    SetSyncing(peerId, false);
+                }
             }
         }
     }

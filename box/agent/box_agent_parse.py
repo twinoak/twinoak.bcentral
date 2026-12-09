@@ -275,13 +275,19 @@ def chrony_tracking(csv_line: str) -> dict | None:
 def chrony_sources_gnss(csv_text: str) -> float | None:
     """`chronyc -c sources`: one line per source — mode, state, name, stratum, poll, reach, last rx,
     last sample offset (s), adjusted offset, error. The GNSS reference clock's last sample offset in
-    ms (the companion's clock against the box's as chrony measured it, P4-15); None without the line."""
+    ms (the companion's clock against the box's as chrony measured it, P4-15); None without the line.
+
+    The sign is the status's, not chrony's (P5-24; docs/open-questions.md 4.30): positive when the
+    companion's clock is ahead of the box's, as `companionOffsetSeconds` is. chronyc prints the
+    opposite — in `sources` a positive offset is the local clock ahead of the source, and a
+    companion 0.4 s ahead reads -0.400 — so the number is turned here, once."""
     for line in csv_text.splitlines():
         parts = line.strip().split(",")
         if len(parts) < 8 or parts[0] != "#" or parts[2] != "GNSS":
             continue
         try:
-            return round(float(parts[7]) * 1000, 3)
+            # `+ 0.0`: a source exactly on the box's clock is 0.0, never -0.0.
+            return round(-float(parts[7]) * 1000, 3) + 0.0
         except ValueError:
             return None
     return None

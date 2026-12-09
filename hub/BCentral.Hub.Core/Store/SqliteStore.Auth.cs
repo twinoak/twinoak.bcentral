@@ -175,7 +175,7 @@ public sealed partial class SqliteStore
             Execute(connection, transaction, Sql.AuditInsert, p =>
             {
                 Tenant(p, adopted);
-                p.AddWithValue("@id", Ulids.New());
+                p.AddWithValue("@id", NextAuditId(connection, transaction, adopted));
                 p.AddWithValue("@at", Timestamps.Wire(now));
                 p.AddWithValue("@event", "association_adopted");
                 p.AddWithValue("@device_id", Nullable(deviceId));
@@ -691,21 +691,37 @@ public sealed partial class SqliteStore
     // id, never a secret: the caller is responsible, and the no-secrets test reads the rows.
     public string AppendAudit(string associationId, string eventName, DateTimeOffset at, string? deviceId = null, string? voucherDeviceId = null, string? role = null, string? ip = null, string? detail = null)
     {
-        var id = Ulids.New();
-        using var connection = Connect();
-        Execute(connection, null, Sql.AuditInsert, p =>
+        return Transact(writer =>
         {
-            Tenant(p, associationId);
-            p.AddWithValue("@id", id);
-            p.AddWithValue("@at", Timestamps.Wire(at));
-            p.AddWithValue("@event", eventName);
-            p.AddWithValue("@device_id", Nullable(deviceId));
-            p.AddWithValue("@voucher_device_id", Nullable(voucherDeviceId));
-            p.AddWithValue("@role", Nullable(role));
-            p.AddWithValue("@ip", Nullable(ip));
-            p.AddWithValue("@detail", Nullable(detail));
+            var id = NextAuditId(writer.Connection, writer.Transaction, associationId);
+            Execute(writer.Connection, writer.Transaction, Sql.AuditInsert, p =>
+            {
+                Tenant(p, associationId);
+                p.AddWithValue("@id", id);
+                p.AddWithValue("@at", Timestamps.Wire(at));
+                p.AddWithValue("@event", eventName);
+                p.AddWithValue("@device_id", Nullable(deviceId));
+                p.AddWithValue("@voucher_device_id", Nullable(voucherDeviceId));
+                p.AddWithValue("@role", Nullable(role));
+                p.AddWithValue("@ip", Nullable(ip));
+                p.AddWithValue("@detail", Nullable(detail));
+            });
+            return id;
         });
-        return id;
+    }
+
+    // The id of the next audit row: a fresh ULID when that sorts above every row the association
+    // has, else the id one above the newest. The log is read by id, newest first (AuditPage), and
+    // a fresh ULID is its millisecond and 80 random bits: two rows written within one millisecond
+    // came out in either order, so an update's `started` row could stand after the row that ended
+    // it (P5-24; the test that showed it failed on a runner whose disk commits in under a
+    // millisecond). The same rule keeps the order when the clock steps back. Read and written in
+    // the caller's write transaction, so two writers cannot take the same id.
+    private static string NextAuditId(SqliteConnection connection, SqliteTransaction transaction, string associationId)
+    {
+        var fresh = Ulids.New();
+        var newest = Scalar(connection, transaction, Sql.AuditNewest, p => Tenant(p, associationId));
+        return newest is null || string.CompareOrdinal(fresh, newest) > 0 ? fresh : Ulids.After(newest);
     }
 
     // Newest first; rows with an id below `before` (null: from the newest).

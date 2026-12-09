@@ -111,6 +111,22 @@ describe("the backup block and its warning (P5-12)", () => {
       "backup",
     );
     expect(seen["takeoverOldBoxBssid"]).toBe("00:c0:ca:98:76:54");
+    expect(Object.keys(seen)).not.toContain("takeoverOldBoxWatched");
+  });
+
+  it("says whether the wifi is watched for the old box, once the agent has said (P5-24)", () => {
+    const takeover = {
+      at: "2026-12-09T10:00:00Z",
+      backupAt: "2026-12-08T18:15:00Z",
+      previousHubId: "01JEXAMP1E0000000000000000",
+      announced: true,
+      oldBoxSeenAt: null,
+    };
+    const watched = rows({ ...golden, takeover: { ...takeover, oldBoxWatched: true } }, "backup");
+    expect(watched["takeoverOldBoxWatched"]).toBe("yes");
+    // A copy whose manifest named no access point: not watched for, and the row says so.
+    const blind = rows({ ...golden, takeover: { ...takeover, oldBoxWatched: false } }, "backup");
+    expect(blind["takeoverOldBoxWatched"]).toBe("no");
   });
 
   it("warns for a known stick that is absent, a newest good copy older than 8 days, and an old box that is back", () => {
@@ -308,7 +324,8 @@ describe("the status blocks", () => {
     // P4-15: the companion's reading and what chrony made of it.
     expect(time["timeCompanionOffset"]).toBe("0.400 s");
     expect(time["timeGnssFedAt"]).not.toBe("—");
-    expect(time["timeGnssOffset"]).toBe("0.312 ms");
+    // One sign for both (P5-24): the companion is ahead of the box, positive twice.
+    expect(time["timeGnssOffset"]).toBe("400.312 ms");
     const storage = rows(golden, "storage");
     expect(storage["diskUsed"]).toMatch(/GB$/);
     expect(storage["diskTemp"]).toBe("37.9 °C");

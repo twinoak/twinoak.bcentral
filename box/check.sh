@@ -276,6 +276,30 @@ absent_check "box-apt: no shell trap stands in for the unit" '^\s*trap ' box/bin
 check "box-apt: the unit's three nft commands are read off the script" bash -c "[ \"\$(grep -cE '^(flush chain|add rule) inet bcentral apt' '$TMP/apt.nft')\" = 3 ]"
 check "box-apt's rule and its flushes apply to the ruleset (nft -c -f)" nft -c -f "$TMP/apt.nft"
 grep_check "provision: box-apt on the admin's PATH" 'for f in box-ssh box-overlay box-eeprom box-factory-reset box-apt box-slot; do' box/provision.sh
+# P5-24: provision.sh's own apt-get runs on a live, provisioned box go through box-apt — the
+# transient unit owns port 80 there too; the script opens nothing itself and sets no trap.
+grep_check "provision: its apt-get runs that fetch go through box-apt on a live box" '^\s*bash "\$SRC/bin/box-apt" "\$@"$' box/provision.sh
+absent_check "provision: no apt-get update or install outside apt_net" '^\s*apt-get (update|install)' box/provision.sh
+absent_check "provision: no shell trap stands in for box-apt's unit" '^\s*trap ' box/provision.sh
+absent_check "provision: the script puts no rule into the firewall itself" '^\s*nft (add|insert|flush|delete) ' box/provision.sh
+apt_net_runs() {
+	# apt_net as provision.sh defines it, with stand-ins on the PATH that say who ran. $1: the
+	# exit code of `nft list chain inet bcentral apt` (0: the chain is there), $2: MODE.
+	local dir="$TMP/apt-net"
+	rm -rf "$dir"
+	mkdir -p "$dir/bin" "$dir/src/bin"
+	printf '%s\n' '#!/bin/bash' "exit $1" > "$dir/bin/nft"
+	printf '%s\n' '#!/bin/bash' 'echo "apt-get $*"' > "$dir/bin/apt-get"
+	printf '%s\n' '#!/bin/bash' 'echo "box-apt $*"' > "$dir/src/bin/box-apt"
+	chmod +x "$dir/bin/nft" "$dir/bin/apt-get"
+	sed -n '/^apt_net() {$/,/^}$/p' box/provision.sh > "$dir/apt_net.sh"
+	echo 'apt_net install -y -q curl' >> "$dir/apt_net.sh"
+	env PATH="$dir/bin:$PATH" MODE="$2" SRC="$dir/src" bash "$dir/apt_net.sh"
+}
+apt_net_is() { [ "$(apt_net_runs "$1" "$2")" = "$3" ]; }
+check "provision: on a provisioned live box apt-get runs in box-apt's unit" apt_net_is 0 live "box-apt install -y -q curl"
+check "provision: in the build chroot apt-get runs as it is" apt_net_is 0 image "apt-get install -y -q curl"
+check "provision: on a root without the firewall's apt chain apt-get runs as it is" apt_net_is 1 live "apt-get install -y -q curl"
 grep_check "nftables: every uplink name" '"wlan-up", "eth0", "usb0", "wwan0"' box/nftables/bcentral.nft
 grep_check "nftables: SSH chain empty by default" '^\s*chain ssh \{$' box/nftables/bcentral.nft
 grep_check "nftables: masquerade from the AP network only, behind the active uplink" 'ip saddr \$ap_net oifname @uplink masquerade' box/nftables/bcentral.nft
@@ -845,6 +869,8 @@ grep_check "agent: the reasons of a refused or failed update are one table" '^RE
 grep_check "agent: a trust root that cannot be fetched has its own code, with the host" '^    "trust_root_unreachable": \("signature", "Sigstore.s root of trust could not be fetched from \{host\}; ' box/agent/box_update.py
 grep_check "contract: the reason codes are one enum" '^    UpdateReasonCode:$' contract/sync-api.openapi.yaml
 grep_check "contract: the update's audit events" '^            - box_update_rolled_back$' contract/sync-api.openapi.yaml
+grep_check "contract: an update that never reached the trial boot is its own event" '^            - box_update_failed$' contract/sync-api.openapi.yaml
+grep_check "agent: an update record ends committed, rolled back or failed" '^RECORD_ENDS = \("committed", "rolled_back", "failed"\)$' box/agent/box_update.py
 
 # The layout and the bundle: box/pi-gen/postrun.sh on a made-up pi-gen image (a FAT with a
 # cmdline.txt, an ext4 with an fstab), small sizes, no loop device.
@@ -1207,7 +1233,7 @@ grep_check "box-data: … and its switch finished before the layout is made" '^	
 grep_check "box-data: … with the agent's own command" '^BACKUP_TOOL=\$\{BOX_BACKUP_TOOL:-/usr/lib/bcentral/agent/box-backup\}$' box/bin/box-data
 grep_check "agent: the old box is watched for on the wifi for 14 days" '^OLD_BOX_WATCH_SECONDS = 14 \* 86400$' box/agent/box_backup.py
 grep_check "agent: … a scan every five minutes" '^OLD_BOX_SCAN_SECONDS = 300$' box/agent/box_backup.py
-check "agent: the three scan fixtures" test -f box/agent/fixtures/iw-scan/own-bssid-only.txt -a -f box/agent/fixtures/iw-scan/other-bssid-same-ssid.txt -a -f box/agent/fixtures/iw-scan/other-ssid.txt
+check "agent: the scan fixtures (the old address, another address with the same name, neither)" test -f box/agent/fixtures/iw-scan/old-bssid.txt -a -f box/agent/fixtures/iw-scan/other-bssid-same-ssid.txt -a -f box/agent/fixtures/iw-scan/own-bssid-only.txt -a -f box/agent/fixtures/iw-scan/other-ssid.txt
 grep_check "docs: restore says what a power cut during a takeover leaves" 'power cut' docs/restore.md
 grep_check "docs: security says what a power cut during a takeover leaves" '\.before-takeover-' docs/security.md
 manual_p5_19() {
