@@ -31,3 +31,4 @@
 - 2026-12-09 21:22 P5-23 OK (merged task/P5-23-the-app-under-the-real-csp (default model), 49 min)
 - 2026-12-09 22:17 P5-24 OK (merged task/P5-24-defects-from-the-second-round (default model), 55 min)
 - 2026-12-09 22:47 P5-25 OK (merged task/P5-25-portal-and-docs-leftovers (claude-opus-5-5), 29 min)
+- 2026-12-09 22:47 run finished: ok 26, failed 0 [], skipped 0 []
