@@ -1,0 +1,40 @@
+﻿# P5-12 attempt 1 - exit 0 - 58 min - model default - session 310f1e6c-1957-49ec-935d-adba1b8ce50e - turns 373 - cost USD 38.871791999999985 - models used: claude-fable-5-2
+
+P5-12 is built and committed as `0c0f888` on `task/P5-12-backups-to-a-usb-stick`; not merged, not pushed, working tree clean. Nothing has run on a Pi, a real stick or a real setup wifi, so both Manual acceptance blocks are in the report as "manual check pending".
+
+## Verify
+All three ran in the foreground after the last change to each part:
+
+| Command | Result |
+| --- | --- |
+| `box/check.sh` | exit 0, "check: all passed" (includes the copy onto a loop-mounted FAT image with real `mount` and `age`) |
+| `dotnet format --verify-no-changes` | exit 0 |
+| `dotnet build -warnaserror` | exit 0, 0 warnings |
+| `dotnet test` | 419 passed, 0 failed |
+| `npm run check` | 0 errors, 0 warnings |
+| `npm run test` | 800 passed in 81 files |
+
+App lint and build, and the contract lint, also pass. The e2e suite and `npm run screenshots` were not run; `docs/screens/` still shows the old kit label.
+
+## Restore page followed once
+I followed "Reading a copy without a box" from `docs/restore.md` on the workstation, against a copy the tests made. The hashes matched the manifest, `age --decrypt` opened all three files (and refused a wrong key), `bcentral verify` passed on the export, and `backup-info` matched the manifest's counts. The hub commands ran from the local build, since no release image has them yet. The takeover half of the page has not been followed with a box in hand.
+
+## Things that differ from the task text
+- **Extra route:** `POST /peers/succession` is the internet hub's side of the successor enrolment; the task describes the behaviour but does not name a route.
+- **Extra field:** `TakeoverRequest` carries `boxName` beside `copy` and `encryptedKey`, because a stick can hold more than one box's copies.
+- **Extra dependency:** `qrcode-generator` 2.0.4 for the QR codes on the cards. `age` (box image) and `age-encryption` (app) are the ones the task names.
+- **`box/check.sh` now runs its container `--privileged`**, needed for the loop mount.
+- **The backup key is typed or pasted, not scanned by the page.** A page on plain HTTP gets no camera; a phone's camera reads the admin card's QR as text.
+- **The takeover comes after the setup login** on the wizard's first screen, one step more than the task describes. It is listed as an open question.
+- **An old box switched on at the table with no uplink is not detected.** Only its identity turning up in a sync raises the warning; the "announced on the wifi" half is a follow-up.
+
+## Found along the way
+`PUT /box/config` replaces the whole configuration, so any card's Apply in Settings ÔåÆ Box would have dropped the backup recipient and silently stopped backups. The same applied to `updates.repository` from P5-11. The app now carries both blocks from read to save.
+
+## Not checked
+- The two cards' A6 layout was not looked at in a browser; whether each fits one page and whether both QR codes scan is a manual check in the report.
+- A failure in the seconds after the hub is stopped during a takeover can leave a spare half restored; the answer is to flash or reset it and take over again (follow-up).
+
+The full report is `tasks/phase-5/reports/P5-12.md`. The `meshmaster-db-1` container still running belongs to another project and was left alone.
+
+## stderr
