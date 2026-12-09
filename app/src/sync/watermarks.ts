@@ -15,10 +15,17 @@ export interface HubWatermarks {
   devicesSince: string | null;
   pushedSince: string | null;
   lastEventId: number | null;
+  // Which hub these marks describe, and the association it served when they were written
+  // (P5-15): the same hubId under another associationId is a box that took its internet hub's
+  // id at pairing, and the marks are dropped. Null in marks written before P5-15.
+  hubId: string | null;
+  associationId: string | null;
 }
 
 export function emptyWatermarks(): HubWatermarks {
   return {
+    hubId: null,
+    associationId: null,
     devices: {},
     registerSince: null,
     incidentsSince: null,
@@ -53,6 +60,7 @@ export function parseWatermarks(text: string | undefined): HubWatermarks {
       }
     }
   }
+  // A stored string or null (the timestamps and the two ids).
   const timestamp = (value: unknown) => (typeof value === "string" ? value : null);
   const lastEventId = parsed["lastEventId"];
   return {
@@ -62,6 +70,8 @@ export function parseWatermarks(text: string | undefined): HubWatermarks {
     devicesSince: timestamp(parsed["devicesSince"]),
     pushedSince: timestamp(parsed["pushedSince"]),
     lastEventId: typeof lastEventId === "number" && lastEventId >= 0 ? lastEventId : null,
+    hubId: timestamp(parsed["hubId"]),
+    associationId: timestamp(parsed["associationId"]),
   };
 }
 

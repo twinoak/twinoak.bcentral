@@ -37,11 +37,16 @@ public sealed class RadioService : BackgroundService
     private bool rereadRequested;
 
     public RadioService(RadioSupervisor supervisor, SqliteStore store, string associationId, RadioOptions options, TimeProvider time, HostClock hostClock, ILogger logger)
+        : this(supervisor, store, () => associationId, options, time, hostClock, logger)
+    {
+    }
+
+    public RadioService(RadioSupervisor supervisor, SqliteStore store, Func<string> association, RadioOptions options, TimeProvider time, HostClock hostClock, ILogger logger)
     {
         this.supervisor = supervisor;
         this.options = options;
         this.logger = logger;
-        Journal = new RadioJournal(store, associationId, time, hostClock);
+        Journal = new RadioJournal(store, association, time, hostClock);
         Contacts = new CompanionContacts(supervisor, Journal, options, logger);
         Outbox = new Outbox(Journal, options, supervisor.CompanionClockAsync, logger);
         Queue = new SendQueue(options, time, RadioReady, TransmitAsync, logger);

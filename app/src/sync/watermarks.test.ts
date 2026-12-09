@@ -23,10 +23,15 @@ describe("watermarks per hub", () => {
       devicesSince: null,
       pushedSince: null,
       lastEventId: 1042,
+      hubId: "01JEJ00000000000000000B0X1",
+      associationId: "01JEJ00000000000000000GVF1",
     });
     const box = await loadWatermarks(store, "https://gvf.box.bcentral.dk");
     expect(box.devices).toEqual({ A: 11, B: 2 });
     expect(box.lastEventId).toBe(1042);
+    // Which hub the marks describe and under which association (P5-15).
+    expect(box.hubId).toBe("01JEJ00000000000000000B0X1");
+    expect(box.associationId).toBe("01JEJ00000000000000000GVF1");
     expect(await loadWatermarks(store, "https://hub.bcentral.dk")).toEqual(emptyWatermarks());
   });
 

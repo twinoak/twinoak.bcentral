@@ -14,6 +14,7 @@ namespace BCentral.Hub.Core.Store;
 public sealed partial class SqliteStore
 {
     private const string MetaHubAssociationId = "hub.associationId";
+    private const string MetaHubFormerAssociationIds = "hub.formerAssociationIds";
     private const string MetaHubSigningKey = "hub.signingKey";
     private const string MetaHubEventSeq = "hub.eventSeq";
 
@@ -31,7 +32,10 @@ public sealed partial class SqliteStore
         var stored = MetaGet(connection, null, MetaHubAssociationId);
         if (stored is not null)
         {
-            if (configured is not null && configured != stored)
+            // A box that took its internet hub's id at pairing (P5-15) may still be started with
+            // the id it was first given: BCENTRAL_ASSOCIATION_ID chooses an id before the first
+            // start and nothing after it, so an id this store left is not a misconfiguration.
+            if (configured is not null && configured != stored && !FormerIds(connection, null).Contains(configured, StringComparer.Ordinal))
             {
                 throw new InvalidOperationException($"BCENTRAL_ASSOCIATION_ID is {configured} but this store belongs to association {stored}");
             }
@@ -40,6 +44,135 @@ public sealed partial class SqliteStore
         var id = configured is null ? Ulids.New() : Ulids.Require(configured, "BCENTRAL_ASSOCIATION_ID");
         MetaPut(connection, null, MetaHubAssociationId, id);
         return id;
+    }
+
+    // --- the association id travels with the pairing (P5-15) --------------------------------
+
+    // The ids this store was keyed by before an adoption, oldest first. A session cookie names
+    // the id it was made under, and a box's environment may still name the first one.
+    public IReadOnlyList<string> FormerAssociationIds()
+    {
+        using var connection = Connect();
+        return FormerIds(connection, null);
+    }
+
+    private static List<string> FormerIds(SqliteConnection connection, SqliteTransaction? transaction)
+    {
+        var stored = MetaGet(connection, transaction, MetaHubFormerAssociationIds);
+        return string.IsNullOrEmpty(stored) ? [] : [.. stored.Split(',')];
+    }
+
+    // The entries, incidents and register rows held, in one read: a box with none may take its
+    // peer's association id.
+    public JournalCounts CountJournal(string associationId)
+    {
+        using var connection = Connect();
+        return CountJournal(connection, null, associationId);
+    }
+
+    private static JournalCounts CountJournal(SqliteConnection connection, SqliteTransaction? transaction, string associationId)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = Sql.JournalCounts;
+        Tenant(command.Parameters, associationId);
+        using var rows = command.ExecuteReader();
+        rows.Read();
+        return new JournalCounts(rows.GetInt64(0), rows.GetInt64(1), rows.GetInt64(2));
+    }
+
+    // The box takes `adopted` as its association id (sync-protocol.md, "Pairing"), in one
+    // transaction: the journal is counted again under the write lock — a box that holds an entry,
+    // an incident or a register row changes nothing and the counts say why — then every row
+    // keyed by `from` is re-keyed (devices with the id in their JSON, sessions, peers, audit
+    // rows, the association's own row, the event ring, the used invitations), the unused
+    // invitation codes go, the hub's own identity row in meta names `adopted`, `from` joins the
+    // former ids, and the audit row `association_adopted` is written under `adopted`. A fault
+    // anywhere rolls all of it back. `step` is told the name of each step as it is done (a test
+    // throws from it).
+    public AdoptionOutcome AdoptAssociation(string from, string adopted, DateTimeOffset now, string? deviceId = null, string? ip = null, Action<string>? step = null)
+    {
+        Ulids.Require(from, "from");
+        Ulids.Require(adopted, "adopted");
+        if (from == adopted)
+        {
+            throw new ArgumentException("the adopted id is the id the store already has", nameof(adopted));
+        }
+        return Transact(writer =>
+        {
+            var connection = writer.Connection;
+            var transaction = writer.Transaction;
+            if (MetaGet(connection, transaction, MetaHubAssociationId) != from)
+            {
+                throw new InvalidOperationException($"this store does not belong to association {from}");
+            }
+            var counts = CountJournal(connection, transaction, from);
+            if (!counts.Empty)
+            {
+                return new AdoptionOutcome(false, counts);
+            }
+            void Rekey(string sql, string name)
+            {
+                Execute(connection, transaction, sql, p =>
+                {
+                    Tenant(p, from);
+                    p.AddWithValue("@adopted", adopted);
+                });
+                step?.Invoke(name);
+            }
+
+            var devices = new List<(string DeviceId, JsonObject Device)>();
+            using (var command = connection.CreateCommand())
+            {
+                command.Transaction = transaction;
+                command.CommandText = Sql.AdoptDevicesRead;
+                Tenant(command.Parameters, from);
+                using var rows = command.ExecuteReader();
+                while (rows.Read())
+                {
+                    devices.Add((rows.GetString(0), Fields.ParseObject(rows.GetString(1))));
+                }
+            }
+            foreach (var (id, device) in devices)
+            {
+                device["associationId"] = adopted;
+                Execute(connection, transaction, Sql.AdoptDevice, p =>
+                {
+                    Tenant(p, from);
+                    p.AddWithValue("@adopted", adopted);
+                    p.AddWithValue("@device_id", id);
+                    p.AddWithValue("@json", Fields.Serialize(device));
+                });
+            }
+            step?.Invoke("devices");
+            Rekey(Sql.AdoptSessions, "sessions");
+            Rekey(Sql.AdoptPeers, "peers");
+            Rekey(Sql.AdoptAudit, "audit");
+            Rekey(Sql.AdoptAssociationRow, "associations");
+            Rekey(Sql.AdoptEvents, "events");
+            Execute(connection, transaction, Sql.AdoptInvitationsDeleteUnused, p => Tenant(p, from));
+            Rekey(Sql.AdoptInvitations, "invitations");
+            MetaPut(connection, transaction, MetaHubAssociationId, adopted);
+            var former = FormerIds(connection, transaction);
+            former.Remove(adopted);
+            former.Add(from);
+            MetaPut(connection, transaction, MetaHubFormerAssociationIds, string.Join(',', former));
+            step?.Invoke("meta");
+            Execute(connection, transaction, Sql.AuditInsert, p =>
+            {
+                Tenant(p, adopted);
+                p.AddWithValue("@id", Ulids.New());
+                p.AddWithValue("@at", Timestamps.Wire(now));
+                p.AddWithValue("@event", "association_adopted");
+                p.AddWithValue("@device_id", Nullable(deviceId));
+                p.AddWithValue("@voucher_device_id", DBNull.Value);
+                p.AddWithValue("@role", DBNull.Value);
+                p.AddWithValue("@ip", Nullable(ip));
+                p.AddWithValue("@detail", "from " + from + " to " + adopted);
+            });
+            step?.Invoke("audit row");
+            return new AdoptionOutcome(true, counts);
+        });
     }
 
     // The hub's ECDSA P-256 key pair, minted on first start; the private key lives in the store

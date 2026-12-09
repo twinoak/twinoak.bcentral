@@ -26,6 +26,9 @@ public static class AuditEvents
     // over, the detail "taken over by <new hubId> from backup <time>"; written on the spare by
     // `bcentral takeover` and on the internet hub by POST /peers/succession.
     public const string HubTakenOver = "hub_taken_over";
+    // P5-15: a box took its internet hub's association id at pairing; the detail is
+    // "from <old id> to <new id>", written by the store in the adoption's transaction.
+    public const string AssociationAdopted = "association_adopted";
 
     // The detail of an invitation minted for a device (P5-10): "for device <deviceId>".
     public const string ForDevice = "for device ";

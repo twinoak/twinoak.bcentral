@@ -297,4 +297,37 @@ internal static class Sql
     public const string EventsAfter = "SELECT seq, event, at, data FROM events WHERE association_id = @association_id AND seq > @seq ORDER BY seq LIMIT @limit";
 
     public const string EventsOldest = "SELECT MIN(seq) FROM events WHERE association_id = @association_id";
+
+    // --- the association id travels with the pairing (P5-15) --------------------------------
+
+    // What decides whether a box may take its peer's association id: the entries, incidents and
+    // register rows it holds, counted in one statement (one read transaction).
+    public const string JournalCounts = """
+        SELECT
+          (SELECT COUNT(*) FROM entries WHERE association_id = @association_id),
+          (SELECT COUNT(*) FROM incidents WHERE association_id = @association_id),
+          (SELECT COUNT(*) FROM register WHERE association_id = @association_id)
+        """;
+
+    // The adoption re-keys every table that holds a row under the old id (entries, incidents
+    // and register hold none, or there is no adoption). A device row carries the id in its JSON
+    // too (Device.associationId), so those rows are rewritten one by one.
+    public const string AdoptDevicesRead = "SELECT device_id, json FROM devices WHERE association_id = @association_id";
+
+    public const string AdoptDevice = "UPDATE devices SET association_id = @adopted, json = @json WHERE association_id = @association_id AND device_id = @device_id";
+
+    public const string AdoptSessions = "UPDATE sessions SET association_id = @adopted WHERE association_id = @association_id";
+
+    public const string AdoptPeers = "UPDATE peers SET association_id = @adopted WHERE association_id = @association_id";
+
+    public const string AdoptAudit = "UPDATE audit SET association_id = @adopted WHERE association_id = @association_id";
+
+    public const string AdoptAssociationRow = "UPDATE associations SET association_id = @adopted WHERE association_id = @association_id";
+
+    public const string AdoptEvents = "UPDATE events SET association_id = @adopted WHERE association_id = @association_id";
+
+    // A code nobody has used was minted under the old id and goes; the used ones are history.
+    public const string AdoptInvitationsDeleteUnused = "DELETE FROM invitations WHERE association_id = @association_id AND used_at IS NULL";
+
+    public const string AdoptInvitations = "UPDATE invitations SET association_id = @adopted WHERE association_id = @association_id";
 }

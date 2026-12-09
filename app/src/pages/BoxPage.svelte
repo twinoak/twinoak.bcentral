@@ -50,7 +50,13 @@
   import { showToast } from "../lib/toast.svelte.ts";
   import type { ApplyPhase } from "../lib/wizard.svelte.ts";
   import { exportJournal } from "../store/index.ts";
-  import type { ApplyResult, HubVersion, Peer } from "../sync/boxTypes.ts";
+  import {
+    pairingAdvice,
+    type ApplyResult,
+    type HubVersion,
+    type PairPreview,
+    type Peer,
+  } from "../sync/boxTypes.ts";
   import { boxErrorText, boxPortal, isAdmin, onBox, sync } from "../sync/index.ts";
   import ApplyProgress from "../components/ApplyProgress.svelte";
   import BackupsCard from "../components/BackupsCard.svelte";
@@ -59,6 +65,9 @@
   import Icon from "../components/Icon.svelte";
 
   type CardName = "association" | "wifi" | "uplink" | "certificate" | "system";
+
+  // How long the typed address rests before the box is asked to read that hub's identity.
+  const PREVIEW_DELAY_MS = 500;
 
   const drafts: ConfigDrafts = $state(emptyDrafts());
   let loaded = $state(false);
@@ -78,6 +87,10 @@
   let pairUrl = $state("");
   let pairCode = $state("");
   let pairError: string | null = $state(null);
+  // What a pairing with the typed hub would do to this box's association id (P5-15): asked of
+  // the box (POST /peers/pair/preview) once the address is one, and again when it changes.
+  let pairPreview: PairPreview | null = $state.raw(null);
+  let pairPreviewError: string | null = $state(null);
   let actionError: string | null = $state(null);
   let rebootAsked = $state(false);
   let resetConfirm = $state("");
@@ -111,13 +124,42 @@
     url: pairUrl === "" ? null : checkPairingUrl(pairUrl),
     code: pairCode === "" ? null : checkPairingCode(pairCode),
   });
+  const advice = $derived(pairPreview === null ? null : pairingAdvice(pairPreview));
+  // A box with a journal cannot join another association: the pairing would be refused.
   const canPair = $derived(
     pairUrl !== "" &&
       pairCode !== "" &&
       pairFaults.url === null &&
       pairFaults.code === null &&
+      advice !== "cannot" &&
       !busy,
   );
+
+  async function previewPairing(url: string) {
+    try {
+      const preview = await boxPortal.previewPairing(url);
+      if (pairUrl === url) {
+        pairPreview = preview;
+        pairPreviewError = null;
+      }
+    } catch (failure) {
+      if (pairUrl === url) {
+        pairPreview = null;
+        pairPreviewError = boxErrorText(failure);
+      }
+    }
+  }
+
+  $effect(() => {
+    const url = pairUrl;
+    if (!loaded || !admin || url === "" || checkPairingUrl(url) !== null) {
+      pairPreview = null;
+      pairPreviewError = null;
+      return;
+    }
+    const timer = setTimeout(() => void previewPairing(url), PREVIEW_DELAY_MS);
+    return () => clearTimeout(timer);
+  });
 
   function faultText(faultsOf: Faults, field: keyof ConfigDrafts): string | null {
     const fault = faultsOf[field];
@@ -288,8 +330,16 @@
     try {
       const peer = await boxPortal.pair(pairUrl, pairCode);
       pairCode = "";
-      showToast(t("box.peers.paired", { name: peer.name }));
+      showToast(
+        t(peer.associationAdopted === true ? "box.peers.pairedAdopted" : "box.peers.paired", {
+          name: peer.name,
+        }),
+      );
       await loadPeers();
+      // The box may have taken the internet hub's association id: this device reads the box
+      // again (sync client), and the card what a pairing would do now.
+      void sync.syncNow();
+      void previewPairing(pairUrl);
     } catch (failure) {
       pairError = boxErrorText(failure);
     } finally {
@@ -949,6 +999,31 @@
             {/if}
           </div>
         </div>
+        <!-- The association id travels with the pairing (P5-15): said before Pair. -->
+        {#if peers !== null && peers.length === 0}
+          <p class="msg" data-pair-advice="first">{t("box.peers.pairFirst")}</p>
+        {/if}
+        {#if pairPreview !== null && advice === "willJoin"}
+          <p class="msg msg-warn" role="status" data-pair-advice="willJoin">
+            <Icon name="warning" />{t("box.peers.association.willJoin", {
+              name: pairPreview.name,
+              ours: pairPreview.ours,
+              theirs: pairPreview.theirs,
+            })}
+          </p>
+        {:else if pairPreview !== null && advice === "cannot"}
+          <p class="msg msg-danger" role="alert" data-pair-advice="cannot">
+            <Icon name="warning" />{t("box.peers.association.cannot", {
+              name: pairPreview.name,
+              ours: pairPreview.ours,
+              theirs: pairPreview.theirs,
+            })}
+          </p>
+        {:else if pairPreviewError !== null}
+          <p class="msg" data-pair-advice="unknown">
+            {t("box.peers.association.unknown", { error: pairPreviewError })}
+          </p>
+        {/if}
         {#if pairError !== null}
           <p class="msg msg-danger" role="alert"><Icon name="warning" />{pairError}</p>
         {/if}

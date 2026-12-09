@@ -5,7 +5,12 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadDeviceKey } from "../lib/deviceKey.ts";
-import { ADMIN_PASSWORD, FakeHub, STAFF_PASSWORD } from "../test-support/fakeHub.ts";
+import {
+  ADMIN_PASSWORD,
+  DEFAULT_ASSOCIATION,
+  FakeHub,
+  STAFF_PASSWORD,
+} from "../test-support/fakeHub.ts";
 import {
   BOX,
   BOX_ID,
@@ -719,5 +724,88 @@ describe("the sync client", () => {
     again.stop();
     await rig.settle();
     wiped.close();
+  });
+
+  it("the same hub under another association (P5-15): the marks are dropped and the hub is read again; what was written under the old id and never pushed is not offered, is refused and stays here", async () => {
+    const adopted = "01JEJ00000000000000000GVF2";
+    rig.sync.start();
+    await rig.settle();
+    expect(rig.sync.phase()).toBe("live");
+    const before = await loadWatermarks(rig.store, BOX);
+    expect(before.hubId).toBe(BOX_ID);
+    expect(before.associationId).toBe(DEFAULT_ASSOCIATION);
+    expect(rig.sync.devices()).toHaveLength(1);
+
+    // The browser is away from the box and writes; the box — which holds no journal — is
+    // paired meanwhile and takes its internet hub's id. The device keeps its id, key, session.
+    rig.sync.stop();
+    await rig.settle();
+    const old = await rig.store.createIncident({ name: "Før parringen", createdBy: "Thomas" });
+    const note = await rig.store.appendEntry({
+      incidentId: old.id,
+      operator: "Thomas",
+      type: "note",
+      text: "skrevet under det gamle id",
+    });
+    expect(rig.box.holdsNoJournal()).toBe(true);
+    rig.box.associationId = adopted;
+    rig.box.holdRegister(
+      {
+        id: "01JB8ZK3QX9V2M4N6P8R0T2W50",
+        label: "Hans",
+        publicKey: "a".repeat(64),
+        origin: "issued",
+        createdAt: at(-3600),
+        createdOnDevice: BOX_ID,
+        updatedAt: at(-60),
+      },
+      false,
+    );
+
+    rig.sync.start();
+    await rig.settle();
+    expect(rig.sync.phase()).toBe("live");
+    expect(rig.log.some((line) => line.includes(`became ${adopted}; reading the hub again`))).toBe(
+      true,
+    );
+    // Read again from nothing: the register, the devices.
+    expect((await rig.store.getRegisterEntry("01JB8ZK3QX9V2M4N6P8R0T2W50"))?.label).toBe("Hans");
+    expect(rig.sync.devices()).toHaveLength(1);
+    const after = await loadWatermarks(rig.store, BOX);
+    expect(after.associationId).toBe(adopted);
+    expect(after.hubId).toBe(BOX_ID);
+    expect(after.pushedSince).toBe(old.updatedAt);
+    // The old incident was not offered, so its entry was refused — and both stay on the device
+    // and in its export.
+    const pushes = rig.box.requestsTo("/sync/entries");
+    const offered = pushes[pushes.length - 1]!.body as {
+      incidents: { id: string }[];
+      entries: { id: string }[];
+    };
+    expect(offered.incidents).toEqual([]);
+    expect(offered.entries.map((entry) => entry.id)).toEqual([note.id]);
+    expect(rig.box.incidents.has(old.id)).toBe(false);
+    expect(rig.box.entries.has(note.id)).toBe(false);
+    expect(rig.notices).toContainEqual({
+      kind: "rejected",
+      count: 1,
+      reasons: ["unknown_incident"],
+    });
+    const exported = await rig.store.exportEnvelope();
+    expect(exported.incidents.map((incident) => incident.id)).toContain(old.id);
+    expect(exported.entries.map((entry) => entry.id)).toContain(note.id);
+
+    // What is written from now on belongs to the association the box is in.
+    const fresh = await rig.store.createIncident({ name: "Efter parringen", createdBy: "Thomas" });
+    rig.sync.localWrite();
+    await vi.advanceTimersByTimeAsync(300);
+    await rig.settle();
+    expect(rig.box.incidents.has(fresh.id)).toBe(true);
+    expect(rig.box.incidents.has(old.id)).toBe(false);
+    // A round under the same id drops nothing.
+    const drops = rig.log.filter((line) => line.includes("reading the hub again")).length;
+    await rig.sync.syncNow();
+    await rig.settle();
+    expect(rig.log.filter((line) => line.includes("reading the hub again"))).toHaveLength(drops);
   });
 });

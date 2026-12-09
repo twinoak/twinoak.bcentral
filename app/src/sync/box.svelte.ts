@@ -28,6 +28,7 @@ import type {
   HubIdentity,
   HubVersion,
   JournalVerification,
+  PairPreview,
   Peer,
   Presence,
   TakeoverOffer,
@@ -108,6 +109,9 @@ export interface BoxPortal {
   changePassword(role: "staff" | "admin", newPassword: string): Promise<void>;
   listPeers(): Promise<Peer[]>;
   pair(url: string, code: string): Promise<Peer>;
+  // POST /peers/pair/preview (P5-15): what a pairing with that hub would do to the box's
+  // association id; nothing changes.
+  previewPairing(url: string): Promise<PairPreview>;
   syncPeerNow(peerId: string): Promise<Peer>;
   // GET <origin>/healthz on another hub (the "test internet" button): true when it answers.
   probe(origin: string): Promise<boolean>;
@@ -389,6 +393,8 @@ export function createBoxPortal(deps: BoxPortalDeps): BoxPortal {
       return rows;
     },
     pair: (url, code) => call<Peer>((client) => client.post("/peers/pair", { url, code })),
+    previewPairing: (url) =>
+      call<PairPreview>((client) => client.post("/peers/pair/preview", { url })),
     syncPeerNow: (peerId) => call<Peer>((client) => client.post(`/peers/${peerId}/sync-now`)),
     verifyJournal: () => call<JournalVerification>((client) => client.post("/box/verify-journal")),
     lastVerification,

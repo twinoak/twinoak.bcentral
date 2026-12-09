@@ -58,7 +58,15 @@ export interface FakeHubOptions {
   setupPassword?: string;
   mode?: "setup" | "operational";
   domain?: string;
+  // The association the hub serves (P5-15): DEFAULT_ASSOCIATION unless a test gives the hub
+  // its own, as a hub that minted its id at its first start has.
+  associationId?: string;
 }
+
+export const DEFAULT_ASSOCIATION = "01JEJ00000000000000000GVF1";
+
+// The shape of a password hash, of no password: built here so the tree holds no hash literal.
+const FAKE_HASH = ["pbkdf2-sha256", "1", btoa("not-real"), btoa("not-real")].join("$");
 
 export const STAFF_PASSWORD = "stab-kaffe-lygte-9-nord";
 export const ADMIN_PASSWORD = "admin-regn-kort-4-vest";
@@ -82,6 +90,12 @@ export class FakeHub {
   readonly role: HubRole;
   readonly name: string;
   readonly hubId: string;
+  // Not readonly: a box that holds no journal takes its peer's id at pairing (P5-15).
+  associationId: string;
+  // The association's own data as this hub holds it, and every version a peer pushed with
+  // POST /sync/association (the box does right after pairing).
+  associationData: Record<string, unknown>;
+  readonly associationPushes: Record<string, unknown>[] = [];
   hasRadio: boolean;
   clockTrust: "ntp" | "unknown";
   reachable = true;
@@ -156,6 +170,13 @@ export class FakeHub {
     this.role = options.role;
     this.name = options.name;
     this.hubId = options.hubId;
+    this.associationId = options.associationId ?? DEFAULT_ASSOCIATION;
+    this.associationData = {
+      staffPasswordHash: FAKE_HASH,
+      adminPasswordHash: FAKE_HASH,
+      requireSignatures: true,
+      updatedAt: DEVICE_UPDATED_AT,
+    };
     this.hasRadio = options.hasRadio ?? options.role === "box";
     this.clockTrust = options.clockTrust ?? "unknown";
     this.staffPassword = options.staffPassword ?? STAFF_PASSWORD;
@@ -187,7 +208,7 @@ export class FakeHub {
   private deviceRow(device: FakeDevice): Record<string, unknown> {
     return {
       deviceId: device.deviceId,
-      associationId: "01JEJ00000000000000000GVF1",
+      associationId: this.associationId,
       name: this.deviceNames.get(device.deviceId) ?? "test device",
       role: device.role,
       publicKey: device.publicKey,
@@ -420,6 +441,26 @@ export class FakeHub {
     }
   }
 
+  // POST /sync/association as a peer hub's session gets it answered: the newest version is
+  // kept, and the answer is what this hub holds after that.
+  pushAssociation(data: Record<string, unknown>): Record<string, unknown> {
+    this.requests.push({ method: "POST", path: "/sync/association", body: data });
+    this.associationPushes.push(data);
+    if (
+      Date.parse(data["updatedAt"] as string) >
+      Date.parse(this.associationData["updatedAt"] as string)
+    ) {
+      this.associationData = { ...data };
+    }
+    return { ...this.associationData };
+  }
+
+  // Whether the hub holds no journal entry, no incident and no register row: the one condition
+  // under which a box takes its peer's association id (P5-15).
+  holdsNoJournal(): boolean {
+    return this.entries.size === 0 && this.incidents.size === 0 && this.register.size === 0;
+  }
+
   requestsTo(path: string): Request[] {
     return this.requests.filter(
       (request) => request.path === path || request.path.startsWith(path + "?"),
@@ -476,7 +517,7 @@ export class FakeHub {
       me["role"] = device.role;
       me["deviceId"] = device.deviceId;
       me["deviceName"] = "test device";
-      me["associationId"] = "01JEJ00000000000000000GVF1";
+      me["associationId"] = this.associationId;
     }
     return me;
   }
@@ -520,6 +561,7 @@ export class FakeHub {
           hubId: this.hubId,
           name: this.name,
           hubRole: this.role,
+          associationId: this.associationId,
           publicKey: { kty: "EC", crv: "P-256", x: "x".repeat(43), y: "y".repeat(43) },
           domain: this.domain,
           appVersion: "test",
@@ -575,7 +617,7 @@ export class FakeHub {
           body: {
             ...this.me(null),
             authenticated: true,
-            associationId: "01JEJ00000000000000000GVF1",
+            associationId: this.associationId,
           },
         };
       }
@@ -619,7 +661,7 @@ export class FakeHub {
         body: {
           ...this.me(null),
           authenticated: true,
-          associationId: "01JEJ00000000000000000GVF1",
+          associationId: this.associationId,
         },
         setCookie: token,
       };
@@ -715,7 +757,7 @@ export class FakeHub {
         this.sessions.set(token, held.deviceId);
         return {
           status: 201,
-          body: { deviceId: held.deviceId, role, associationId: "01JEJ00000000000000000GVF1" },
+          body: { deviceId: held.deviceId, role, associationId: this.associationId },
           setCookie: token,
         };
       }
@@ -739,7 +781,7 @@ export class FakeHub {
       this.sessions.set(token, minted);
       return {
         status: 201,
-        body: { deviceId: minted, role, associationId: "01JEJ00000000000000000GVF1" },
+        body: { deviceId: minted, role, associationId: this.associationId },
         setCookie: token,
       };
     }
@@ -830,6 +872,11 @@ export class FakeHub {
     if (path === "/sync/summary") {
       return { status: 200, body: this.summary() };
     }
+    // The association's own data (P5-02): peer hubs only. No fake device has the hub role; a
+    // fake box pushes through pushAssociation at pairing.
+    if (path === "/sync/association" && method === "POST") {
+      return this.error(403, "hub_role_required", "A hub session is required here.");
+    }
     if (path === "/sync/since") {
       const wanted = url.searchParams.get("device") ?? "";
       const seq = Number(url.searchParams.get("seq") ?? "0");
@@ -914,6 +961,14 @@ export class FakeHub {
             ["sent", "delivered", "given_up"].includes(entry.newStatus ?? ""))
         ) {
           rejected.push({ id: entry.id, kind: "entry", reason: "hub_only" });
+          continue;
+        }
+        // An entry of an incident the hub does not hold and the envelope does not bring.
+        if (
+          !this.incidents.has(entry.incidentId) &&
+          !envelope.incidents.some((incident) => incident.id === entry.incidentId)
+        ) {
+          rejected.push({ id: entry.id, kind: "entry", reason: "unknown_incident" });
           continue;
         }
         if (this.entries.has(entry.id)) {
@@ -1033,7 +1088,7 @@ export class FakeHub {
     setupSession: boolean,
     adminOrSetup: boolean,
   ): Promise<{ status: number; body: unknown } | null> {
-    if (!path.startsWith("/box/") && path !== "/peers/pair") {
+    if (!path.startsWith("/box/") && path !== "/peers/pair" && path !== "/peers/pair/preview") {
       return null;
     }
     if (device === undefined && !setupSession) {
@@ -1256,11 +1311,56 @@ export class FakeHub {
       this.auditKinds.push("factory_reset");
       return { status: 202, body: null };
     }
+    // What a pairing would do to the box's association id (P5-15): nothing changes.
+    if (path === "/peers/pair/preview" && method === "POST") {
+      if (device?.role !== "admin") {
+        return this.error(403, "admin_role_required", "An admin session is required here.");
+      }
+      const target = this.pairTarget;
+      if (target === null || target.origin !== (body as { url: string }).url) {
+        return this.error(502, "peer_unreachable", "The peer did not answer.");
+      }
+      return {
+        status: 200,
+        body: {
+          hubId: target.hubId,
+          name: target.name,
+          role: target.role,
+          ours: this.associationId,
+          theirs: target.associationId,
+          adoptable: this.holdsNoJournal(),
+          alreadyPaired: this.peerRows.some((row) => row["hubId"] === target.hubId),
+        },
+      };
+    }
     if (path === "/peers/pair" && method === "POST") {
       const request = body as { url: string; code: string };
       const target = this.pairTarget;
       if (target === null || target.origin !== request.url) {
         return this.error(502, "peer_unreachable", "The peer did not answer.");
+      }
+      // The association id travels with the pairing (P5-15): a box without a journal takes the
+      // peer's before the code is spent, a box with one keeps its own and refuses.
+      let associationAdopted = false;
+      if (target.associationId !== this.associationId) {
+        if (!this.holdsNoJournal()) {
+          return this.error(
+            409,
+            "association_mismatch",
+            "The peer serves another association than this box, and this box holds a journal: it keeps its own.",
+            {
+              reason: "box_not_empty",
+              ours: this.associationId,
+              theirs: target.associationId,
+              adoptable: false,
+            },
+          );
+        }
+        this.associationId = target.associationId;
+        this.invitations.clear();
+        this.auditKinds.push("association_adopted");
+        this.dropStreams();
+        associationAdopted = true;
       }
       if (!target.pairingCodes.has(request.code)) {
         return this.error(403, "bad_code", "The peer refused the code.");
@@ -1292,7 +1392,9 @@ export class FakeHub {
         hubId: target.hubId,
       });
       this.publish("peer", peer);
-      return { status: 201, body: peer };
+      // Right after pairing the box pushes the association's own data, and applies the answer.
+      this.associationData = target.pushAssociation(this.associationData);
+      return { status: 201, body: { ...peer, associationAdopted } };
     }
     return this.error(404, "not_found", `no route ${method} ${path}`);
   }

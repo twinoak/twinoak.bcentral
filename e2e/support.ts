@@ -272,7 +272,7 @@ export async function deviceIdOf(page: Page): Promise<string> {
 // The projector's view of the same journal (P4-13): the live chip's word is the freshness.
 export async function expectBoard(
   board: Page,
-  freshness: "live" | "offline",
+  freshness: "live" | "offline" | "loggedOut",
   timeout = 30_000,
 ): Promise<void> {
   await expect(board.locator("[data-board]")).toHaveAttribute("data-freshness", freshness, {
@@ -280,7 +280,7 @@ export async function expectBoard(
   });
   if (freshness === "live") {
     await expect(board.locator("[data-board-band]")).toHaveCount(0);
-  } else {
+  } else if (freshness === "offline") {
     await expect(board.locator(`[data-board-band="${freshness}"]`)).toBeVisible();
   }
 }
@@ -350,31 +350,46 @@ export async function changeIncidentState(page: Page, reason: string): Promise<v
   await expect(page.locator("#incident-reason")).toBeHidden();
 }
 
-// POST /peers/pair from the box's admin device: the box enrols its key on the internet hub.
-export async function pair(
+// The pairing as the box's admin does it (P5-15): Settings → Box, the internet hub's address
+// and the code. Before Pair the card says what the pairing will do to the box's association id
+// (`advice`: the card's data-pair-advice the caller expects); then the peer row is there.
+export async function pairInPortal(
   page: Page,
   url: string,
   code: string,
-): Promise<{ id: string; url: string }> {
-  const outcome = await page.evaluate(
-    async ({ url, code }) => {
-      const response = await fetch("/peers/pair", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-BCentral-Request": "1" },
-        credentials: "include",
-        body: JSON.stringify({ url, code }),
-      });
-      return {
-        status: response.status,
-        body: (await response.json()) as { id: string; url: string },
-      };
-    },
-    { url, code },
-  );
-  if (outcome.status !== 201) {
-    throw new Error(`pairing answered ${outcome.status}: ${JSON.stringify(outcome.body)}`);
+  advice: "willJoin" | null,
+): Promise<void> {
+  await page.goto("/#/box");
+  await page.locator("#box-pair-url").fill(url);
+  if (advice !== null) {
+    await expect(page.locator(`[data-pair-advice="${advice}"]`)).toBeVisible();
   }
-  return outcome.body;
+  await page.locator("#box-pair-code").fill(code);
+  await page.getByRole("button", { name: da["box.peers.pair"]!, exact: true }).click();
+  await expect(page.locator("tr[data-peer]")).toHaveCount(1);
+}
+
+// The association a hub serves, from its identity document (public) on the page's own hub. Read
+// by the page — a browser resolves *.localhost, node does not — so the page must be on the hub.
+export async function associationOf(page: Page): Promise<string> {
+  return page.evaluate(async () => {
+    const response = await fetch("/.well-known/bcentral-hub.json");
+    return ((await response.json()) as { associationId: string }).associationId;
+  });
+}
+
+// GET /auth/me with the page's session.
+export async function me(
+  page: Page,
+): Promise<{ authenticated: boolean; associationId?: string; deviceId?: string }> {
+  return page.evaluate(async () => {
+    const response = await fetch("/auth/me", { credentials: "include" });
+    return (await response.json()) as {
+      authenticated: boolean;
+      associationId?: string;
+      deviceId?: string;
+    };
+  });
 }
 
 // The incidents a hub holds, read with the page's session: what has crossed the peer link.

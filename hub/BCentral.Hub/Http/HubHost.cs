@@ -34,7 +34,7 @@ public static class HubHost
         var contract = OpenApiContract.Load(options.Contract);
         clock ??= TimeProvider.System;
         var time = clock;
-        var home = new HomeAssociation(store.HomeAssociationId(options.AssociationId));
+        var home = new HomeAssociation(store.HomeAssociationId(options.AssociationId), store.FormerAssociationIds());
         store.EnsureAssociation(home.AssociationId, options.StaffPasswordHash, options.AdminPasswordHash, clock.GetUtcNow());
         var identity = new HubIdentityInfo(store, options);
         EnrolSelf(store, identity, home, options, clock);
@@ -59,6 +59,7 @@ public static class HubHost
         builder.Services.AddSingleton<Audit>();
         builder.Services.AddSingleton<EventBus>();
         builder.Services.AddSingleton<PeerDirectory>();
+        builder.Services.TryAddSingleton<AdoptionSteps>();
         builder.Services.AddSingleton<Presence>();
         builder.Services.AddHttpClient(PeerRoutes.HttpClientName);
         builder.Services.AddCors();
@@ -69,7 +70,7 @@ public static class HubHost
         builder.Services.AddSingleton(hostClock);
         builder.Services.AddSingleton(sp => new RadioSupervisor(radioOptions, sp.GetRequiredService<ILogger<RadioSupervisor>>(), time, hostClock: hostClock));
         builder.Services.AddHostedService(sp => sp.GetRequiredService<RadioSupervisor>());
-        builder.Services.AddSingleton(sp => new RadioService(sp.GetRequiredService<RadioSupervisor>(), store, home.AssociationId, radioOptions, time, hostClock, sp.GetRequiredService<ILogger<RadioService>>()));
+        builder.Services.AddSingleton(sp => new RadioService(sp.GetRequiredService<RadioSupervisor>(), store, () => home.AssociationId, radioOptions, time, hostClock, sp.GetRequiredService<ILogger<RadioService>>()));
         builder.Services.AddHostedService(sp => sp.GetRequiredService<RadioService>());
         builder.Services.AddSingleton<RadioFanout>();
         // The box portal (P4-09): the files shared with the agent, the merged status, and the

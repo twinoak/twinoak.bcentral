@@ -625,6 +625,7 @@
 
         <h3>{t("box.wizard.pairing.title")}</h3>
         <p class="msg">{t("box.wizard.pairing.intro")}</p>
+        <p class="msg" data-pair-advice="first">{t("box.wizard.pairing.association")}</p>
         <div class="fields">
           <div class="field">
             <label for="pairing-url">{t("box.wizard.pairing.url")}</label>
@@ -729,9 +730,12 @@
           <h3>{t("box.wizard.pairing.title")}</h3>
           {#if wizard.pairResult() !== null}
             <p class="msg msg-ok" role="status" data-pairing="ok">
-              <Icon name="check" />{t("box.wizard.pairing.paired", {
-                name: wizard.pairResult()?.name ?? "",
-              })}
+              <Icon name="check" />{t(
+                wizard.pairResult()?.associationAdopted === true
+                  ? "box.peers.pairedAdopted"
+                  : "box.wizard.pairing.paired",
+                { name: wizard.pairResult()?.name ?? "" },
+              )}
             </p>
           {:else if wizard.pairError() !== null}
             <p class="msg msg-danger" role="alert" data-pairing="failed">

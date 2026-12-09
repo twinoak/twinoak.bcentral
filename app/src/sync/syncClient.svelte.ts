@@ -53,7 +53,13 @@ import {
   type KnownHub,
 } from "./hubs.ts";
 import type { RadioState } from "./radioTypes.ts";
-import { laterOf, loadWatermarks, saveWatermarks, type HubWatermarks } from "./watermarks.ts";
+import {
+  emptyWatermarks,
+  laterOf,
+  loadWatermarks,
+  saveWatermarks,
+  type HubWatermarks,
+} from "./watermarks.ts";
 
 //   idle         not started
 //   syncing      a round is under way
@@ -93,6 +99,9 @@ export interface SyncDeps {
   hubs: () => KnownHub[];
   client: (origin: string) => HubClient;
   ensureSession: (origin: string) => Promise<SessionOutcome>;
+  // The association a hub serves, as its /auth/me said to this session (P5-15); null when
+  // unknown. Read after ensureSession in every round.
+  association?: (origin: string) => string | null;
   openStream: (url: string) => StreamLike;
   now: () => number;
   onRadio: (hub: KnownHub, state: RadioState) => void;
@@ -493,7 +502,37 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
     phase = "syncing";
     try {
       const summary = (await client.get("/sync/summary")) as SyncSummary;
-      const marks = await loadWatermarks(store, hub.origin);
+      let marks = await loadWatermarks(store, hub.origin);
+      // The same hub under another association (P5-15: a box that held no journal took its
+      // internet hub's id at pairing). A client is a cache of the hub: what it keeps about this
+      // hub is dropped and read again. The incidents and register entries held here now were
+      // written while the box had its old id and never reached it — it held none — so they are
+      // not offered; the entries written in them are refused `unknown_incident` and stay here,
+      // as every rejected object does, and in the export.
+      const association = deps.association?.(hub.origin) ?? null;
+      if (association !== null) {
+        if (
+          marks.associationId !== null &&
+          marks.associationId !== association &&
+          marks.hubId === summary.hubId
+        ) {
+          log(
+            `${hub.origin}: association ${marks.associationId} became ${association}; reading the hub again`,
+          );
+          let barrier: string | null = null;
+          for (const item of [
+            ...(await store.incidentsUpdatedAfter(null)),
+            ...(await store.registerUpdatedAfter(null)),
+          ]) {
+            barrier = laterOf(barrier, item.updatedAt);
+          }
+          marks = { ...emptyWatermarks(), pushedSince: barrier };
+          deviceRows = [];
+          devicesRead = false;
+        }
+        marks.hubId = summary.hubId;
+        marks.associationId = association;
+      }
       let replaced = 0;
 
       // The mutable shapes first: the register and the incidents.

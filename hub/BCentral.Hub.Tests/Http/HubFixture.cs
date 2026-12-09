@@ -92,6 +92,8 @@ public sealed class HubFixture : WebApplicationFactory<Program>
     public Func<HttpRequestMessage, Task>? PeerHook { get; set; }
     public Func<HttpRequestMessage, Exception?>? PeerFault { get; set; }
     private int peerRequests;
+    // A fault inside the adoption's transaction (P5-15): Step is told each step's name.
+    public AdoptionSteps Adoption { get; } = new();
 
     public void ResetPeerRequests()
     {
@@ -117,6 +119,7 @@ public sealed class HubFixture : WebApplicationFactory<Program>
             // The host's NTP state as the test says it (P5-04); by default this host cannot say,
             // whatever the machine the tests run on, so no test depends on its kernel.
             b.Services.AddSingleton(new HostSyncProbe(() => HostSynchronised?.Invoke()));
+            b.Services.AddSingleton(Adoption);
             if (PeerTarget is not null)
             {
                 var target = PeerTarget;

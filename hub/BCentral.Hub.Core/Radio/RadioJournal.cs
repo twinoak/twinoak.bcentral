@@ -18,15 +18,25 @@ public sealed class RadioJournal
     private readonly TimeProvider time;
     private readonly HostClock hostClock;
 
+    private readonly Func<string> association;
+
     public RadioJournal(SqliteStore store, string associationId, TimeProvider time, HostClock hostClock)
+        : this(store, () => associationId, time, hostClock)
+    {
+    }
+
+    // The association is read at every use (P5-15): a box that takes its internet hub's id at
+    // pairing writes its next radio fact under the new one.
+    public RadioJournal(SqliteStore store, Func<string> association, TimeProvider time, HostClock hostClock)
     {
         this.store = store;
         this.time = time;
         this.hostClock = hostClock;
-        AssociationId = Ulids.Require(associationId, "associationId");
+        this.association = association;
+        Ulids.Require(association(), "associationId");
     }
 
-    public string AssociationId { get; }
+    public string AssociationId => association();
 
     public string HubId => store.Identity.DeviceId;
 

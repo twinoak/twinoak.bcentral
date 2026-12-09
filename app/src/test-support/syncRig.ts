@@ -109,6 +109,7 @@ export async function syncRig(options: { now?: () => number } = {}): Promise<Syn
     hubs: () => hubList(BOX, auth.announcedHubs(), additionalHubs),
     client,
     ensureSession: auth.ensureSession,
+    association: (origin) => auth.me(origin)?.associationId ?? null,
     openStream: browser.openStream(),
     now,
     onRadio: (hub, state) => radioStates.push({ hub, state }),
