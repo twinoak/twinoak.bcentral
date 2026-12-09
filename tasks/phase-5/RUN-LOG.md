@@ -26,3 +26,4 @@
 - 2026-12-09 19:27 P5-20 OK (merged task/P5-20-portal-follow-through (claude-opus-5-5), 21 min)
 - 2026-12-09 19:52 P5-21 OK (merged task/P5-21-strings-second-pass (claude-opus-5-5), 24 min)
 - 2026-12-09 20:10 P5-22 OK (merged task/P5-22-ci-and-dependencies (claude-opus-5-5), 18 min)
+- 2026-12-09 20:10 run finished: ok 23, failed 0 [], skipped 0 []
