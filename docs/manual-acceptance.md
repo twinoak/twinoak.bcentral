@@ -1,9 +1,12 @@
-# Manual acceptance of phase 4
+# Manual acceptance of phases 4 and 5a
 
 Written 2026-12-07 (P5-00) from the "manual check pending" lines of the phase-4 reports, in the
 order the maintainer meets them. Each line has a command to run or a field to write down
 (`Record:`). The id in brackets is the report the line closes: copy the result into the *Verify*
-section of `tasks/phase-4/reports/<id>.md`. Nothing here has been run on hardware yet.
+section of `tasks/phase-N/reports/<id>.md` (`phase-4` for a `P4-` id, `phase-5` for a `P5-` id).
+Phase 5a's pending checks joined on 2026-12-09 (P5-14), in the sections they belong to; the
+sections run in the order the maintainer meets them, and the lost box is the last. Nothing here
+has been run on hardware yet.
 
 Never record a token, a pairing code, a password or a passphrase. The examples use the box name
 `test` and the domain `bcentral.dk`. "On the box" means over SSH (`ssh box@192.168.4.1`), which is
@@ -107,6 +110,28 @@ reading the code and have not been run.
       `sudo hostapd_cli -i wlan-ap all_sta`. Record: each output beside what the status page shows.
 - [ ] [P4-09] Plug in a phone with USB tethering; `nmcli device status`.
       Record: phone, interface name, whether the tethering profile matched.
+- [ ] [P5-05] After the first boot and again after a second one:
+      `systemctl is-enabled ssh avahi-daemon bluetooth apt-daily.timer`,
+      `systemctl list-units --state=failed` and `journalctl -b | grep -i 'first boot'`.
+      Record: each unit's word both times (disabled or masked expected), the failed units (none
+      expected — nothing waiting for `first-boot-complete.target`), the `first boot` lines.
+- [ ] [P5-05] `swapon --show` and `sudo jq .system.swapBytes /data/status.json`.
+      Record: the output (nothing expected) and the number (0 expected).
+- [ ] [P5-05] The reconcile: with a wifi uplink applied, `sudo nmcli connection down box-uplink-wifi`,
+      then `sudo jq '.uplink | {up, reconcileCount, reconciledAt, reconcileReason}' /data/status.json`
+      every 20 s. Record: seconds until the uplink is back, the count (1) and the reason; and the
+      count on a healthy box after a day (0 expected).
+- [ ] [P5-05] With an uplink: `sudo box-apt update`, then `sudo nft list chain inet bcentral apt`,
+      then a plain `sudo apt-get update`. Record: `box-apt` succeeded, the chain is empty afterwards,
+      the plain `apt-get` timed out on port 80.
+- [ ] [P5-05] The LED's eight patterns by eye: `powering_off`, `presence`, `error`, `setup`,
+      `on_battery` (pull the plug), `cert_soon`, `no_uplink`, `operational`, each beside
+      `sudo jq .led /data/status.json`. Record: the word and what the LED did, for each one seen.
+- [ ] [P5-05] Ethernet fallback: no AP adapter plugged in, a laptop on the cable;
+      `ip -4 addr show eth0` at once, after the profile's 20 s DHCP timeout and after ten minutes.
+      Record: whether `eth0` gets and keeps its `169.254.x.y` address (NetworkManager may take it
+      down with a failed DHCP; raspi-config pairs `link-local` with an endless timeout), and
+      whether the portal answers on it.
 
 ## 6. Certificate and domain
 
@@ -203,6 +228,10 @@ The phone is paired with a second MeshCore radio. Use an operation that is **not
       time server). A dropped UDP port reads `open|filtered`.
 - [ ] [P4-17] From the uplink's network: `sudo nmap -Pn -sS -sU --top-ports 100 <the box's uplink address>`.
       Record: the open ports (none expected).
+- [ ] [P5-04] On the internet hub host:
+      `cd /opt/bcentral && sudo docker compose logs hub | grep 'host clock'`.
+      Record: the lines (`host clock: synchronised (hub clockTrust ntp)` expected, under the hub
+      image's own user and the host's timesyncd; the check was only run as root in a container).
 
 ## 12. The repository
 
@@ -243,14 +272,17 @@ The numbers are `docs/open-questions.md` §3.
       again under the overlay.
 - [ ] [P4-19] `lsinitramfs /boot/firmware/initramfs_2712 | grep -i resize`. Record: what would read
       the `resize` word.
+- [ ] [P5-05] On the first boot of a freshly flashed box: `cat /proc/cmdline` and
+      `journalctl -b -g resize`. Record: whether `resize` is on the command line (it should not
+      be), and which unit or script, if any, consumed it (`box/build.md` marks this as pending).
 - [ ] [P4-08] Firefox on the setup wifi. Record: version, and whether it accepts the probe body
       `success` without a newline.
 
-## 15. Updating the box (P5-11)
+## 14. Updating the box (P5-11)
 
 Needs a Pi 5 flashed from a release image and two more releases on GitHub (`docs/release.md`;
 test tags will do: `v0.0.1-test`, `v0.0.2-test`), and the tag ruleset in place. Done before
-section 14, which ends the box.
+section 17, which ends the box.
 
 - [ ] [P5-11] The release workflow on a test tag. Record: the run URL, and that the release
       carries `….update.tar`, `….update.tar.sigstore.json`, `….update.tar.sha256` and
@@ -276,8 +308,19 @@ section 14, which ends the box.
 - [ ] [P5-11] A root too broken to reach `box-update-commit` (for instance a trial whose
       `multi-user.target` never comes). Record: whether the watchdog resets it, or it needs the
       power button.
+- [ ] [P5-11] Unconfirmed by documentation: the Pi 5 bootloader honours `tryboot_a_b` on a GPT
+      disk on NVMe (the documentation describes the SD card). During the trial boot of the newer
+      release, before it is committed: `sudo box-slot status`. Record: `running slot: b`,
+      `default slot: a`, `tryboot flag: 1`, and the line "this boot is a trial".
+- [ ] [P5-11] Unconfirmed: `box-firstboot` grows GPT partition 6. On the first boot:
+      `journalctl -b -u box-firstboot`, `lsblk -o NAME,PARTLABEL,SIZE /dev/nvme0n1` and
+      `df -h /data`. Record: the disk's size, `data`'s size (the rest of the disk), and the
+      lines that grew it.
+- [ ] [P5-11] Unconfirmed: after the broken trial above is power-cycled, `sudo box-slot status`.
+      Record: the box is back on the old slot (running and default the same), and what the
+      Updates card says about the failed trial.
 
-## 16. The panel: display, LED and the power-loss pin (P5-13)
+## 15. The panel: display, LED and the power-loss pin (P5-13)
 
 Needs the box in its enclosure: the X1202 under the Pi with its four cells, the 5" e-paper
 display on its 9-pin lead, the panel LED on GPIO13 and the button on J2. Settings → Box →
@@ -305,8 +348,77 @@ display on its 9-pin lead, the panel LED on GPIO13 and the button on J2. Setting
       screen, and that the QR code of the kit's real passphrase scans (or says `too-long`).
 - [ ] [P5-13] The X1202's wiki on charge control. Record: which level on GPIO 16 stops the
       charge, and that the box leaving the pin alone leaves the cells charging.
+- [ ] [P5-13] Whether the DFRobot FIT0992 is the X1202 in every respect (the pin numbers are
+      Geekworm's): `sudo i2cdetect -y 1` and the power-loss pin reading above, on the FIT0992.
+      Record: the board's marking, the fuel gauge at `0x36`, GPIO 6 high with power and low
+      without, and DFRobot's own word on GPIO 16 if it gives one.
+- [ ] [P5-13] The 5" display: the controller printed on the panel's flex cable or in
+      Waveshare's datasheet for the 5inch e-Paper HAT; a full refresh timed with a stopwatch;
+      the box name's height on the glass with a ruler. Record: the controller, the seconds, which
+      way up the picture sits in the lid, and the name's height (14 mm was computed from a glass
+      width remembered, not read).
+- [ ] [P5-13] `gpioget`'s bias on the power-loss pin: `gpioinfo -c <the pinctrl-rp1 chip> 6`, and
+      `gpioget --numeric -c <the chip> 6` once a second for a minute on mains and a minute on
+      battery. Record: the bias `gpioinfo` reports, and whether every reading was the same (the
+      agent requests no pull, on the assumption that the X1202 drives the line both ways).
 
-## 14. Last of all: the lost box
+## 16. Backups to a stick and the takeover (P5-12)
+
+Needs the box with a USB stick (FAT32 or exFAT, one partition) in its black USB 2 port, the
+admin card with the backup key, a Windows laptop with `age`, and for the takeover a spare Pi 5
+flashed from the same release, an iPad and a laptop enrolled on the box. The box's agent writes
+its log to `journalctl -u box-backup`; Settings → Box → Backups shows the stick and the copies.
+
+- [ ] [P5-12] Plug the stick in; Settings → Box → Backups shows it; press *Use this stick*.
+      Record: the stick as shown (size, filesystem), and minutes until the first copy is listed
+      (within 5 expected).
+- [ ] [P5-12] Leave the journal idle for two hours, then `journalctl -u box-backup --since -2h`.
+      Record: no new copy, and that the idle runs mounted nothing (no mount line in the log).
+- [ ] [P5-12] Write a note. Record: the minutes until a new copy is listed (within the hour
+      expected) and its reason.
+- [ ] [P5-12] Pull the stick while a copy is being written (*Back up now*, then pull when the
+      card says it is writing); put it back, then *Back up now* again.
+      Record: the card's words after the pull, that the next run deleted the incomplete folder
+      (no `.done`) and wrote a good copy, and that the older copies still read back.
+- [ ] [P5-12] Switch the box off for 8 days (or move the date on by hand with no uplink), then
+      boot. Record: minutes from boot until a `weekly` copy is listed.
+- [ ] [P5-12] Take the stick to a Windows laptop with `age`: in one copy's folder,
+      `age --decrypt --identity <a file holding the admin card's key> journal-export.json.age`
+      (and `store.sqlite.age`, `box.age`), and compare `certutil -hashfile <file> SHA256` with
+      `manifest.json`. Record: the hashes agree, the files decrypt, and with another key `age`
+      says "no identity matched".
+- [ ] [P5-12] Both cards printed from an iPad (`#/box/cards`). Record: the printer, that each
+      card fits one A6 page, and that a phone's camera reads both QR codes — the wifi code joins
+      the staff wifi, the backup-key code shows the 74 characters as text.
+- [ ] [P5-12] The takeover, with a clock from "box dead": with the iPad and the laptop enrolled
+      and working, unplug the box; put its stick into the spare, boot it, join its setup wifi,
+      press its button, log in with the setup passphrase from the admin card, *Take over from a
+      backup stick*, type or paste the backup key; no uplink. Record: the minutes from "box
+      dead" until the iPad journals again, and that the iPad and the laptop came back on the same
+      wifi and address with no certificate warning and no enrolment.
+- [ ] [P5-12] Then plug an uplink into the spare. Record: the internet hub lists the successor
+      (`ssh hub.bcentral.dk sudo bcentral box list`), its audit has `hub_taken_over`, and the old
+      box is refused when it is switched on with an uplink.
+
+Never run outside tests (P5-12): each of these was only ever exercised against written examples
+or in a container.
+
+- [ ] [P5-12] `lsblk --json --bytes --output NAME,PATH,TYPE,TRAN,FSTYPE,LABEL,UUID,SIZE` with
+      the stick in the black port. Record: the output (it replaces the parser's written
+      examples), and whether Settings → Box → Backups shows the stick.
+- [ ] [P5-12] An exFAT stick (the image adds no exFAT package; the kernel's driver mounts it).
+      Record: whether *Use this stick* and a copy work as on FAT32.
+- [ ] [P5-12] The three hub commands in the box's real container:
+      `sudo docker exec bcentral-hub dotnet bcentral.dll backup-info`, and the agent's
+      `backup-set` and `takeover` runs in `journalctl -u box-backup -u box-agent`.
+      Record: `backup-info`'s output, and that the two runs ended without an error.
+- [ ] [P5-12] The timer on a real boot: `systemctl list-timers box-backup.timer` after boot and
+      an hour later. Record: the first run about 5 minutes after boot, then hourly.
+- [ ] [P5-12] typage in Safari on `http://192.168.4.1`: the wizard's passwords step on an iPad
+      (the backup key is made there) and the takeover step (the key encrypted to the box).
+      Record: iPadOS version, and that neither step showed an error.
+
+## 17. Last of all: the lost box
 
 - [ ] [P4-11] On the workstation, with `lego` installed: `deploy/box-remove.sh test`.
       Record: the output, the exit code, whether the CA revoked the certificate.

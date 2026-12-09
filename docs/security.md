@@ -48,9 +48,10 @@ box itself as a device on a network.
   device is gone, so the chain can always be restarted from the admin card.
 
 Both passwords work on every hub of the association because their hashes, never the passwords,
-travel between the hubs: the box pushes them with `POST /sync/passwords` (hub role only, the
-newest change wins) when it pairs and in every sync round, and a changed password logs that role
-out on the receiving hub too.
+travel between the hubs: the box pushes them with `POST /sync/association` (hub role only, the
+newest change wins; P5-02 renamed it from `/sync/passwords`, since it also carries
+`requireSignatures`, and the answer brings the receiver's version home) when it pairs and in
+every sync round, and a changed password logs that role out on the receiving hub too.
 
 Per-person accounts are not needed for a staff of ten at a table; the operator name on each
 entry is who typed it, the enrolled device is where. If an association later wants
@@ -114,9 +115,13 @@ each is an audit row (`signatures_changed`).
 `/data/box.env` holds the secrets (wifi passphrases, the certificate's DNS token), mode 600,
 root only; the hub container runs read-only, without capabilities, as a non-root user with
 `/data/hub` as its only writable mount and `/dev/meshcore` as its only device; SSH off by
-default (a portal toggle; key-only, on the AP and Ethernet interfaces only, never an uplink);
-the portal and the hub are the only listening services on the AP network; `nftables` drops
-everything else inbound on `wlan-ap`, drops everything inbound on an uplink but established
+default (a portal toggle; key-only, on the AP and Ethernet interfaces only, never an uplink).
+What answers on the AP network is exactly what the input chain of `box/nftables/bcentral.nft`
+accepts on `wlan-ap`: the portal and the hub behind it through **Caddy** (TCP 80 and 443),
+**DNS** and **DHCP** from **dnsmasq** (UDP and TCP 53, UDP 67), and **NTP** from **chrony** (UDP
+123 — the box is the table's time server); besides those the kernel answers ping (rate-limited)
+and SSH answers only while the portal has turned it on. The hub's own port is published on the
+box's loopback only (`127.0.0.1:8080`), so it is not reachable from the AP network. `nftables` drops everything else inbound on `wlan-ap`, drops everything inbound on an uplink but established
 traffic, limits the box's own outbound to DNS, NTP and HTTPS (plain HTTP for the package
 mirrors only while an admin's `box-apt` runs, P5-05), and never forwards between the
 AP network and the uplink's private ranges. The certificate's private key is generated on the
@@ -200,8 +205,10 @@ thinkable, make a new backup key afterwards and print the admin card again.
 
 ## On the internet hub
 
-Caddy with automatic TLS (HTTP-01 for its own name) and HSTS; the hub behind it on localhost
-only, in the same hardened container as on the box; `fail2ban`-style lockout implemented in
+Caddy with automatic TLS (HTTP-01 for its own name) and HSTS; the hub behind it publishes no
+port at all, not even on loopback — Caddy's 80 and 443 (443 also over UDP, for HTTP/3) are the
+only ports `deploy/docker-compose.yml` publishes, Caddy reaches the hub on the compose network, and the CLI goes through
+`docker compose exec` (P4-11) — in the same hardened container as on the box; `fail2ban`-style lockout implemented in
 the hub itself (per device, per IP, per association); host firewall with 80, 443 and key-only
 SSH; unattended security updates; nightly backups encrypted with `age` to a key that is not
 on the host, copied off the host, with a documented restore. It holds **no DNS credentials and

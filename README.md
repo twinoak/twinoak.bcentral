@@ -129,7 +129,9 @@ A browser at the table is an **enrolled device**: a key pair made in the browser
 key cannot be read, not even by the app), let in by a six-digit code that any colleague already
 logged in can show — no admin needed, nothing installed. The staff password unlocks a device on
 each hub once; the admin password runs the box's portal and is the way back in when every device
-is gone. Setting up or wiping the box also needs a press on the box's own button. Every journal
+is gone. Settings → Hub has a read-only **Devices** line listing the association's devices (name,
+this device, who let it in, revoked), which says "Read from the hub when it answers" until the
+hub has answered. Setting up or wiping the box also needs a press on the box's own button. Every journal
 line is signed by the device that wrote it, so an export can be checked afterwards with
 `bcentral verify`. The full model is [docs/security.md](docs/security.md); what is attacked by
 tests is [docs/threat-model.md](docs/threat-model.md).

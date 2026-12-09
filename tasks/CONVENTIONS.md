@@ -79,6 +79,9 @@ for two things), settled.
   "done". A commit that writes or edits task files, roadmap or follow-ups says `tasks: …`
   and never starts with an id.
 - `contract/` is changed only when a task says so, and the change is named in the report.
+  A task that changes `contract/` has `npm run e2e` (at the root) in its verify list: the
+  harness walks every operation of the served contract, and P5-02's contract change broke an
+  e2e test that no verify line of that task ran.
 - Until the first real deployment (decided 2026-11-16) there is no backward compatibility:
   no migrations, no code that tolerates earlier entry shapes or old `pending` entries. A
   contract change simply changes the contract.
