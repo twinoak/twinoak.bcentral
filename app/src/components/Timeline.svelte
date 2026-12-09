@@ -78,6 +78,7 @@
     countNewRows,
     currentText,
     findRow,
+    isHandedOver,
     textVersions,
     type MessageView,
     type PointView,
@@ -622,11 +623,14 @@
   }
 
   // The given-up recipients of a batch the page's rule lets the operator retry, and that
-  // nobody holds.
+  // nobody holds — not one that was then sent another way (P5-17): its copy went by courier.
   function retryable(views: readonly MessageView[]): MessageView[] {
     return views.filter(
       (view) =>
-        view.status === "given_up" && canRetry(view.entry) && sendState(view.entry.id) === null,
+        view.status === "given_up" &&
+        !isHandedOver(view.strip) &&
+        canRetry(view.entry) &&
+        sendState(view.entry.id) === null,
     );
   }
 

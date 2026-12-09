@@ -42,7 +42,21 @@ public sealed partial class SqliteStore
             return stored;
         }
         var id = configured is null ? Ulids.New() : Ulids.Require(configured, "BCENTRAL_ASSOCIATION_ID");
-        MetaPut(connection, null, MetaHubAssociationId, id);
+        // Minted once (P5-17): read again under BEGIN IMMEDIATE, so two processes at the first
+        // start agree on one id.
+        using var transaction = connection.BeginTransaction(System.Data.IsolationLevel.Serializable, deferred: false);
+        var raced = MetaGet(connection, transaction, MetaHubAssociationId);
+        if (raced is not null)
+        {
+            transaction.Commit();
+            if (configured is not null && configured != raced)
+            {
+                throw new InvalidOperationException($"BCENTRAL_ASSOCIATION_ID is {configured} but this store belongs to association {raced}");
+            }
+            return raced;
+        }
+        MetaPut(connection, transaction, MetaHubAssociationId, id);
+        transaction.Commit();
         return id;
     }
 
@@ -180,19 +194,19 @@ public sealed partial class SqliteStore
     public HubKey HubKey()
     {
         using var connection = Connect();
-        return HubKey(connection);
+        return HubKey(connection, null);
     }
 
-    private static HubKey HubKey(SqliteConnection connection)
+    private static HubKey HubKey(SqliteConnection connection, SqliteTransaction? transaction)
     {
-        var stored = MetaGet(connection, null, MetaHubSigningKey);
+        var stored = MetaGet(connection, transaction, MetaHubSigningKey);
         if (stored is not null)
         {
             return new HubKey(Convert.FromBase64String(stored));
         }
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var pkcs8 = key.ExportPkcs8PrivateKey();
-        MetaPut(connection, null, MetaHubSigningKey, Convert.ToBase64String(pkcs8));
+        MetaPut(connection, transaction, MetaHubSigningKey, Convert.ToBase64String(pkcs8));
         return new HubKey(pkcs8);
     }
 

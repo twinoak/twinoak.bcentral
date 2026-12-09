@@ -45,7 +45,7 @@ function positiveInteger(value: unknown, fallback: number, max = Number.MAX_SAFE
 }
 
 // Same pattern as $defs/ulid in contract/journal.schema.json.
-export const ULID_PATTERN = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+export const ULID_PATTERN = /^[0-9A-HJKMNP-TV-Z]{26}(?![\s\S])/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;

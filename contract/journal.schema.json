@@ -20,7 +20,7 @@
   "$defs": {
     "ulid": {
       "type": "string",
-      "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+      "pattern": "^[0-9A-HJKMNP-TV-Z]{26}(?![\\s\\S])",
       "description": "Crockford base32 ULID, 26 characters, time-ordered"
     },
     "devicePublicKey": {
@@ -29,8 +29,8 @@
       "properties": {
         "kty": { "const": "EC" },
         "crv": { "const": "P-256" },
-        "x": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" },
-        "y": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" }
+        "x": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}(?![\\s\\S])" },
+        "y": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}(?![\\s\\S])" }
       },
       "required": ["kty", "crv", "x", "y"],
       "additionalProperties": false
@@ -41,8 +41,8 @@
       "properties": {
         "kty": { "const": "EC" },
         "crv": { "const": "P-256" },
-        "x": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" },
-        "y": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" },
+        "x": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}(?![\\s\\S])" },
+        "y": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}(?![\\s\\S])" },
         "validUntil": { "type": "string", "format": "date-time" }
       },
       "required": ["kty", "crv", "x", "y", "validUntil"],
@@ -53,7 +53,7 @@
       "description": "What a verifier needs of a device (P4-16): its id as entries name it, its current public key and the keys earlier enrolments used (a re-enrolment keeps the deviceId and moves the old key here with its validUntil, so old entries still verify), its name and role for the report, and whether it has been revoked (a revoked device's key still verifies what it signed before). A subset of the hub API's Device.",
       "properties": {
         "deviceId": { "$ref": "#/$defs/ulid" },
-        "name": { "type": "string", "minLength": 1 },
+        "name": { "$ref": "#/$defs/singleLine", "type": "string", "minLength": 1, "description": "No control characters (P5-17)" },
         "role": { "type": "string", "enum": ["staff", "admin", "hub"] },
         "publicKey": { "$ref": "#/$defs/devicePublicKey" },
         "previousKeys": { "type": "array", "items": { "$ref": "#/$defs/previousKey" } },
@@ -64,7 +64,7 @@
     },
     "publicKey": {
       "type": "string",
-      "pattern": "^[0-9a-f]{64}$",
+      "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
       "description": "MeshCore node public key, 32 bytes as lowercase hex"
     },
     "singleLine": {
@@ -74,7 +74,7 @@
     },
     "multiLine": {
       "type": "string",
-      "pattern": "^[^\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F]*$",
+      "pattern": "^[^\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F]*(?![\\s\\S])",
       "description": "A text people read that may run over several lines (P5-02): tab, line feed and carriage return are allowed, no other control character (U+0000–U+0008, U+000B, U+000C, U+000E–U+001F, U+007F)."
     },
     "clockTrust": {
@@ -92,12 +92,12 @@
       "description": "The operation (da: indsats) — one journal. One incident is open per hub at a time (decided 2026-12-05); several things going on at once are points inside it, with radios assigned to them.",
       "properties": {
         "id": { "$ref": "#/$defs/ulid" },
-        "name": { "type": "string", "minLength": 1 },
+        "name": { "$ref": "#/$defs/singleLine", "type": "string", "minLength": 1, "description": "No control characters (P5-17)" },
         "createdAt": { "type": "string", "format": "date-time" },
         "clockTrust": { "$ref": "#/$defs/clockTrust" },
         "createdOnDevice": { "$ref": "#/$defs/ulid" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "An incident is mutable (its name; the drill flag is fixed). A client sets updatedAt at every write, create and edit alike (P4-01); the hub that takes the write from a client stamps its own time over it on ingest (P5-02, 2026-12-07) — hubs have trusted time, clients do not — and a hub that holds two versions keeps the one with the newest hub stamp, and on equal stamps the one whose RFC 8785 canonical form sorts higher (sync-protocol.md, 'Incidents, the register and the devices')." },
-        "createdBy": { "type": "string", "description": "Operator name as typed" },
+        "createdBy": { "$ref": "#/$defs/singleLine", "type": "string", "description": "Operator name as typed; no control characters (P5-17)" },
         "drill": { "type": "boolean", "description": "True for an exercise (øvelse): every outgoing text of the incident is prefixed 'ØVELSE ' (text-protocol.md), and the incident is kept apart from real ones in lists and exports. Fixed at creation; absent means a real incident." }
       },
       "required": ["id", "name", "createdAt", "clockTrust", "createdOnDevice", "updatedAt", "createdBy"],
@@ -152,7 +152,7 @@
         "batchId": { "$ref": "#/$defs/ulid", "description": "Set on every message_out created by one send-to-all; the journal view groups them. Absent on a single send." },
         "pointIds": { "type": "array", "items": { "$ref": "#/$defs/ulid" }, "uniqueItems": true, "description": "The points (da: punkter) this entry is tagged with. Set at creation and never changed: on a message_out, the point the operator was in when sending (if any); on a message_in, the points the sender's register entry was assigned to at that moment; on a note, what the operator chose. Absent = untagged, which is normal." },
         "assigned": { "type": "boolean", "description": "assignment only: true = the register entry is assigned to the point from this entry's timestamp on; false = released." },
-        "signature": { "type": "string", "pattern": "^[A-Za-z0-9_-]{86}$", "description": "ECDSA P-256 signature (SHA-256, r||s), base64url without padding, by the creating device's enrolment key — the browser's for what it writes, the hub's own for the radio facts it writes — over the RFC 8785 (JCS) canonical form of this entry without the signature field, as UTF-8. Optional in the schema since 2026-12-05; since 2026-12-06 (P4-16) every hub verifies it on ingest against the device's current and previous keys (bad_signature; key_rotated for a client's push signed with a previous key past its validUntil, P5-10) and refuses an unsigned entry (signature_required) — so every entry a client or a hub writes carries one — and anyone holding the export verifies it with `bcentral verify`." },
+        "signature": { "type": "string", "pattern": "^[A-Za-z0-9_-]{86}(?![\\s\\S])", "description": "ECDSA P-256 signature (SHA-256, r||s), base64url without padding, by the creating device's enrolment key — the browser's for what it writes, the hub's own for the radio facts it writes — over the RFC 8785 (JCS) canonical form of this entry without the signature field, as UTF-8. Optional in the schema since 2026-12-05; since 2026-12-06 (P4-16) every hub verifies it on ingest against the device's current and previous keys (bad_signature; key_rotated for a client's push signed with a previous key past its validUntil, P5-10) and refuses an unsigned entry (signature_required) — so every entry a client or a hub writes carries one — and anyone holding the export verifies it with `bcentral verify`." },
         "text": { "$ref": "#/$defs/multiLine", "description": "What was written, sent or received. No control characters but tab, line feed and carriage return (P5-02); an incoming radio text that carries another one is stored with U+FFFD in its place (text-protocol.md), its dedupeKey still over the text as received." },
         "refersTo": { "$ref": "#/$defs/ulid", "description": "Another entry (reply, status change, correction) or an incident (status change)" },
         "newStatus": {
@@ -161,7 +161,7 @@
         },
         "dedupeKey": {
           "type": "string",
-          "pattern": "^[0-9a-f]{64}$",
+          "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
           "description": "Lowercase hex SHA-256 of '<sender public key hex>:<sender timestamp as decimal epoch seconds>:<text as received>'. Direct messages are encrypted to one companion, so no other device hears them; this key catches duplicate deliveries of the same message (a radio retry, a sync replay), not other devices' copies."
         }
       },

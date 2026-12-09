@@ -22,7 +22,7 @@
   import { queueCounters, queueRowChip, queueRowShape } from "../lib/queueRows.ts";
   import { isDrill } from "../store/incidents.ts";
   import { journalStore, listIncidents, listRegister } from "../store/index.ts";
-  import { pointsFor } from "../store/journalView.ts";
+  import { isMessageHandedOver, pointsFor } from "../store/journalView.ts";
   import { sortedByLabel } from "../store/register.ts";
   import { statusOf } from "../store/status.ts";
   import type { Incident, JournalEntry, RegisterEntry, Status } from "../store/types.ts";
@@ -86,8 +86,11 @@
 
   const counters = $derived(counterChips(queueCounters(statuses.values())));
 
+  // What "Retry all" takes: every given-up message the hub does not hold — but not one that
+  // was then sent another way (a courier handoff, P5-17): that one is the copy's business, and
+  // its own row still has Retry for whoever means it.
   const givenUpIds = $derived(
-    messageIds.filter((id) => statuses.get(id) === "given_up" && !held(id)),
+    messageIds.filter((id) => statuses.get(id) === "given_up" && !held(id) && !handedOver(id)),
   );
 
   const sendingLabel = $derived(
@@ -100,6 +103,13 @@
 
   function held(messageId: string): boolean {
     return waiting.includes(messageId) || sending === messageId || active?.messageId === messageId;
+  }
+
+  function handedOver(messageId: string): boolean {
+    const message = messages.get(messageId);
+    return (
+      message !== undefined && isMessageHandedOver(entries.get(message.incidentId) ?? [], message)
+    );
   }
 
   async function reload(ids: readonly string[], currentId: string | null) {

@@ -4,8 +4,8 @@ using Microsoft.Data.Sqlite;
 namespace BCentral.Hub.Core.Store;
 
 // Applies the numbered scripts under Store/Migrations/ (embedded in the assembly) that the
-// database has not seen, in file-name order, each in its own transaction, and records them in
-// schema_migrations. Idempotent: a second run applies nothing. A store that has seen a migration
+// database has not seen, in file-name order, all in one BEGIN IMMEDIATE transaction, and records
+// them in schema_migrations. Idempotent: a second run applies nothing. A store that has seen a migration
 // this build does not know — one a newer version wrote — is refused before anything is written
 // (P5-11): an older hub never opens, and never changes, a newer store.
 public static class Migrator
@@ -43,10 +43,11 @@ public static class Migrator
 
     // The highest migration the store has recorded and its name; null for a store without the
     // table (a new file). Reads only.
-    public static (int Version, string Name)? StoreVersion(SqliteConnection connection)
+    public static (int Version, string Name)? StoreVersion(SqliteConnection connection, SqliteTransaction? transaction = null)
     {
         using (var exists = connection.CreateCommand())
         {
+            exists.Transaction = transaction;
             exists.CommandText = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'";
             if (exists.ExecuteScalar() is null)
             {
@@ -54,26 +55,50 @@ public static class Migrator
             }
         }
         using var read = connection.CreateCommand();
+        read.Transaction = transaction;
         read.CommandText = "SELECT version, name FROM schema_migrations ORDER BY version DESC LIMIT 1";
         using var rows = read.ExecuteReader();
         return rows.Read() ? (rows.GetInt32(0), rows.GetString(1)) : null;
     }
 
+    // How long an opener waits for another one's migration before it gives up (P5-17). SQLite
+    // answers "busy" at once; Microsoft.Data.Sqlite asks again until the command's timeout.
+    public const int BusyTimeoutSeconds = 30;
+
     // Returns the names of the migrations applied by this call.
+    //
+    // Two processes may open a brand-new store at the same moment — the hub and a CLI command,
+    // and the container's health check runs one (P5-09: `UNIQUE constraint failed:
+    // schema_migrations.version`, seen once). So everything that writes runs in one BEGIN
+    // IMMEDIATE transaction, which only one connection holds at a time, and what the store has
+    // seen is read inside it: the opener that comes second waits (up to BusyTimeoutSeconds),
+    // finds the schema current and goes on.
     public static IReadOnlyList<string> Apply(SqliteConnection connection)
     {
+        if (connection.DefaultTimeout < BusyTimeoutSeconds)
+        {
+            connection.DefaultTimeout = BusyTimeoutSeconds;
+        }
         // Before the first statement that could write: is this store ours to open?
         var known = SchemaVersion();
         if (StoreVersion(connection) is { } stored && stored.Version > known)
         {
             throw new StoreTooNewException(stored.Version, stored.Name, known);
         }
-        Execute(connection, "PRAGMA journal_mode = WAL");
-        Execute(connection, "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)");
+        Execute(connection, null, "PRAGMA journal_mode = WAL");
 
+        var done = new List<string>();
+        using var transaction = connection.BeginTransaction(System.Data.IsolationLevel.Serializable, deferred: false);
+        // Again, now that nobody else can write: another opener may have been a newer build.
+        if (StoreVersion(connection, transaction) is { } current && current.Version > known)
+        {
+            throw new StoreTooNewException(current.Version, current.Name, known);
+        }
+        Execute(connection, transaction, "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)");
         var applied = new HashSet<int>();
         using (var read = connection.CreateCommand())
         {
+            read.Transaction = transaction;
             read.CommandText = "SELECT version FROM schema_migrations";
             using var rows = read.ExecuteReader();
             while (rows.Read())
@@ -81,21 +106,13 @@ public static class Migrator
                 applied.Add(rows.GetInt32(0));
             }
         }
-
-        var done = new List<string>();
         foreach (var migration in All())
         {
             if (applied.Contains(migration.Version))
             {
                 continue;
             }
-            using var transaction = connection.BeginTransaction();
-            using (var command = connection.CreateCommand())
-            {
-                command.Transaction = transaction;
-                command.CommandText = migration.Sql;
-                command.ExecuteNonQuery();
-            }
+            Execute(connection, transaction, migration.Sql);
             using (var record = connection.CreateCommand())
             {
                 record.Transaction = transaction;
@@ -105,9 +122,9 @@ public static class Migrator
                 record.Parameters.AddWithValue("@applied_at", Journal.Timestamps.Wire(DateTimeOffset.UtcNow));
                 record.ExecuteNonQuery();
             }
-            transaction.Commit();
             done.Add(migration.Name);
         }
+        transaction.Commit();
         return done;
     }
 
@@ -124,9 +141,10 @@ public static class Migrator
         return names;
     }
 
-    private static void Execute(SqliteConnection connection, string sql)
+    private static void Execute(SqliteConnection connection, SqliteTransaction? transaction, string sql)
     {
         using var command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = sql;
         command.ExecuteNonQuery();
     }

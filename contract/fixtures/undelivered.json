@@ -1,0 +1,582 @@
+{
+  "description": "P5-17 (docs/open-questions.md 4.6): one journal, and the undelivered list the hub (Derive/Undelivered.cs) and the app (store/journalView.ts, undeliveredItems) must both derive from it — per register entry, oldest first, the groups in the order of their oldest item. The rule is text-protocol.md's: a mesh message_out whose status is pending, sent or given_up, unless its latest transition is a give-up whose text is one of handoffReasons (the message was then sent another way). Unsigned, like examples/walkthrough.json.",
+  "handoffReasons": {
+    "courier": "sendt via Bud",
+    "phone": "sendt via Telefon",
+    "verbal": "sendt via Mundtligt"
+  },
+  "journal": {
+    "format": "bcentral-journal",
+    "version": 1,
+    "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+    "exportedAt": "2026-10-28T20:00:00Z",
+    "incidents": [
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "name": "Strømsvigt 28. oktober",
+        "createdAt": "2026-10-28T18:00:00Z",
+        "clockTrust": "ntp",
+        "createdOnDevice": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "updatedAt": "2026-10-28T18:00:00Z",
+        "createdBy": "Thomas"
+      }
+    ],
+    "register": [
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T5003",
+        "publicKey": "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a",
+        "label": "Hans",
+        "origin": "issued",
+        "createdAt": "2026-10-28T18:00:00Z",
+        "createdOnDevice": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "updatedAt": "2026-10-28T18:00:00Z"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T5004",
+        "publicKey": "7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b",
+        "label": "Peter",
+        "origin": "issued",
+        "createdAt": "2026-10-28T18:00:00Z",
+        "createdOnDevice": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "updatedAt": "2026-10-28T18:00:00Z"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T5005",
+        "publicKey": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+        "label": "Anna",
+        "origin": "issued",
+        "createdAt": "2026-10-28T18:00:00Z",
+        "createdOnDevice": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "updatedAt": "2026-10-28T18:00:00Z"
+      }
+    ],
+    "entries": [
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T5035",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 1,
+        "timestamp": "2026-10-28T18:59:00Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "message_out",
+        "transport": "mesh",
+        "counterpartyId": "01JB8ZK3QX9V2M4N6P8R0T5005",
+        "text": "Kom til klubhuset"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T5036",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 2,
+        "timestamp": "2026-10-28T19:00:00Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "message_out",
+        "transport": "mesh",
+        "counterpartyId": "01JB8ZK3QX9V2M4N6P8R0T5003",
+        "text": "Meld status for Nørregade"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T5037",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 3,
+        "timestamp": "2026-10-28T19:01:00Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "message_out",
+        "transport": "mesh",
+        "counterpartyId": "01JB8ZK3QX9V2M4N6P8R0T5003",
+        "text": "Luk for vandet i nr. 12"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T5038",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 4,
+        "timestamp": "2026-10-28T19:02:00Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "message_out",
+        "transport": "mesh",
+        "counterpartyId": "01JB8ZK3QX9V2M4N6P8R0T5004",
+        "text": "Meld status for Søndergade"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T5039",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 5,
+        "timestamp": "2026-10-28T19:03:00Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "message_out",
+        "transport": "mesh",
+        "counterpartyId": "01JB8ZK3QX9V2M4N6P8R0T5004",
+        "text": "Hent nøglen hos Hans"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T503A",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 6,
+        "timestamp": "2026-10-28T19:04:00Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "message_out",
+        "transport": "mesh",
+        "counterpartyId": "01JB8ZK3QX9V2M4N6P8R0T5003",
+        "text": "Ring til staben"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T503B",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 7,
+        "timestamp": "2026-10-28T19:05:00Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "message_out",
+        "transport": "mesh",
+        "counterpartyId": "01JB8ZK3QX9V2M4N6P8R0T5004",
+        "text": "Bliv ved krydset"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T503C",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 8,
+        "timestamp": "2026-10-28T19:06:00Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "message_out",
+        "transport": "mesh",
+        "counterpartyId": "01JB8ZK3QX9V2M4N6P8R0T5005",
+        "text": "Meld status for Vestergade"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T503D",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 9,
+        "timestamp": "2026-10-28T19:07:00Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "message_out",
+        "transport": "mesh",
+        "counterpartyId": "01JB8ZK3QX9V2M4N6P8R0T5004",
+        "text": "Tænd for generatoren"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T503E",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 10,
+        "timestamp": "2026-10-28T19:08:00Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "message_out",
+        "transport": "phone",
+        "counterpartyId": "01JB8ZK3QX9V2M4N6P8R0T5003",
+        "text": "Ringede: alt vel"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T503F",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 11,
+        "timestamp": "2026-10-28T18:59:05Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "status_change",
+        "refersTo": "01JB8ZK3QX9V2M4N6P8R0T5035",
+        "newStatus": "sent"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T503G",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 12,
+        "timestamp": "2026-10-28T18:59:40Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "status_change",
+        "refersTo": "01JB8ZK3QX9V2M4N6P8R0T5035",
+        "newStatus": "given_up",
+        "text": "no ack after 3 attempts"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T503H",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 13,
+        "timestamp": "2026-10-28T19:00:02Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "status_change",
+        "refersTo": "01JB8ZK3QX9V2M4N6P8R0T5036",
+        "newStatus": "sent"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T503J",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 14,
+        "timestamp": "2026-10-28T19:00:09Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "status_change",
+        "refersTo": "01JB8ZK3QX9V2M4N6P8R0T5036",
+        "newStatus": "delivered"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T503K",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 15,
+        "timestamp": "2026-10-28T19:01:02Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "status_change",
+        "refersTo": "01JB8ZK3QX9V2M4N6P8R0T5037",
+        "newStatus": "sent"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T503M",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 16,
+        "timestamp": "2026-10-28T19:02:02Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "status_change",
+        "refersTo": "01JB8ZK3QX9V2M4N6P8R0T5038",
+        "newStatus": "sent"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T503N",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 17,
+        "timestamp": "2026-10-28T19:02:50Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "status_change",
+        "refersTo": "01JB8ZK3QX9V2M4N6P8R0T5038",
+        "newStatus": "given_up",
+        "text": "no ack after 3 attempts"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T503P",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 18,
+        "timestamp": "2026-10-28T19:03:02Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "status_change",
+        "refersTo": "01JB8ZK3QX9V2M4N6P8R0T5039",
+        "newStatus": "sent"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T503Q",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 19,
+        "timestamp": "2026-10-28T19:03:50Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "status_change",
+        "refersTo": "01JB8ZK3QX9V2M4N6P8R0T5039",
+        "newStatus": "given_up",
+        "text": "no ack after 3 attempts"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T503R",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 20,
+        "timestamp": "2026-10-28T19:04:02Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "status_change",
+        "refersTo": "01JB8ZK3QX9V2M4N6P8R0T503A",
+        "newStatus": "sent"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T503S",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 21,
+        "timestamp": "2026-10-28T19:04:50Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "status_change",
+        "refersTo": "01JB8ZK3QX9V2M4N6P8R0T503A",
+        "newStatus": "given_up",
+        "text": "no ack after 3 attempts"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T503T",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 22,
+        "timestamp": "2026-10-28T19:05:02Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "status_change",
+        "refersTo": "01JB8ZK3QX9V2M4N6P8R0T503B",
+        "newStatus": "sent"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T503V",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 23,
+        "timestamp": "2026-10-28T19:07:02Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "status_change",
+        "refersTo": "01JB8ZK3QX9V2M4N6P8R0T503D",
+        "newStatus": "sent"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T503W",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 24,
+        "timestamp": "2026-10-28T19:07:50Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "status_change",
+        "refersTo": "01JB8ZK3QX9V2M4N6P8R0T503D",
+        "newStatus": "given_up",
+        "text": "no ack after 3 attempts"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T503X",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 25,
+        "timestamp": "2026-10-28T19:10:00Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "message_out",
+        "transport": "courier",
+        "counterpartyId": "01JB8ZK3QX9V2M4N6P8R0T5004",
+        "text": "Hent nøglen hos Hans"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T503Y",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 26,
+        "timestamp": "2026-10-28T19:10:01Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "status_change",
+        "refersTo": "01JB8ZK3QX9V2M4N6P8R0T5039",
+        "newStatus": "given_up",
+        "text": "sendt via Bud"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T503Z",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 27,
+        "timestamp": "2026-10-28T19:11:00Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "message_out",
+        "transport": "phone",
+        "counterpartyId": "01JB8ZK3QX9V2M4N6P8R0T5003",
+        "text": "Ring til staben"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T5040",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 28,
+        "timestamp": "2026-10-28T19:11:01Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "status_change",
+        "refersTo": "01JB8ZK3QX9V2M4N6P8R0T503A",
+        "newStatus": "given_up",
+        "text": "sendt via Telefon"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T5041",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 29,
+        "timestamp": "2026-10-28T19:12:00Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "message_out",
+        "transport": "verbal",
+        "counterpartyId": "01JB8ZK3QX9V2M4N6P8R0T5005",
+        "text": "Kom til klubhuset"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T5042",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 30,
+        "timestamp": "2026-10-28T19:12:01Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "status_change",
+        "refersTo": "01JB8ZK3QX9V2M4N6P8R0T5035",
+        "newStatus": "given_up",
+        "text": "sendt via Mundtligt"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T5043",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 31,
+        "timestamp": "2026-10-28T19:13:00Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "message_out",
+        "transport": "courier",
+        "counterpartyId": "01JB8ZK3QX9V2M4N6P8R0T5004",
+        "text": "Tænd for generatoren"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T5044",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 32,
+        "timestamp": "2026-10-28T19:13:01Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "status_change",
+        "refersTo": "01JB8ZK3QX9V2M4N6P8R0T503D",
+        "newStatus": "given_up",
+        "text": "sendt via Bud"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T5045",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 33,
+        "timestamp": "2026-10-28T19:14:00Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "status_change",
+        "refersTo": "01JB8ZK3QX9V2M4N6P8R0T503B",
+        "newStatus": "given_up",
+        "text": "Peter står her"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T5046",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 34,
+        "timestamp": "2026-10-28T19:15:00Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "correction",
+        "refersTo": "01JB8ZK3QX9V2M4N6P8R0T5037",
+        "text": "Luk for vandet i nr. 14"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T5047",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 35,
+        "timestamp": "2026-10-28T19:20:00Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "status_change",
+        "refersTo": "01JB8ZK3QX9V2M4N6P8R0T503A",
+        "newStatus": "sent"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T5048",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 36,
+        "timestamp": "2026-10-28T19:21:00Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "status_change",
+        "refersTo": "01JB8ZK3QX9V2M4N6P8R0T503D",
+        "newStatus": "sent"
+      },
+      {
+        "id": "01JB8ZK3QX9V2M4N6P8R0T5049",
+        "incidentId": "01JB8ZK3QX9V2M4N6P8R0T5002",
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T5001",
+        "deviceSeq": 37,
+        "timestamp": "2026-10-28T19:21:50Z",
+        "clockTrust": "ntp",
+        "operator": "Thomas",
+        "type": "status_change",
+        "refersTo": "01JB8ZK3QX9V2M4N6P8R0T503D",
+        "newStatus": "given_up",
+        "text": "no ack after 3 attempts"
+      }
+    ]
+  },
+  "undelivered": [
+    {
+      "counterpartyId": "01JB8ZK3QX9V2M4N6P8R0T5003",
+      "items": [
+        {
+          "messageId": "01JB8ZK3QX9V2M4N6P8R0T5037",
+          "text": "Luk for vandet i nr. 14",
+          "status": "sent",
+          "givenUp": false
+        },
+        {
+          "messageId": "01JB8ZK3QX9V2M4N6P8R0T503A",
+          "text": "Ring til staben",
+          "status": "sent",
+          "givenUp": false
+        }
+      ]
+    },
+    {
+      "counterpartyId": "01JB8ZK3QX9V2M4N6P8R0T5004",
+      "items": [
+        {
+          "messageId": "01JB8ZK3QX9V2M4N6P8R0T5038",
+          "text": "Meld status for Søndergade",
+          "status": "given_up",
+          "givenUp": true
+        },
+        {
+          "messageId": "01JB8ZK3QX9V2M4N6P8R0T503B",
+          "text": "Bliv ved krydset",
+          "status": "given_up",
+          "givenUp": true
+        },
+        {
+          "messageId": "01JB8ZK3QX9V2M4N6P8R0T503D",
+          "text": "Tænd for generatoren",
+          "status": "given_up",
+          "givenUp": true
+        }
+      ]
+    },
+    {
+      "counterpartyId": "01JB8ZK3QX9V2M4N6P8R0T5005",
+      "items": [
+        {
+          "messageId": "01JB8ZK3QX9V2M4N6P8R0T503C",
+          "text": "Meld status for Vestergade",
+          "status": "pending",
+          "givenUp": false
+        }
+      ]
+    }
+  ],
+  "handedOver": [
+    "01JB8ZK3QX9V2M4N6P8R0T5039",
+    "01JB8ZK3QX9V2M4N6P8R0T5035"
+  ]
+}

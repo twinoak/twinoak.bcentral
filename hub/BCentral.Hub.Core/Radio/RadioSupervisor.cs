@@ -394,7 +394,7 @@ public sealed class RadioSupervisor : BackgroundService
                 currentFor = fixSince is null ? null : time.GetElapsedTime(fixSince.Value, now);
             }
             var fix = CompanionClockRules.FixOf(reply?.State, currentFor, options.GnssFixSettle);
-            sample = new CompanionClockSample(seconds, time.GetUtcNow(), Environment.TickCount64, fix);
+            sample = new CompanionClockSample(seconds, time.GetUtcNow(), Environment.TickCount64, fix, CompanionClockRules.ReasonOf(reply));
             if (live)
             {
                 companionClock = sample;
@@ -469,8 +469,10 @@ public sealed class RadioSupervisor : BackgroundService
         {
             GnssFixState.Current when fix == true => "fix; the companion's clock is GNSS time",
             GnssFixState.Current => "fix, not yet settled",
-            GnssFixState.Earlier => "no fix now (the firmware had one earlier)",
-            GnssFixState.Never => "no fix since the companion started",
+            GnssFixState.Earlier when reply.Searching => "no fix now (the firmware had one earlier; the receiver is searching)",
+            GnssFixState.Earlier => "no fix now (the firmware had one earlier; the receiver is not running)",
+            GnssFixState.Never when reply.Searching => "no fix since the companion started; the receiver is searching",
+            GnssFixState.Never => "no fix since the companion started; the receiver is not running (the hub does not switch it on: `gps on` is the kit builder's)",
             _ => "no GNSS receiver in this firmware",
         };
     }
@@ -554,7 +556,7 @@ public sealed class RadioSupervisor : BackgroundService
 
     private static string FixWord(bool? gnssFix)
     {
-        return gnssFix is null ? CompanionClockSample.FixUnknown : gnssFix.Value ? "true" : "false";
+        return gnssFix is null ? "not known" : gnssFix.Value ? "true" : "false";
     }
 
     private async Task<IReadOnlyList<Contact>> RefreshContactsAsync(CompanionLink open, CancellationToken cancellationToken)

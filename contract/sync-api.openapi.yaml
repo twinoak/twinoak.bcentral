@@ -37,7 +37,11 @@ info:
     Rate limits: 429 with a `Retry-After` header and an `Error` body whose code says which
     limit (`rate_limited` per device or per IP, `locked_out` after repeated failed logins,
     `invitations_paused` after ten wrong code guesses in the association within 15 minutes,
-    and while a device holds 3 open invitation codes or the association 10).
+    and while a device holds 3 open invitation codes or the association 10). The per-device
+    limit is a number (P5-17): 1200 requests a minute for one device session, counted over
+    every route behind a session and whatever address the requests come from; the next one
+    within the minute is 429 `rate_limited`, and `Retry-After` says when the minute is over.
+    An honest client is nowhere near it; a client that meets it waits as the header says.
 
     Times are RFC 3339 `date-time` strings in UTC; ids are ULIDs; `Error` is the one error
     body.
@@ -51,7 +55,7 @@ servers:
     variables:
       boxName:
         default: gvf
-        description: The association's short box name (pattern `^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`).
+        description: The association's short box name (the `BoxName` pattern).
       domain:
         default: bcentral.dk
         description: "`BCENTRAL_DOMAIN`."
@@ -787,6 +791,10 @@ paths:
           rejection, `entry_rejected`). A **hub** session's push is not held to `validUntil`:
           the hub that took the entry from its client was, and a previous key verifies what it
           signed for ever.
+
+        An entry the hub already holds — the same `id` and the same content, signature
+        included — is `known` before any of the rules above is asked (P5-17): a journal pushed
+        again after a key's `validUntil` has passed is `known`, not `key_rotated`.
 
         Anything that names another tenant's id is `unknown_incident` / `unknown_device` in the
         rejected list — never a 403 and never a hint of what exists. Bodies above 1 MiB → 413.
@@ -2313,7 +2321,7 @@ components:
       properties:
         code:
           type: string
-          pattern: "^[a-z][a-z0-9_]{2,40}$"
+          pattern: "^[a-z][a-z0-9_]{2,40}(?![\\s\\S])"
         message:
           type: string
         details:
@@ -2356,7 +2364,7 @@ components:
       properties:
         openapi:
           type: string
-          pattern: "^3\\.1\\.[0-9]+$"
+          pattern: "^3\\.1\\.[0-9]+(?![\\s\\S])"
         info:
           type: object
         paths:
@@ -2396,7 +2404,7 @@ components:
       properties:
         nonce:
           type: string
-          pattern: "^[A-Za-z0-9_-]{43}$"
+          pattern: "^[A-Za-z0-9_-]{43}(?![\\s\\S])"
           description: 32 random bytes, base64url without padding; single use; bound to this hub origin.
         expiresAt:
           type: string
@@ -2412,7 +2420,7 @@ components:
         code:
           type: string
           description: A 6-digit staff invitation or a 16-character base32 hub pairing code.
-          pattern: "^([0-9]{6}|[A-Z2-7]{16})$"
+          pattern: "^([0-9]{6}|[A-Z2-7]{16})(?![\\s\\S])"
         adminPassword:
           type: string
           minLength: 8
@@ -2422,6 +2430,8 @@ components:
           type: string
           minLength: 1
           maxLength: 64
+          pattern: "^[^\\x00-\\x1F\\x7F]*(?![\\s\\S])"
+          description: No control characters (P5-17).
         publicKey:
           $ref: "#/components/schemas/DevicePublicKey"
         deviceId:
@@ -2458,11 +2468,11 @@ components:
           description: The device's clock, seconds since the epoch, within ±120 s of the hub's.
         signature:
           type: string
-          pattern: "^[A-Za-z0-9_-]{86}$"
+          pattern: "^[A-Za-z0-9_-]{86}(?![\\s\\S])"
           description: ECDSA P-256 / SHA-256 over `nonce + "|" + origin + "|" + unixTime`, `r||s`, base64url without padding.
         nonce:
           type: string
-          pattern: "^[A-Za-z0-9_-]{43}$"
+          pattern: "^[A-Za-z0-9_-]{43}(?![\\s\\S])"
         password:
           type: string
           minLength: 8
@@ -2487,7 +2497,7 @@ components:
       properties:
         code:
           type: string
-          pattern: "^[0-9]{6}$"
+          pattern: "^[0-9]{6}(?![\\s\\S])"
         expiresAt:
           type: string
           format: date-time
@@ -2587,6 +2597,8 @@ components:
           type: string
           minLength: 1
           maxLength: 64
+          pattern: "^[^\\x00-\\x1F\\x7F]*(?![\\s\\S])"
+          description: No control characters (P5-17).
         role:
           $ref: "#/components/schemas/Role"
         publicKey:
@@ -2819,7 +2831,7 @@ components:
       properties:
         id:
           type: string
-          pattern: "^([0-9A-HJKMNP-TV-Z]{26})?$"
+          pattern: "^([0-9A-HJKMNP-TV-Z]{26})?(?![\\s\\S])"
           description: The object's id; empty when the object carried no valid id (`invalid_schema`, the `pointer` names the field), since a hub never echoes a malformed id (P4-17).
         kind:
           type: string
@@ -2845,7 +2857,7 @@ components:
 
     PasswordHash:
       type: string
-      pattern: "^pbkdf2-sha256\\$[0-9]{1,9}\\$[A-Za-z0-9+/]+={0,2}\\$[A-Za-z0-9+/]+={0,2}$"
+      pattern: "^pbkdf2-sha256\\$[0-9]{1,9}\\$[A-Za-z0-9+/]+={0,2}\\$[A-Za-z0-9+/]+={0,2}(?![\\s\\S])"
       description: A password's hash as every hub stores it (`pbkdf2-sha256$<iterations>$<salt>$<hash>`, base64); never a password.
 
     AssociationData:
@@ -3183,6 +3195,18 @@ components:
         a reference and the reading agrees with it within 2 s — that rule is for the firmware
         that says nothing, and stays for it. The hub does not set the companion's clock from
         the box while the firmware reports a fix.
+
+        `gnssFixReason` says why (P5-17), from the same answer: `fix` — the firmware reports a
+        fix now (`gnssFix` is `true` once it has for 10 s, `null` before); `searching` — no fix
+        now and the receiver is running (the reply carries `acq <time>`); `receiver_off` — no
+        fix now and the receiver is not running: switched off, which is the firmware's default,
+        or asleep between two periodic acquisitions; `no_receiver` — a firmware or board
+        without one; `not_reported` — the firmware says nothing about a fix (no `gps fix`
+        command, or a protocol before 14). **The hub changes no setting on a radio**: it does
+        not send `gps on`. A box whose radio reads `receiver_off` for ever has a receiver
+        nobody switched on, and switching it on is a step of building the kit. The firmware's
+        earlier-fix line is read in both its spellings, `> Fix <age> ago` and
+        `> Last fix <age> ago`.
       properties:
         epochSeconds:
           type: integer
@@ -3198,7 +3222,11 @@ components:
         gnssFix:
           type: ["boolean", "null"]
           description: "`true` / `false` as the firmware reports it (`true` once a fix has been reported for 10 s); `null` while it reports nothing or the fix is newer than that."
-      required: [epochSeconds, sampledAt, offsetMs, gnssFix]
+        gnssFixReason:
+          type: string
+          enum: [fix, searching, receiver_off, no_receiver, not_reported]
+          description: Why `gnssFix` is what it is (P5-17); the five words are above.
+      required: [epochSeconds, sampledAt, offsetMs, gnssFix, gnssFixReason]
       additionalProperties: false
 
     SendRequest:
@@ -3358,7 +3386,7 @@ components:
         url:
           type: string
           format: uri
-          pattern: "^https://[A-Za-z0-9.-]+(:[0-9]{2,5})?$"
+          pattern: "^https://[A-Za-z0-9.-]+(:[0-9]{2,5})?(?![\\s\\S])"
           description: The internet hub's origin; `https://` only.
       required: [url]
       additionalProperties: false
@@ -3394,11 +3422,11 @@ components:
         url:
           type: string
           format: uri
-          pattern: "^https://[A-Za-z0-9.-]+(:[0-9]{2,5})?$"
+          pattern: "^https://[A-Za-z0-9.-]+(:[0-9]{2,5})?(?![\\s\\S])"
           description: The internet hub's origin; `https://` only.
         code:
           type: string
-          pattern: "^[A-Z2-7]{16}$"
+          pattern: "^[A-Z2-7]{16}(?![\\s\\S])"
           description: The pairing code `bcentral box add` printed (16 base32 characters, 24 h, single use).
       required: [url, code]
       additionalProperties: false
@@ -3406,7 +3434,7 @@ components:
     # ---- box ---------------------------------------------------------------------------------
     BoxName:
       type: string
-      pattern: "^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$"
+      pattern: "^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?(?![\\s\\S])"
       description: The `<short>` of `<short>.box.<domain>`; also the hostname.
 
     Ssid:
@@ -3433,11 +3461,11 @@ components:
 
     Apn:
       type: string
-      pattern: "^[A-Za-z0-9.-]{1,63}$"
+      pattern: "^[A-Za-z0-9.-]{1,63}(?![\\s\\S])"
 
     Timezone:
       type: string
-      pattern: "^[A-Za-z_]+(/[A-Za-z0-9_+-]+)+$"
+      pattern: "^[A-Za-z_]+(/[A-Za-z0-9_+-]+)+(?![\\s\\S])"
       description: An IANA zone name, e.g. `Europe/Copenhagen`.
 
     BoxConfig:
@@ -3453,7 +3481,7 @@ components:
               type: string
               minLength: 1
               maxLength: 64
-              pattern: "^[^\\x00-\\x1F\\x7F]{1,64}$"
+              pattern: "^[^\\x00-\\x1F\\x7F]{1,64}(?![\\s\\S])"
             boxName:
               $ref: "#/components/schemas/BoxName"
           required: [name, boxName]
@@ -3525,7 +3553,7 @@ components:
               type: string
               minLength: 8
               maxLength: 256
-              pattern: "^[A-Za-z0-9._-]{8,256}$"
+              pattern: "^[A-Za-z0-9._-]{8,256}(?![\\s\\S])"
               writeOnly: true
               description: The DNS token that may write exactly one TXT record; absent for `manual`.
             email:
@@ -3544,7 +3572,7 @@ components:
               type: boolean
             authorizedKey:
               type: string
-              pattern: "^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/]+={0,3}( [^\\x00-\\x1F\\x7F ]{1,64})?$"
+              pattern: "^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/]+={0,3}( [^\\x00-\\x1F\\x7F ]{1,64})?(?![\\s\\S])"
           required: [enabled]
           additionalProperties: false
         updates:
@@ -3907,6 +3935,10 @@ components:
             gnssFix:
               type: ["boolean", "null"]
               description: "`CompanionClock.gnssFix` as the agent copied it: one fact, one shape (P5-02)."
+            gnssFixReason:
+              type: ["string", "null"]
+              enum: [fix, searching, receiver_off, no_receiver, not_reported, null]
+              description: "`CompanionClock.gnssFixReason` (P5-17), put into the block by the hub from its latest reading when it answers `GET /box/status` or sends the `box` event — the agent's own file does not carry it; `null` when there is no reading (no radio connected)."
             companionOffsetSeconds:
               type: ["number", "null"]
             gnssFedAt:
@@ -4613,6 +4645,8 @@ components:
           type: string
           minLength: 1
           maxLength: 64
+          pattern: "^[^\\x00-\\x1F\\x7F]*(?![\\s\\S])"
+          description: No control characters (P5-17).
         publicKey:
           $ref: "#/components/schemas/DevicePublicKey"
         backupAt:
@@ -4857,6 +4891,7 @@ components:
           sampledAt: "2026-10-28T19:00:02.310Z"
           offsetMs: 1190
           gnssFix: null
+          gnssFixReason: not_reported
         contacts:
           known: 27
           registered: 27

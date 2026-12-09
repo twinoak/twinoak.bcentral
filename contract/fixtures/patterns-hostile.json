@@ -1,0 +1,880 @@
+{
+  "description": "Hostile values for the patterns of the contract (P5-17). Each case names a schema, a value and whether the pattern accepts or refuses it; the hub (.NET), the app (JavaScript) and the box agent (Python) run every case through their own regular-expression engine, so a pattern means the same in all three. `schema` is a component schema of sync-api.openapi.yaml, or one of its properties by a dotted path (`BoxConfig.association.name`), or, behind `journal:`, a definition of journal.schema.json or one of its properties. The verdict is the pattern's alone: lengths, formats and the other keywords are not asked. Every schema that ends at the end of the string has its good value with a final line feed, refused — the value a `$` lets through in .NET and Python. PasswordHash is not here (no hash literal in a fixture); the hub's own test covers it.",
+  "cases": [
+    {
+      "schema": "Error.code",
+      "value": "rate_limited",
+      "expect": "accept"
+    },
+    {
+      "schema": "Error.code",
+      "value": "rate_limited\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "Error.code",
+      "value": "Rate_limited",
+      "expect": "refuse"
+    },
+    {
+      "schema": "Error.code",
+      "value": "ab",
+      "expect": "refuse"
+    },
+    {
+      "schema": "OpenApiDocument.openapi",
+      "value": "3.1.0",
+      "expect": "accept"
+    },
+    {
+      "schema": "OpenApiDocument.openapi",
+      "value": "3.1.0\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "OpenApiDocument.openapi",
+      "value": "3.0.3",
+      "expect": "refuse"
+    },
+    {
+      "schema": "Challenge.nonce",
+      "value": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
+      "expect": "accept"
+    },
+    {
+      "schema": "Challenge.nonce",
+      "value": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "Challenge.nonce",
+      "value": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEUA",
+      "expect": "refuse"
+    },
+    {
+      "schema": "EnrollRequest.code",
+      "value": "123456",
+      "expect": "accept"
+    },
+    {
+      "schema": "EnrollRequest.code",
+      "value": "ABCDEFGH234567AB",
+      "expect": "accept"
+    },
+    {
+      "schema": "EnrollRequest.code",
+      "value": "123456\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "EnrollRequest.code",
+      "value": "12345",
+      "expect": "refuse"
+    },
+    {
+      "schema": "EnrollRequest.code",
+      "value": "1234567",
+      "expect": "refuse"
+    },
+    {
+      "schema": "EnrollRequest.code",
+      "value": "abcdefgh234567ab",
+      "expect": "refuse"
+    },
+    {
+      "schema": "EnrollRequest.deviceName",
+      "value": "Annes iPad",
+      "expect": "accept"
+    },
+    {
+      "schema": "EnrollRequest.deviceName",
+      "value": "Stab 2 (bærbar)",
+      "expect": "accept"
+    },
+    {
+      "schema": "EnrollRequest.deviceName",
+      "value": "Annes iPad\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "EnrollRequest.deviceName",
+      "value": "Annes\tiPad",
+      "expect": "refuse"
+    },
+    {
+      "schema": "EnrollRequest.deviceName",
+      "value": "Annes iPad\u0000",
+      "expect": "refuse"
+    },
+    {
+      "schema": "EnrollRequest.deviceName",
+      "value": "\u001b[31mAnne",
+      "expect": "refuse"
+    },
+    {
+      "schema": "EnrollRequest.deviceName",
+      "value": "Anne",
+      "expect": "refuse"
+    },
+    {
+      "schema": "EnrollRequest.deviceName",
+      "value": "Anne\r",
+      "expect": "refuse"
+    },
+    {
+      "schema": "LoginRequest.signature",
+      "value": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEUf83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
+      "expect": "accept"
+    },
+    {
+      "schema": "LoginRequest.signature",
+      "value": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEUf83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "LoginRequest.signature",
+      "value": "83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEUf83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
+      "expect": "refuse"
+    },
+    {
+      "schema": "LoginRequest.nonce",
+      "value": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
+      "expect": "accept"
+    },
+    {
+      "schema": "LoginRequest.nonce",
+      "value": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "Invitation.code",
+      "value": "123456",
+      "expect": "accept"
+    },
+    {
+      "schema": "Invitation.code",
+      "value": "123456\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "Invitation.code",
+      "value": "12345a",
+      "expect": "refuse"
+    },
+    {
+      "schema": "Device.name",
+      "value": "Annes iPad",
+      "expect": "accept"
+    },
+    {
+      "schema": "Device.name",
+      "value": "gvf.box.bcentral.example",
+      "expect": "accept"
+    },
+    {
+      "schema": "Device.name",
+      "value": "Annes iPad\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "Device.name",
+      "value": "Annes\niPad",
+      "expect": "refuse"
+    },
+    {
+      "schema": "Device.name",
+      "value": "Annes iPad\u0007",
+      "expect": "refuse"
+    },
+    {
+      "schema": "Device.name",
+      "value": "Anne",
+      "expect": "refuse"
+    },
+    {
+      "schema": "RejectedObject.id",
+      "value": "01JEJ00000000000000000B0X1",
+      "expect": "accept"
+    },
+    {
+      "schema": "RejectedObject.id",
+      "value": "",
+      "expect": "accept"
+    },
+    {
+      "schema": "RejectedObject.id",
+      "value": "01JEJ00000000000000000B0X1\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "RejectedObject.id",
+      "value": "01jej00000000000000000b0x1",
+      "expect": "refuse"
+    },
+    {
+      "schema": "RejectedObject.id",
+      "value": "\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "PairPreviewRequest.url",
+      "value": "https://hub.bcentral.example",
+      "expect": "accept"
+    },
+    {
+      "schema": "PairPreviewRequest.url",
+      "value": "https://hub.bcentral.example:8443",
+      "expect": "accept"
+    },
+    {
+      "schema": "PairPreviewRequest.url",
+      "value": "https://hub.bcentral.example\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "PairPreviewRequest.url",
+      "value": "http://hub.bcentral.example",
+      "expect": "refuse"
+    },
+    {
+      "schema": "PairPreviewRequest.url",
+      "value": "https://hub.bcentral.example/x",
+      "expect": "refuse"
+    },
+    {
+      "schema": "PairRequest.url",
+      "value": "https://hub.bcentral.example",
+      "expect": "accept"
+    },
+    {
+      "schema": "PairRequest.url",
+      "value": "https://hub.bcentral.example\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "PairRequest.url",
+      "value": "https://hub.bcentral.example\r\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "PairRequest.code",
+      "value": "ABCDEFGH234567AB",
+      "expect": "accept"
+    },
+    {
+      "schema": "PairRequest.code",
+      "value": "ABCDEFGH234567AB\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "PairRequest.code",
+      "value": "ABCDEFGH234567A1",
+      "expect": "refuse"
+    },
+    {
+      "schema": "BoxName",
+      "value": "gvf",
+      "expect": "accept"
+    },
+    {
+      "schema": "BoxName",
+      "value": "gvf-2",
+      "expect": "accept"
+    },
+    {
+      "schema": "BoxName",
+      "value": "gvf\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "BoxName",
+      "value": "GVF",
+      "expect": "refuse"
+    },
+    {
+      "schema": "BoxName",
+      "value": "-gvf",
+      "expect": "refuse"
+    },
+    {
+      "schema": "BoxName",
+      "value": "gvf-",
+      "expect": "refuse"
+    },
+    {
+      "schema": "BoxName",
+      "value": "gvf\r",
+      "expect": "refuse"
+    },
+    {
+      "schema": "BoxName",
+      "value": "gvf\u0000",
+      "expect": "refuse"
+    },
+    {
+      "schema": "Ssid",
+      "value": "BCentral-GVF",
+      "expect": "accept"
+    },
+    {
+      "schema": "Ssid",
+      "value": "BCentral-GVF\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "Ssid",
+      "value": " BCentral",
+      "expect": "refuse"
+    },
+    {
+      "schema": "Ssid",
+      "value": "BCentral ",
+      "expect": "refuse"
+    },
+    {
+      "schema": "Ssid",
+      "value": "BCentral#1",
+      "expect": "refuse"
+    },
+    {
+      "schema": "Ssid",
+      "value": "BCentral\u0007",
+      "expect": "refuse"
+    },
+    {
+      "schema": "Passphrase",
+      "value": "korrekt-hest-batteri-7",
+      "expect": "accept"
+    },
+    {
+      "schema": "Passphrase",
+      "value": "korrekt-hest-batteri-7\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "Passphrase",
+      "value": "korrekt;hest-batteri",
+      "expect": "refuse"
+    },
+    {
+      "schema": "Passphrase",
+      "value": "korrekt-hest-batteri\\",
+      "expect": "refuse"
+    },
+    {
+      "schema": "Apn",
+      "value": "internet",
+      "expect": "accept"
+    },
+    {
+      "schema": "Apn",
+      "value": "data.tre.dk",
+      "expect": "accept"
+    },
+    {
+      "schema": "Apn",
+      "value": "internet\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "Apn",
+      "value": "inter net",
+      "expect": "refuse"
+    },
+    {
+      "schema": "Apn",
+      "value": "internet\r",
+      "expect": "refuse"
+    },
+    {
+      "schema": "Timezone",
+      "value": "Europe/Copenhagen",
+      "expect": "accept"
+    },
+    {
+      "schema": "Timezone",
+      "value": "Etc/GMT+1",
+      "expect": "accept"
+    },
+    {
+      "schema": "Timezone",
+      "value": "Europe/Copenhagen\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "Timezone",
+      "value": "Europe",
+      "expect": "refuse"
+    },
+    {
+      "schema": "Timezone",
+      "value": "Europe/Copenhagen\r",
+      "expect": "refuse"
+    },
+    {
+      "schema": "Timezone",
+      "value": "../etc/passwd",
+      "expect": "refuse"
+    },
+    {
+      "schema": "BoxConfig.association.name",
+      "value": "Grundejerforeningen Vestre Fælled",
+      "expect": "accept"
+    },
+    {
+      "schema": "BoxConfig.association.name",
+      "value": "Grundejerforeningen Vestre Fælled\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "BoxConfig.association.name",
+      "value": "GVF\u0007",
+      "expect": "refuse"
+    },
+    {
+      "schema": "BoxConfig.association.name",
+      "value": "GVF\tstab",
+      "expect": "refuse"
+    },
+    {
+      "schema": "BoxConfig.association.name",
+      "value": "",
+      "expect": "refuse"
+    },
+    {
+      "schema": "BoxConfig.certificate.token",
+      "value": "test-desec-token-not-real-0001",
+      "expect": "accept"
+    },
+    {
+      "schema": "BoxConfig.certificate.token",
+      "value": "test-desec-token-not-real-0001\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "BoxConfig.certificate.token",
+      "value": "short",
+      "expect": "refuse"
+    },
+    {
+      "schema": "BoxConfig.certificate.token",
+      "value": "test-desec-token not-real",
+      "expect": "refuse"
+    },
+    {
+      "schema": "BoxConfig.certificate.email",
+      "value": "vagt@gvf.example",
+      "expect": "accept"
+    },
+    {
+      "schema": "BoxConfig.certificate.email",
+      "value": "vagt@gvf.example\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "BoxConfig.certificate.email",
+      "value": "vagt@",
+      "expect": "refuse"
+    },
+    {
+      "schema": "BoxConfig.certificate.email",
+      "value": "vagt@gvf.example ",
+      "expect": "refuse"
+    },
+    {
+      "schema": "BoxConfig.ssh.authorizedKey",
+      "value": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG5vdC1yZWFsLW5vdC1yZWFsLW5vdC1yZWFsLW5vdC1y vagt@gvf",
+      "expect": "accept"
+    },
+    {
+      "schema": "BoxConfig.ssh.authorizedKey",
+      "value": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG5vdC1yZWFsLW5vdC1yZWFsLW5vdC1yZWFsLW5vdC1y vagt@gvf\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "BoxConfig.ssh.authorizedKey",
+      "value": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG5vdC1yZWFsLW5vdC1yZWFsLW5vdC1yZWFsLW5vdC1y vagt@gvf\ncommand=\"x\"",
+      "expect": "refuse"
+    },
+    {
+      "schema": "BoxConfig.ssh.authorizedKey",
+      "value": "ssh-dss AAAA",
+      "expect": "refuse"
+    },
+    {
+      "schema": "UpdateRepository",
+      "value": "example/bcentral",
+      "expect": "accept"
+    },
+    {
+      "schema": "UpdateRepository",
+      "value": "example/bcentral\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "UpdateRepository",
+      "value": "example",
+      "expect": "refuse"
+    },
+    {
+      "schema": "UpdateRepository",
+      "value": "example/bcentral/x",
+      "expect": "refuse"
+    },
+    {
+      "schema": "UpdateTag",
+      "value": "v1.2.3",
+      "expect": "accept"
+    },
+    {
+      "schema": "UpdateTag",
+      "value": "v1.2.3-rc.1",
+      "expect": "accept"
+    },
+    {
+      "schema": "UpdateTag",
+      "value": "v1.2.3\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "UpdateTag",
+      "value": "1.2.3",
+      "expect": "refuse"
+    },
+    {
+      "schema": "UpdateTag",
+      "value": "v01.2.3",
+      "expect": "refuse"
+    },
+    {
+      "schema": "AgeRecipient",
+      "value": "age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
+      "expect": "accept"
+    },
+    {
+      "schema": "AgeRecipient",
+      "value": "age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "AgeRecipient",
+      "value": "age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
+      "expect": "refuse"
+    },
+    {
+      "schema": "AgeRecipient",
+      "value": "age1bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "expect": "refuse"
+    },
+    {
+      "schema": "BackupCopyId",
+      "value": "20261209T101500Z-manual",
+      "expect": "accept"
+    },
+    {
+      "schema": "BackupCopyId",
+      "value": "20261209T101500Z-manual\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "BackupCopyId",
+      "value": "20261209T101500Z-other",
+      "expect": "refuse"
+    },
+    {
+      "schema": "BackupCopyId",
+      "value": "../20261209T101500Z-manual",
+      "expect": "refuse"
+    },
+    {
+      "schema": "TakeoverRequest.encryptedKey",
+      "value": "bm90LXJlYWw=",
+      "expect": "accept"
+    },
+    {
+      "schema": "TakeoverRequest.encryptedKey",
+      "value": "bm90LXJlYWw=\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "TakeoverRequest.encryptedKey",
+      "value": "bm90LXJlYWw-",
+      "expect": "refuse"
+    },
+    {
+      "schema": "SuccessionRequest.deviceName",
+      "value": "Annes iPad",
+      "expect": "accept"
+    },
+    {
+      "schema": "SuccessionRequest.deviceName",
+      "value": "Annes iPad\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "SuccessionRequest.deviceName",
+      "value": "Annes iPad\b",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:ulid",
+      "value": "01JEJ00000000000000000B0X1",
+      "expect": "accept"
+    },
+    {
+      "schema": "journal:ulid",
+      "value": "01JEJ00000000000000000B0X1\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:ulid",
+      "value": "01JEJ00000000000000000B0X10",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:ulid",
+      "value": "01JEJ00000000000000000B0U1",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:publicKey",
+      "value": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "expect": "accept"
+    },
+    {
+      "schema": "journal:publicKey",
+      "value": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:publicKey",
+      "value": "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:singleLine",
+      "value": "Hans Jensen",
+      "expect": "accept"
+    },
+    {
+      "schema": "journal:singleLine",
+      "value": "",
+      "expect": "accept"
+    },
+    {
+      "schema": "journal:singleLine",
+      "value": "Hans Jensen\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:singleLine",
+      "value": "Hans\tJensen",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:singleLine",
+      "value": "Hans\u0000",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:singleLine",
+      "value": "Hans\r",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:multiLine",
+      "value": "Kom til nr. 4\nmed pumpen\t(stor)\r\n",
+      "expect": "accept"
+    },
+    {
+      "schema": "journal:multiLine",
+      "value": "",
+      "expect": "accept"
+    },
+    {
+      "schema": "journal:multiLine",
+      "value": "Kom\u0007",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:multiLine",
+      "value": "Kom\u001b[31m",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:multiLine",
+      "value": "Kom\u000b",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:multiLine",
+      "value": "Kom",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:devicePublicKey.x",
+      "value": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
+      "expect": "accept"
+    },
+    {
+      "schema": "journal:devicePublicKey.x",
+      "value": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:devicePublicKey.x",
+      "value": "83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:devicePublicKey.y",
+      "value": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
+      "expect": "accept"
+    },
+    {
+      "schema": "journal:devicePublicKey.y",
+      "value": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:previousKey.x",
+      "value": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
+      "expect": "accept"
+    },
+    {
+      "schema": "journal:previousKey.x",
+      "value": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:previousKey.y",
+      "value": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
+      "expect": "accept"
+    },
+    {
+      "schema": "journal:previousKey.y",
+      "value": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:device.name",
+      "value": "Annes iPad",
+      "expect": "accept"
+    },
+    {
+      "schema": "journal:device.name",
+      "value": "Annes iPad\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:device.name",
+      "value": "Annes\niPad",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:device.name",
+      "value": "Annes iPad\u0007",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:incident.name",
+      "value": "Stormflod Vestre Fælled",
+      "expect": "accept"
+    },
+    {
+      "schema": "journal:incident.name",
+      "value": "Stormflod Vestre Fælled\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:incident.name",
+      "value": "Stormflod\nVestre",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:incident.name",
+      "value": "Stormflod\u0007",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:incident.name",
+      "value": "Stormflod",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:incident.name",
+      "value": "\u001b[2JStormflod",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:incident.createdBy",
+      "value": "Anne",
+      "expect": "accept"
+    },
+    {
+      "schema": "journal:incident.createdBy",
+      "value": "",
+      "expect": "accept"
+    },
+    {
+      "schema": "journal:incident.createdBy",
+      "value": "Anne\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:incident.createdBy",
+      "value": "Anne\t",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:incident.createdBy",
+      "value": "Anne\u0000",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:journalEntry.operator",
+      "value": "Anne",
+      "expect": "accept"
+    },
+    {
+      "schema": "journal:journalEntry.operator",
+      "value": "Anne\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:journalEntry.operator",
+      "value": "An\tne",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:journalEntry.signature",
+      "value": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEUf83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
+      "expect": "accept"
+    },
+    {
+      "schema": "journal:journalEntry.signature",
+      "value": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEUf83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:journalEntry.signature",
+      "value": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEUf83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU=",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:journalEntry.dedupeKey",
+      "value": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "expect": "accept"
+    },
+    {
+      "schema": "journal:journalEntry.dedupeKey",
+      "value": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n",
+      "expect": "refuse"
+    },
+    {
+      "schema": "journal:journalEntry.dedupeKey",
+      "value": "123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "expect": "refuse"
+    }
+  ]
+}

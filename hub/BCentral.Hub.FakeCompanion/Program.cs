@@ -259,7 +259,7 @@ internal static class Program
         }
     }
 
-    private const string GnssWords = "fix | earlier | never | absent | unknown";
+    private const string GnssWords = "fix | earlier | last | searching | off | absent | unknown";
 
     // Fixed keys so a register can be bound to them in advance: 0x10 + n repeated 32 times.
     public static string ContactKey(int index)
@@ -314,8 +314,11 @@ internal static class Program
                                    key: it learns the node by itself (while its table has room)
                                    and pushes NEW_ADVERT; the hub reads the contact list again
               gnss <state>         the answer to the hub's `gps fix`: fix (a fix now) | earlier (one
-                                   before, none now) | never (none since start) | absent (no
-                                   receiver) | unknown (a firmware that reports nothing)
+                                   before, none now, the receiver not running) | last (the same
+                                   in the documentation's spelling, "> Last fix", searching) |
+                                   searching (none since start, the receiver running) | off (none
+                                   since start, the receiver not running) | absent (no receiver)
+                                   | unknown (a firmware that reports nothing)
               contacts | sends     what the companion holds / what it was asked to send
               quit
 

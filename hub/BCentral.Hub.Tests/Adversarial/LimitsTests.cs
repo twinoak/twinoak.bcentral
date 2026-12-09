@@ -184,6 +184,14 @@ public sealed class LimitsTests
         Assert.Equal(200 - Limits.OpenInvitationsPerDevice, refusals);
         Assert.Equal(Limits.OpenInvitationsPerDevice, rig.Hub.Store.OpenInvitations(rig.A, Roles.Staff, rig.Hub.Clock.Now).Count(i => i.VoucherDeviceId == voucher.DeviceId));
         await AdversarialRig.AssertHealthy(voucher);
+        // P5-17 (open-questions 4.7): 197 refusals are one pause, and the audit has one row for
+        // it — the device that hit the cap, its role — not 197 and not none.
+        int PauseRows()
+        {
+            return rig.Hub.Store.AuditPage(rig.A, null, 1000).Count(row => Fields.String(row, "event") == AuditEvents.InvitationsPaused && Fields.String(row, "deviceId") == voucher.DeviceId && Fields.String(row, "detail") == AuditEvents.OpenCodesAtTheCap && Fields.String(row, "role") == Roles.Staff);
+        }
+
+        Assert.Equal(1, PauseRows());
 
         // A used code stops counting: the first enrols a newcomer, a second use is gone, and
         // the voucher may mint exactly one more.
@@ -195,6 +203,11 @@ public sealed class LimitsTests
         var fourth = await voucher.Invite();
         rig.Secret(fourth);
         Assert.Equal((HttpStatusCode)429, (await voucher.Post("/auth/invitations")).StatusCode);
+        // The mint in between ended the first pause; this refusal begins a second one, and a
+        // refusal after it belongs to the same.
+        Assert.Equal(2, PauseRows());
+        Assert.Equal((HttpStatusCode)429, (await voucher.Post("/auth/invitations")).StatusCode);
+        Assert.Equal(2, PauseRows());
 
         // The cap is the device's own: another device of the association still mints, and the
         // other association's open codes are not counted with A's.
@@ -263,6 +276,20 @@ public sealed class LimitsTests
         var paused = await admin.Post("/auth/invitations");
         Assert.Equal((HttpStatusCode)429, paused.StatusCode);
         Assert.Equal(ErrorCodes.InvitationsPaused, await HubClient.Code(paused));
+    }
+
+    // P5-17 (open-questions 4.10): the per-device request limit is a number of the contract, and
+    // the number the hub enforces is that one. Both contract files say it in the same words.
+    [Fact]
+    public void The_request_limit_the_contract_names_is_the_one_the_hub_enforces()
+    {
+        Assert.Equal(TimeSpan.FromMinutes(1), Limits.RateWindow);
+        foreach (var file in new[] { "sync-api.openapi.yaml", "sync-protocol.md" })
+        {
+            var text = File.ReadAllText(Path.Combine(Fixtures.ContractDirectory, file));
+            var match = Assert.Single(System.Text.RegularExpressions.Regex.Matches(text, "([0-9]+) requests a minute for one device session"));
+            Assert.Equal(Limits.RequestsPerDevice, int.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture));
+        }
     }
 
     // P5-04: Limits.RequestsPerDevice was a number nobody enforced. A device that spreads its

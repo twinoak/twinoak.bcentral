@@ -270,7 +270,7 @@ public sealed class FixtureSecretsTests
     [InlineData("BCENTRAL_STAFF_PASSWORD_HASH=pbkdf2-sha256$600000$...")]
     [InlineData("| `hash-password` | prints the `pbkdf2-sha256$600000$…` hash |")]
     [InlineData("Assert.StartsWith(\"pbkdf2-sha256$600000$\", hash, StringComparison.Ordinal);")]
-    [InlineData("pattern: \"^pbkdf2-sha256\\\\$[0-9]{1,9}\\\\$[A-Za-z0-9+/]+={0,2}\\\\$[A-Za-z0-9+/]+={0,2}$\"")]
+    [InlineData("pattern: \"^pbkdf2-sha256\\\\$[0-9]{1,9}\\\\$[A-Za-z0-9+/]+={0,2}\\\\$[A-Za-z0-9+/]+={0,2}(?![\\\\s\\\\S])\"")]
     [InlineData("BCENTRAL_STAFF_PASSWORD_HASH: ${E2E_STAFF_HASH}")]
     public void The_hash_rule_leaves_the_format_s_description_alone(string line)
     {

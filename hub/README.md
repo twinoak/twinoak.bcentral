@@ -253,16 +253,24 @@ asks the companion the CLI line `gps fix` — `CMD_RUN_CLI_COMMAND` (66) with th
 answered by `RESP_CODE_CLI_REPLY` (29) with the reply line; MeshCore
 `examples/companion_radio/MyMesh.cpp` and `src/helpers/CommonGpsPrefs.cpp`, companion protocol 14
 and later (`Wire.CliProtocolVersion`; an older firmware is not asked). `GnssFixReply` parses the
-five lines the firmware can print and nothing else, and `CompanionClockRules.FixOf` makes the
-value (one shape since P5-02: `true`, `false` or `null`; the agent's file keeps the word
-`unknown` until the agent reads `null`, P5-05):
+lines the firmware can print and nothing else — the earlier fix in both its spellings, `> Fix
+<age> ago` (the code) and `> Last fix <age> ago` (the firmware's documentation), each by its
+exact prefix (P5-17) — and `CompanionClockRules.FixOf` and `ReasonOf` make the two values (one
+shape since P5-02: `true`, `false` or `null`; `companion-clock.json` is the same object and says
+`null` too since P5-17):
 
-| the firmware says | `gnssFix` |
-| --- | --- |
-| `> Fix (7 sat): …` — a fix now, reported for 10 s or more (`RadioOptions.GnssFixSettle`) | `true` |
-| `> Fix (7 sat): …` — a fix now, first seen less than 10 s ago | `null` |
-| `> Fix 12m ago (6 sat)…`, `> No fix…`, `Error, gps provider not found` | `false` |
-| `Unknown command`, `ERR`, no answer, or a protocol below 14 (asked once per link at most) | `null` |
+| the firmware says | `gnssFix` | `gnssFixReason` |
+| --- | --- | --- |
+| `> Fix (7 sat): …` — a fix now, reported for 10 s or more (`RadioOptions.GnssFixSettle`) | `true` | `fix` |
+| `> Fix (7 sat): …` — a fix now, first seen less than 10 s ago | `null` | `fix` |
+| `> Fix 12m ago (6 sat), acq 45s: …`, `> Last fix … acq …`, `> No fix, acq 12m` — the receiver is running | `false` | `searching` |
+| `> Fix 12m ago (6 sat): …`, `> Last fix 12m ago …`, `> No fix` — the receiver is not running | `false` | `receiver_off` |
+| `Error, gps provider not found` | `false` | `no_receiver` |
+| `Unknown command`, `ERR`, no answer, or a protocol below 14 (asked once per link at most) | `null` | `not_reported` |
+
+`gnssFixReason` is in `RadioState.companionClock` and, merged in by `BoxStatusReader`, in
+`BoxStatus.time` (null there without a reading). The hub changes no setting on a radio: it does
+not send `gps on` (`docs/open-questions.md` 4.11).
 
 The ten seconds are the firmware's: it writes GNSS time into its clock once the fix has been
 valid for three of its one-second ticks, so a fix seen for the first time may sit beside a clock
@@ -277,8 +285,8 @@ clock that is not synchronised is never pushed into a companion, whose firmware 
 clock forward. The companion's GNSS must be switched on for any of this (`gps on`, kept in its
 preferences; the firmware's default is off) — `docs/box-hardware.md`.
 
-The fake companion answers the question from protocol 14: `--gnss fix | earlier | never | absent
-| unknown` at start, `gnss <state>` on stdin and the control port; its default is `unknown`
+The fake companion answers the question from protocol 14: `--gnss fix | earlier | last |
+searching | off | absent | unknown` at start, `gnss <state>` on stdin and the control port; its default is `unknown`
 (protocol 7), a firmware that reports nothing.
 
 The hub's own `clockTrust` on every entry it writes is `HostClock.ClockTrust`: `ntp` while the
@@ -413,7 +421,10 @@ past it; the same content again is `known` and keeps its stamp), the client's ow
 ignored and logged at Debug, and a hub session's push and a peer pull keep the stamp the other
 hub gave. Open invitation codes are capped (`Limits.OpenInvitationsPerDevice` 3,
 `OpenInvitationsPerAssociation` 10; the next mint is 429 `invitations_paused` with `Retry-After`
-until the oldest expires or is used). Every journal object is validated against
+until the oldest expires or is used; one `invitations_paused` audit row with the device when the
+pause begins, `Invitations.CapPauseBegins`, none per refusal — P5-17). The per-device request
+limit is the contract's number: `Limits.RequestsPerDevice`, 1200 a minute, and a test holds the
+two equal. Every journal object is validated against
 `contract/journal.schema.json` before its statement runs; every API shape against
 `sync-api.openapi.yaml`.
 

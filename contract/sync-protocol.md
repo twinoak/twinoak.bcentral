@@ -66,7 +66,9 @@ of two proofs to `POST /auth/enroll`:
    one device and ten in the association at any moment; the next mint is refused 429
    `invitations_paused` with `Retry-After` — the seconds until the first of the counting codes
    expires (the later of the two when both caps are met). A code stops counting when it is
-   used, killed or expired. Six digits against five guesses a code is only as good as the
+   used, killed or expired. The audit gets **one** `invitations_paused` row when such a pause
+   begins — the device that hit the cap in `deviceId` — and none for the refusals that
+   follow in the same pause (P5-17). Six digits against five guesses a code is only as good as the
    number of codes open at once, and nobody at a table needs more than three. A code is for
    a **newcomer** unless the voucher minted it **for a device** (`forDeviceId`, P5-10 —
    "Signatures" below, key rotation): only such a code lets an enrolled device back in under
@@ -288,7 +290,12 @@ every implementation signs the same bytes:
   of who pushes (`not_your_device`, `device_revoked`, `hub_only`): an entry that claims another
   device's id and carries a signature that device never made is `bad_signature`, whoever
   pushes it; a relayed entry with the right device's own signature is still `not_your_device`
-  from a staff session. The flag is switched by the hub's CLI and by nothing else —
+  from a staff session. **`known` comes before all of it** (P5-17): an entry the hub already
+  holds — the same `id` and the same content, signature included — is counted `known` and
+  judged no further, whatever has happened to the key since. A device that pushes its whole
+  journal again after a key's `validUntil` has passed gets `known`, not a list of
+  `key_rotated`; an entry with a held id and other content is a new version and is judged
+  like any other. The flag is switched by the hub's CLI and by nothing else —
   `bcentral signatures off` (and `on`), P5-10; there is no route — and off lets unsigned
   entries through; a signature that is there must verify whatever the flag says. The flag is
   association data and travels with the password hashes (`POST /sync/association`), so a box
@@ -665,11 +672,11 @@ that clock (`CMD_GET_DEVICE_TIME`, whole seconds). The chain from there:
 
 - The **hub** reads the companion's clock on connect and every 60 s against its own, and shows
   the latest reading as `RadioState.companionClock` (`epochSeconds`, `sampledAt`, `offsetMs`,
-  `gnssFix`). `gnssFix` is `true`, `false` or `null` (not known) — the same three values in
-  `RadioState.companionClock` and in `BoxStatus.time` (P5-02; the first said the word `unknown`
-  before). On a box it also writes the reading to the file the agent reads
-  (`/data/hub/companion-clock.json`; that file is the hub's and the agent's own and still
-  spells "not known" as the word `unknown` until the agent reads `null`, P5-05). The hub sets the companion's clock from
+  `gnssFix`, `gnssFixReason`). `gnssFix` is `true`, `false` or `null` (not known) — the same
+  three values in `RadioState.companionClock` and in `BoxStatus.time` (P5-02; the first said
+  the word `unknown` before). On a box it also writes the reading to the file the agent reads
+  (`/data/hub/companion-clock.json`): the same object, `"gnssFix": null` when the fix is not
+  known (P5-17 — the hub writes the word `unknown` nowhere any more). The hub sets the companion's clock from
   the box only while the companion reports no GNSS fix **and** the box's own clock is
   NTP-synchronised; a companion with a fix is left alone.
 - **`gnssFix` is the firmware's word (P5-06).** Before each reading of the clock the hub asks
@@ -679,7 +686,16 @@ that clock (`CMD_GET_DEVICE_TIME`, whole seconds). The chain from there:
   three seconds after the fix; before that the clock that was read may not be GNSS time);
   "no fix", "a fix earlier" and "no receiver" are `false`; a firmware that does not answer —
   an older build, or one without the gps commands — leaves it `null`, and is not asked again
-  on that link.
+  on that link. The earlier-fix line is read in both spellings, `> Fix <age> ago` (what the
+  firmware prints) and `> Last fix <age> ago` (what its documentation says).
+- **`gnssFixReason` says why (P5-17)**, in `RadioState.companionClock` and, put there by the
+  hub, in `BoxStatus.time`: `fix` (a fix now, settled or not), `searching` (no fix, the
+  receiver is running — the reply carries `acq`), `receiver_off` (no fix, the receiver is not
+  running: off, the firmware's default, or asleep between periodic acquisitions),
+  `no_receiver`, `not_reported` (a firmware that does not answer). **The hub changes no
+  setting on a radio and does not send `gps on`** (`docs/open-questions.md` 4.11): a radio
+  whose receiver is off is switched on by whoever builds the kit, and until then the box
+  says `receiver_off` instead of an unexplained "no fix".
 - The **box agent** hands every new reading to `chrony` through a `SOCK` reference clock
   (`refid GNSS`) when `gnssFix` is `true` — whatever the box's own clock says, so a box whose
   RTC battery is dead steps to the companion's time (`makestep`) — and never when it is
@@ -719,7 +735,7 @@ YAML; `message` is English for logs; `details` carries the facts (`bytes` and `m
 | 409 | the state does not allow it (`transmitting`, `delivered_is_final`, `wrong_status`, `already_queued`, `not_queued`, `recipient_has_no_radio`, `contact_not_loadable`, `incident_closed`, `already_paired`, `association_mismatch`, `not_initiator`, `sync_running`, `apply_running`, `renewal_running`, `update_running`, `operation_open`, `cannot_install`, `no_stick`, `no_backup_key`, `backup_running`, `stick_refused`, `takeover_refused`) |
 | 410 | a code that was used or has expired |
 | 413 | the body is too large: 1 MiB on `/sync/entries`, 16 KiB elsewhere |
-| 429 | a rate limit, with `Retry-After`: `rate_limited` (per device, per IP), `locked_out` (failed logins), `invitations_paused` (ten wrong guesses, or the cap on open codes: three per device, ten per association) |
+| 429 | a rate limit, with `Retry-After`: `rate_limited` (per IP, and per device: 1200 requests a minute for one device session, P5-17), `locked_out` (failed logins), `invitations_paused` (ten wrong guesses, or the cap on open codes: three per device, ten per association) |
 | 501 | a box route on a hub that is not a box (`not_a_box`) |
 | 502 | the peer did not answer or answered nonsense (`peer_unreachable`) |
 | 503 | the route is not served in setup mode (`setup_mode`); no radio on this hub (`no_radio_here`, with the url of the hub that has one — relaying is phase 5); the box has no uplink for its releases (`no_uplink`); the store is unavailable |

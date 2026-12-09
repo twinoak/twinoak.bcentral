@@ -212,6 +212,79 @@ public sealed class StoreTests : IDisposable
         Assert.Equal("2026-10-28T19:00:00.0000000Z", Timestamps.Sortable("2026-10-28T21:00:00+02:00"));
     }
 
+    // P5-17 (P5-09 saw `UNIQUE constraint failed: schema_migrations.version` once, from the
+    // container's health check a second after the first start): eight openers of one brand-new
+    // store leave a barrier together — half of them open the store as the hub does, half run
+    // `bcentral identity`, the health check's command — fifty rounds, each on a new file. None
+    // may fail, every one must read the same hub identity and the same association, and the
+    // migrations are recorded once.
+    public const int RaceRounds = 50;
+    public const int RaceOpeners = 8;
+
+    [Fact]
+    public void Eight_openers_of_a_brand_new_store_at_the_same_instant_all_open_it_fifty_rounds()
+    {
+        for (var round = 0; round < RaceRounds; round++)
+        {
+            var directory = Path.Combine(temp.Directory, "race-" + round.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            using var barrier = new Barrier(RaceOpeners);
+            var failures = new System.Collections.Concurrent.ConcurrentBag<string>();
+            var identities = new System.Collections.Concurrent.ConcurrentBag<string>();
+            var associations = new System.Collections.Concurrent.ConcurrentBag<string>();
+            var threads = new List<Thread>();
+            for (var opener = 0; opener < RaceOpeners; opener++)
+            {
+                var healthCheck = opener % 2 == 1;
+                var thread = new Thread(() =>
+                {
+                    try
+                    {
+                        if (!barrier.SignalAndWait(TimeSpan.FromSeconds(30)))
+                        {
+                            failures.Add("the openers never met at the barrier");
+                            return;
+                        }
+                        if (healthCheck)
+                        {
+                            var stdout = new StringWriter();
+                            var stderr = new StringWriter();
+                            var code = Cli.Run(["identity", "--data", directory, "--contract", Fixtures.ContractDirectory], stdout, stderr, new StringReader(""));
+                            if (code != 0)
+                            {
+                                failures.Add($"identity exited {code}: {stderr}");
+                                return;
+                            }
+                            identities.Add(stdout.ToString().Trim());
+                        }
+                        else
+                        {
+                            var store = SqliteStore.OpenInDirectory(directory, Fixtures.Validator);
+                            identities.Add(store.Identity.DeviceId);
+                            associations.Add(store.HomeAssociationId(null));
+                        }
+                    }
+                    catch (Exception error)
+                    {
+                        failures.Add(error.ToString());
+                    }
+                });
+                threads.Add(thread);
+                thread.Start();
+            }
+            foreach (var thread in threads)
+            {
+                thread.Join();
+            }
+            Assert.True(failures.IsEmpty, $"round {round + 1}: {string.Join(" | ", failures)}");
+            Assert.Equal(RaceOpeners, identities.Count);
+            Assert.True(Ulids.IsValid(Assert.Single(identities.Distinct(StringComparer.Ordinal))), $"round {round + 1}: one hub identity");
+            Assert.Single(associations.Distinct(StringComparer.Ordinal));
+            using var connection = new SqliteConnection($"Data Source={Path.Combine(directory, SqliteStore.FileName)}");
+            connection.Open();
+            Assert.Equal(Migrator.All().Select(migration => migration.Name), Migrator.Applied(connection));
+        }
+    }
+
     private static JsonObject Draft(string type, Action<JsonObject>? more = null)
     {
         var draft = new JsonObject

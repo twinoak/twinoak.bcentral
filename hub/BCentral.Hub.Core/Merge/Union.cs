@@ -183,6 +183,16 @@ public static class Union
                     // The rule reads a validated entry; validate first so it is never handed
                     // something of another shape.
                     writer.Validate(SchemaShape.JournalEntry, entry);
+                    // `known` before the signature (P5-17; P5-10's note): an entry the store
+                    // already holds, id and content alike, is known whatever has happened to
+                    // its key since — a client that pushes its journal again after its old
+                    // key's validUntil is not told key_rotated about entries the hub has. Only
+                    // an entry that is new is judged.
+                    if (writer.HoldsSame(associationId, entry))
+                    {
+                        known++;
+                        continue;
+                    }
                     var reason = ownership(entry);
                     if (reason is not null)
                     {

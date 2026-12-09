@@ -4,24 +4,43 @@ using BCentral.Hub.Core.Radio.Protocol;
 
 namespace BCentral.Hub.Core.Radio;
 
+// The contract's gnssFixReason (P5-17): why gnssFix is what it is, in the firmware's own terms.
+// The hub changes no setting on a radio (docs/open-questions.md 4.11) — it does not send
+// `gps on` — so the least it owes the operator is which of these it is.
+public static class GnssFixReasons
+{
+    // The firmware reports a fix now (gnssFix is true once it has for GnssFixSettle, null before).
+    public const string Fix = "fix";
+    // No fix now, and the receiver is running: it is looking for one.
+    public const string Searching = "searching";
+    // No fix now, and the receiver is not running: switched off (the firmware's default), or
+    // asleep between two periodic acquisitions.
+    public const string ReceiverOff = "receiver_off";
+    // This firmware or board has no GNSS receiver.
+    public const string NoReceiver = "no_receiver";
+    // The firmware says nothing about a fix: it has no `gps fix` command, or it was not asked.
+    public const string NotReported = "not_reported";
+
+    public static readonly IReadOnlyList<string> All = [Fix, Searching, ReceiverOff, NoReceiver, NotReported];
+}
+
 // One reading of the companion's clock against the hub's (contract: CompanionClock, P4-15).
 // CMD_GET_DEVICE_TIME answers whole seconds; the companion's second is taken at its middle
 // (+500 ms) — the same rule as the app's reading of the Date header — so OffsetMs is the best
 // estimate of companion minus hub at SampledAt. MonotonicMs is Stopwatch time at the reading,
 // for ages that must not move when the system clock is stepped. GnssFix is what the firmware
 // said about its GNSS fix at this reading (CompanionClockRules.FixOf): true, false, or null when
-// it said nothing.
-public sealed record CompanionClockSample(uint EpochSeconds, DateTimeOffset SampledAt, long MonotonicMs, bool? GnssFix)
+// it said nothing; GnssFixReason is why (CompanionClockRules.ReasonOf, one of GnssFixReasons).
+public sealed record CompanionClockSample(uint EpochSeconds, DateTimeOffset SampledAt, long MonotonicMs, bool? GnssFix, string GnssFixReason)
 {
-    public const string FixUnknown = "unknown";
-
     public double OffsetMs => EpochSeconds * 1000.0 + 500 - SampledAt.ToUnixTimeMilliseconds();
 
     // The contract's clockDriftSeconds: companion minus hub, whole seconds.
     public int DriftSeconds => (int)Math.Clamp((long)EpochSeconds - SampledAt.ToUnixTimeSeconds(), int.MinValue, int.MaxValue);
 
-    // The contract's CompanionClock: gnssFix is true, false or null — "not known" is null, the
-    // same shape as BoxStatus.time.gnssFix (P5-02; it was the word "unknown" here before).
+    // The contract's CompanionClock: gnssFix is true, false or null — "not known" is null, in
+    // /radio/state and in companion-clock.json alike (P5-17: the file is this object; no word
+    // stands in for null any more).
     public JsonObject ToJson()
     {
         return new JsonObject
@@ -30,21 +49,8 @@ public sealed record CompanionClockSample(uint EpochSeconds, DateTimeOffset Samp
             ["sampledAt"] = Timestamps.Wire(SampledAt),
             ["offsetMs"] = OffsetMs,
             ["gnssFix"] = GnssFix,
+            ["gnssFixReason"] = GnssFixReason,
         };
-    }
-
-    // The reading as the box agent reads it from companion-clock.json. That file is the hub's
-    // and the agent's own, and the agent (box/agent, parse.companion_clock) takes true, false
-    // or the word "unknown" there and refuses anything else, so "not known" keeps its word in
-    // the file until the agent reads null (P5-05).
-    public JsonObject ToAgentFile()
-    {
-        var file = ToJson();
-        if (GnssFix is null)
-        {
-            file["gnssFix"] = FixUnknown;
-        }
-        return file;
     }
 }
 
@@ -77,6 +83,23 @@ public static class CompanionClockRules
             null or GnssFixState.NotReported => null,
             GnssFixState.Current => currentFor is not null && currentFor.Value >= settle ? true : null,
             _ => false,
+        };
+    }
+
+    // CompanionClockSample.GnssFixReason from the same answer (P5-17):
+    //   no answer                                            → not_reported
+    //   no receiver                                          → no_receiver
+    //   a fix now, settled or not                            → fix
+    //   no fix now, `acq` in the line (the receiver runs)    → searching
+    //   no fix now, no `acq` (the receiver does not run)     → receiver_off
+    public static string ReasonOf(GnssFixReply? reply)
+    {
+        return reply?.State switch
+        {
+            null or GnssFixState.NotReported => GnssFixReasons.NotReported,
+            GnssFixState.NoReceiver => GnssFixReasons.NoReceiver,
+            GnssFixState.Current => GnssFixReasons.Fix,
+            _ => reply.Searching ? GnssFixReasons.Searching : GnssFixReasons.ReceiverOff,
         };
     }
 }

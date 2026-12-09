@@ -74,17 +74,26 @@ public sealed partial class SqliteStore
         using var connection = new SqliteConnection(ConnectionString(path));
         connection.Open();
         Migrator.Apply(connection);
+        // The identity is minted once. Two openers of a new store (P5-17) would each mint one
+        // and the later write would win under the first one's feet, so a missing identity is
+        // read again under BEGIN IMMEDIATE and minted there: the second opener finds the first's.
         var deviceId = MetaGet(connection, null, MetaHubDeviceId);
-        if (deviceId is null)
+        var storedKey = MetaGet(connection, null, MetaHubSigningKey);
+        if (deviceId is null || storedKey is null)
         {
-            deviceId = Ulids.New();
-            using var transaction = connection.BeginTransaction();
-            MetaPut(connection, transaction, MetaHubDeviceId, deviceId);
-            MetaPut(connection, transaction, MetaHubDeviceSeq, "0");
+            using var transaction = connection.BeginTransaction(System.Data.IsolationLevel.Serializable, deferred: false);
+            deviceId = MetaGet(connection, transaction, MetaHubDeviceId);
+            if (deviceId is null)
+            {
+                deviceId = Ulids.New();
+                MetaPut(connection, transaction, MetaHubDeviceId, deviceId);
+                MetaPut(connection, transaction, MetaHubDeviceSeq, "0");
+            }
+            var minted = HubKey(connection, transaction);
             transaction.Commit();
+            return new SqliteStore(path, validator, new HubIdentity(deviceId), minted);
         }
-        var hubKey = HubKey(connection);
-        return new SqliteStore(path, validator, new HubIdentity(deviceId), hubKey);
+        return new SqliteStore(path, validator, new HubIdentity(deviceId), new HubKey(Convert.FromBase64String(storedKey)));
     }
 
     // The data directory's store file (BCENTRAL_DATA, /data in the image).
@@ -433,14 +442,50 @@ public sealed partial class SqliteStore
         using var source = Connect();
         using var destination = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = target, Pooling = false }.ToString());
         destination.Open();
-        source.BackupDatabase(destination);
+        CopyInto(source, destination);
         return target;
+    }
+
+    // The backup API's copy, tried again while the store is busy (P5-17). A command waits for a
+    // lock — Microsoft.Data.Sqlite retries it until its timeout — but the backup's step does
+    // not: met by a writer at the wrong moment (a checkpoint, the WAL being recovered) it
+    // answers "database is locked" at once, and a copy taken from a hub in use failed for no
+    // reason a second try would not cure. A step that fails has written nothing anyone reads:
+    // the next one starts the copy over. The wait is the store's own busy timeout.
+    private static void CopyInto(SqliteConnection source, SqliteConnection destination)
+    {
+        const int Busy = 5;
+        const int Locked = 6;
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        for (; ; )
+        {
+            try
+            {
+                source.BackupDatabase(destination);
+                return;
+            }
+            catch (SqliteException error) when (error.SqliteErrorCode is Busy or Locked && started.Elapsed < TimeSpan.FromSeconds(Migrator.BusyTimeoutSeconds))
+            {
+                Thread.Sleep(TimeSpan.FromMilliseconds(25));
+            }
+        }
     }
 
     // The same consistent copy to an exact path (P5-12, the stick backup's `store.sqlite`), and
     // `PRAGMA integrity_check` over the copy before anyone encrypts it: a copy that does not
     // check is deleted and the call throws, so a damaged store is never carried to the stick as
     // a good backup.
+    //
+    // The copy is one file and nothing beside it (P5-17). The backup carries the store's header
+    // with it, and the header says WAL: whoever opened such a copy — the integrity check below,
+    // the agent, a person with sqlite3 — left a `-wal` and a `-shm` next to it, and a reader
+    // that cannot write could not remove them. So the copy is put in rollback-journal mode
+    // before it is closed: a file that needs no companions and gets none. A store restored from
+    // it is put back in WAL by the migrator when the hub opens it.
+    //
+    // The copy is the store as of one moment while others write: the backup reads through the
+    // source connection's snapshot (every page in one step), so it holds everything committed
+    // before the call and nothing half-written after it.
     public void BackupTo(string target)
     {
         target = System.IO.Path.GetFullPath(target);
@@ -453,7 +498,14 @@ public sealed partial class SqliteStore
         using (var destination = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = target, Pooling = false }.ToString()))
         {
             destination.Open();
-            source.BackupDatabase(destination);
+            CopyInto(source, destination);
+            using var mode = destination.CreateCommand();
+            mode.CommandText = "PRAGMA journal_mode = DELETE";
+            var set = Convert.ToString(mode.ExecuteScalar(), CultureInfo.InvariantCulture);
+            if (!string.Equals(set, "delete", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new IOException($"the copy of the store stayed in journal mode {set}");
+            }
         }
         var verdict = IntegrityCheck(target);
         if (verdict != IntegrityOk)
@@ -461,7 +513,17 @@ public sealed partial class SqliteStore
             File.Delete(target);
             throw new IOException($"the copy of the store did not pass integrity_check: {verdict}");
         }
+        foreach (var suffix in BesideAStore)
+        {
+            if (File.Exists(target + suffix))
+            {
+                throw new IOException($"{target + suffix} was left beside the copy");
+            }
+        }
     }
+
+    // What SQLite keeps beside a store in WAL mode (and its rollback journal).
+    public static readonly IReadOnlyList<string> BesideAStore = ["-wal", "-shm", "-journal"];
 
     public const string IntegrityOk = "ok";
 
@@ -602,6 +664,24 @@ public sealed partial class SqliteStore
         public void Validate(SchemaShape shape, JsonObject value)
         {
             store.Validator.Assert(shape, value);
+        }
+
+        // Whether the store already holds this very entry: the same id and the same content,
+        // signature included, compared in canonical form (P5-17). Such an entry is `known`
+        // before anybody judges it — nothing about it can be new, its signature least of all.
+        public bool HoldsSame(string associationId, JsonObject entry)
+        {
+            var id = Fields.String(entry, "id");
+            if (id is null || !Ulids.IsValid(id))
+            {
+                return false;
+            }
+            var held = QueryOne(connection, transaction, Sql.EntryById, p =>
+            {
+                Tenant(p, associationId);
+                p.AddWithValue("@id", id);
+            });
+            return held is not null && Merge.Jcs.Serialize(held) == Merge.Jcs.Serialize(entry);
         }
 
         // Appends one entry as it is: ids, deviceSeq and timestamps are kept, nothing is

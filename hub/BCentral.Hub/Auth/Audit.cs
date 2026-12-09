@@ -32,6 +32,11 @@ public static class AuditEvents
 
     // The detail of an invitation minted for a device (P5-10): "for device <deviceId>".
     public const string ForDevice = "for device ";
+    // The two details of invitations_paused: ten wrong guesses in the association (no device:
+    // nobody is logged in when a code is guessed), and a cap on open codes (P5-17: one row when
+    // the pause begins, with the device that hit it).
+    public const string TenWrongGuesses = "ten wrong guesses";
+    public const string OpenCodesAtTheCap = "open invitation codes at the cap";
 }
 
 public sealed class Audit

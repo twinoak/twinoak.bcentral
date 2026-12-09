@@ -23,6 +23,8 @@ public sealed class Invitations
     private readonly TimeSpan staffLifetime;
     private readonly object gate = new();
     private DateTimeOffset? pausedUntil;
+    // The devices a cap is refusing now, and until when (CapPauseBegins).
+    private readonly Dictionary<string, DateTimeOffset> cappedUntil = new(StringComparer.Ordinal);
 
     public Invitations(SqliteStore store, TimeProvider clock, RateLimits limits, HubOptions options)
     {
@@ -80,10 +82,33 @@ public sealed class Invitations
         return Math.Max(1, (int)Math.Ceiling((until.Value - now).TotalSeconds));
     }
 
+    // Whether this refusal is the one a cap's pause begins with (P5-17, open-questions 4.7): the
+    // audit gets one row per pause, naming the device that hit the cap, not one per refused
+    // request. A device's pause lasts until the moment the refusal named, and is over as soon as
+    // the device mints again. Kept in memory: a hub that restarts in the middle of a pause
+    // writes the row once more, which says no more than the truth.
+    public bool CapPauseBegins(string voucherDeviceId, int cappedForSeconds)
+    {
+        var now = clock.GetUtcNow();
+        lock (gate)
+        {
+            if (cappedUntil.TryGetValue(voucherDeviceId, out var until) && until > now)
+            {
+                return false;
+            }
+            cappedUntil[voucherDeviceId] = now + TimeSpan.FromSeconds(cappedForSeconds);
+            return true;
+        }
+    }
+
     // `forDeviceId`: the device the voucher picked from the devices list (P5-10) — the code then
     // lets that device back in under its id with a new key, and no other code does.
     public (string Code, DateTimeOffset ExpiresAt) MintStaff(string associationId, string voucherDeviceId, string? forDeviceId = null)
     {
+        lock (gate)
+        {
+            cappedUntil.Remove(voucherDeviceId);
+        }
         var now = clock.GetUtcNow();
         var expiresAt = now + staffLifetime;
         var open = store.RecentInvitations(now).Where(i => !i.Used && !i.Dead && i.ExpiresAt > now).Select(i => i.Code).ToHashSet(StringComparer.Ordinal);
@@ -175,7 +200,7 @@ public sealed class Invitations
         foreach (var associationId in store.RecentInvitations(now).Select(i => i.AssociationId).Distinct(StringComparer.Ordinal))
         {
             store.KillOpenInvitations(associationId);
-            store.AppendAudit(associationId, AuditEvents.InvitationsPaused, now, detail: "ten wrong guesses");
+            store.AppendAudit(associationId, AuditEvents.InvitationsPaused, now, detail: AuditEvents.TenWrongGuesses);
         }
         limits.Clear(GuessKey);
         return Outcome.Paused;
