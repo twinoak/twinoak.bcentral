@@ -1,0 +1,35 @@
+BSS 00:c0:ca:11:22:33(on wlan-up)
+	TSF: 81234567890 usec (0d, 22:33:54)
+	freq: 5180
+	beacon interval: 100 TUs
+	capability: ESS Privacy SpectrumMgmt (0x0111)
+	signal: -21.00 dBm
+	last seen: 120 ms ago
+	SSID: BCentral-GVF
+	Supported rates: 6.0* 9.0 12.0* 18.0 24.0* 36.0 48.0 54.0
+	DS Parameter set: channel 36
+	RSN:	 * Version: 1
+		 * Group cipher: CCMP
+		 * Pairwise ciphers: CCMP
+		 * Authentication suites: PSK
+		 * Capabilities: 16-PTKSA-RC 1-GTKSA-RC (0x000c)
+BSS 11:22:33:44:55:66(on wlan-up) -- associated
+	TSF: 5123456789012 usec (59d, 07:10:56)
+	freq: 5500
+	beacon interval: 100 TUs
+	capability: ESS Privacy (0x0011)
+	signal: -58.00 dBm
+	last seen: 0 ms ago
+	SSID: Hjemmenet
+	RSN:	 * Version: 1
+		 * Group cipher: CCMP
+		 * Pairwise ciphers: CCMP
+		 * Authentication suites: PSK
+BSS aa:bb:cc:dd:ee:ff(on wlan-up)
+	TSF: 912345678 usec (0d, 00:15:12)
+	freq: 2412
+	beacon interval: 100 TUs
+	capability: ESS Privacy ShortSlotTime (0x0411)
+	signal: -80.00 dBm
+	last seen: 2310 ms ago
+	SSID: Nabo

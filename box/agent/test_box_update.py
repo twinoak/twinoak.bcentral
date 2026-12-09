@@ -77,6 +77,55 @@ class Contract(unittest.TestCase):
         self.assertEqual(enum("BoxUpdateStatus", "state"), sorted(update.STATES))
         self.assertEqual(enum("BoxRelease", "state"), sorted(update.RELEASE_STATES))
 
+    def test_the_reason_codes_are_the_contracts_and_every_one_has_a_step_and_a_sentence(self):
+        # P5-19: one table here, one enum in the contract.
+        block = self.schema("UpdateReasonCode")
+        listed = re.search(r"      enum:\n((?:        - [a-z_]+\n)+)", block)
+        self.assertIsNotNone(listed)
+        codes = [line.strip()[2:] for line in listed.group(1).splitlines()]
+        self.assertEqual(codes, list(update.REASON_CODES), "the same codes in the same order")
+        self.assertEqual(len(codes), len(set(codes)))
+        for code, (step, words) in update.REASONS.items():
+            self.assertRegex(code, r"^[a-z][a-z0-9_]{2,40}$")
+            self.assertTrue(step and words, code)
+            self.assertIn(f"`{code}`", block, f"{code} is explained in the contract")
+        for name in ("BoxUpdateStatus", "BoxRelease", "BoxUpdateOutcome"):
+            self.assertIn('$ref: "#/components/schemas/UpdateReasonCode"', self.schema(name), name)
+        for code in update.TRIAL_CODES + update.RELEASE_REASON_CODES + tuple(update.REQUEST_ERRORS):
+            self.assertIn(code, update.REASONS)
+        # The hub's error codes for a refused request: the route's two, and what the hub turns
+        # into its own 400 and 404.
+        with open(CONTRACT, encoding="utf-8") as f:
+            yaml = f.read()
+        for error in ("cannot_install", "update_running"):
+            self.assertIn(f"`{error}`", yaml)
+        self.assertEqual({"bad_request", "update_running", "not_found"}, set(update.REQUEST_ERRORS.values()))
+
+    def test_no_refusal_or_failure_is_said_without_the_table(self):
+        # Every UpdateError names a code of the table; none is raised with words alone.
+        with open(os.path.join(HERE, "box_update.py"), encoding="utf-8") as f:
+            source = f.read()
+        raised = re.findall(r"UpdateError\(\s*([^,)]+)", source.split("class UpdateError", 1)[1])
+        self.assertGreater(len(raised), 20)
+        used = set()
+        for first in raised:
+            literal = re.fullmatch(r'"([a-z_]+)"', first.strip())
+            self.assertIsNotNone(literal, f"UpdateError({first}…: a code of REASONS, written out")
+            self.assertIn(literal.group(1), update.REASONS)
+            used.add(literal.group(1))
+        said = used | set(re.findall(r'(?:refuse|sentence)\("([a-z_]+)"', source)) | set(update.TRIAL_CODES) | set(update.RELEASE_REASON_CODES)
+        self.assertEqual(set(update.REASON_CODES), said, "nothing is in the table that the code cannot say")
+
+    def test_the_commit_unit_says_the_tables_sentences_and_codes(self):
+        with open(os.path.join(REPO, "box", "bin", "box-update-commit"), encoding="utf-8") as f:
+            script = f.read()
+        for code in ("trial_hub_unhealthy", "trial_agent_silent", "trial_radio_silent"):
+            words = update.sentence(code)
+            self.assertIn(words + '"\n', script, f"missing() says the sentence of {code}")
+            self.assertRegex(script, rf'\n\t(?:"{re.escape(words)}"\*|\*)\) echo {code} ;;\n', code)
+        self.assertIn("failureCode: $code", script)
+        self.assertEqual(sorted(re.findall(r"echo (trial_[a-z_]+)", script)), sorted(set(update.TRIAL_CODES) - {"trial_not_started"}))
+
     def test_the_default_repository_and_the_signing_workflow_exist(self):
         self.assertIn(f"default: {update.DEFAULT_REPOSITORY}", self.schema("UpdateRepository"))
         workflow = os.path.join(REPO, ".github", "workflows", update.RELEASE_WORKFLOW)
@@ -298,8 +347,48 @@ class Signer(unittest.TestCase):
             blob = os.path.join(tmp, "b.tar")
             with open(blob, "wb") as f:
                 f.write(b"x")
-            self.assertEqual((False, "the signature bundle is missing"), update.verify_blob(system, "cosign", blob, blob + ".sigstore.json", "i", "r", "f"))
+            self.assertEqual((False, "the signature bundle is missing", None), update.verify_blob(system, "cosign", blob, blob + ".sigstore.json", "i", "r", "f"))
             self.assertEqual([], system.commands)
+
+    # cosign 3.1.5 with no route to Sigstore, as it printed in the check container (P5-19).
+    NO_TRUST_ROOT = (
+        'Error: setting trusted material: getting trusted root from TUF for new bundle verification: error getting live trusted root: '
+        'failed to create TUF client failed to load metadata: tuf refresh failed: Get "https://tuf-repo-cdn.sigstore.dev/15.root.json": '
+        'dial tcp: lookup tuf-repo-cdn.sigstore.dev on 192.168.65.7:53: dial udp 192.168.65.7:53: connect: network is unreachable\n'
+        'error during command execution: setting trusted material: getting trusted root from TUF for new bundle verification: error getting live trusted root: '
+        'failed to create TUF client failed to load metadata: tuf refresh failed: Get "https://tuf-repo-cdn.sigstore.dev/15.root.json": '
+        'dial tcp: lookup tuf-repo-cdn.sigstore.dev on 192.168.65.7:53: dial udp 192.168.65.7:53: connect: network is unreachable\n')
+
+    def test_a_trust_root_that_cannot_be_fetched_is_told_from_a_signature_that_does_not_verify(self):
+        self.assertEqual("tuf-repo-cdn.sigstore.dev", update.trust_root_host(self.NO_TRUST_ROOT))
+        # A mirror the box was pointed at is named as cosign named it.
+        self.assertEqual("tuf.example.dk", update.trust_root_host(self.NO_TRUST_ROOT.replace("tuf-repo-cdn.sigstore.dev", "TUF.example.dk")))
+        # No address in the error: the default mirror.
+        self.assertEqual(update.TUF_HOST, update.trust_root_host("Error: getting trusted root from TUF: context deadline exceeded"))
+        # A signature cosign judged and refused is not the network's.
+        for judged in ("Error: none of the expected identities matched what was in the certificate, got subjects [https://github.com/x/y/.github/workflows/release.yml@refs/tags/v1.1.0]",
+                       "Error: failed to verify signature: invalid signature when validating ASN.1 encoded signature",
+                       "Error: bundle does not contain an inclusion proof", ""):
+            self.assertIsNone(update.trust_root_host(judged), judged)
+
+    def test_verify_blob_names_the_host_when_cosign_could_not_reach_the_trust_root(self):
+        system = FakeSystem()
+        with tempfile.TemporaryDirectory() as tmp:
+            blob = os.path.join(tmp, "b.tar")
+            for path in (blob, blob + ".sigstore.json"):
+                with open(path, "wb") as f:
+                    f.write(b"x")
+            argv = update.cosign_argv("cosign", blob, blob + ".sigstore.json", "i", "r", "f")
+            system.respond(argv, "", code=1, err=self.NO_TRUST_ROOT)
+            ok, why, host = update.verify_blob(system, "cosign", blob, blob + ".sigstore.json", "i", "r", "f")
+            self.assertEqual((False, "tuf-repo-cdn.sigstore.dev"), (ok, host))
+            self.assertIn("getting trusted root from TUF", why)
+            error = update.UpdateError("trust_root_unreachable", host=host, why=why[:300])
+            self.assertEqual(("trust_root_unreachable", "signature"), (error.code, error.step))
+            self.assertTrue(error.message.startswith("Sigstore's root of trust could not be fetched from tuf-repo-cdn.sigstore.dev; the signature was not checked: "), error.message)
+            system.respond(argv, "", code=1, err="Error: none of the expected identities matched what was in the certificate")
+            self.assertEqual((False, "Error: none of the expected identities matched what was in the certificate", None),
+                             update.verify_blob(system, "cosign", blob, blob + ".sigstore.json", "i", "r", "f"))
 
 
 @unittest.skipUnless(COSIGN, "cosign is not installed (box/check.sh runs these in its container, where it is)")
@@ -322,7 +411,22 @@ class Verifier(unittest.TestCase):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def verify(self, blob=None, bundle=None, identity=VECTOR_IDENTITY, repository=VECTOR_REPOSITORY, ref=VECTOR_REF):
-        return update.verify_blob(agent.System(), COSIGN, blob or self.blob, bundle or self.bundle, identity, repository, ref, self.tuf)
+        ok, why, host = update.verify_blob(agent.System(), COSIGN, blob or self.blob, bundle or self.bundle, identity, repository, ref, self.tuf)
+        self.assertIsNone(host, f"cosign judged the signature; it was not the trust root that failed ({why})")
+        return ok, why
+
+    def test_a_trust_root_that_cannot_be_fetched_is_its_own_failure_and_names_the_host(self):
+        # P5-19: the real cosign with its road to Sigstore closed (a proxy nobody listens on) and
+        # no root kept from before: it never judges the signature, and the host is in its error.
+        class NoRoad(agent.System):
+            def run(self, argv, **options):
+                return super().run(["env", "HTTPS_PROXY=http://127.0.0.1:9", "https_proxy=http://127.0.0.1:9"] + list(argv), **options)
+
+        empty = os.path.join(self.tmp, "tuf-empty")
+        os.makedirs(empty)
+        ok, why, host = update.verify_blob(NoRoad(), COSIGN, self.blob, self.bundle, VECTOR_IDENTITY, VECTOR_REPOSITORY, VECTOR_REF, empty)
+        self.assertFalse(ok)
+        self.assertEqual(update.TUF_HOST, host, why)
 
     def test_the_signed_blob_verifies(self):
         self.assertEqual((True, ""), self.verify())
@@ -556,7 +660,7 @@ class AgentSide(unittest.TestCase):
     def test_an_install_request_for_a_newer_release_starts_the_installer(self):
         self.updates.start()
         answer = self.ask("v1.1.0")
-        self.assertEqual({"requestId": "r1", "accepted": True, "code": None, "reason": None, "at": parse.iso(NOW)}, answer)
+        self.assertEqual({"requestId": "r1", "accepted": True, "code": None, "reasonCode": None, "reason": None, "at": parse.iso(NOW)}, answer)
         self.assertEqual(1, self.started("box-update.service"))
         self.assertEqual({"tag": "v1.1.0", "requestId": "r1", "at": parse.iso(NOW)}, json.loads(self.system.files[self.paths.request]))
         self.assertEqual(0o600, self.system.modes[self.paths.request])
@@ -635,7 +739,141 @@ class AgentSide(unittest.TestCase):
     def test_a_trial_that_never_reached_its_commit_unit_is_reported_too(self):
         self.system.files[self.paths.state] = json.dumps({"tag": "v1.1.0", "version": "1.1.0", "fromVersion": "1.0.0", "fromSlot": "a", "toSlot": "b", "at": parse.iso(NOW - 400)})
         self.updates.start()
-        self.assertEqual("v1.1.0 did not come up; still on v1.0.0", self.published()["last"]["message"])
+        last = self.published()["last"]
+        self.assertEqual("v1.1.0 did not come up; still on v1.0.0 (the new slot never reached its health check)", last["message"])
+        self.assertEqual("trial_not_started", last["reasonCode"])
+
+    # --- reasons as codes and the update's record (P5-19) ---------------------------------------
+
+    ADMIN = "01JEFG0000000000000000ADMN"
+    REQUEST = "01JEFG00000000000000000REQ"
+
+    def record(self):
+        return json.loads(self.system.files[self.paths.record])
+
+    def test_every_refusal_carries_its_reason_code_beside_the_hubs_error_code(self):
+        self.updates.start()
+        for tag, code, reason_code in (("v9.9.9", "not_found", "not_in_list"), ("v1.0.0", "cannot_install", "already_installed"), ("v1.1.0; reboot", "bad_request", "not_a_tag")):
+            answer = self.ask(tag)
+            self.assertEqual((False, code, reason_code), (answer["accepted"], answer["code"], answer["reasonCode"]), tag)
+        self.system.respond([SLOT, "other"], "", code=1, err="box-slot: the root is not a slot")
+        answer = self.ask("v1.1.0")
+        self.assertEqual(("cannot_install", "no_second_slot", update.sentence("no_second_slot")), (answer["code"], answer["reasonCode"], answer["reason"]))
+        self.system.respond([SLOT, "other"], "b\n")
+        self.updates.schema_reader = lambda path: 6
+        answer = self.ask("v1.1.0")
+        self.assertEqual(("cannot_install", "schema_older"), (answer["code"], answer["reasonCode"]))
+        self.updates.schema_reader = lambda path: 5
+        # Nothing was refused into a record: no update began.
+        self.assertNotIn(self.paths.record, self.system.files)
+        self.assertNotIn(self.paths.record_published, self.system.files)
+        self.ask("v1.1.0")
+        answer = self.ask("v1.2.0-rc.1", "r2")
+        self.assertEqual(("update_running", "update_running"), (answer["code"], answer["reasonCode"]))
+
+    def test_an_accepted_install_begins_the_record_the_hub_reads(self):
+        self.updates.start()
+        self.system.files[self.paths.install_flag] = json.dumps({"requestId": self.REQUEST, "tag": "v1.1.0", "deviceId": self.ADMIN})
+        self.updates.tick(NOW)
+        expected = {"id": self.REQUEST, "tag": "v1.1.0", "fromVersion": "1.0.0", "toVersion": "1.1.0", "deviceId": self.ADMIN, "state": "started",
+                    "reasonCode": None, "startedAt": parse.iso(NOW), "endedAt": None}
+        self.assertEqual(expected, self.record())
+        self.assertEqual(expected, json.loads(self.system.files[self.paths.record_published]), "where the hub's container reads it")
+        self.assertEqual(0o644, self.system.modes[self.paths.record_published])
+        # The request file the installer reads is as it was: the record is its own file.
+        self.assertEqual({"tag": "v1.1.0", "requestId": self.REQUEST, "at": parse.iso(NOW)}, json.loads(self.system.files[self.paths.request]))
+
+    def test_a_request_without_an_id_or_a_device_gets_an_id_made_here_and_no_device(self):
+        self.updates.start()
+        self.system.files[self.paths.install_flag] = json.dumps({"requestId": "r1", "tag": "v1.1.0", "deviceId": "the admin; rm -rf"})
+        self.updates.tick(NOW)
+        record = self.record()
+        self.assertRegex(record["id"], update.ULID_PATTERN)
+        self.assertIsNone(record["deviceId"])
+        self.assertNotEqual(update.new_id(NOW), update.new_id(NOW))
+        self.assertEqual(update.new_id(NOW)[:10], update.new_id(NOW)[:10], "the time is the id's first ten characters")
+        self.assertLess(update.new_id(NOW), update.new_id(NOW + 1))
+
+    def begun(self, **over) -> None:
+        record = {"id": self.REQUEST, "tag": "v1.1.0", "fromVersion": "1.0.0", "toVersion": "1.1.0", "deviceId": self.ADMIN, "state": "started",
+                  "reasonCode": None, "startedAt": parse.iso(NOW - 400), "endedAt": None}
+        record.update(over)
+        self.system.files[self.paths.record] = json.dumps(record)
+
+    def test_a_trial_that_was_not_kept_ends_the_record_rolled_back_with_the_commit_units_code(self):
+        self.begun()
+        self.system.files[self.paths.state] = json.dumps({"tag": "v1.1.0", "version": "1.1.0", "fromVersion": "1.0.0", "fromSlot": "a", "toSlot": "b", "at": parse.iso(NOW - 400),
+                                                           "failure": "the agent has written no status since the boot; the radio is plugged in and the hub has not connected to it",
+                                                           "failureCode": "trial_agent_silent", "failedAt": parse.iso(NOW - 60)})
+        self.updates.start()
+        last = self.published()["last"]
+        self.assertEqual(("failed", "trial_agent_silent"), (last["result"], last["reasonCode"]))
+        self.assertEqual("trial_agent_silent", self.updates.block(NOW)["reasonCode"])
+        record = self.record()
+        self.assertEqual(("rolled_back", "trial_agent_silent", parse.iso(NOW)), (record["state"], record["reasonCode"], record["endedAt"]))
+        self.assertEqual(record, json.loads(self.system.files[self.paths.record_published]))
+        # Settled again (the agent restarts): the record is as it was.
+        self.system.time = NOW + 50
+        self.updates.start()
+        self.assertEqual(record, self.record())
+
+    def test_a_commit_unit_from_before_the_codes_is_read_by_its_words(self):
+        # A rollback to a release older than P5-19 and forward again: words, no code.
+        for failure, code in ((update.sentence("trial_hub_unhealthy") + "; " + update.sentence("trial_agent_silent"), "trial_hub_unhealthy"),
+                              (update.sentence("trial_radio_silent"), "trial_radio_silent"), ("something nobody wrote down", None)):
+            self.begun()
+            self.system.files[self.paths.state] = json.dumps({"tag": "v1.1.0", "version": "1.1.0", "fromVersion": "1.0.0", "fromSlot": "a", "toSlot": "b",
+                                                               "at": parse.iso(NOW - 400), "failure": failure, "failedAt": parse.iso(NOW - 60)})
+            self.updates.start()
+            self.assertEqual(code, self.published()["last"]["reasonCode"], failure)
+            self.assertEqual(("rolled_back", code), (self.record()["state"], self.record()["reasonCode"]))
+            self.assertIn(failure, self.published()["last"]["message"])
+
+    def test_a_trial_that_was_kept_ends_the_record_committed_whoever_finds_it(self):
+        # The agent finds the committed slot before the commit unit wrote.
+        self.begun()
+        self.system.files[self.paths.image_env] = "BOX_IMAGE_VERSION=1.1.0\n"
+        self.system.respond([SLOT, "current"], "b\n")
+        self.system.respond([SLOT, "default"], "b\n")
+        self.system.files[self.paths.state] = json.dumps({"tag": "v1.1.0", "version": "1.1.0", "fromVersion": "1.0.0", "fromSlot": "a", "toSlot": "b", "at": parse.iso(NOW - 60)})
+        self.updates.start()
+        self.assertEqual(("committed", None), (self.record()["state"], self.record()["reasonCode"]))
+        self.assertIsNone(self.published()["last"]["reasonCode"])
+        self.assertEqual("committed", json.loads(self.system.files[self.paths.record_published])["state"])
+
+    def test_the_commit_units_own_end_of_the_record_is_published_at_the_next_tick(self):
+        self.begun()
+        self.system.files[self.paths.image_env] = "BOX_IMAGE_VERSION=1.1.0\n"
+        self.system.respond([SLOT, "current"], "b\n")
+        self.system.files[self.paths.state] = json.dumps({"tag": "v1.1.0", "version": "1.1.0", "fromVersion": "1.0.0", "fromSlot": "a", "toSlot": "b", "at": parse.iso(NOW - 60)})
+        self.updates.start()
+        self.assertEqual("started", json.loads(self.system.files[self.paths.record_published])["state"], "the new slot's agent publishes what the old slot began")
+        # box-update-commit: last.json, the record, the state file gone.
+        self.system.time = NOW + 30
+        del self.system.files[self.paths.state]
+        self.system.write_text(self.paths.last, json.dumps({"tag": "v1.1.0", "version": "1.1.0", "fromVersion": "1.0.0", "slot": "b", "result": "installed", "message": None, "reasonCode": None, "at": parse.iso(NOW + 30)}), 0o644)
+        self.begun(state="committed", endedAt=parse.iso(NOW + 30))
+        self.system.write_text(self.paths.record, self.system.files[self.paths.record], 0o644)
+        self.assertTrue(self.updates.tick(NOW + 30))
+        self.assertEqual("committed", json.loads(self.system.files[self.paths.record_published])["state"])
+
+    def test_an_install_cut_off_ends_the_record_as_interrupted_and_a_record_of_another_update_stays(self):
+        self.begun()
+        self.system.files[self.paths.progress] = json.dumps({"state": "writing", "tag": "v1.1.0", "progress": {"doneBytes": 5, "totalBytes": 10}, "message": None})
+        self.updates.start()
+        self.assertEqual("interrupted", self.published()["last"]["reasonCode"])
+        self.assertEqual(("rolled_back", "interrupted"), (self.record()["state"], self.record()["reasonCode"]))
+        # Another tag's outcome does not end this record; an ended record is not ended again.
+        self.begun()
+        self.updates.record("v1.2.0-rc.1", "1.0.0", "failed", "x", "download_failed")
+        self.assertEqual("started", self.record()["state"])
+        self.begun(state="committed", endedAt=parse.iso(NOW - 10))
+        self.updates.record("v1.1.0", "1.0.0", "failed", "x", "download_failed")
+        self.assertEqual(("committed", None), (self.record()["state"], self.record()["reasonCode"]))
+        # A file that is not a record is none.
+        for junk in ("not json", json.dumps({"id": "r1", "state": "started"}), json.dumps({"id": self.REQUEST, "state": "writing"}), json.dumps([1])):
+            self.system.files[self.paths.record] = junk
+            self.assertIsNone(self.updates.read_record(), junk)
 
     def test_a_trial_under_way_is_left_to_the_commit_unit(self):
         self.system.files[self.paths.image_env] = "BOX_IMAGE_VERSION=1.1.0\n"
@@ -1049,6 +1287,10 @@ class Install(unittest.TestCase):
             self.assertEqual(b"\xee" * (256 * 1024), self.device(self.boot_dev))
             self.assertEqual(b"\xee" * (512 * 1024), self.device(self.root_dev))
         self.assertEqual("failed", json.loads(self.device(self.paths.updates))["last"]["result"], "published for the portal")
+        # P5-19: the reason is a code of the table too, of this step, in the outcome and the status.
+        self.assertIn(last["reasonCode"], update.REASONS, last)
+        self.assertEqual(step, update.REASONS[last["reasonCode"]][0])
+        self.assertEqual(last["reasonCode"], self.box.progress()["reasonCode"])
 
     def test_every_step_in_order_then_the_reboot_into_the_trial(self):
         self.assertEqual(0, self.install())
@@ -1106,8 +1348,34 @@ class Install(unittest.TestCase):
         self.system.on(["env"], lambda argv: agent.Result(1, "", "Error: none of the expected identities matched what was in the certificate\nmain.go:74: error during command execution"))
         self.assertEqual(1, self.install())
         self.assert_refused("signature", "none of the expected identities matched")
+        self.assertEqual("signature_invalid", self.last()["reasonCode"])
         self.assertEqual([], self.ran("mount"))
         self.assertEqual([], self.ran("docker"), "no backup, no reboot: nothing happened")
+
+    def test_a_trust_root_cosign_cannot_fetch_is_its_own_refusal_and_names_the_host(self):
+        # P5-19 (open-questions 4.17): the uplink reaches GitHub and not Sigstore's mirror.
+        self.system.on(["env"], lambda argv: agent.Result(1, "", Signer.NO_TRUST_ROOT))
+        self.assertEqual(1, self.install())
+        self.assert_refused("signature", "Sigstore's root of trust could not be fetched from tuf-repo-cdn.sigstore.dev; the signature was not checked: ")
+        self.assertEqual("trust_root_unreachable", self.last()["reasonCode"])
+        self.assertEqual([], self.ran("mount"))
+        self.assertEqual([], self.ran("docker"))
+
+    def test_a_refused_step_ends_the_updates_record_rolled_back_and_a_reboot_leaves_it_started(self):
+        request = "01JEFG00000000000000000REQ"
+        self.box.begin_record(request, self.TAG, "1.1.0", None, NOW)
+        self.system.free_bytes = 100 * 1024 * 1024
+        self.assertEqual(1, self.install())
+        record = self.box.read_record()
+        self.assertEqual((request, "rolled_back", "no_space"), (record["id"], record["state"], record["reasonCode"]))
+        self.assertEqual(record, self.box.read_json(self.paths.record_published))
+        # The next request: a new record; the install goes through and the trial is the commit unit's.
+        self.system.free_bytes = 10 * 1024 * 1024 * 1024
+        self.box.write_json(self.paths.request, {"tag": self.TAG, "requestId": "r2"})
+        second = self.box.begin_record("01JEFG0000000000000000REQ2", self.TAG, "1.1.0", None, NOW)
+        self.assertEqual(0, self.install())
+        self.assertEqual(dict(second), self.box.read_record())
+        self.assertEqual("started", self.box.read_json(self.paths.record_published)["state"])
 
     def test_cosign_missing_from_the_image_is_a_refusal(self):
         self.system.on(["env"], lambda argv: agent.Result(127, "", "env: 'cosign': No such file or directory"))

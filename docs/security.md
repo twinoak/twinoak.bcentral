@@ -224,6 +224,33 @@ internet hub at the first round, proved once with the old key (`contract/sync-pr
 the table it would still be a second box with the same wifi and certificate until it is
 factory-reset, which the kit card says.
 
+**What a power cut during a takeover leaves (P5-19).** The copy is decrypted, checked and
+rotated in a staging directory on the box's own disk, `/data/.takeover-<stamp>/` (mode 0700,
+root), and switched into place by a list of renames noted in a marker, `/data/.takeover.json`,
+that `box-data` finishes at boot before any other unit reads `/data`. A cut before the marker
+leaves the box as it was, with the staging deleted at the agent's next start; a cut after it
+leaves the restored box. Neither leaves a box that is half one and half the other, and neither
+leaves plaintext anywhere new: the staging and the old content, `/data/.before-takeover-<stamp>/`
+(also 0700), are on the same disk as `/data` itself, hold nothing `/data` did not or will not
+hold, are in no backup (the copy's list names what it takes), and are deleted
+after the restored box's first healthy start. The marker is read as data, not trusted: it may
+name only the paths the switch itself moves, inside `/data`, and anything else in it is
+refused with `/data` left alone — whoever can write that file is root on the box already.
+The backup key is in none of these: the agent holds it in memory for the checks and forgets
+it.
+
+**A stick in a blue port is refused (P5-19).** A stick that runs at SuperSpeed (sysfs `speed`
+5000 or more) is not mounted, not adopted, not written to and not taken over from; the status
+says `refused: superspeed` and the portal says to move it to a black port. The reason is
+availability, not secrecy: USB 3 signalling raises the noise floor at 2.4 GHz where the box's
+fallback wifi and its neighbours live, and a backup must not cost the radio.
+
+**The old box at the table (P5-19).** For 14 days after a takeover the spare scans on its
+uplink adapter every five minutes for an access point with its own network name and another
+address, and warns when it sees one. This is a convenience against a mistake — the dead box
+switched on again — and no defence: an access point with the same name is anyone's to put up,
+so the warning is a reason to look, and it revokes and blocks nothing.
+
 The setup wifi is plain HTTP behind a passphrase that is printed and documented, so the backup
 key does not cross it in the clear: the browser encrypts it with `age` (typage, which needs no
 `SubtleCrypto`) to a one-time recipient the agent mints for that takeover; the agent decrypts

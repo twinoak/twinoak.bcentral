@@ -287,6 +287,11 @@
             <p class="msg msg-warn" role="status" data-takeover-offer="no-stick">
               <Icon name="warning" />{t("box.takeover.noStick")}
             </p>
+          {:else if offer.stick.state === "refused"}
+            <!-- P5-19: the stick is in a blue port; the box reads nothing from it there. -->
+            <p class="msg msg-warn" role="status" data-takeover-offer="refused">
+              <Icon name="warning" />{t("box.backups.state.refused")}
+            </p>
           {:else if offer.stick.state === "unusable"}
             <p class="msg msg-warn" role="status" data-takeover-offer="unusable">
               <Icon name="warning" />{t(

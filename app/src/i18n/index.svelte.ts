@@ -66,3 +66,14 @@ export function t(key: string, params?: Params): string {
     return value === undefined ? match : String(value);
   });
 }
+
+// Whether a catalog — the current language's or the English one — has a sentence for the key.
+export function hasText(key: string): boolean {
+  return catalogs[current][key] !== undefined || catalogs.en[key] !== undefined;
+}
+
+// The key's sentence when a catalog has one, else `fallback` as it is (P5-19): a code the box
+// sends that this app has no words for is shown in the box's own words, never as a key.
+export function tOr(key: string, fallback: string, params?: Params): string {
+  return hasText(key) ? t(key, params) : fallback;
+}

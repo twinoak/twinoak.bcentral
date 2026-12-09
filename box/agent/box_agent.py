@@ -352,7 +352,20 @@ class Agent:
             system, log=self.log,
             mode=lambda: self.env(MODE_ENV).get("BOX_MODE", "setup"),
             presence_open=lambda now: self.presence(now)["open"],
-            apply_restored=lambda: self.apply(self.read_json(APPLIED_JSON), "takeover"))
+            apply_restored=lambda: self.apply(self.read_json(APPLIED_JSON), "takeover"),
+            wifi=self.own_wifi)
+
+    def own_wifi(self) -> tuple | None:
+        """For the watch for the old box after a takeover (P5-19, box_backup.py): the uplink's wifi
+        adapter, this box's own network name and its own access point's address. None when there
+        is no configuration or no such adapter."""
+        if self.applied is None:
+            return None
+        interface = self.wifi_uplink_interface()
+        if not self.system.exists(f"{SYS_NET}/{interface}/phy80211"):
+            return None
+        own = (self.system.read_text(f"{SYS_NET}/{render.AP_INTERFACE}/address") or "").strip().lower()
+        return interface, self.applied["wifi"]["ssid"], {own} if own else set()
 
     # --- files ---------------------------------------------------------------------------------
 
@@ -1153,7 +1166,13 @@ class Agent:
     # --- the loop ------------------------------------------------------------------------------
 
     def start(self) -> None:
-        """What a boot does: re-apply the configuration last applied, then report."""
+        """What a boot does: re-apply the configuration last applied, then report. Before that, a
+        takeover that was cut off is settled (P5-19): finished when its switch had begun, called
+        failed when it had not — so what is applied next is one box's configuration, never half."""
+        try:
+            self.backups.resume(apply=False)
+        except Exception as error:  # a takeover's leftovers never keep the agent from starting
+            self.log(f"backups: an interrupted takeover was not settled: {error}")
         applied = self.read_json(APPLIED_JSON)
         if applied is not None:
             self.apply(applied, "boot")

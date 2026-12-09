@@ -15,6 +15,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tarfile
 import tempfile
 import types
@@ -71,6 +72,10 @@ class DiskSystem(agent.System):
         self.on_unmount = None
         self.on_hub = None
         self.hub_dir = hub_dir
+        # box-hub.service as `systemctl is-active` says it, and `iw dev <adapter> scan`'s answer
+        # (None: the adapter is busy).
+        self.hub_active = True
+        self.scan = ""
         # What the fake hub says the journal holds, and what it writes into a copy.
         self.info = {"associationId": ASSOCIATION, "hubId": OLD_HUB, "schemaVersion": KNOWN_SCHEMA, "hubVersion": "1.4.0", "entries": 412, "incidents": 3, "register": 27,
                      "devices": [{"deviceId": OLD_HUB, "maxSeq": 12}, {"deviceId": "01JE000000000000000000DEV1", "maxSeq": 400}], "marker": "a" * 64}
@@ -114,6 +119,10 @@ class DiskSystem(agent.System):
             return result
         if argv[0] == "sync":
             return super().run(argv, timeout) if self.real_mount else ok
+        if argv[:3] == ["systemctl", "is-active", "--quiet"]:
+            return ok if self.hub_active else agent.Result(3, "", "")
+        if argv[:2] == ["iw", "dev"]:
+            return agent.Result(0, self.scan, "") if self.scan is not None else agent.Result(240, "", "command failed: Device or resource busy (-16)")
         if argv[:5] == ["docker", "exec", backup.HUB_CONTAINER, "dotnet", "bcentral.dll"]:
             if self.on_hub is not None:
                 self.on_hub(argv[5:])
@@ -179,7 +188,10 @@ class Rig:
         test.addCleanup(shutil.rmtree, self.root, True)
         self.data = os.path.join(self.root, "data")
         self.stick = os.path.join(self.root, "stick")
-        self.paths = backup.Paths(data=self.data, hub=os.path.join(self.data, "hub"), run=os.path.join(self.root, "run"), lib=os.path.join(self.root, "lib"), mount=self.stick)
+        self.sys = os.path.join(self.root, "sys")
+        self.paths = backup.Paths(data=self.data, hub=os.path.join(self.data, "hub"), run=os.path.join(self.root, "run"), lib=os.path.join(self.root, "lib"), mount=self.stick,
+                                  sys_block=os.path.join(self.sys, "block"))
+        self.set_speed("480")
         for folder in (self.paths.hub, os.path.join(self.data, "box"), self.paths.run, self.stick):
             os.makedirs(folder)
         self.system = DiskSystem(self.paths.hub)
@@ -205,6 +217,21 @@ class Rig:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
+
+    def set_speed(self, speed: str | None, disk: str = "sda") -> None:
+        """sysfs as the kernel lays it out for a USB disk: /sys/block/<disk> is a link into the
+        device tree, and the USB device four directories up has the `speed` file (Mbit/s): 480
+        in a black port, 5000 or 10000 in a blue one. None: no `speed` anywhere above the disk."""
+        shutil.rmtree(self.sys, ignore_errors=True)
+        device = os.path.join(self.sys, "devices", "platform", "xhci-hcd.0", "usb2", "2-1")
+        block = os.path.join(device, "2-1:1.0", "host0", "target0:0:0", "0:0:0:0", "block", disk)
+        os.makedirs(block)
+        os.makedirs(os.path.join(self.sys, "block"))
+        os.symlink(os.path.relpath(block, os.path.join(self.sys, "block")), os.path.join(self.sys, "block", disk))
+        if speed is not None:
+            self.write(os.path.join(device, "speed"), speed + "\n")
+            # What the port could do says nothing about what the stick does.
+            self.write(os.path.join(device, "version"), " 3.20\n")
 
     def adopt(self, association: str = ASSOCIATION, box: str = "gvf", known: bool = True) -> None:
         self.write(os.path.join(self.stick, backup.STICK_DIR, backup.STICK_JSON),
@@ -280,7 +307,14 @@ class Contract(unittest.TestCase):
         self.assertEqual(self.enum("BackupReason"), sorted(backup.REASONS))
         self.assertEqual(self.enum("BackupOutcome", "result"), sorted(backup.RESULTS))
         self.assertEqual(self.enum("BackupStick", "state"), sorted(backup.STICK_STATES))
-        self.assertEqual(self.enum("BackupStick", "reason"), ["filesystem", "partitions", "unreadable"])
+        self.assertEqual(self.enum("BackupStick", "reason"), sorted(backup.STICK_REASONS))
+        # P5-19: `refused: superspeed` in the status, and the address of the old box's access point.
+        self.assertIn("enum: [superspeed, null]", self.schema("BackupStatus"))
+        match = re.search(r'pattern: ("(?:[^"\\]|\\.)*")', self.schema("Bssid"))
+        self.assertEqual(json.loads(match.group(1)), backup.BSSID_PATTERN)
+        for name in ("BackupStatus", "TakeoverStatus"):
+            self.assertIn("oldBoxSeenAt:", self.schema(name))
+            self.assertIn("oldBoxBssid:", self.schema(name))
         self.assertIn("enum: [" + ", ".join(backup.TAKEOVER_STATES) + "]", self.schema("BackupStatus"))
         for name, pattern in (("BackupCopyId", backup.COPY_ID_PATTERN), ("AgeRecipient", config.PATTERNS["AgeRecipient"])):
             match = re.search(r'pattern: ("(?:[^"\\]|\\.)*")', self.schema(name))
@@ -398,7 +432,7 @@ class Stick(unittest.TestCase):
     def test_a_usb_disk_with_one_fat_or_exfat_partition_is_a_usable_stick(self):
         for fstype in ("vfat", "exfat"):
             volume = backup.find_stick(lsblk(fstype))
-            self.assertEqual({"device": "/dev/sda1", "uuid": UUID, "label": "BACKUP", "filesystem": fstype, "sizeBytes": 31913934848, "reason": None}, volume)
+            self.assertEqual({"device": "/dev/sda1", "uuid": UUID, "label": "BACKUP", "filesystem": fstype, "sizeBytes": 31913934848, "reason": None, "disk": "sda"}, volume)
 
     def test_what_is_not_usable_says_why_and_the_boxs_own_disk_is_never_the_stick(self):
         self.assertEqual("filesystem", backup.find_stick(lsblk("ext4"))["reason"])
@@ -750,12 +784,36 @@ class Agent(unittest.TestCase):
         side = self.backups(rig)
         rig.system.blockdevices = lsblk(tran="nvme")
         block = side.block(NOW)
-        self.assertEqual({"present": False, "known": True, "label": None, "freeBytes": None}, block["stick"])
+        self.assertEqual({"present": False, "known": True, "label": None, "freeBytes": None, "refused": None}, block["stick"])
         self.assertEqual((None, None, 0, False), (block["last"], block["newestGoodAt"], block["copies"], block["running"]))
         self.assertNotIn("takeover", block)
         # With the fake system of the agent's own tests: no lsblk at all is no stick.
         fake = FakeSystem()
-        self.assertEqual({"present": False, "known": False, "label": None, "freeBytes": None}, backup.Backups(fake).block(NOW)["stick"])
+        self.assertEqual({"present": False, "known": False, "label": None, "freeBytes": None, "refused": None}, backup.Backups(fake).block(NOW)["stick"])
+
+    def test_the_agent_settles_a_takeover_before_it_applies_anything_at_start(self):
+        # P5-19: what is applied at a start is one box's configuration, never half of each.
+        fake = FakeSystem()
+        fake.files[agent.APPLIED_JSON] = json.dumps(EXAMPLE)
+        said = []
+        box = agent.Agent(fake, log=said.append)
+        order = []
+        real_apply = box.apply
+        box.backups.resume = lambda apply: order.append(("resume", apply)) or False
+        box.apply = lambda doc, why: order.append(("apply", why)) or real_apply(doc, why)
+        box.start()
+        self.assertEqual([("resume", False), ("apply", "boot")], order[:2])
+        # What a takeover left never keeps the agent from starting.
+        fake = FakeSystem()
+        box = agent.Agent(fake, log=said.append)
+
+        def broken(apply):
+            raise OSError("Input/output error")
+
+        box.backups.resume = broken
+        box.start()
+        self.assertIn("backups: an interrupted takeover was not settled: Input/output error", said)
+        self.assertIn(agent.STATUS_JSON, fake.files)
 
     def test_the_agent_carries_the_backups_through_its_own_loop(self):
         fake = FakeSystem()
@@ -1004,6 +1062,663 @@ class Takeover(unittest.TestCase):
             answer = self.ask(rig, side, copy, base64.b64encode(b"age-encryption.org/v1\nnot-real").decode("ascii"))
             self.assertFalse(answer["accepted"])
             self.assertTrue(answer["reason"].startswith(why), answer["reason"])
+
+
+# --- a stick at SuperSpeed (P5-19) --------------------------------------------------------------------
+
+
+class Speed(unittest.TestCase):
+    def backups(self, rig: Rig, mode: str = "operational", presence: bool = False) -> backup.Backups:
+        return backup.Backups(rig.system, rig.paths, log=rig.lines.append, mode=lambda: mode, presence_open=lambda now: presence)
+
+    def mounts(self, rig: Rig) -> list:
+        return [c for c in rig.system.commands if c[0] in ("mount", "umount")]
+
+    def recipient(self) -> str:
+        """A key pair made for this test: the tests that write a copy encrypt for real."""
+        if not AGE:
+            self.skipTest("age is not installed (box/check.sh runs these in its container)")
+        keys = tempfile.mkdtemp(prefix="bcentral-keys-")
+        self.addCleanup(shutil.rmtree, keys, True)
+        return keygen(os.path.join(keys, "not-real-backup-key.txt"))
+
+    def test_the_speed_is_the_usb_devices_above_the_disk_in_sysfs(self):
+        rig = Rig(self, "age1" + "q" * 58)
+        for text, speed in (("480", 480), ("5000", 5000), ("10000", 10000), ("20000", 20000), ("12", 12), ("1.5", 1), (None, None), ("unknown", None), ("", None)):
+            rig.set_speed(text)
+            self.assertEqual(speed, backup.usb_speed("sda", rig.paths.sys_block), repr(text))
+        # A disk sysfs does not have, and a name that is no disk's.
+        self.assertIsNone(backup.usb_speed("sdb", rig.paths.sys_block))
+        self.assertIsNone(backup.usb_speed("../../../etc", rig.paths.sys_block))
+        self.assertEqual(5000, backup.SUPERSPEED_MBPS)
+
+    def test_a_stick_at_480_is_fine_and_nothing_is_said_about_its_speed(self):
+        rig = Rig(self, self.recipient(), adopted=False)
+        side = self.backups(rig)
+        side.start()
+        self.assertEqual(("new", None), (load(rig.paths.backups)["stick"]["state"], load(rig.paths.backups)["stick"]["reason"]))
+        self.assertIsNone(side.block(NOW)["stick"]["refused"])
+        rig.write(rig.paths.stick_flag, json.dumps({"requestId": "r", "action": "use"}))
+        side.tick(NOW + 5)
+        self.assertTrue(load(rig.paths.stick_result)["accepted"])
+        self.assertEqual("ok", rig.run()["result"])
+        self.assertEqual([], [line for line in rig.lines if "speed" in line.lower()])
+
+    def test_a_new_stick_at_superspeed_is_refused_not_adopted_and_nothing_is_written(self):
+        for speed in ("5000", "10000"):
+            rig = Rig(self, "age1" + "q" * 58, adopted=False)
+            rig.set_speed(speed)
+            before = rig.tree(rig.stick)
+            side = self.backups(rig)
+            side.start()
+            stick = load(rig.paths.backups)["stick"]
+            self.assertEqual(("refused", "superspeed", "BACKUP", None, None), (stick["state"], stick["reason"], stick["label"], stick["freeBytes"], stick["boxName"]), speed)
+            status = side.block(NOW)["stick"]
+            self.assertEqual({"present": False, "known": False, "label": "BACKUP", "freeBytes": None, "refused": "superspeed"}, status)
+            rig.write(rig.paths.stick_flag, json.dumps({"requestId": "r", "action": "use"}))
+            side.tick(NOW + 5)
+            answer = load(rig.paths.stick_result)
+            self.assertEqual((False, "stick_refused"), (answer["accepted"], answer["code"]))
+            self.assertEqual("the stick is not used: it is in a blue (USB 3) port and runs at SuperSpeed, which disturbs the radios; move it to a black port; nothing was written to it", answer["reason"])
+            # Not adopted, never mounted — not even read-only — and not a byte on it changed.
+            self.assertFalse(os.path.exists(rig.paths.known))
+            self.assertFalse(os.path.exists(rig.paths.seen))
+            self.assertEqual([], self.mounts(rig), speed)
+            self.assertEqual(before, rig.tree(rig.stick))
+            # A run (the timer's) writes nothing either, and says why.
+            outcome = rig.run()
+            self.assertEqual("no_stick", outcome["result"])
+            self.assertTrue(outcome["message"].startswith("refused: superspeed"), outcome["message"])
+            self.assertEqual(before, rig.tree(rig.stick))
+            self.assertEqual([], self.mounts(rig))
+
+    def test_the_boxs_own_stick_moved_to_a_blue_port_is_refused_until_it_is_moved_back(self):
+        rig = Rig(self, self.recipient())
+        self.assertEqual("ok", rig.run()["result"])
+        copies = rig.copies()
+        side = self.backups(rig)
+        side.start()
+        self.assertEqual("adopted", load(rig.paths.backups)["stick"]["state"])
+        self.assertTrue(side.block(NOW)["stick"]["present"])
+
+        rig.set_speed("5000")
+        rig.system.commands.clear()
+        before = rig.tree(rig.stick)
+        rig.system.time += 3600
+        rig.system.info = dict(rig.system.info, marker="b" * 64)
+        outcome = rig.run()
+        self.assertEqual(("no_stick", None), (outcome["result"], outcome["copy"]))
+        self.assertEqual("refused: superspeed — the stick is not used: it is in a blue (USB 3) port and runs at SuperSpeed, which disturbs the radios; move it to a black port; nothing was written",
+                         outcome["message"])
+        self.assertEqual("no_stick", rig.run("manual")["result"], "asked for by hand: refused the same")
+        self.assertEqual(before, rig.tree(rig.stick))
+        self.assertEqual([], self.mounts(rig))
+        self.assertEqual(copies, rig.copies())
+        # The portal: refused, the box still knows its stick, and the status says both.
+        side.tick(rig.system.time)
+        listing = load(rig.paths.backups)
+        self.assertEqual(("refused", "superspeed", True), (listing["stick"]["state"], listing["stick"]["reason"], listing["known"]))
+        status = side.block(rig.system.time)["stick"]
+        self.assertEqual((False, True, "superspeed"), (status["present"], status["known"], status["refused"]))
+
+        # Back in a black port: the copy that was due is written.
+        rig.set_speed("480")
+        outcome = rig.run()
+        self.assertEqual(("ok", "activity"), (outcome["result"], outcome["reason"]), outcome)
+        side.tick(rig.system.time + 5)
+        self.assertEqual("adopted", load(rig.paths.backups)["stick"]["state"])
+        self.assertIsNone(side.block(rig.system.time + 5)["stick"]["refused"])
+
+    def test_superspeed_is_said_before_any_other_reason(self):
+        # An ext4 stick in a blue port: moving it comes first, the box has not looked further.
+        rig = Rig(self, "age1" + "q" * 58, adopted=False)
+        rig.system.blockdevices = lsblk("ext4")
+        rig.set_speed("5000")
+        stick = self.backups(rig).listing(NOW)["stick"]
+        self.assertEqual(("refused", "superspeed"), (stick["state"], stick["reason"]))
+        rig.set_speed("480")
+        stick = self.backups(rig).listing(NOW)["stick"]
+        self.assertEqual(("unusable", "filesystem"), (stick["state"], stick["reason"]))
+
+    def test_a_speed_that_cannot_be_read_is_logged_once_and_the_stick_is_used(self):
+        rig = Rig(self, self.recipient(), adopted=False)
+        rig.set_speed(None)
+        side = self.backups(rig)
+        side.start()
+        for seconds in range(2, 40, 2):
+            side.tick(NOW + seconds)
+        said = [line for line in rig.lines if "speed" in line]
+        self.assertEqual([f"the USB speed of the stick (sda) is not known: no `speed` above {rig.paths.sys_block}/sda; it is used all the same"], said)
+        self.assertEqual("new", load(rig.paths.backups)["stick"]["state"])
+        rig.write(rig.paths.stick_flag, json.dumps({"requestId": "r", "action": "use"}))
+        side.tick(NOW + 60)
+        self.assertTrue(load(rig.paths.stick_result)["accepted"])
+        # The unit's run is another process: it says it once of its own, and copies.
+        lines_before = len(rig.lines)
+        self.assertEqual("ok", rig.run()["result"])
+        self.assertEqual(1, len([line for line in rig.lines[lines_before:] if "speed" in line]))
+
+    @unittest.skipUnless(AGE, "age is not installed (box/check.sh runs these in its container)")
+    def test_a_takeover_is_not_read_from_a_stick_at_superspeed(self):
+        keys = tempfile.mkdtemp(prefix="bcentral-keys-")
+        self.addCleanup(shutil.rmtree, keys, True)
+        identity = os.path.join(keys, "not-real-backup-key.txt")
+        dead = Rig(self, keygen(identity))
+        copy = dead.run()["copy"]
+        rig = Rig(self, adopted=False, configured=False)
+        shutil.rmtree(rig.stick)
+        shutil.copytree(dead.stick, rig.stick)
+        rig.set_speed("10000")
+        side = self.backups(rig, mode="setup", presence=True)
+        rig.write(rig.paths.offer_flag, "01JE000000000000000000FFER\n")
+        side.tick(NOW)
+        offer = load(rig.paths.offer)
+        self.assertEqual(("refused", "superspeed", []), (offer["stick"]["state"], offer["stick"]["reason"], offer["copies"]))
+        self.assertIsNotNone(offer["recipient"])
+        with open(identity, "rb") as f:
+            cipher = subprocess.run(["age", "--encrypt", "--recipient", offer["recipient"]], input=f.read(), check=True, capture_output=True).stdout
+        before = rig.data_tree()
+        rig.write(rig.paths.takeover_flag, json.dumps({"requestId": "r", "copy": copy, "boxName": "gvf", "encryptedKey": base64.b64encode(cipher).decode("ascii")}))
+        side.tick(NOW + 5)
+        answer = load(rig.paths.takeover_result)
+        self.assertEqual((False, "takeover_refused"), (answer["accepted"], answer["code"]))
+        self.assertEqual("the stick: it is in a blue (USB 3) port and runs at SuperSpeed, which disturbs the radios; move it to a black port and start again; nothing was written", answer["reason"])
+        self.assertEqual(before, rig.data_tree())
+        self.assertEqual([], self.mounts(rig))
+        for path in (rig.paths.offer_identity, rig.paths.takeover_key, rig.paths.takeover_cipher):
+            self.assertFalse(os.path.exists(path), path)
+
+
+# --- the takeover's switch, stopped after every step (P5-19) ------------------------------------------
+
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+RESTORED_FILES = ("hub/box.json", "box/applied.json", "box/agent.env", "box.env", "cert/fullchain.pem", "cert/privkey.pem", "lego/accounts/account.json", "ssh/authorized_keys")
+AS_IT_WAS = "as it was: in setup mode, /data byte for byte what it held, nothing staged left"
+RESTORED = "fully restored: every file of the copy, the store with the rotated identity, no marker"
+
+
+@unittest.skipUnless(AGE and hasattr(os, "fork"), "needs age and fork (box/check.sh runs these in its container)")
+class Switch(unittest.TestCase):
+    """A takeover stopped at every point there is — after the staging, after the hub was stopped,
+    after the marker, after each single rename of the list, after the marker was removed — by
+    ending the process there with no goodbye, as a pulled plug leaves nobody to tidy up. Then the
+    box starts again: box-data's `box-backup takeover-finish`, then the agent. Every time the box
+    is one of two things and never anything between."""
+
+    setUpClass = Takeover.__dict__["setUpClass"]
+    tearDownClass = Takeover.__dict__["tearDownClass"]
+    dead_box_stick = Takeover.dead_box_stick
+    spare = Takeover.spare
+    offer = Takeover.offer
+    encrypted_key = Takeover.encrypted_key
+    ask = Takeover.ask
+
+    def begin(self, dead: Rig, copy: str) -> tuple:
+        """A spare box with the copy checked and accepted: its next tick restores."""
+        rig, side = self.spare(dead)
+        offer = self.offer(rig, side)
+        before = rig.data_tree()
+        answer = self.ask(rig, side, copy, self.encrypted_key(offer["recipient"]))
+        self.assertTrue(answer["accepted"], answer)
+        # Step 1 changed nothing but its own scratch directory, where the checked copy lies open.
+        self.assertEqual(before, {name: data for name, data in rig.data_tree().items() if not name.startswith("hub/takeover-scratch/")})
+        return rig, side, before
+
+    def cut(self, work, stop: str) -> int:
+        """`work(checkpoint)` in a child process that ends at the checkpoint named `stop`
+        (os._exit: no handler, no cleanup, nothing flushed by Python). 77: it was stopped there;
+        0: it ran to its end and the point never came."""
+        sys.stdout.flush()
+        sys.stderr.flush()
+        pid = os.fork()
+        if pid == 0:
+            code = 99
+            try:
+                def checkpoint(name: str) -> None:
+                    if name == stop:
+                        os._exit(77)
+
+                work(checkpoint)
+                code = 0
+            except BaseException:  # noqa: B902 — the child must never return into the test runner
+                import traceback
+                traceback.print_exc()
+            finally:
+                os._exit(code)
+        return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+
+    def restore_until(self, rig: Rig, side, stop: str) -> int:
+        def work(checkpoint) -> None:
+            side.on_checkpoint = checkpoint
+            side.tick(rig.system.time + 2)
+
+        return self.cut(work, stop)
+
+    def finisher(self, rig: Rig):
+        """What box-data runs at boot when it finds the marker (box/bin/box-data)."""
+        return subprocess.run([sys.executable, os.path.join(HERE, "box-backup"), "takeover-finish", "--data", rig.data], capture_output=True, text=True, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+
+    def agent_again(self, rig: Rig, mode: str = "setup"):
+        """A new agent process over the same /data: it looks at what a takeover left before it
+        applies anything, then ticks."""
+        rig.system.commands.clear()
+        rig.applied = []
+        side = backup.Backups(rig.system, rig.paths, log=rig.lines.append, mode=lambda: mode, presence_open=lambda now: True, apply_restored=lambda: rig.applied.append(True))
+        side.resume(apply=False)
+        side.start()
+        side.tick(rig.system.time + 10)
+        return side
+
+    def state_of(self, rig: Rig, dead: Rig, before: dict) -> str:
+        """Which of the two the box is — and the test fails here when it is neither."""
+        mine = rig.tree(rig.data)
+        marker = ".takeover.json" in mine
+        staged = sorted({name.split("/")[0] for name in mine if name.startswith(backup.STAGED_PREFIX) and name.split("/")[0] != ".takeover.json"})
+        scratch = [name for name in mine if name.startswith("hub/takeover-scratch/")]
+        self.assertFalse(marker, "a marker is left: the switch was not finished")
+        self.assertEqual([], scratch, "the checked copy's plain files are left in the scratch directory")
+        meta = DiskSystem.meta(rig.paths.store)
+        if meta["hub.deviceId"] == NEW_HUB:
+            dead_files = dead.tree(dead.data)
+            for name in RESTORED_FILES:
+                self.assertEqual(dead_files[name], mine.get(name), f"{name} is not the copy's")
+            self.assertEqual((ASSOCIATION, backup.iso(NOW)), (meta["association"], meta["takeover.backupAt"]))
+            self.assertEqual(b"not-real host key of the spare\n", mine["ssh/host/ssh_host_ed25519_key"], "the spare keeps its own host key")
+            self.assertEqual((UUID, "gvf"), (load(rig.paths.known)["uuid"], load(rig.paths.known)["boxName"]))
+            self.assertEqual("done", load(rig.paths.takeover)["state"])
+            self.assertNotIn("hub/bcentral.sqlite-wal", mine)
+            self.assertNotIn("box/backup-state.json", mine)
+            # Nothing of the staging is left to move: what is there is empty directories.
+            self.assertEqual([], [name for name in mine if name.startswith(backup.STAGED_PREFIX)], "a staged file was not moved in")
+            return RESTORED
+        # Not restored: then nothing at all may have changed.
+        self.assertEqual("01JE00000000000000000SPARE", meta["hub.deviceId"])
+        self.assertEqual(before, rig.data_tree(), "neither restored nor as it was")
+        self.assertEqual([], staged)
+        self.assertEqual([], backup.leftovers(rig.data), "staging is left behind")
+        self.assertFalse(os.path.exists(rig.paths.applied), "still in setup mode: no configuration")
+        note = load(rig.paths.takeover)
+        self.assertEqual("failed", note["state"])
+        self.assertIn("this box is as it was", note["message"])
+        return AS_IT_WAS
+
+    def stops(self, dead: Rig, copy: str) -> list:
+        """Every point of a takeover, in its order — from a takeover that ran to its end."""
+        rig, side, _ = self.begin(dead, copy)
+        seen = []
+        side.on_checkpoint = seen.append
+        side.tick(rig.system.time + 2)
+        self.assertEqual(["staged", "hub-stopped", "marker"], seen[:3])
+        self.assertEqual(["marker-removed", "done"], seen[-2:])
+        steps = seen[3:-2]
+        self.assertEqual([f"step-{n}" for n in range(1, len(steps) + 1)], steps)
+        self.assertGreaterEqual(len(steps), 20, "a rename out and a rename in for everything the copy holds")
+        return seen
+
+    def test_stopped_after_every_single_step_the_box_comes_back_restored_or_untouched_never_between(self):
+        dead, copy = self.dead_box_stick()
+        stops = self.stops(dead, copy)
+        table = []
+        for restart in ("boot", "agent"):
+            # Cut off after step 1 (the copy was checked), before the restore began at all.
+            rig, side, before = self.begin(dead, copy)
+            if restart == "boot":
+                self.assertEqual(0, self.finisher(rig).returncode)
+            self.agent_again(rig)
+            self.assertEqual(AS_IT_WAS, self.state_of(rig, dead, before), f"{restart}: after the copy was checked")
+            table.append((restart, "the copy was checked (step 1), before the restore", AS_IT_WAS))
+            for stop in stops:
+                rig, side, before = self.begin(dead, copy)
+                self.assertEqual(77, self.restore_until(rig, side, stop), stop)
+                if stop == "marker":
+                    steps = backup.read_marker(rig.data)["steps"]
+                if restart == "boot":
+                    done = self.finisher(rig)
+                    self.assertEqual(0, done.returncode, done.stderr)
+                    # box-data's finisher alone decides which of the two it is.
+                    marker_was_written = stop not in ("staged", "hub-stopped")
+                    self.assertEqual(marker_was_written and stop not in ("marker-removed", "done"), "the takeover's switch is finished" in done.stdout, f"{stop}: {done.stdout}")
+                    self.assertFalse(os.path.exists(rig.paths.marker))
+                again = self.agent_again(rig)
+                state = self.state_of(rig, dead, before)
+                expected = AS_IT_WAS if stop in ("staged", "hub-stopped") else RESTORED
+                self.assertEqual(expected, state, f"{restart}: stopped after {stop}")
+                table.append((restart, stop, state))
+                starts = [c for c in rig.system.commands if c[:2] == ["systemctl", "start"] and c[-1] == "box-hub.service"]
+                # Whoever was stopped — the box or the agent alone — the hub is started again by
+                # the agent that finds the takeover unsettled, once; a takeover that got to its
+                # end started it itself. (The restored configuration is applied by the agent's
+                # start, which looks at the takeover first: test_box_agent.py.)
+                self.assertEqual(0 if stop == "done" else 1, len(starts), f"{restart}, {stop}: {rig.system.commands}")
+                self.assertEqual([], rig.applied)
+                if state == AS_IT_WAS:
+                    self.assertEqual("failed", again.block(rig.system.time)["takeover"]["state"])
+                else:
+                    self.assertTrue(load(rig.paths.takeover)["settled"], stop)
+                    self.assertEqual("done", again.block(rig.system.time)["takeover"]["state"])
+        if os.environ.get("BOX_TAKEOVER_TABLE"):
+            names = {"staged": "the new content was staged in /data/.takeover-<stamp>/", "hub-stopped": "the hub was stopped", "marker": "the marker was written (no rename yet)",
+                     "marker-removed": "the marker was removed", "done": "the configuration was applied and the hub started"}
+            for step in steps:
+                source, target = (re.sub(r"-[0-9]{8}T[0-9]{6}Z/", "-<stamp>/", step[name]) for name in ("from", "to"))
+                names[f"step-{step['n']}"] = f"step {step['n']}: {'the old' if step['kind'] == 'out' else 'the new'} {source} -> {target}"
+            for restart, stop, state in table:
+                print(f"TAKEOVER | {restart} | {names.get(stop, stop)} | {state}")
+
+    def test_a_second_cut_during_the_finishing_and_a_third_still_end_restored(self):
+        # The power goes again while box-data finishes the list — after every single step of it.
+        dead, copy = self.dead_box_stick()
+        rig, side, before = self.begin(dead, copy)
+        self.assertEqual(77, self.restore_until(rig, side, "marker"))
+        marker = backup.read_marker(rig.data)
+        self.assertEqual(0, marker["done"])
+        count = len(marker["steps"])
+        for n in range(1, count + 1):
+            code = self.cut(lambda checkpoint: backup.finish_switch(rig.data, lambda text: None, checkpoint), f"step-{n}")
+            self.assertEqual(77, code, n)
+            self.assertEqual(n, backup.read_marker(rig.data)["done"], "the marker says what is finished")
+        done = self.finisher(rig)
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertIn(f"the takeover's switch is finished: {count} steps", done.stdout)
+        self.agent_again(rig)
+        self.assertEqual(RESTORED, self.state_of(rig, dead, before))
+        # And once more with nothing to do.
+        self.assertIn("no takeover is under way", self.finisher(rig).stdout)
+
+    def test_a_rename_that_was_done_and_not_yet_noted_is_not_done_twice(self):
+        # The cut falls between a rename and the marker's note of it: the step is run again and
+        # must find its work done — the old file is not moved out a second time over the new one.
+        dead, copy = self.dead_box_stick()
+        rig, side, before = self.begin(dead, copy)
+        self.assertEqual(77, self.restore_until(rig, side, "marker"))
+        marker = backup.read_marker(rig.data)
+        for index, step in enumerate(marker["steps"]):
+            source, target = os.path.join(rig.data, *step["from"].split("/")), os.path.join(rig.data, *step["to"].split("/"))
+            if os.path.lexists(source):
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                os.replace(source, target)
+            # The marker still says `index` steps are finished; the finisher starts at this one.
+            self.assertEqual(index, backup.read_marker(rig.data)["done"])
+            code = self.cut(lambda checkpoint: backup.finish_switch(rig.data, lambda text: None, checkpoint), f"step-{index + 1}")
+            self.assertEqual(77, code)
+        self.assertEqual(0, self.finisher(rig).returncode)
+        self.agent_again(rig)
+        self.assertEqual(RESTORED, self.state_of(rig, dead, before))
+        # What the spare held went aside, whole: its own store, its own box.env.
+        old = backup.leftovers(rig.data)
+        self.assertEqual(1, len([name for name in old if name.startswith(backup.BEFORE_PREFIX)]))
+        aside = rig.tree(os.path.join(rig.data, next(name for name in old if name.startswith(backup.BEFORE_PREFIX))))
+        self.assertEqual(before["box.env"], aside["box.env"])
+        self.assertEqual(before["hub/bcentral.sqlite"], aside["hub/bcentral.sqlite"])
+
+    def test_the_list_and_its_marker(self):
+        dead, copy = self.dead_box_stick()
+        rig, side, _ = self.begin(dead, copy)
+        self.assertEqual(77, self.restore_until(rig, side, "marker"))
+        marker = backup.read_marker(rig.data)
+        stamp = marker["stamp"]
+        self.assertEqual((1, copy, "gvf", 0), (marker["version"], marker["copy"], marker["box"], marker["done"]))
+        self.assertEqual(0o600, os.stat(rig.paths.marker).st_mode & 0o777)
+        steps = marker["steps"]
+        self.assertEqual(list(range(1, len(steps) + 1)), [step["n"] for step in steps])
+        # First what must go with nothing in its place; the store first of the rest; the note
+        # that says "done" last of all.
+        self.assertEqual([("out", name, f".before-takeover-{stamp}/{name}") for name in backup.SWITCH_AWAY], [(s["kind"], s["from"], s["to"]) for s in steps[:3]])
+        self.assertEqual({"n": 4, "kind": "out", "from": "hub/bcentral.sqlite", "to": f".before-takeover-{stamp}/hub/bcentral.sqlite"}, steps[3])
+        self.assertEqual({"n": 5, "kind": "in", "from": f".takeover-{stamp}/hub/bcentral.sqlite", "to": "hub/bcentral.sqlite"}, steps[4])
+        self.assertEqual({"n": len(steps), "kind": "in", "from": f".takeover-{stamp}/box/takeover.json", "to": "box/takeover.json"}, steps[-1])
+        moved_in = [step["to"] for step in steps if step["kind"] == "in"]
+        self.assertEqual([name for name in backup.SWITCH_ORDER if name in moved_in], moved_in)
+        for name in ("hub/box.json", "box/applied.json", "box.env", "cert", "lego", "ssh/authorized_keys", "box/backup-stick.json"):
+            self.assertIn(name, moved_in)
+        self.assertNotIn("ssh/host", " ".join(step["from"] + " " + step["to"] for step in steps), "the spare's host keys are never part of the switch")
+        # Everything is inside /data: one filesystem, every step one rename.
+        for step in steps:
+            for name in (step["from"], step["to"]):
+                self.assertFalse(name.startswith("/") or ".." in name.split("/"), name)
+
+        # A file that is not a marker is not followed — not one rename.
+        tree = rig.tree(rig.data)
+        for junk in ("not json", "[]", json.dumps({"stamp": stamp, "steps": steps}), json.dumps(dict(marker, done=len(steps) + 1)), json.dumps(dict(marker, stamp="../x")),
+                     json.dumps(dict(marker, steps=[{"n": 1, "kind": "out", "from": "ssh/host", "to": f".before-takeover-{stamp}/ssh/host"}])),
+                     json.dumps(dict(marker, steps=[{"n": 1, "kind": "in", "from": f".takeover-{stamp}/../../etc/shadow", "to": "box.env"}])),
+                     json.dumps(dict(marker, steps=[{"n": 1, "kind": "in", "from": "/etc/shadow", "to": "box.env"}])),
+                     json.dumps(dict(marker, steps=[{"n": 1, "kind": "out", "from": "box.env", "to": "../box.env"}])),
+                     json.dumps(dict(marker, steps=[{"n": 1, "kind": "copy", "from": "box.env", "to": f".before-takeover-{stamp}/box.env"}])),
+                     json.dumps(dict(marker, steps=[{"n": 1, "kind": "in", "from": f".takeover-{stamp}/somewhere/else", "to": "somewhere/else"}]))):
+            rig.write(rig.paths.marker, junk)
+            with self.assertRaises(ValueError, msg=junk):
+                backup.read_marker(rig.data)
+            done = self.finisher(rig)
+            self.assertEqual(1, done.returncode, junk)
+            self.assertIn("the takeover's switch was not finished", done.stderr)
+            tree[".takeover.json"] = junk.encode("utf-8")
+            self.assertEqual(tree, rig.tree(rig.data), junk)
+        # The agent says so and goes on; the real marker is finished as ever.
+        self.assertFalse(backup.Backups(rig.system, rig.paths, log=rig.lines.append).resume(apply=False))
+        self.assertIn("the takeover's switch was not finished", rig.lines[-1])
+        rig.write(rig.paths.marker, json.dumps(marker))
+        self.assertEqual(0, self.finisher(rig).returncode)
+
+    def test_a_failure_before_the_marker_leaves_the_box_as_it_was_and_the_takeover_can_be_started_again(self):
+        dead, copy = self.dead_box_stick()
+        rig, side, before = self.begin(dead, copy)
+        real_run = rig.system.run
+
+        def hub_does_not_stop(argv, timeout=20):
+            if argv[:2] == ["systemctl", "stop"]:
+                rig.system.commands.append(list(argv))
+                return agent.Result(1, "", "Job for box-hub.service failed")
+            return real_run(argv, timeout)
+
+        rig.system.run = hub_does_not_stop
+        side.tick(rig.system.time + 2)
+        note = load(rig.paths.takeover)
+        self.assertEqual("failed", note["state"])
+        self.assertEqual("the hub: it did not stop: Job for box-hub.service failed; nothing was switched, this box is as it was", note["message"])
+        self.assertEqual(before, rig.data_tree())
+        self.assertEqual([], backup.leftovers(rig.data))
+        self.assertFalse(os.path.exists(rig.paths.scratch))
+        self.assertEqual(["systemctl", "start", "box-hub.service"], [c for c in rig.system.commands if c[0] == "systemctl"][-1])
+        self.assertEqual([], rig.applied)
+        # Again, from the first screen: it goes through.
+        rig.system.run = real_run
+        offer = self.offer(rig, side)
+        self.assertTrue(self.ask(rig, side, copy, self.encrypted_key(offer["recipient"]))["accepted"])
+        side.tick(rig.system.time + 2)
+        self.assertEqual(RESTORED, self.state_of(rig, dead, before))
+
+    def test_what_the_switch_left_is_deleted_after_the_first_healthy_start(self):
+        dead, copy = self.dead_box_stick()
+        rig, side, before = self.begin(dead, copy)
+        side.tick(rig.system.time + 2)
+        left = backup.leftovers(rig.data)
+        self.assertEqual(2, len(left), left)
+        stamp = load(rig.paths.takeover)["stamp"]
+        self.assertEqual([f".before-takeover-{stamp}", f".takeover-{stamp}"], left)
+        aside = rig.tree(os.path.join(rig.data, left[0]))
+        self.assertEqual(before["hub/bcentral.sqlite"], aside["hub/bcentral.sqlite"], "the spare's own store, kept until the restored box is healthy")
+        if os.name != "nt":
+            self.assertEqual(0o700, os.stat(os.path.join(rig.data, left[0])).st_mode & 0o777)
+
+        # The hub is not up yet, then up on a store that is not the copy's association: kept.
+        rig.system.hub_active = False
+        side.tick(rig.system.time + 60)
+        self.assertEqual(left, backup.leftovers(rig.data))
+        rig.system.hub_active = True
+        side.tick(rig.system.time + 120)
+        self.assertEqual(left, backup.leftovers(rig.data), "the hub names another association than the copy: not healthy")
+        # Asked at most every 30 seconds.
+        asked = len([c for c in rig.system.commands if c[:3] == ["systemctl", "is-active", "--quiet"]])
+        side.tick(rig.system.time + 125)
+        self.assertEqual(asked, len([c for c in rig.system.commands if c[:3] == ["systemctl", "is-active", "--quiet"]]))
+
+        # Healthy: the hub runs and names the copy's association.
+        rig.system.info = dict(rig.system.info, hubId=NEW_HUB, associationId=ASSOCIATION)
+        side.tick(rig.system.time + 180)
+        self.assertEqual([], backup.leftovers(rig.data))
+        self.assertIn(f"the restored box is healthy: deleted what the takeover left (.before-takeover-{stamp}, .takeover-{stamp})", rig.lines)
+        self.assertEqual(RESTORED, self.state_of(rig, dead, before))
+        # The agent that was restarted before that finds them all the same (a new process).
+        os.makedirs(os.path.join(rig.data, f".before-takeover-{stamp}", "hub"))
+        again = backup.Backups(rig.system, rig.paths, log=rig.lines.append)
+        again.tick(rig.system.time + 200)
+        self.assertEqual([], backup.leftovers(rig.data))
+        # A box that never took over deletes nothing that merely has such a name.
+        plain = Rig(self, "age1" + "q" * 58)
+        os.makedirs(os.path.join(plain.data, ".before-takeover-20260101T000000Z"))
+        backup.Backups(plain.system, plain.paths, log=plain.lines.append).tick(NOW)
+        self.assertEqual([".before-takeover-20260101T000000Z"], backup.leftovers(plain.data))
+
+    def test_box_data_finishes_the_switch_before_anything_else_and_goes_on_when_it_cannot(self):
+        with open(os.path.join(REPO, "box", "bin", "box-data"), encoding="utf-8") as f:
+            script = f.read()
+        self.assertIn('if [ -e "$DATA/.takeover.json" ]; then', script)
+        self.assertIn('"$BACKUP_TOOL" takeover-finish --data "$DATA"', script)
+        self.assertEqual(".takeover.json", backup.TAKEOVER_MARKER)
+        self.assertIn("/usr/lib/bcentral/agent/box-backup", script)
+        self.assertLess(script.index("takeover-finish"), script.index("install -d"), "before the layout is made, before anything reads /data")
+        self.assertLess(script.index('mountpoint -q "$DATA"'), script.index("takeover-finish"), "only on the mounted /data")
+
+
+# --- the old box on the wifi (P5-19) ------------------------------------------------------------------
+
+
+OWN_AP = "00:c0:ca:11:22:33"
+SSID = EXAMPLE["wifi"]["ssid"]
+
+
+def scan_fixture(name: str) -> str:
+    with open(os.path.join(HERE, "fixtures", "iw-scan", name + ".txt"), encoding="utf-8") as f:
+        return f.read()
+
+
+class OldBox(unittest.TestCase):
+    def taken_over(self, days_ago: float = 0.0, **note) -> tuple:
+        """A box that took over `days_ago` days ago, its agent watching the wifi."""
+        rig = Rig(self, "age1" + "q" * 58)
+        doc = {"state": "done", "copy": "20251205T054640Z-weekly", "message": "restored", "at": backup.iso(NOW - days_ago * DAY), "box": "gvf", "backupAt": backup.iso(NOW - DAY),
+               "associationId": ASSOCIATION, "stamp": "20251206T054640Z", "oldBoxSeenAt": None, "oldBoxBssid": None}
+        doc.update(note)
+        rig.write(rig.paths.takeover, json.dumps(doc))
+        rig.wifi = ("wlan-up", SSID, {OWN_AP})
+        side = backup.Backups(rig.system, rig.paths, log=rig.lines.append, wifi=lambda: rig.wifi)
+        return rig, side
+
+    def scans(self, rig: Rig) -> int:
+        return rig.system.commands.count(["iw", "dev", "wlan-up", "scan"])
+
+    def test_the_three_scans(self):
+        own = {OWN_AP}
+        self.assertIsNone(backup.old_box_bss(scan_fixture("own-bssid-only"), SSID, own), "this box's own access point is not another box")
+        self.assertEqual("00:c0:ca:98:76:54", backup.old_box_bss(scan_fixture("other-bssid-same-ssid"), SSID, own), "lower case, whatever iw printed")
+        self.assertIsNone(backup.old_box_bss(scan_fixture("other-ssid"), SSID, own), "another name, a longer name, another case, a name inside an element: none is this box's")
+        self.assertIsNone(backup.old_box_bss("", SSID, own))
+        # The rule alone cannot tell this box from another without its own address — so the
+        # watch does not scan at all while it does not know it (the test of the busy adapter).
+        self.assertEqual(OWN_AP, backup.old_box_bss(scan_fixture("own-bssid-only"), SSID, set()))
+        # A name as iw prints it: Danish letters as bytes, a space inside as a space.
+        self.assertEqual("BCentral-GVF", backup.iw_ssid("BCentral-GVF"))
+        self.assertEqual("Vestre F\\xc3\\xa6lled 2", backup.iw_ssid("Vestre Fælled 2"))
+        self.assertEqual("\\x20kant\\x20", backup.iw_ssid(" kant "))
+        self.assertEqual("a\\x5cb", backup.iw_ssid("a\\b"))
+        scan = "BSS 02:00:00:00:00:01(on wlan-up)\n\tfreq: 2412\n\tSSID: Vestre F\\xc3\\xa6lled 2\n"
+        self.assertEqual("02:00:00:00:00:01", backup.old_box_bss(scan, "Vestre Fælled 2", own))
+        self.assertIsNone(backup.old_box_bss(scan, "Vestre Faelled 2", own))
+        # A line that is no access point's first line starts none.
+        self.assertIsNone(backup.old_box_bss("BSS Load:\n\tSSID: BCentral-GVF\n", SSID, own))
+
+    def test_the_old_box_is_noted_once_with_its_address_and_the_status_carries_it(self):
+        rig, side = self.taken_over()
+        rig.system.scan = scan_fixture("own-bssid-only")
+        self.assertFalse(side.watch_old_box(NOW))
+        self.assertEqual(1, self.scans(rig))
+        block = side.block(NOW)["takeover"]
+        self.assertEqual((None, None), (block["oldBoxSeenAt"], block["oldBoxBssid"]))
+        # Every five minutes, not sooner — also while the uplink is associated (the scan says so).
+        for seconds in range(2, 300, 2):
+            side.tick(NOW + seconds)
+        self.assertEqual(1, self.scans(rig))
+        rig.system.scan = scan_fixture("other-ssid")
+        side.tick(NOW + 300)
+        self.assertEqual(2, self.scans(rig))
+        self.assertIsNone(load(rig.paths.takeover)["oldBoxSeenAt"])
+
+        # The old box is switched on beside the spare: at the next scan, within five minutes.
+        rig.system.scan = scan_fixture("other-bssid-same-ssid")
+        self.assertFalse(side.tick(NOW + 400))
+        self.assertTrue(side.tick(NOW + 600), "the status is written at once")
+        note = load(rig.paths.takeover)
+        self.assertEqual((backup.iso(NOW + 600), "00:c0:ca:98:76:54", "done"), (note["oldBoxSeenAt"], note["oldBoxBssid"], note["state"]))
+        block = side.block(NOW + 600)["takeover"]
+        self.assertEqual((backup.iso(NOW + 600), "00:c0:ca:98:76:54"), (block["oldBoxSeenAt"], block["oldBoxBssid"]))
+        self.assertRegex(block["oldBoxBssid"], backup.BSSID_PATTERN)
+        self.assertEqual(1, len([line for line in rig.lines if "the box this one took over from is switched on" in line]))
+        self.assertIn("00:c0:ca:98:76:54", rig.lines[-1])
+        # Seen is seen: no more scans for it, and the first sighting stays.
+        for seconds in range(900, 3000, 300):
+            side.tick(NOW + seconds)
+        self.assertEqual(3, self.scans(rig))
+        self.assertEqual(backup.iso(NOW + 600), load(rig.paths.takeover)["oldBoxSeenAt"])
+        # A new agent process reads it from /data.
+        again = backup.Backups(rig.system, rig.paths, log=rig.lines.append, wifi=lambda: rig.wifi)
+        self.assertEqual("00:c0:ca:98:76:54", again.block(NOW + 4000)["takeover"]["oldBoxBssid"])
+
+    def test_the_watch_lasts_14_days_and_only_on_a_box_that_took_over(self):
+        self.assertEqual((14 * DAY, 300), (backup.OLD_BOX_WATCH_SECONDS, backup.OLD_BOX_SCAN_SECONDS))
+        rig, side = self.taken_over(days_ago=13.9)
+        rig.system.scan = scan_fixture("other-bssid-same-ssid")
+        self.assertTrue(side.watch_old_box(NOW))
+        rig, side = self.taken_over(days_ago=14.1)
+        rig.system.scan = scan_fixture("other-bssid-same-ssid")
+        self.assertFalse(side.watch_old_box(NOW))
+        self.assertEqual(0, self.scans(rig), "after 14 days the adapter is left alone")
+        # A takeover that failed, one under way, a box that never took over: no scan.
+        for note in ({"state": "failed"}, {"state": "restoring"}, {"at": "not a time"}, {"at": backup.iso(NOW + DAY)}):
+            rig, side = self.taken_over(**note)
+            rig.system.scan = scan_fixture("other-bssid-same-ssid")
+            self.assertFalse(side.watch_old_box(NOW), note)
+            self.assertEqual(0, self.scans(rig), note)
+        plain = Rig(self, "age1" + "q" * 58)
+        side = backup.Backups(plain.system, plain.paths, log=plain.lines.append, wifi=lambda: ("wlan-up", SSID, {OWN_AP}))
+        plain.system.scan = scan_fixture("other-bssid-same-ssid")
+        side.tick(NOW)
+        self.assertEqual(0, self.scans(plain))
+        self.assertNotIn("takeover", side.block(NOW))
+
+    def test_a_busy_adapter_is_asked_again_soon_and_no_adapter_is_no_scan(self):
+        rig, side = self.taken_over()
+        rig.system.scan = None
+        self.assertFalse(side.watch_old_box(NOW))
+        self.assertFalse(side.watch_old_box(NOW + 10))
+        self.assertEqual(1, self.scans(rig))
+        rig.system.scan = scan_fixture("other-bssid-same-ssid")
+        self.assertTrue(side.watch_old_box(NOW + backup.OLD_BOX_RETRY_SECONDS))
+        self.assertEqual(2, self.scans(rig))
+        for wifi in (None, ("wlan-up", SSID, set())):
+            # No adapter; or the box's own access point's address is not known, and its own
+            # beacon would be taken for the old box's.
+            rig, side = self.taken_over()
+            rig.wifi = wifi
+            rig.system.scan = scan_fixture("other-bssid-same-ssid")
+            self.assertFalse(side.watch_old_box(NOW))
+            self.assertEqual(0, self.scans(rig))
+            self.assertIsNone(load(rig.paths.takeover)["oldBoxSeenAt"])
+
+    def test_the_agent_names_its_uplink_adapter_its_network_and_its_own_access_point(self):
+        fake = FakeSystem()
+        box = agent.Agent(fake, log=lambda text: None)
+        self.assertIsNone(box.own_wifi(), "no configuration: nothing to compare with")
+        fake.files[agent.APPLIED_JSON] = json.dumps(EXAMPLE)
+        fake.files[f"{agent.SYS_NET}/wlan-up/phy80211/index"] = "1\n"
+        fake.files[f"{agent.SYS_NET}/wlan-ap/address"] = "00:C0:CA:11:22:33\n"
+        box.start()
+        self.assertEqual(("wlan-up", "BCentral-GVF", {OWN_AP}), box.own_wifi())
+        del fake.files[f"{agent.SYS_NET}/wlan-ap/address"]
+        self.assertEqual(("wlan-up", "BCentral-GVF", set()), box.own_wifi())
+        del fake.files[f"{agent.SYS_NET}/wlan-up/phy80211/index"]
+        self.assertIsNone(box.own_wifi(), "no wifi adapter for the uplink: no scan")
 
 
 # --- what a copy holds --------------------------------------------------------------------------------

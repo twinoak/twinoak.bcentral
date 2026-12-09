@@ -357,13 +357,15 @@ function backupBlock(status: BoxStatus): StatusBlock {
     {
       key: "backupStick",
       value: t(
-        backup.stick.present
-          ? backup.stick.known
-            ? "box.backups.stick.adopted"
-            : "box.backups.stick.notAdopted"
-          : backup.stick.known
-            ? "box.backups.stick.absent"
-            : "box.backups.stick.none",
+        backup.stick.refused === "superspeed"
+          ? "box.backups.stick.refused"
+          : backup.stick.present
+            ? backup.stick.known
+              ? "box.backups.stick.adopted"
+              : "box.backups.stick.notAdopted"
+            : backup.stick.known
+              ? "box.backups.stick.absent"
+              : "box.backups.stick.none",
       ),
     },
     { key: "backupLabel", value: text(backup.stick.label) },
@@ -399,6 +401,10 @@ function backupBlock(status: BoxStatus): StatusBlock {
       { key: "takeoverAnnounced", value: yesNo(takeover.announced) },
       { key: "takeoverOldBoxSeen", value: formatDateTime(takeover.oldBoxSeenAt) },
     );
+    if (takeover.oldBoxBssid !== null && takeover.oldBoxBssid !== undefined) {
+      // The agent saw the old box's access point on the wifi (P5-19): its address.
+      rows.push({ key: "takeoverOldBoxBssid", value: takeover.oldBoxBssid });
+    }
   }
   return block("backup", backup.at ?? status.at, rows);
 }
@@ -604,13 +610,16 @@ export function certChip(cert: CertBlock | undefined): {
 
 // The backup chip's rule (P5-12), on an operational box; null while there is nothing to say.
 //   oldBox       this box took over from a copy and the box it replaced has been seen since
+//   stickRefused a stick is in a blue port: the box does not use it there (P5-19) — said for a
+//                box with a stick of its own and for one that was never given one, because
+//                the stick in the port is doing harm to the radios until it is moved
 //   stickAbsent  the box has a stick for its backups and it is not in the port
 //   stale        the newest good copy is older than 8 days (a weekly copy is overdue), or the
 //                box has a stick, has tried, and holds no good copy at all
 // A box that was never given a stick says nothing: the card under Settings → Box does.
 export const BACKUP_STALE_DAYS = 8;
 
-export type BackupWarning = "oldBox" | "stickAbsent" | "stale";
+export type BackupWarning = "oldBox" | "stickRefused" | "stickAbsent" | "stale";
 
 export function backupWarning(status: BoxStatus | null, nowMs: number): BackupWarning | null {
   if (status === null) {
@@ -620,6 +629,9 @@ export function backupWarning(status: BoxStatus | null, nowMs: number): BackupWa
     return "oldBox";
   }
   const backup = status.backup;
+  if (backup !== undefined && backup.stick.refused === "superspeed") {
+    return "stickRefused";
+  }
   if (backup === undefined || !backup.stick.known) {
     return null;
   }

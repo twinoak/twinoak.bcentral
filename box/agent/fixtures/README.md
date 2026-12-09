@@ -23,3 +23,15 @@ workflow, the same kind of signer as a release of this repository:
 that a wrong identity, a wrong ref (a tag), a changed byte and a missing signature are each
 refused. The files hold no secret: a Sigstore bundle is a public certificate, a signature and a
 public log entry.
+
+`iw-scan/*.txt` — what `iw dev wlan-up scan` prints, for the watch for the old box after a
+takeover (P5-19). **Written by hand** after iw's output format (`BSS <address>(on <interface>)`,
+then tab-indented fields, `SSID:` among them); no scan of a real box existed when the task was
+written, and `docs/manual-acceptance.md` §16 asks for one to replace them. This box's own
+access point is `00:c0:ca:11:22:33` with the network name `BCentral-GVF`:
+
+    own-bssid-only.txt            the own access point and strangers: nothing seen
+    other-bssid-same-ssid.txt     another address with the own name, in capitals: the old box
+    other-ssid.txt                another address whose name only contains or resembles the own
+
+The addresses are made up (ALFA's prefix and counting digits) and name no real device.

@@ -179,7 +179,7 @@ describe("the contract's patterns in JavaScript", () => {
     const journal = [...JSON.stringify(schema).matchAll(/"pattern":("(?:[^"\\]|\\.)*")/g)].map(
       (match) => JSON.parse(match[1] ?? "") as string,
     );
-    expect(patterns.length).toBe(31);
+    expect(patterns.length).toBe(32);
     expect(journal.length).toBe(10);
     for (const pattern of [...patterns, ...journal]) {
       expect(pattern.endsWith("$"), pattern).toBe(false);

@@ -61,9 +61,9 @@ public sealed class ContractPatternsTests
         Collect(contract.Document["paths"], "api:paths", found);
         var api = found.Count;
         Collect(JournalSchema(), "journal:", found);
-        // 31 in the API, two of them prefixes; 10 in the journal schema. A pattern added to the
+        // 32 in the API (P5-19 added Bssid), two of them prefixes; 10 in the journal schema. A pattern added to the
         // contract moves these numbers, and whoever moves them reads the rule above.
-        Assert.Equal(31, api);
+        Assert.Equal(32, api);
         Assert.Equal(10, found.Count - api);
         foreach (var (path, pattern) in found)
         {

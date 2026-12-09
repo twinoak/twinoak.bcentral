@@ -91,7 +91,7 @@ public static class BoxUpdateRoutes
         return Results.StatusCode(202);
     }
 
-    private static async Task<IResult> Install(HttpContext context, HubOptions options, HomeAssociation home, BoxFiles files, BoxStatusReader reader, SqliteStore store, ILogger<BoxFiles> logger)
+    private static async Task<IResult> Install(HttpContext context, HubOptions options, HomeAssociation home, BoxFiles files, BoxStatusReader reader, SqliteStore store, TimeProvider clock, ILogger<BoxFiles> logger)
     {
         var (session, error) = Admin(context, options, home);
         if (error is not null)
@@ -119,7 +119,9 @@ public static class BoxUpdateRoutes
         var state = Fields.String(release, "state");
         if (state is not ("newer" or "older"))
         {
-            return Errors.Conflict(ErrorCodes.CannotInstall, Fields.String(release, "reason") ?? $"{tag} is the version this box runs.");
+            // With the agent's code for it (P5-19), where the list has one.
+            var listed = Fields.String(release, "reasonCode") ?? (state == "installed" ? "already_installed" : null);
+            return Errors.Conflict(ErrorCodes.CannotInstall, Fields.String(release, "reason") ?? $"{tag} is the version this box runs.", listed is null ? null : new JsonObject { ["reasonCode"] = listed });
         }
         if (!UplinkUp(status))
         {
@@ -131,7 +133,9 @@ public static class BoxUpdateRoutes
         }
 
         var requestId = Ulids.New();
-        files.WriteJson(files.UpdateInstallFlag, new JsonObject { ["requestId"] = requestId, ["tag"] = tag });
+        // The admin's device goes with the request (P5-19): the agent keeps it in the update's
+        // record, and the audit row of the start names it — whichever slot's hub writes it.
+        files.WriteJson(files.UpdateInstallFlag, new JsonObject { ["requestId"] = requestId, ["tag"] = tag, ["deviceId"] = session!.DeviceId });
         var started = Stopwatch.StartNew();
         while (started.Elapsed < options.ApplyTimeout)
         {
@@ -141,17 +145,22 @@ public static class BoxUpdateRoutes
                 if (answer["accepted"] is JsonValue accepted && accepted.TryGetValue<bool>(out var yes) && yes)
                 {
                     logger.LogWarning("update to {Tag} started by device {Device}; the box reboots into it when it is written", tag, session!.DeviceId);
+                    // The started row now, not at the watcher's next look: the admin sees it at once.
+                    UpdateAudit.Write(store, home.AssociationId, files.ReadJson(files.UpdateRecord), clock.GetUtcNow());
                     return Results.StatusCode(202);
                 }
                 // The agent's own refusal: it judges the request against what the box is, not
                 // against what the hub said.
                 var reason = Fields.String(answer, "reason") ?? "The box agent refused the update.";
-                logger.LogWarning("update to {Tag} refused by the box agent: {Reason}", tag, reason);
+                // The reason as a code (P5-19; the contract's UpdateReasonCode): the portal shows
+                // its own sentence for it, and the agent's where it has none.
+                var reasonCode = Fields.String(answer, "reasonCode");
+                logger.LogWarning("update to {Tag} refused by the box agent ({Code}): {Reason}", tag, reasonCode ?? "no code", reason);
                 return Fields.String(answer, "code") switch
                 {
                     ErrorCodes.UpdateRunning => Errors.Conflict(ErrorCodes.UpdateRunning, "An update is being installed; wait for its result."),
                     ErrorCodes.NotFound => Errors.NotFound(),
-                    _ => Errors.Conflict(ErrorCodes.CannotInstall, reason),
+                    _ => Errors.Conflict(ErrorCodes.CannotInstall, reason, reasonCode is null ? null : new JsonObject { ["reasonCode"] = reasonCode }),
                 };
             }
             await Task.Delay(Limits.BoxApplyPoll, context.RequestAborted);

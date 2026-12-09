@@ -159,14 +159,20 @@
       <p
         class="msg"
         class:msg-ok={stick.state === "adopted"}
-        class:msg-warn={stick.state === "foreign" || stick.state === "unusable"}
+        class:msg-warn={stick.state === "foreign" ||
+          stick.state === "unusable" ||
+          stick.state === "refused"}
         role="status"
         data-backup-stick={stick.state}
       >
-        <Icon name={stick.state === "adopted" ? "check" : "storage"} />{t(
-          `box.backups.state.${stick.state}`,
-          { box: stick.boxName ?? "" },
-        )}
+        <!-- `refused` (P5-19): in a blue port; the sentence says to move it to a black one. -->
+        <Icon
+          name={stick.state === "adopted"
+            ? "check"
+            : stick.state === "refused"
+              ? "warning"
+              : "storage"}
+        />{t(`box.backups.state.${stick.state}`, { box: stick.boxName ?? "" })}
         <span class="row-meta">{stickText(stick)}</span>
       </p>
       {#if stick.state === "unusable" && stick.reason !== null}
@@ -242,7 +248,7 @@
 
   {#if list !== null}
     {#if list.copies.length === 0}
-      {#if stick !== null && stick.state !== "unusable"}
+      {#if stick !== null && stick.state !== "unusable" && stick.state !== "refused"}
         <p class="msg" data-backups-empty>{t("box.backups.empty")}</p>
       {/if}
     {:else}

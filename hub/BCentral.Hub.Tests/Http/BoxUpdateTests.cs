@@ -1,9 +1,11 @@
 using System.Net;
 using System.Text.Json.Nodes;
+using BCentral.Hub.Auth;
 using BCentral.Hub.Box;
 using BCentral.Hub.Contract;
 using BCentral.Hub.Core.Journal;
 using BCentral.Hub.Http;
+using BCentral.Hub.Tests.Radio;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
@@ -72,7 +74,9 @@ public sealed class BoxUpdateTests
     }
 
     // The agent's half of POST /box/updates/install: takes the flag, answers naming the request.
-    private static Task<JsonObject?> FakeAgent(BoxFiles files, bool accepted = true, string? code = null, string? reason = null)
+    // With `recordId` the agent keeps its record of the update first, as box_update.py does: the
+    // request's id and device, `started`.
+    private static Task<JsonObject?> FakeAgent(BoxFiles files, bool accepted = true, string? code = null, string? reason = null, string? reasonCode = null, bool record = false)
     {
         return Task.Run(async () =>
         {
@@ -82,12 +86,17 @@ public sealed class BoxUpdateTests
                 if (request is not null)
                 {
                     files.Delete(files.UpdateInstallFlag);
+                    if (record)
+                    {
+                        files.WriteJson(files.UpdateRecord, Record(Fields.String(request, "requestId")!, "started", Fields.String(request, "deviceId")));
+                    }
                     files.WriteJson(files.UpdateInstallResult, new JsonObject
                     {
                         ["requestId"] = Fields.String(request, "requestId"),
                         ["accepted"] = accepted,
                         ["code"] = code,
                         ["reason"] = reason,
+                        ["reasonCode"] = reasonCode,
                         ["at"] = Timestamps.Wire(DateTimeOffset.UtcNow),
                     });
                     return request;
@@ -96,6 +105,36 @@ public sealed class BoxUpdateTests
             }
             return null;
         });
+    }
+
+    // The agent's record of an update (box/agent/box_update.py, begin_record and end_record).
+    private static JsonObject Record(string id, string state, string? deviceId, string? reasonCode = null, string from = "1.4.0", string to = "1.5.0")
+    {
+        return new JsonObject
+        {
+            ["id"] = id,
+            ["tag"] = "v" + to,
+            ["fromVersion"] = from,
+            ["toVersion"] = to,
+            ["deviceId"] = deviceId,
+            ["state"] = state,
+            ["reasonCode"] = reasonCode,
+            ["startedAt"] = "2026-12-05T10:00:00Z",
+            ["endedAt"] = state == "started" ? null : "2026-12-05T10:09:00Z",
+        };
+    }
+
+    private static async Task<List<JsonObject>> UpdateRows(HubClient admin, OpenApiContract contract)
+    {
+        var page = await HubClient.Json(await admin.Get("/admin/audit?limit=200"));
+        var rows = page["rows"]!.AsArray().Select(r => (JsonObject)r!).Where(r => (Fields.String(r, "event") ?? "").StartsWith("box_update_", StringComparison.Ordinal)).ToList();
+        foreach (var row in rows)
+        {
+            Assert.Null(contract.Check("AuditRow", row));
+        }
+        // Oldest first: the page is newest first.
+        rows.Reverse();
+        return rows;
     }
 
     private static async Task OpenAnIncident(HubClient admin)
@@ -273,13 +312,20 @@ public sealed class BoxUpdateTests
         Assert.Equal("v1.3.0", Fields.String((await back)!, "tag"));
 
         // The agent judges again, and its refusal is the answer.
-        var refusing = FakeAgent(files, accepted: false, code: "cannot_install", reason: "The disk has one slot: this box was not installed from an image.");
+        var refusing = FakeAgent(files, accepted: false, code: "cannot_install", reason: "The disk has one slot: this box was not installed from an image.", reasonCode: "no_second_slot");
         var refused = await admin.Post("/box/updates/install", Ask("v1.5.0"));
         await refusing;
         Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
         var refusal = await HubClient.Json(refused);
         Assert.Equal(ErrorCodes.CannotInstall, Fields.String(refusal, "code"));
         Assert.Contains("one slot", Fields.String(refusal, "message"), StringComparison.Ordinal);
+        // The reason as a code too (P5-19), the agent's and the list's.
+        Assert.Equal("no_second_slot", Fields.String((JsonObject)refusal["details"]!, "reasonCode"));
+        Assert.Null(box.Services.GetRequiredService<OpenApiContract>().Check("Error", refusal));
+        Assert.Equal("schema_older", Fields.String((JsonObject)(await HubClient.Json(tooOld))["details"]!, "reasonCode"));
+        Assert.Equal("already_installed", Fields.String((JsonObject)(await HubClient.Json(same))["details"]!, "reasonCode"));
+        // Nothing started: no record, no row.
+        Assert.DoesNotContain(box.Store.AuditPage(box.HomeAssociationId, null, 200), row => (Fields.String(row, "event") ?? "").StartsWith("box_update_", StringComparison.Ordinal));
         var busy = FakeAgent(files, accepted: false, code: "update_running", reason: "busy");
         Assert.Equal(ErrorCodes.UpdateRunning, await HubClient.Code(await admin.Post("/box/updates/install", Ask("v1.5.0"))));
         await busy;
@@ -293,6 +339,81 @@ public sealed class BoxUpdateTests
         var confirmed = FakeAgent(files);
         Assert.Equal(HttpStatusCode.Accepted, (await admin.Post("/box/updates/install", Ask("v1.5.0", BoxUpdateRoutes.OpenOperationConfirmation))).StatusCode);
         await confirmed;
+    }
+
+    // P5-19 (open-questions 4.16): the update is in the audit log, from the agent's record of it.
+    [Fact]
+    public async Task An_update_is_rows_of_the_audit_log_each_written_once_per_record()
+    {
+        using var box = new HubFixture(HubOptions.RoleBox, name: "gvf");
+        var files = box.Services.GetRequiredService<BoxFiles>();
+        var contract = box.Services.GetRequiredService<OpenApiContract>();
+        files.WriteJson(files.Updates, Published());
+        WriteStatus(files);
+        var admin = box.NewClient();
+        await admin.EnrollWithAdminPassword();
+
+        // The admin starts it: the flag names the device, the agent's record keeps it, and the
+        // started row is there when the answer is.
+        var agent = FakeAgent(files, record: true);
+        Assert.Equal(HttpStatusCode.Accepted, (await admin.Post("/box/updates/install", new JsonObject { ["tag"] = "v1.5.0" })).StatusCode);
+        var request = (await agent)!;
+        Assert.Equal(admin.DeviceId, Fields.String(request, "deviceId"));
+        var id = Fields.RequireString(request, "requestId");
+        var started = Assert.Single(await UpdateRows(admin, contract));
+        Assert.Equal(AuditEvents.BoxUpdateStarted, Fields.String(started, "event"));
+        Assert.Equal(admin.DeviceId, Fields.String(started, "deviceId"));
+        Assert.Equal(Roles.Admin, Fields.String(started, "role"));
+        Assert.Equal("from 1.4.0 to 1.5.0", Fields.String(started, "detail"));
+
+        // The box reboots, the trial is kept, the agent's record says so: whichever hub is
+        // running then — here the watcher of this one — writes the row, once.
+        files.WriteJson(files.UpdateRecord, Record(id, "committed", admin.DeviceId));
+        await Wait.Until(() => box.Store.GetMeta(UpdateAudit.MetaKey(id)) == "committed", "the committed row from the watcher");
+        var rows = await UpdateRows(admin, contract);
+        Assert.Equal([AuditEvents.BoxUpdateStarted, AuditEvents.BoxUpdateCommitted], rows.Select(r => Fields.String(r, "event")));
+        Assert.Null(Fields.String(rows[1], "deviceId"));
+        Assert.Equal("from 1.4.0 to 1.5.0", Fields.String(rows[1], "detail"));
+        // Read again, by the other slot's hub too (the store is on /data, the key with it): nothing.
+        Assert.Equal(0, UpdateAudit.Write(box.Store, box.HomeAssociationId, files.ReadJson(files.UpdateRecord), DateTimeOffset.UtcNow));
+        Assert.Equal(0, UpdateAudit.Write(box.Store, box.HomeAssociationId, Record(id, "rolled_back", admin.DeviceId, "trial_hub_unhealthy"), DateTimeOffset.UtcNow));
+        Assert.Equal(2, (await UpdateRows(admin, contract)).Count);
+
+        // An update this hub never saw start (it was down while the image was written) and that
+        // did not come up: both rows, the reason as its code.
+        var second = Ulids.New();
+        Assert.Equal(2, UpdateAudit.Write(box.Store, box.HomeAssociationId, Record(second, "rolled_back", admin.DeviceId, "trial_hub_unhealthy", "1.5.0", "1.6.0-rc.1"), DateTimeOffset.UtcNow));
+        rows = await UpdateRows(admin, contract);
+        Assert.Equal([AuditEvents.BoxUpdateStarted, AuditEvents.BoxUpdateCommitted, AuditEvents.BoxUpdateStarted, AuditEvents.BoxUpdateRolledBack], rows.Select(r => Fields.String(r, "event")));
+        Assert.Equal(admin.DeviceId, Fields.String(rows[2], "deviceId"));
+        Assert.Equal("trial_hub_unhealthy, from 1.5.0 to 1.6.0-rc.1", Fields.String(rows[3], "detail"));
+
+        // A download that failed is an update that was not kept: started, then rolled back.
+        var third = Ulids.New();
+        Assert.Equal(1, UpdateAudit.Write(box.Store, box.HomeAssociationId, Record(third, "started", admin.DeviceId), DateTimeOffset.UtcNow));
+        Assert.Equal(0, UpdateAudit.Write(box.Store, box.HomeAssociationId, Record(third, "started", admin.DeviceId), DateTimeOffset.UtcNow));
+        Assert.Equal(1, UpdateAudit.Write(box.Store, box.HomeAssociationId, Record(third, "rolled_back", admin.DeviceId, "trust_root_unreachable"), DateTimeOffset.UtcNow));
+        Assert.Equal("trust_root_unreachable, from 1.4.0 to 1.5.0", Fields.String((await UpdateRows(admin, contract))[^1], "detail"));
+
+        // The agent is trusted with the box, not with the log's words: what is not a version, a
+        // code or a device is not written as one; what is not a record writes nothing.
+        var odd = Record(Ulids.New(), "rolled_back", "the admin", "Robert'); DROP TABLE audit;--", "1.4.0\nsecond line", "<b>");
+        Assert.Equal(2, UpdateAudit.Write(box.Store, box.HomeAssociationId, odd, DateTimeOffset.UtcNow));
+        rows = await UpdateRows(admin, contract);
+        Assert.Null(Fields.String(rows[^2], "deviceId"));
+        Assert.Null(Fields.String(rows[^2], "role"));
+        Assert.Equal("from ? to ?", Fields.String(rows[^2], "detail"));
+        Assert.Equal("unknown, from ? to ?", Fields.String(rows[^1], "detail"));
+        var count = rows.Count;
+        Assert.Equal(0, UpdateAudit.Write(box.Store, box.HomeAssociationId, null, DateTimeOffset.UtcNow));
+        Assert.Equal(0, UpdateAudit.Write(box.Store, box.HomeAssociationId, Record("not-an-id", "committed", null), DateTimeOffset.UtcNow));
+        Assert.Equal(0, UpdateAudit.Write(box.Store, box.HomeAssociationId, Record(Ulids.New(), "writing", null), DateTimeOffset.UtcNow));
+        files.WriteText(files.UpdateRecord, "{ not json");
+        await Task.Delay(Limits.BoxStatusPoll + TimeSpan.FromMilliseconds(500));
+        Assert.Equal(count, (await UpdateRows(admin, contract)).Count);
+
+        // No journal entry anywhere: the journal is the staff's.
+        Assert.Empty(box.Store.AllEntries(box.HomeAssociationId));
     }
 
     [Fact]

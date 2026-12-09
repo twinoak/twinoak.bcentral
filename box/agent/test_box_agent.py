@@ -1164,7 +1164,7 @@ class Status(unittest.TestCase):
         self.assertTrue(doc["system"]["overlayRoot"])
         self.assertTrue(doc["radio"]["devicePresent"])
         self.assertEqual({"state": "downloading", "tag": "v0.6.0", "progress": {"doneBytes": 104857600, "totalBytes": 734003200}, "message": None,
-                          "checkedAt": parse.iso(NOW - 1200), "at": parse.iso(NOW)}, doc["update"])
+                          "reasonCode": None, "checkedAt": parse.iso(NOW - 1200), "at": parse.iso(NOW)}, doc["update"])
         self.assertEqual(89, doc["cert"]["daysLeft"])
         self.assertEqual("ok", doc["cert"]["lastRenewalResult"])
         self.assertEqual("desec", doc["cert"]["provider"])
@@ -1201,8 +1201,8 @@ class Status(unittest.TestCase):
                           "uplink": {"kind": "none", "up": False, "interface": None, "ip": None, "ssid": None, "signal": None, "gateway": None, "dns": [], "since": None,
                                      "reconcileCount": 0, "reconciledAt": None, "reconcileReason": None, "at": parse.iso(NOW)},
                           "radio": {"devicePresent": False, "at": parse.iso(NOW)},
-                          "update": {"state": "idle", "tag": None, "progress": None, "message": None, "checkedAt": None, "at": parse.iso(NOW)},
-                          "backup": {"stick": {"present": False, "known": False, "label": None, "freeBytes": None}, "last": None, "newestGoodAt": None, "nextCheckAt": None,
+                          "update": {"state": "idle", "tag": None, "progress": None, "message": None, "reasonCode": None, "checkedAt": None, "at": parse.iso(NOW)},
+                          "backup": {"stick": {"present": False, "known": False, "label": None, "freeBytes": None, "refused": None}, "last": None, "newestGoodAt": None, "nextCheckAt": None,
                                      "copies": 0, "running": False, "at": parse.iso(NOW)}, "led": "setup"}, doc)
 
     def test_in_setup_mode_the_scan_runs_only_while_a_client_is_on_the_ap(self):

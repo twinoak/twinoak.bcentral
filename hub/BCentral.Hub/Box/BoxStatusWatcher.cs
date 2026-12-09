@@ -17,6 +17,7 @@ namespace BCentral.Hub.Box;
 // chrony reports, and goes back to unknown when the agent stops writing. The agent's
 // low-battery warning (power.shutdown, written once before its clean power-off) becomes one note
 // in every open incident, under the hub's own device, so the journal says why the box went down.
+// And the agent's record of an update becomes the update's rows in the audit log (P5-19).
 public sealed class BoxStatusWatcher : BackgroundService
 {
     private const string MetaShutdownNoticed = "box.shutdownNoticedAt";
@@ -52,10 +53,25 @@ public sealed class BoxStatusWatcher : BackgroundService
             return;
         }
         string? last = null;
+        string? lastRecord = null;
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
+                // The agent's record of an update (P5-19): a row of the audit log for each state it
+                // shows and this store has not written. Read first at start, so the slot that came
+                // up writes the row that ends the update.
+                var record = files.ReadText(files.UpdateRecord);
+                if (record is not null && record != lastRecord)
+                {
+                    // Remembered before it is read: a record that is not JSON is said once.
+                    lastRecord = record;
+                    var rows = UpdateAudit.Write(store, home.AssociationId, Fields.ParseObject(record), clock.GetUtcNow());
+                    if (rows > 0)
+                    {
+                        logger.LogWarning("box update record: {Rows} audit row(s) written", rows);
+                    }
+                }
                 var text = files.ReadText(files.Status);
                 hostClock.Update(text is null ? null : TimeReading(Fields.ParseObject(text)), clock.GetUtcNow());
                 if (text is not null && text != last)

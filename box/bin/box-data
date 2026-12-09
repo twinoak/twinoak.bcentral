@@ -20,6 +20,18 @@ if ! mountpoint -q "$DATA"; then
 	exit 1
 fi
 
+# A takeover whose switch the power cut (P5-19; box/agent/box_backup.py): the marker holds the
+# numbered list of renames and the last finished step. The list is finished here, before the hub,
+# the agent or anything else reads /data — the box comes up fully restored, never between. A
+# failure is said and does not stop the boot: the agent tries the list again.
+BACKUP_TOOL=${BOX_BACKUP_TOOL:-/usr/lib/bcentral/agent/box-backup}
+if [ -e "$DATA/.takeover.json" ]; then
+	log "a takeover was cut off during its switch; finishing it"
+	if ! "$BACKUP_TOOL" takeover-finish --data "$DATA"; then
+		log "the takeover's switch was not finished; the agent tries again"
+	fi
+fi
+
 BOX_DOMAIN=bcentral.dk
 if [ -f "$IMAGE_ENV" ]; then
 	# shellcheck disable=SC1090

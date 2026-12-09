@@ -389,6 +389,11 @@ describe("the backup chip (P5-12)", () => {
     expect(absent.label).toEqual({ key: "chip.backup.stickAbsent" });
     expect(absent.sentences).toEqual([{ key: "popover.backup.stickAbsent" }]);
     expect(absent.action?.kind).toBe("openBoxStatus");
+    // P5-19: a stick in a blue port.
+    const refused = backupChipModel({ ...boxFine, backup: "stickRefused" });
+    expect(refused).toMatchObject({ visible: true, tint: "warn" });
+    expect(refused.label).toEqual({ key: "chip.backup.stickRefused" });
+    expect(refused.sentences).toEqual([{ key: "popover.backup.stickRefused" }]);
     expect(backupChipModel({ ...boxFine, backup: "stale" })).toMatchObject({
       visible: true,
       tint: "warn",

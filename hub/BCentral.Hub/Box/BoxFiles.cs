@@ -37,6 +37,10 @@ public sealed class BoxFiles
     public string UpdateInstallFlag => Path.Combine(Directory, "update-install.flag");
     public string UpdateInstallResult => Path.Combine(Directory, "update-install-result.json");
     public string UpdateCheckFlag => Path.Combine(Directory, "update-check.flag");
+    // The agent's record of the update under way or last ended (P5-19): {id, tag, fromVersion,
+    // toVersion, deviceId, state, reasonCode, startedAt, endedAt}. Read for the audit rows
+    // (UpdateAudit), never served.
+    public string UpdateRecord => Path.Combine(Directory, "update-record.json");
     // Backups to the USB stick (P5-12). The agent publishes the stick and its copies (the
     // contract's BoxBackups); "back up now" is a flag the agent takes without answering; a stick
     // request ({requestId, action}) and a takeover ({requestId, copy, encryptedKey}) are answered
