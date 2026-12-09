@@ -30,8 +30,9 @@ Claude Code session and the checklist for a human doing it by hand.
    each waited for; a step that cannot finish is reported as such, with the reason.
 7. Write the report to `tasks/phase-N/reports/<task id>.md` (template below).
 8. Commit on the task branch with a message that starts with the task id, e.g.
-   `P0-05 send to one recipient`. Do not merge: in an unattended run `run-all.ps1` merges
-   a passed task into `main`; otherwise the reviewer does. Leave the working tree clean and
+   `P0-05 send to one recipient`. Do not merge and do not push: in an unattended run
+   `run-all.ps1` merges a passed task into `main` and pushes `main`; otherwise the reviewer
+   does. Leave the working tree clean and
    no process of yours running (dev servers, preview servers, headless browsers, Docker
    containers you started): a lingering process can hold a file and make the run script's
    `git checkout main` fail. The pre-commit hook runs gitleaks on what you stage: a commit

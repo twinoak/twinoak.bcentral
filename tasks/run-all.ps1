@@ -10,6 +10,7 @@
   .\tasks\run-all.ps1 -Phase 4 -StopOnFailure  # stop at the first failure
   .\tasks\run-all.ps1 -Phase 4 -Retries 0      # no second attempt
   .\tasks\run-all.ps1 -Phase 5 -Model claude-opus-5-5   # every task on that model (a task file's own "**Model:**" line otherwise decides)
+  .\tasks\run-all.ps1 -Phase 5 -NoPush        # keep everything local (main is pushed after every outcome otherwise)
 
 Per task: checks every id in the task file's "Depends on" line has a commit on main whose
 subject starts with that id (or a comma-joined list of ids) or is "Merge task/<id>-..."; starts
@@ -25,6 +26,15 @@ and tries the same task again. If git cannot return to main, the run stops at on
 nothing lands on a wrong branch. RUN-LOG.md and the attempt logs are committed on main after
 every outcome ("tasks: run log ..."), so sessions start from a clean tree; while a task branch
 is checked out the script writes nothing into the tree (logs wait in %TEMP%\bcentral-run-all).
+
+Pushing: before the first task, origin/main is fetched; main must contain it (a fast-forward is
+taken if main is simply behind; if the two have diverged the run does not start). After every
+outcome's run-log commit, main is pushed to origin (never a task branch, never a failed branch,
+never with --force), through the pre-push hook, so gitleaks scans every commit before it leaves.
+Git is told never to prompt, so a missing credential fails the push instead of hanging the run.
+A failed push does not stop the run: main stays correct locally, the first failure and the first
+success after it are written to RUN-LOG.md, and every later outcome tries again. -NoPush turns
+all of it off.
 #>
 param(
   [Parameter(Mandatory = $true)][int]$Phase,
@@ -37,6 +47,7 @@ param(
   [switch]$StopOnFailure,
   [switch]$SkipDependencyCheck,
   [switch]$Force,
+  [switch]$NoPush,
   [string[]]$AllowedTools = @("Bash(npm:*)", "Bash(npx:*)", "Bash(node:*)", "Bash(git:*)", "Bash(dotnet:*)", "Bash(docker:*)", "Bash(shellcheck:*)", "Bash(python:*)", "Bash(python3:*)")
 )
 
@@ -52,6 +63,7 @@ if (-not (Test-Path $reportsDir)) { New-Item -ItemType Directory -Path $reportsD
 $tmpDir = Join-Path $env:TEMP "bcentral-run-all"
 if (-not (Test-Path $tmpDir)) { New-Item -ItemType Directory -Path $tmpDir | Out-Null }
 $script:pendingRunLog = @()
+$script:pushFailing = $false
 
 function Get-TaskId([System.IO.FileInfo]$file) { ($file.BaseName -split "-")[0..1] -join "-" }
 
@@ -145,12 +157,61 @@ function Keep-AttemptLog($result) {
 
 # Commits RUN-LOG.md and the attempt logs on main, so the next session starts from a clean tree.
 function Commit-RunLog([string]$text) {
+  Commit-RunLogOnly $text
+  Push-Main $text
+}
+
+function Commit-RunLogOnly([string]$text) {
   if ((Get-CurrentBranch) -ne "main") { return }
   Invoke-Git @("add", "--", $runLog) | Out-Null
   $logs = @(Get-ChildItem -Path $reportsDir -Filter "*.log" | ForEach-Object { $_.FullName })
   if ($logs.Count -gt 0) { Invoke-Git (@("add", "--") + $logs) | Out-Null }
   $staged = Invoke-Git @("diff", "--cached", "--quiet")
   if ($staged.code -ne 0) { Invoke-Git @("commit", "-q", "-m", "tasks: run log - $text", "--no-verify") | Out-Null }
+}
+
+# Pushes main to origin after an outcome is committed. Never a task branch, never --force; the
+# pre-push hook (gitleaks) runs. A failure is logged once and retried at the next outcome.
+function Push-Main([string]$context) {
+  if ($NoPush) { return }
+  if ((Get-CurrentBranch) -ne "main") { return }
+  $env:GIT_TERMINAL_PROMPT = "0"
+  $env:GCM_INTERACTIVE = "never"
+  $r = Invoke-Git @("push", "-q", "origin", "main:main")
+  if ($r.code -eq 0) {
+    Write-Host "[push] main pushed ($context)"
+    if ($script:pushFailing) {
+      $script:pushFailing = $false
+      Write-RunLog "push to origin works again ($context)"
+      Commit-RunLogOnly "push resumed"
+      Invoke-Git @("push", "-q", "origin", "main:main") | Out-Null
+    }
+    return
+  }
+  $first = (($r.out -split "`n") | Where-Object { $_ -notmatch "RemoteException" } | Select-Object -First 3) -join " / "
+  Write-Host "[push] FAILED ($context): $first"
+  if (-not $script:pushFailing) {
+    $script:pushFailing = $true
+    Write-RunLog "PUSH FAILED ($context): $first - main is kept locally; every later outcome tries again"
+    Commit-RunLogOnly "push failed"
+  }
+}
+
+# Before the first task: main must contain origin/main. Behind -> fast-forward; diverged -> stop.
+function Sync-WithOrigin {
+  if ($NoPush) { return }
+  $env:GIT_TERMINAL_PROMPT = "0"
+  $env:GCM_INTERACTIVE = "never"
+  $f = Invoke-Git @("fetch", "-q", "origin", "main")
+  if ($f.code -ne 0) { throw "run-all: 'git fetch origin main' failed: $($f.out). Fix the remote or credentials, or run with -NoPush." }
+  if ((Invoke-Git @("merge-base", "--is-ancestor", "origin/main", "main")).code -eq 0) { return }
+  if ((Invoke-Git @("merge-base", "--is-ancestor", "main", "origin/main")).code -eq 0) {
+    $m = Invoke-Git @("merge", "-q", "--ff-only", "origin/main")
+    if ($m.code -ne 0) { throw "run-all: fast-forward to origin/main failed: $($m.out)" }
+    Write-Host "[push] main fast-forwarded to origin/main"
+    return
+  }
+  throw "run-all: main and origin/main have diverged. Merge them by hand (git pull), push, then start the run again."
 }
 
 # Leaves main clean after a failed session: leftover work is kept on a branch, never lost,
@@ -276,8 +337,9 @@ try {
   # gitleaks on every commit and push, the sessions' included.
   if (-not (Get-Command gitleaks -ErrorAction SilentlyContinue)) { throw "gitleaks is not on the PATH (winget install Gitleaks.Gitleaks); the pre-commit and pre-push hooks need it." }
   git config core.hooksPath .githooks
+  Sync-WithOrigin
 
-  Write-RunLog "run started: phase $Phase, $($tasks.Count) task file(s), retries $Retries, $(if ($StopOnFailure) { 'stop on failure' } else { 'keep going' })"
+  Write-RunLog "run started: phase $Phase, $($tasks.Count) task file(s), retries $Retries, $(if ($StopOnFailure) { 'stop on failure' } else { 'keep going' }), $(if ($NoPush) { 'no push' } else { 'push after every outcome' })"
   Commit-RunLog "run started"
   $failed = @{}
   $skipped = @{}
@@ -357,6 +419,7 @@ try {
   Commit-RunLog "run finished"
   Write-Host ""
   Write-Host $summary
+  if ($script:pushFailing) { Write-Host "NOTE: the last push failed; main is ahead of origin. Push by hand: git push origin main" }
 } finally {
   if ($script:pendingRunLog.Count -gt 0) {
     Write-Host "[run-log] writing $($script:pendingRunLog.Count) buffered line(s) to RUN-LOG.md (the repository is not on main; commit or discard it by hand)"
