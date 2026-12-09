@@ -15,6 +15,8 @@
     installable,
     megabytes,
     progressPercent,
+    refusalCode,
+    updateReasonText,
     updateRunning,
     visibleReleases,
   } from "../lib/boxUpdates.ts";
@@ -53,16 +55,28 @@
     return size === null ? t("box.status.none") : t("box.updates.megabytes", { n: size });
   }
 
-  // Why the box will not install it: the box's code as a sentence, else the box's own words.
+  // Why the box will not install it: the box's code as a sentence of this app's when it has
+  // one, else the box's own words (P5-19).
   function reasonText(release: BoxRelease): string {
-    if (release.reasonCode !== null && release.reasonCode !== undefined) {
-      return t(`box.updates.reason.${release.reasonCode}`, {
+    return updateReasonText(release.reasonCode, release.reason, {
+      version: release.version,
+      schema: release.schemaVersion ?? "?",
+      data: list?.dataSchemaVersion ?? "?",
+    });
+  }
+
+  // A refused install: the reason's own sentence when the hub named a code this app has words
+  // for, else the error as every other one is said.
+  function installErrorText(failure: unknown, release: BoxRelease): string {
+    const fallback = boxErrorText(failure);
+    if (failure instanceof BoxActionError && failure.code === "cannot_install") {
+      return updateReasonText(refusalCode(failure.details), fallback, {
         version: release.version,
         schema: release.schemaVersion ?? "?",
         data: list?.dataSchemaVersion ?? "?",
       });
     }
-    return release.reason ?? "";
+    return fallback;
   }
 
   async function load() {
@@ -121,7 +135,7 @@
       showToast(t("box.updates.started", { version: release.version }));
       void boxPortal.refreshStatus();
     } catch (failure) {
-      error = boxErrorText(failure);
+      error = installErrorText(failure, release);
       if (failure instanceof BoxActionError && failure.code === "operation_open") {
         // Opened in the meantime: the sentence is asked for now.
         await load();
@@ -190,7 +204,9 @@
       )}
       {#if percent !== null}<span class="row-meta">· {percent} %</span>{/if}
       {#if update.message !== null && update.message !== undefined}
-        <span class="row-meta">· {update.message}</span>
+        <span class="row-meta" data-update-reason={update.reasonCode ?? ""}
+          >· {updateReasonText(update.reasonCode, update.message)}</span
+        >
       {/if}
     </p>
     {#if percent !== null}
@@ -214,7 +230,9 @@
         },
       )}
       {#if list.last.message !== null && list.last.message !== undefined}
-        <span class="row-meta">· {list.last.message}</span>
+        <span class="row-meta" data-update-last-reason={list.last.reasonCode ?? ""}
+          >· {updateReasonText(list.last.reasonCode, list.last.message)}</span
+        >
       {/if}
     </p>
   {/if}

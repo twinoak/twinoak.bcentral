@@ -29,6 +29,12 @@ public static class AuditEvents
     // P5-15: a box took its internet hub's association id at pairing; the detail is
     // "from <old id> to <new id>", written by the store in the adoption's transaction.
     public const string AssociationAdopted = "association_adopted";
+    // P5-19: a box's own update, written from the agent's record of it (Box/UpdateAudit.cs), each
+    // once per update: started ("from <version> to <version>", the admin's device), then
+    // committed, or rolled back ("<reason code>, from <version> to <version>").
+    public const string BoxUpdateStarted = "box_update_started";
+    public const string BoxUpdateCommitted = "box_update_committed";
+    public const string BoxUpdateRolledBack = "box_update_rolled_back";
 
     // The detail of an invitation minted for a device (P5-10): "for device <deviceId>".
     public const string ForDevice = "for device ";

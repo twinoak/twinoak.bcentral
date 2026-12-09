@@ -1,6 +1,7 @@
 // The Updates card's rules (P5-11): what is listed, what may be installed, the typed sentence.
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
+import { hasText, setLanguage, t, tOr } from "../i18n/index.svelte.ts";
 import type { BoxRelease, BoxUpdateStatus } from "../sync/boxTypes.ts";
 import {
   OPEN_OPERATION_PHRASE,
@@ -10,9 +11,15 @@ import {
   megabytes,
   phraseMatches,
   progressPercent,
+  refusalCode,
+  updateReasonText,
   updateRunning,
   visibleReleases,
 } from "./boxUpdates.ts";
+
+beforeAll(() => {
+  setLanguage("en");
+});
 
 function release(version: string, state: BoxRelease["state"], prerelease = false): BoxRelease {
   return {
@@ -92,5 +99,68 @@ describe("the box's updates", () => {
     expect(megabytes(734_003_200)).toBe(734);
     expect(megabytes(10)).toBe(1);
     expect(megabytes(null)).toBeNull();
+  });
+});
+
+describe("a reason the box sends as a code (P5-19)", () => {
+  const boxSays =
+    "the signature could not be checked: the trust root at tuf.example is out of reach";
+
+  it("a code with a sentence of the app's is said in the app's words", () => {
+    const text = updateReasonText("schema_older", "the box's words", {
+      version: "1.4.0",
+      schema: 4,
+      data: 5,
+    });
+    expect(text).toBe(
+      t("box.updates.reason.schema_older", { version: "1.4.0", schema: 4, data: 5 }),
+    );
+    expect(text).toContain("1.4.0");
+    expect(updateReasonText("manifest_invalid", "the box's words")).toBe(
+      t("box.updates.reason.manifest_invalid"),
+    );
+  });
+
+  it("a code without one is the box's sentence, never the key", () => {
+    expect(hasText("box.updates.reason.trust_root_unreachable")).toBe(false);
+    expect(updateReasonText("trust_root_unreachable", boxSays)).toBe(boxSays);
+    expect(updateReasonText("a_code_of_next_year", boxSays)).toBe(boxSays);
+    expect(updateReasonText("a_code_of_next_year", null)).toBe("");
+    expect(updateReasonText(null, boxSays)).toBe(boxSays);
+    expect(updateReasonText(undefined, undefined)).toBe("");
+    // Not shaped like a code: not looked up, whatever the catalogs hold.
+    expect(updateReasonText("schema_older.x", boxSays)).toBe(boxSays);
+    expect(updateReasonText("../app.title", boxSays)).toBe(boxSays);
+  });
+
+  it("a sentence of the app's with a value missing gives way to the box's", () => {
+    expect(updateReasonText("schema_older", boxSays)).toBe(boxSays);
+    expect(updateReasonText("schema_older", boxSays, { version: "1.4.0" })).toBe(boxSays);
+  });
+
+  it("the same holds in Danish: a code the Danish catalog lacks is the box's sentence", () => {
+    setLanguage("da");
+    try {
+      expect(updateReasonText("trust_root_unreachable", boxSays)).toBe(boxSays);
+      expect(updateReasonText("manifest_invalid", boxSays)).toBe(
+        t("box.updates.reason.manifest_invalid"),
+      );
+    } finally {
+      setLanguage("en");
+    }
+  });
+
+  it("tOr and hasText: the sentence when a catalog has the key, the fallback when none has", () => {
+    expect(hasText("box.updates.reason.schema_older")).toBe(true);
+    expect(tOr("no.such.key", "as it came")).toBe("as it came");
+    expect(tOr("box.updates.reason.manifest_invalid", "as it came")).toBe(
+      t("box.updates.reason.manifest_invalid"),
+    );
+  });
+
+  it("the code of a refused install is read from the error's details", () => {
+    expect(refusalCode({ reasonCode: "min_from_version" })).toBe("min_from_version");
+    expect(refusalCode({ reasonCode: 7 })).toBeNull();
+    expect(refusalCode({})).toBeNull();
   });
 });

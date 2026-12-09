@@ -6,8 +6,10 @@
 #   - the agent has written status.json since this boot;
 #   - when a companion is plugged in (/dev/meshcore), the hub has read it since this boot
 #     (companion-clock.json, which the hub writes on connect and removes on disconnect).
-# Healthy: the running slot becomes the default (box-slot commit) and the outcome is recorded.
-# Not healthy in time: the reason is left in the trial's state file and the box reboots — a plain
+# Healthy: the running slot becomes the default (box-slot commit), the outcome is recorded and the
+# update's record (P5-19; the hub writes its audit row from it) says committed.
+# Not healthy in time: the reason — its sentence, and the code of the first thing that was missing
+# (box/agent/box_update.py, REASONS: the same three) — is left in the trial's state file and the box reboots — a plain
 # reboot, so the bootloader returns to the slot autoboot.txt still names. The old slot's agent
 # reads the state file and reports the failed trial; it does the same when this script never got
 # to run (a crash, the watchdog, a pulled plug).
@@ -21,6 +23,7 @@ SLOT=${BOX_SLOT:-/usr/lib/bcentral/box-slot}
 UPDATE_DIR=${BOX_UPDATE_DIR:-/data/update}
 STATE="$UPDATE_DIR/state.json"
 LAST="$UPDATE_DIR/last.json"
+RECORD="$UPDATE_DIR/record.json"
 HEALTH_URL=${BOX_COMMIT_HEALTH_URL:-http://127.0.0.1:8080/healthz}
 STATUS=${BOX_COMMIT_STATUS:-/data/hub/status.json}
 COMPANION_CLOCK=${BOX_COMMIT_COMPANION_CLOCK:-/data/hub/companion-clock.json}
@@ -67,6 +70,15 @@ missing() {
 	printf '%s' "$out"
 }
 
+# The reason code of what is missing: of the first of the three, in the order they are looked at.
+code_of() {
+	case "$1" in
+	"the hub does not answer /healthz"*) echo trial_hub_unhealthy ;;
+	"the agent has written no status since the boot"*) echo trial_agent_silent ;;
+	*) echo trial_radio_silent ;;
+	esac
+}
+
 version=""
 if [ -r "$IMAGE_ENV" ]; then
 	version=$(sed -n 's/^BOX_IMAGE_VERSION=//p' "$IMAGE_ENV" | head -1)
@@ -100,7 +112,12 @@ if [ -z "$why" ]; then
 	# The $ words are jq's own variables.
 	# shellcheck disable=SC2016
 	write_json "$LAST" --arg tag "$tag" --arg version "$version" --arg from "$from_version" --arg slot "$slot" --arg at "$now" \
-		'{tag: $tag, version: $version, fromVersion: $from, slot: $slot, result: "installed", message: null, at: $at}'
+		'{tag: $tag, version: $version, fromVersion: $from, slot: $slot, result: "installed", message: null, reasonCode: null, at: $at}'
+	# The update's record: committed, once (a record of another update, or one ended already, stays).
+	if [ -r "$RECORD" ]; then
+		# shellcheck disable=SC2016
+		jq -c --arg tag "$tag" --arg at "$now" 'if .state == "started" and .tag == $tag then . + {state: "committed", reasonCode: null, endedAt: $at} else . end' "$RECORD" > "$RECORD.tmp" && mv -f "$RECORD.tmp" "$RECORD"
+	fi
 	rm -f "$STATE"
 	log "healthy: slot $slot (${tag:-$version}) is the default now"
 	exit 0
@@ -108,7 +125,7 @@ fi
 
 log "not healthy after $WAIT_SECONDS s: $why; rebooting back to the slot autoboot.txt names"
 if [ -r "$STATE" ]; then
-	jq -c --arg why "$why" --arg at "$now" '. + {failure: $why, failedAt: $at}' "$STATE" > "$STATE.tmp" && mv -f "$STATE.tmp" "$STATE"
+	jq -c --arg why "$why" --arg code "$(code_of "$why")" --arg at "$now" '. + {failure: $why, failureCode: $code, failedAt: $at}' "$STATE" > "$STATE.tmp" && mv -f "$STATE.tmp" "$STATE"
 fi
 sync
 # A plain reboot: the tryboot flag was for this boot only.

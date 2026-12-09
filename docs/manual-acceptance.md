@@ -464,6 +464,33 @@ its log to `journalctl -u box-backup`; Settings → Box → Backups shows the st
 - [ ] [P5-12] Then plug an uplink into the spare. Record: the internet hub lists the successor
       (`ssh hub.bcentral.dk sudo bcentral box list`), its audit has `hub_taken_over`, and the old
       box is refused when it is switched on with an uplink.
+- [ ] [P5-19] A USB 3 stick in a **blue** port (take one wifi adapter out for the minute).
+      Record: Settings → Box → Backups says the stick is in a blue port and to move it to a
+      black one, the top bar shows the chip, `sudo jq .backup.stick /data/status.json` has
+      `"refused": "superspeed"`, `findmnt` lists no mount of the stick, and the same stick in
+      the black port is used. Also record `cat /sys/block/sda/device/../../../../speed` (or
+      the nearest `speed` file above the disk) in each port: 5000 and 480 expected.
+- [ ] [P5-19] The same stick in a blue port of a spare in setup mode. Record: the takeover
+      page shows the same sentence and offers no copy.
+- [ ] [P5-19] Power pulled during a takeover, first moment: while the page says it is checking
+      the copy. Record: the spare boots into setup mode again, the page says the takeover was
+      cut off and the box is as it was, `ls -a /data` shows no `.takeover-*`, and a second
+      takeover works.
+- [ ] [P5-19] Second moment: at the switch. On a spare with SSH, run the takeover and pull the
+      power the moment `ls /data/.takeover.json` first succeeds (`watch -n 0.2`). Record: after
+      boot `journalctl -b -u box-data` has the line that finishes the list, the box is the
+      restored one (staff wifi, address, the iPad journals without enrolling), and there is no
+      `/data/.takeover.json`.
+- [ ] [P5-19] Third moment: within ten seconds after the setup wifi has gone away (the switch
+      is done, the box is applying the configuration). Record: the box boots as the restored
+      one, and an hour later `ls -a /data` shows no `.before-takeover-*` and no `.takeover-*`.
+- [ ] [P5-19] The old box switched on beside the spare, neither with an uplink, both wifi
+      adapters in the spare. Record: the minutes until the top bar's red chip "Old box is
+      back" (within five expected), the time and the access point's address on the box status
+      page, and that the address is the old box's `wlan-ap` (`iw dev wlan-ap info` there).
+- [ ] [P5-19] After an update from the portal, and after one that rolled back (section
+      14): the audit export has `box_update_started` with the admin's device and both versions,
+      and `box_update_committed` or `box_update_rolled_back` with its reason code, each once.
 
 Never run outside tests (P5-12): each of these was only ever exercised against written examples
 or in a container.
@@ -477,6 +504,15 @@ or in a container.
       `sudo docker exec bcentral-hub dotnet bcentral.dll backup-info`, and the agent's
       `backup-set` and `takeover` runs in `journalctl -u box-backup -u box-agent`.
       Record: `backup-info`'s output, and that the two runs ended without an error.
+- [ ] [P5-19] `sudo iw dev wlan-up scan` on the box, with and without an uplink joined on
+      `wlan-up`. Record: the first forty lines (they replace the hand-written scan fixtures in
+      `box/agent/fixtures/iw-scan/`), and whether the scan works while associated or answers
+      "Device or resource busy".
+- [ ] [P5-19] An update with the Sigstore trust root out of reach (uplink with DNS and GitHub
+      but `tuf-repo-cdn.sigstore.dev` blocked, or no cached root on a box that has never
+      verified). Record: the card's sentence names the trust root and the host, and
+      `sudo jq .update.reasonCode /data/status.json` — the code is read from cosign's error
+      text, which only this shows to be right.
 - [ ] [P5-12] The timer on a real boot: `systemctl list-timers box-backup.timer` after boot and
       an hour later. Record: the first run about 5 minutes after boot, then hourly.
 - [ ] [P5-12] typage in Safari on `http://192.168.4.1`: the wizard's passwords step on an iPad

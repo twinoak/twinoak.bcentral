@@ -639,18 +639,19 @@ grep_check "provision: cosign pinned by the arm64 binary's SHA-256" '^COSIGN_SHA
 grep_check "provision: a cosign with another hash fails the build" 'does not have the pinned SHA-256' box/provision.sh
 grep_check "provision: cosign over https only" "curl -fsSL --proto '=https' --tlsv1\.2 -o \"\\\$tmp\" \"https://github\.com/sigstore/cosign/releases/download/\\\$COSIGN_VERSION/cosign-linux-\\\$arch\"" box/provision.sh
 verifier_tests() {
-	# The real cosign against the real signature (box/agent/fixtures): none of the six may be skipped.
+	# The real cosign against the real signature (box/agent/fixtures): none of the seven may be
+	# skipped (the seventh, P5-19: with no road to the trust root, cosign's words name it).
 	local out
 	out=$(cd box/agent && env PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v test_box_update.Verifier 2>&1) || {
 		printf '%s\n' "$out"
 		return 1
 	}
-	if ! printf '%s\n' "$out" | grep -q '^Ran 6 tests' || printf '%s\n' "$out" | grep -q 'skipped'; then
+	if ! printf '%s\n' "$out" | grep -q '^Ran 7 tests' || printf '%s\n' "$out" | grep -q 'skipped'; then
 		printf '%s\n' "$out"
 		return 1
 	fi
 }
-check "verifier: a signed blob verifies; wrong identity, wrong tag, changed byte, missing signature, no log entry are refused" verifier_tests
+check "verifier: a signed blob verifies; wrong identity, wrong tag, changed byte, missing signature, no log entry are refused; no trust root is said as that" verifier_tests
 grep_check "agent: the signer is the repository's release workflow on the tag" 'return f"\{GITHUB\}/\{repository\}/\.github/workflows/\{RELEASE_WORKFLOW\}@refs/tags/\{tag\}"$' box/agent/box_update.py
 grep_check "agent: the issuer is GitHub Actions'" '^OIDC_ISSUER = "https://token\.actions\.githubusercontent\.com"$' box/agent/box_update.py
 check "agent: the workflow it trusts is the one in this repository" bash -c '[ -f ".github/workflows/$(sed -n "s/^RELEASE_WORKFLOW = \"\(.*\)\"$/\1/p" box/agent/box_update.py)" ]'
@@ -799,6 +800,49 @@ trial_boot
 touch "$COMMIT/meshcore" "$COMMIT/hub/companion-clock.json"
 check "box-update-commit: with the radio connected the trial is committed" commit_unit
 check "box-update-commit: … the slot is the default" slot_is b default
+# P5-19: the reason as a code beside the words (the first thing that was missing), and the
+# update's record — which the hub writes its audit rows from — ended by the unit that commits.
+update_record() {
+	# update_record <tag>: the record as the agent began it when the install was accepted.
+	# The $ word is jq's own variable.
+	# shellcheck disable=SC2016
+	jq -n -c --arg tag "$1" '{id: "01JEFG00000000000000000REQ", tag: $tag, fromVersion: "1.0.0", toVersion: "1.1.0", deviceId: null, state: "started", reasonCode: null, startedAt: "2026-01-01T00:00:00Z", endedAt: null}' > "$COMMIT/update/record.json"
+}
+failure_code_is() {
+	[ "$(jq -r '.failureCode' "$COMMIT/update/state.json")" = "$1" ]
+}
+record_is() {
+	# record_is <state>: the record's state, with an end time exactly when it has ended.
+	[ "$(jq -r '[.id, .state, (.reasonCode | tostring), (.endedAt != null | tostring)] | join(" ")' "$COMMIT/update/record.json")" = "01JEFG00000000000000000REQ $1" ]
+}
+trial_boot
+update_record v1.1.0
+check "box-update-commit: no /healthz: given up on" commit_fails FAKE_HEALTHZ="$COMMIT/absent"
+check "box-update-commit: … the code trial_hub_unhealthy beside the words" failure_code_is trial_hub_unhealthy
+check "box-update-commit: … and the record still says started (the old slot's agent ends it)" record_is "started null false"
+trial_boot
+touch -d '2 hours ago' "$COMMIT/hub/status.json"
+touch "$COMMIT/meshcore"
+check "box-update-commit: no status and no radio: given up on" commit_fails
+check "box-update-commit: … the code of the first thing missing, trial_agent_silent" failure_code_is trial_agent_silent
+check "box-update-commit: … the words say both" bash -c "[ \"\$(jq -r '.failure' '$COMMIT/update/state.json')\" = 'the agent has written no status since the boot; the radio is plugged in and the hub has not connected to it' ]"
+trial_boot
+touch "$COMMIT/meshcore"
+check "box-update-commit: a radio the hub has not connected to: given up on" commit_fails
+check "box-update-commit: … the code trial_radio_silent" failure_code_is trial_radio_silent
+trial_boot
+update_record v1.1.0
+check "box-update-commit: a healthy trial with its record is committed" commit_unit
+check "box-update-commit: … the record says committed, with its end time and no reason" record_is "committed null true"
+check "box-update-commit: … the outcome carries no reason code" bash -c "[ \"\$(jq -c '[.result, .reasonCode]' '$COMMIT/update/last.json')\" = '[\"installed\",null]' ]"
+trial_boot
+update_record v9.9.9
+check "box-update-commit: a healthy trial beside another update's record is committed" commit_unit
+check "box-update-commit: … and the other update's record is left as it was" record_is "started null false"
+grep_check "agent: the reasons of a refused or failed update are one table" '^REASONS = \{$' box/agent/box_update.py
+grep_check "agent: a trust root that cannot be fetched has its own code, with the host" '^    "trust_root_unreachable": \("signature", "Sigstore.s root of trust could not be fetched from \{host\}; ' box/agent/box_update.py
+grep_check "contract: the reason codes are one enum" '^    UpdateReasonCode:$' contract/sync-api.openapi.yaml
+grep_check "contract: the update's audit events" '^            - box_update_rolled_back$' contract/sync-api.openapi.yaml
 
 # The layout and the bundle: box/pi-gen/postrun.sh on a made-up pi-gen image (a FAT with a
 # cmdline.txt, an ext4 with an fstab), small sizes, no loop device.
@@ -1057,6 +1101,50 @@ grep_check "agent golden: the backup block" '^  "backup": \{$' box/agent/golden/
 grep_check "contract: BoxStatus.backup" '^          \$ref: "#/components/schemas/BackupStatus"$' contract/sync-api.openapi.yaml
 grep_check "contract: the takeover routes ask for no session" '^  /box/backups/takeover:$' contract/sync-api.openapi.yaml
 grep_check "docs: the restore, step by step" '^# ' docs/restore.md
+# P5-19: a stick at SuperSpeed, the takeover's switch, the old box on the wifi.
+grep_check "agent: a stick at 5000 Mbit/s or more is refused" '^SUPERSPEED_MBPS = 5000$' box/agent/box_backup.py
+grep_check "agent: the stick's speed is read from sysfs" '^SYS_BLOCK = "/sys/block"$' box/agent/box_backup.py
+grep_check "agent golden: the stick's refusal in the status" '^      "refused": null$' box/agent/golden/status-full.json
+grep_check "contract: a stick is refused for superspeed" '^          enum: \[filesystem, partitions, unreadable, superspeed, null\]$' contract/sync-api.openapi.yaml
+grep_check "docs: the port rule says what the box does about a stick in a blue port" 'refused: superspeed' docs/box-hardware.md
+grep_check "agent: the takeover's marker" '^TAKEOVER_MARKER = "\.takeover\.json"$' box/agent/box_backup.py
+grep_check "box-data: a takeover's marker is looked for" '^if \[ -e "\$DATA/\.takeover\.json" \]; then$' box/bin/box-data
+grep_check "box-data: … and its switch finished before the layout is made" '^	if ! "\$BACKUP_TOOL" takeover-finish --data "\$DATA"; then$' box/bin/box-data
+grep_check "box-data: … with the agent's own command" '^BACKUP_TOOL=\$\{BOX_BACKUP_TOOL:-/usr/lib/bcentral/agent/box-backup\}$' box/bin/box-data
+grep_check "agent: the old box is watched for on the wifi for 14 days" '^OLD_BOX_WATCH_SECONDS = 14 \* 86400$' box/agent/box_backup.py
+grep_check "agent: … a scan every five minutes" '^OLD_BOX_SCAN_SECONDS = 300$' box/agent/box_backup.py
+check "agent: the three scan fixtures" test -f box/agent/fixtures/iw-scan/own-bssid-only.txt -a -f box/agent/fixtures/iw-scan/other-bssid-same-ssid.txt -a -f box/agent/fixtures/iw-scan/other-ssid.txt
+grep_check "docs: restore says what a power cut during a takeover leaves" 'power cut' docs/restore.md
+grep_check "docs: security says what a power cut during a takeover leaves" '\.before-takeover-' docs/security.md
+manual_p5_19() {
+	[ "$(grep -c '\[P5-19\]' docs/manual-acceptance.md)" -ge 3 ]
+}
+check "docs: the manual list has the takeover's power cuts, the old box and the blue port" manual_p5_19
+# The finisher box-data runs, on a made-up /data: a switch of one file, cut off after its first
+# rename (the old file is aside, the marker still says nothing is finished).
+SWITCH="$TMP/switch"
+mkdir -p "$SWITCH/.takeover-20261209T101500Z" "$SWITCH/.before-takeover-20261209T101500Z"
+echo "BOX_DOMAIN=old.example" > "$SWITCH/.before-takeover-20261209T101500Z/box.env"
+echo "BOX_DOMAIN=bcentral.dk" > "$SWITCH/.takeover-20261209T101500Z/box.env"
+jq -n -c '{version: 1, stamp: "20261209T101500Z", copy: "20261209T101500Z-weekly", box: "gvf", done: 0, steps: [
+	{n: 1, kind: "out", from: "box.env", to: ".before-takeover-20261209T101500Z/box.env"},
+	{n: 2, kind: "in", from: ".takeover-20261209T101500Z/box.env", to: "box.env"}]}' > "$SWITCH/.takeover.json"
+switch_finished() {
+	env PYTHONDONTWRITEBYTECODE=1 python3 box/agent/box-backup takeover-finish --data "$SWITCH" | grep -q "the takeover's switch is finished: 2 steps" \
+		&& [ "$(cat "$SWITCH/box.env")" = "BOX_DOMAIN=bcentral.dk" ] \
+		&& [ "$(cat "$SWITCH/.before-takeover-20261209T101500Z/box.env")" = "BOX_DOMAIN=old.example" ] \
+		&& [ ! -e "$SWITCH/.takeover.json" ]
+}
+check "box-backup takeover-finish: a switch cut off after a rename is finished from its marker" switch_finished
+switch_idle() {
+	env PYTHONDONTWRITEBYTECODE=1 python3 box/agent/box-backup takeover-finish --data "$SWITCH" | grep -q "no takeover is under way"
+}
+check "box-backup takeover-finish: with no marker there is nothing to do" switch_idle
+echo '{"stamp": "20261209T101500Z", "done": 0, "steps": [{"n": 1, "kind": "in", "from": ".takeover-20261209T101500Z/../../etc/passwd", "to": "box.env"}]}' > "$SWITCH/.takeover.json"
+switch_refused() {
+	! env PYTHONDONTWRITEBYTECODE=1 python3 box/agent/box-backup takeover-finish --data "$SWITCH" > /dev/null 2>&1 && [ "$(cat "$SWITCH/box.env")" = "BOX_DOMAIN=bcentral.dk" ]
+}
+check "box-backup takeover-finish: a marker that is no takeover's is not followed" switch_refused
 if [ "$mode" = in-container ]; then
 	printf '  note the loop-mounted FAT image runs next, alone, in a privileged container\n'
 elif [ "$(id -u)" = 0 ]; then

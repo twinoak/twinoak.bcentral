@@ -1812,12 +1812,16 @@ paths:
         hub's store; a reboot into the new slot **on trial**. The box is away for a few
         minutes. A trial that comes up healthy within five minutes is made permanent; one that
         does not is rebooted back, and the old version reports it. Progress and the outcome are
-        `BoxStatus.update` (the `box` event) and `BoxUpdates.last`.
+        `BoxStatus.update` (the `box` event) and `BoxUpdates.last`; a failure carries its
+        `UpdateReasonCode` beside the agent's sentence. The update is in the audit log (P5-19):
+        `box_update_started` with the admin's device, then `box_update_committed` or
+        `box_update_rolled_back`.
 
         Admin role, the caller's home association. Refusals, in the order they are checked:
         404 `not_found` (no list yet, or the tag is not in it); 409 `update_running`; 409
         `cannot_install` (the release is the running version, or the list says it cannot be
-        installed — the `message` carries the reason; also the agent's own refusal); 503
+        installed — the `message` carries the reason; also the agent's own refusal, which
+        carries its `UpdateReasonCode` as `details.reasonCode`, P5-19); 503
         `no_uplink`; 409 `operation_open` while an operation is open in the caller's
         association and `confirmOpenOperation` is not the typed confirmation; 504
         `agent_timeout`.
@@ -2316,7 +2320,8 @@ components:
         them); `message` is English for logs and support, never shown to the staff as is;
         `details` carries the code's facts (`bytes` and `max` for `text_too_long`,
         `radioHubUrl` for `no_radio_here`, `pointer` for `invalid_body`, `retryAfterSeconds`
-        for 429, `reason`, `ours`, `theirs` and `adoptable` for `association_mismatch`).
+        for 429, `reason`, `ours`, `theirs` and `adoptable` for `association_mismatch`,
+        `reasonCode` — an `UpdateReasonCode` — for the agent's own `cannot_install`, P5-19).
         Nothing in it says what exists in another tenant.
       properties:
         code:
@@ -2692,6 +2697,9 @@ components:
             - signatures_changed
             - hub_taken_over
             - association_adopted
+            - box_update_started
+            - box_update_committed
+            - box_update_rolled_back
         deviceId:
           $ref: "#/components/schemas/Ulid"
         voucherDeviceId:
@@ -2702,7 +2710,7 @@ components:
           type: string
         detail:
           type: string
-          description: The reason code of a failure, the peer's hubId, `for device <id>` on an invitation minted for a device, `on by cli` / `off by cli` on `signatures_changed` (P5-10), `from <old id> to <new id>` on `association_adopted` (P5-15 — the box took its internet hub's association id at pairing; the row's device is the admin who paired, absent from the wizard), …; never a secret.
+          description: The reason code of a failure, the peer's hubId, `for device <id>` on an invitation minted for a device, `on by cli` / `off by cli` on `signatures_changed` (P5-10), `from <old id> to <new id>` on `association_adopted` (P5-15 — the box took its internet hub's association id at pairing; the row's device is the admin who paired, absent from the wizard), `from <version> to <version>` on `box_update_started` (the row's device is the admin who asked) and `box_update_committed`, `<UpdateReasonCode>, from <version> to <version>` on `box_update_rolled_back` (P5-19 — a box's own update, written once per update from the agent's record of it, by the hub that is running when the record shows it, so the committed or rolled-back row is written by the slot that came up; `rolled_back` is every update that began and was not kept, a refused download as much as a trial that did not come up; no journal entry is written), …; never a secret.
       required: [id, at, event]
       additionalProperties: false
 
@@ -4178,6 +4186,59 @@ components:
         A release tag: `v` and a version `x.y.z` or `x.y.z-pre` (`v1.1.0`, `v1.2.0-rc.1`).
         Versions compare by semantic-versioning precedence.
 
+    UpdateReasonCode:
+      type: string
+      enum:
+        - schema_older
+        - min_from_version
+        - manifest_invalid
+        - not_a_tag
+        - update_running
+        - not_in_list
+        - already_installed
+        - no_second_slot
+        - slot_unknown
+        - no_space
+        - download_failed
+        - trust_root_unreachable
+        - signature_invalid
+        - bundle_invalid
+        - part_mismatch
+        - image_too_large
+        - write_failed
+        - read_back_failed
+        - slot_not_prepared
+        - store_backup_failed
+        - reboot_failed
+        - interrupted
+        - trial_hub_unhealthy
+        - trial_agent_silent
+        - trial_radio_silent
+        - trial_not_started
+      description: |
+        Why the box will not install a release, or why an update did not happen (P5-19): every
+        refusal and every failed step of the agent, as a code beside its English sentence
+        (`reason` or `message`, with the numbers). The agent holds the same list in one table
+        (`box/agent/box_update.py`, `REASONS`; a test holds the two equal). The portal shows its
+        own sentence for a code and the agent's where it has none.
+        A release the box will not take: `schema_older` (its hub knows an older store schema
+        than the data on this box holds, and would refuse the journal), `min_from_version` (the
+        box must run a newer version first), `manifest_invalid` (its manifest could not be read,
+        or is another version's), `not_a_tag`, `update_running`, `not_in_list`,
+        `already_installed`, `no_second_slot` (the image was not written as A/B).
+        A step of the install: `slot_unknown`, `no_space` (on `/data`), `download_failed`,
+        `trust_root_unreachable` (Sigstore's root of trust is fetched at a verification, not
+        shipped in the image; the sentence names the host that could not be reached — the
+        signature was never judged), `signature_invalid` (not this repository's release workflow
+        on this tag), `bundle_invalid`, `part_mismatch` (a part is not what the manifest says),
+        `image_too_large`, `write_failed`, `read_back_failed`, `slot_not_prepared`,
+        `store_backup_failed`, `reboot_failed`, `interrupted` (cut off, a power cut; the running
+        slot was not changed).
+        A trial that was not kept: `trial_hub_unhealthy` (no `/healthz`), `trial_agent_silent`,
+        `trial_radio_silent` (a radio is plugged in and the hub did not connect to it) — the
+        first of the three that was missing after five minutes — and `trial_not_started` (the
+        new slot never reached its health check).
+
     BoxUpdateStatus:
       type: object
       description: |
@@ -4208,6 +4269,11 @@ components:
         message:
           type: ["string", "null"]
           description: The reason of `failed`, in the agent's words; null otherwise.
+        reasonCode:
+          oneOf:
+            - $ref: "#/components/schemas/UpdateReasonCode"
+            - type: "null"
+          description: The reason of `failed` as a code (P5-19); null otherwise, and where the failure has none.
         checkedAt:
           type: ["string", "null"]
           format: date-time
@@ -4254,12 +4320,14 @@ components:
             `installed`: the running version. `newer` / `older`: installable, an update or a
             rollback. `cannot_install`: see `reasonCode`.
         reasonCode:
-          type: ["string", "null"]
-          enum: [schema_older, min_from_version, manifest_invalid, null]
+          oneOf:
+            - $ref: "#/components/schemas/UpdateReasonCode"
+            - type: "null"
           description: |
-            Why it cannot be installed. `schema_older`: its hub knows an older store schema than
-            the data on this box holds, and would refuse the journal. `min_from_version`: the
-            box must run a newer version first. `manifest_invalid`: its manifest could not be read.
+            Why it cannot be installed; in the list one of three. `schema_older`: its hub knows
+            an older store schema than the data on this box holds, and would refuse the journal.
+            `min_from_version`: the box must run a newer version first. `manifest_invalid`: its
+            manifest could not be read.
         reason:
           type: ["string", "null"]
           description: The same in the agent's words (English), with the numbers.
@@ -4284,7 +4352,12 @@ components:
           enum: [installed, failed]
         message:
           type: ["string", "null"]
-          description: "On `failed`: why — for a trial that did not come up, `v1.1.0 did not come up; still on v1.0.0`."
+          description: "On `failed`: why — for a trial that did not come up, `v1.1.0 did not come up; still on v1.0.0 (the hub does not answer /healthz)`."
+        reasonCode:
+          oneOf:
+            - $ref: "#/components/schemas/UpdateReasonCode"
+            - type: "null"
+          description: "On `failed`: the same as a code (P5-19); null on `installed`."
         at:
           type: string
           format: date-time
@@ -4379,17 +4452,21 @@ components:
         The USB stick as the agent sees it. `adopted`: this box's backup stick (its
         `BCENTRAL-BACKUP/stick.json` names this association and box name). `new`: usable and
         nobody's — it can be adopted. `foreign`: adopted by another box or association; shown,
-        never written. `unusable`: see `reason`.
+        never written. `unusable`: see `reason`. `refused` (P5-19): the stick runs at SuperSpeed
+        — it is in a blue USB 3 port, whose signalling disturbs the radios beside it — and the
+        box does not mount, adopt or write it there, whoever's it is; in a black port the same
+        stick runs at 480 Mbit/s and is used.
       properties:
         state:
           type: string
-          enum: [adopted, new, foreign, unusable]
+          enum: [adopted, new, foreign, unusable, refused]
         reason:
           type: ["string", "null"]
-          enum: [filesystem, partitions, unreadable, null]
+          enum: [filesystem, partitions, unreadable, superspeed, null]
           description: |
             Why it is `unusable`: `filesystem` (not FAT32 or exFAT), `partitions` (more than
-            one, or none), `unreadable` (it could not be mounted). Null otherwise.
+            one, or none), `unreadable` (it could not be mounted). Why it is `refused`:
+            `superspeed` (the USB device's speed in sysfs is 5000 Mbit/s or more). Null otherwise.
         label:
           type: ["string", "null"]
         filesystem:
@@ -4525,7 +4602,12 @@ components:
       description: |
         The `backup` block of `BoxStatus`, as the agent writes it (P5-12). The status chips warn
         when `stick.known` and not `stick.present`, and when `newestGoodAt` is older than 8
-        days. `takeover` is there on a spare box while it takes over from a copy.
+        days. `takeover` is there on a spare box while it takes over from a copy, and stays on
+        the box that did: `oldBoxSeenAt` and `oldBoxBssid` are set when, within 14 days of the
+        takeover, the agent's scan on the uplink's wifi adapter (every five minutes, with or
+        without an uplink) found an access point that sends this box's own network name and is
+        not its own — the box it replaced, switched on again (P5-19). The hub carries both into
+        `BoxStatus.takeover`.
       properties:
         stick:
           type: object
@@ -4540,6 +4622,10 @@ components:
               type: ["string", "null"]
             freeBytes:
               type: ["integer", "null"]
+            refused:
+              type: ["string", "null"]
+              enum: [superspeed, null]
+              description: "`superspeed` (P5-19): a stick is in the port and the box does not use it there (`BackupStick.state` `refused`); `present` is then false. Null otherwise."
           required: [present, known, label, freeBytes]
           additionalProperties: false
         last:
@@ -4567,6 +4653,13 @@ components:
               type: ["string", "null"]
             message:
               type: ["string", "null"]
+            oldBoxSeenAt:
+              type: ["string", "null"]
+              format: date-time
+            oldBoxBssid:
+              oneOf:
+                - $ref: "#/components/schemas/Bssid"
+                - type: "null"
           required: [state, copy, message]
           additionalProperties: false
         at:
@@ -4583,8 +4676,10 @@ components:
         box after it is not in this journal unless the internet hub had it (the round fetches
         that) — the staff re-enter the rest. `announced`: every paired internet hub knows this
         box as the successor and has revoked the old one. `oldBoxSeenAt`: an entry the old box
-        wrote after the takeover reached this hub — the old box is still running and must be
-        factory-reset before it is used again.
+        wrote after the takeover reached this hub, or (P5-19) the agent saw the old box's access
+        point on the wifi — `oldBoxBssid` is then its address — whichever came first: the old
+        box is still running and must be factory-reset before it is used again. The wifi
+        sighting needs no uplink and no entry.
       properties:
         at:
           type: ["string", "null"]
@@ -4599,8 +4694,19 @@ components:
         oldBoxSeenAt:
           type: ["string", "null"]
           format: date-time
+        oldBoxBssid:
+          oneOf:
+            - $ref: "#/components/schemas/Bssid"
+            - type: "null"
+          description: The address of the old box's access point as the agent's scan saw it; null when the old box was seen by an entry only, or not at all.
       required: [at, backupAt, previousHubId, announced, oldBoxSeenAt]
       additionalProperties: false
+
+    Bssid:
+      type: string
+      maxLength: 17
+      pattern: "^[0-9a-f]{2}(:[0-9a-f]{2}){5}(?![\\s\\S])"
+      description: An access point's address, six bytes in lower-case hex (`00:c0:ca:11:22:33`).
 
     BackupStickRequest:
       type: object

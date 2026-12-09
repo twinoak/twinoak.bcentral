@@ -290,11 +290,13 @@ export interface BoxStatus {
 // Backups to the USB stick and the takeover from one (P5-12; contract BackupStick, BackupCopy,
 // BackupOutcome, BoxBackups, BackupStatus, TakeoverStatus, TakeoverOffer).
 export type BackupReason = "weekly" | "activity" | "manual" | "before-update";
-export type BackupStickState = "adopted" | "new" | "foreign" | "unusable";
+// `refused` (P5-19): the stick runs at SuperSpeed — it is in a blue port — and the box does not
+// use it there: not adopted, not mounted, nothing written.
+export type BackupStickState = "adopted" | "new" | "foreign" | "unusable" | "refused";
 
 export interface BackupStick {
   state: BackupStickState;
-  reason: "filesystem" | "partitions" | "unreadable" | null;
+  reason: "filesystem" | "partitions" | "unreadable" | "superspeed" | null;
   label: string | null;
   filesystem: string | null;
   sizeBytes: number | null;
@@ -342,13 +344,27 @@ export interface BoxBackups {
 export type TakeoverState = "verifying" | "restoring" | "done" | "failed";
 
 export interface BackupStatus {
-  stick: { present: boolean; known: boolean; label: string | null; freeBytes: number | null };
+  stick: {
+    present: boolean;
+    known: boolean;
+    label: string | null;
+    freeBytes: number | null;
+    // A stick is in the port and the box does not use it there (P5-19).
+    refused?: "superspeed" | null;
+  };
   last: BackupOutcome | null;
   newestGoodAt: string | null;
   nextCheckAt: string | null;
   copies: number;
   running: boolean;
-  takeover?: { state: TakeoverState; copy: string | null; message: string | null } | null;
+  takeover?: {
+    state: TakeoverState;
+    copy: string | null;
+    message: string | null;
+    // The agent's own sighting of the box this one replaced, on the wifi (P5-19).
+    oldBoxSeenAt?: string | null;
+    oldBoxBssid?: string | null;
+  } | null;
   at?: string;
 }
 
@@ -359,6 +375,9 @@ export interface TakeoverStatus {
   previousHubId: string;
   announced: boolean;
   oldBoxSeenAt: string | null;
+  // The old box's access point as the agent's scan saw it (P5-19); null when the old box was
+  // seen by an entry only, or not at all.
+  oldBoxBssid?: string | null;
 }
 
 export interface TakeoverOffer {
@@ -374,11 +393,18 @@ export interface TakeoverOffer {
 export type BoxUpdateState =
   "idle" | "downloading" | "verifying" | "writing" | "rebooting" | "trial" | "failed";
 
+// Why the box will not install a release or why an update did not happen (P5-19; the contract's
+// UpdateReasonCode). A string, not a union: a box may run a newer version than this app and send
+// a code it has no words for — the box's own sentence is shown then (lib/boxUpdates.ts).
+export type UpdateReasonCode = string;
+
 export interface BoxUpdateStatus extends Timed {
   state: BoxUpdateState;
   tag: string | null;
   progress: { doneBytes: number; totalBytes: number } | null;
   message?: string | null;
+  // With `failed`: the reason's code beside the sentence in `message`.
+  reasonCode?: UpdateReasonCode | null;
   checkedAt?: string | null;
 }
 
@@ -394,7 +420,7 @@ export interface BoxRelease {
   sizeBytes?: number | null;
   schemaVersion?: number | null;
   state: BoxReleaseState;
-  reasonCode?: "schema_older" | "min_from_version" | "manifest_invalid" | null;
+  reasonCode?: UpdateReasonCode | null;
   reason?: string | null;
 }
 
@@ -405,6 +431,7 @@ export interface BoxUpdateOutcome {
   slot?: "a" | "b" | null;
   result: "installed" | "failed";
   message?: string | null;
+  reasonCode?: UpdateReasonCode | null;
   at: string;
 }
 

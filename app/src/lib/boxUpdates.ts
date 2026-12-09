@@ -3,6 +3,7 @@
 // while an operation is open, how far an install is. Pure: the card (BoxUpdatesCard.svelte)
 // reads the list from the hub and the progress from the `box` event.
 
+import { tOr, type Params } from "../i18n/index.svelte.ts";
 import type { BoxRelease, BoxUpdateState, BoxUpdateStatus } from "../sync/boxTypes.ts";
 
 // Typed exactly to install while an operation is open: the contract's
@@ -51,6 +52,31 @@ export function progressPercent(update: BoxUpdateStatus | null | undefined): num
   }
   const part = Math.floor((progress.doneBytes / progress.totalBytes) * 100);
   return Math.min(100, Math.max(0, part));
+}
+
+// Why the box refused or what failed (P5-19): the box sends a code beside its English sentence.
+// The app's own sentence for the code when it has one (`box.updates.reason.<code>`), else the
+// box's sentence as it came — never the key, and never nothing while the box said something.
+// What is not shaped like a code is not looked up at all. A sentence of the app's that names
+// something the caller has no value for (the version in the middle of an update, say) is not
+// shown with a hole in it: the box's sentence is, which has the values in it.
+export function updateReasonText(
+  code: string | null | undefined,
+  sentence: string | null | undefined,
+  params?: Params,
+): string {
+  const fallback = sentence ?? "";
+  if (code === null || code === undefined || !/^[a-z][a-z0-9_]{0,40}$/.test(code)) {
+    return fallback;
+  }
+  const text = tOr(`box.updates.reason.${code}`, fallback, params);
+  return fallback !== "" && /\{\w+\}/.test(text) ? fallback : text;
+}
+
+// The code of a refused install, as the hub's error carries it (`details.reasonCode`).
+export function refusalCode(details: Record<string, unknown>): string | null {
+  const code = details["reasonCode"];
+  return typeof code === "string" ? code : null;
 }
 
 // "734 MB": a bundle is hundreds of megabytes, and the uplink may be a phone.

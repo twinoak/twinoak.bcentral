@@ -615,7 +615,12 @@ Rules that follow from the table:
   `GET /box/updates` is that list as the box judges it — `installed`, `newer`, `older`, or
   `cannot_install` with a reason (`schema_older`: the release knows an older store schema than
   the data on the box; `min_from_version`; `manifest_invalid`) — with the running version and
-  slot, the last outcome and `operationOpen`. `POST /box/updates/install {tag}` hands the tag
+  slot, the last outcome and `operationOpen`. Every refusal and every failed step has a code
+  beside its English sentence (P5-19; `UpdateReasonCode`, one enum, the same list as the
+  agent's one table): in the list (`reasonCode`), in `BoxStatus.update` and `BoxUpdates.last`
+  on a failure, and as `details.reasonCode` of the agent's own 409. Sigstore's root of trust is
+  fetched, not shipped: when it cannot be, the code is `trust_root_unreachable` and the sentence
+  names the host. `POST /box/updates/install {tag}` hands the tag
   to the agent, which answers within the apply window (202 when it has started; its own refusal
   is the route's 409). While any operation of the association is open the body must carry
   `confirmOpenOperation`, the sentence `Indsatsen er åben — opdatér alligevel` exactly, else
@@ -628,6 +633,13 @@ Rules that follow from the table:
   association, and 501 on a hub that is not a box. A hub never opens a store with a migration
   it does not know: it exits with one line and changes nothing, which is what ends the trial of
   an older version on newer data.
+  **An update is in the audit log (P5-19)**, not in the journal — the journal is the staff's
+  communication. The agent keeps one record per update (its id, the tag, from and to version,
+  the admin's device as the hub named it in the request, `started` → `committed` or
+  `rolled_back` with the reason code) on `/data`, where both slots find it, and publishes it
+  beside the list (`update-record.json`, not served). The hub writes `box_update_started`,
+  then `box_update_committed` or `box_update_rolled_back`, each once per record id, whenever
+  the record shows it — so the row that ends an update is written by the slot that came up.
 - **Backups and takeover (P5-12).** A box copies its data to a USB stick an admin has told it
   to use: the store, the journal export and the box's own configuration, each encrypted with
   `age` to the association's backup key, whose public half is `BoxConfig.backups.recipient`
@@ -640,6 +652,11 @@ Rules that follow from the table:
   older than 7 days, a `weekly` copy; the journal changed since the newest copy, an `activity`
   copy; and a `before-update` copy precedes every update. `BoxStatus.backup` follows it over
   the `box` event. All three routes are the admin's, 501 on a hub that is not a box.
+  A stick that runs at **SuperSpeed** is refused (P5-19): the agent reads the USB device's
+  `speed` in sysfs, and at 5000 Mbit/s or more — a blue port, whose signalling disturbs the
+  radios — the stick is `refused` with reason `superspeed`: not mounted, not adopted, not
+  written, and `BoxStatus.backup.stick.refused` says so. In a black port it runs at 480 and is
+  used.
   **Takeover** is offered only by a box **in setup mode with the presence window open**, and
   to nobody else (404 in every other state, 403 `presence_required` while the window is
   closed): `GET /box/backups/takeover` lists the copies on the stick in the port and hands out
@@ -650,13 +667,17 @@ Rules that follow from the table:
   never logs or stores it. The agent verifies everything before it changes anything — the key
   decrypts every file, every SHA-256 is the manifest's, the store passes its integrity check
   and this hub version can open it — and answers 409 `takeover_refused` naming the file when
-  one does not; then it restores `/data`, has the hub rotate its identity (a new `hubId` and
+  one does not; then it restores `/data` — staged whole beside the old content and switched by a
+  numbered list of renames under a marker (P5-19), so a power cut leaves the box as it was or,
+  finished at the next boot, fully restored, never between — has the hub rotate its identity (a new `hubId` and
   key numbered from 1; the dead box's hub device revoked locally, with the successor's row
   naming it), and becomes operational. No client device is revoked: every enrolled device,
   session and key in the copy is recognised at once. `BoxStatus.takeover` says from which copy
   the box was restored, whether every internet hub knows the successor (`announced`), and
   `oldBoxSeenAt` when an entry of the old box written after the takeover has arrived — the
-  old box is running somewhere and must be switched off.
+  old box is running somewhere and must be switched off — or when the agent, which scans the
+  wifi every five minutes for 14 days after a takeover, saw an access point with the box's own
+  network name that is not its own (`oldBoxBssid`; P5-19): that needs no uplink.
 - Lost box: on the internet hub, `bcentral box revoke <short>` or `DELETE /admin/devices/{id}`
   of the box's hub device — the row with the box's own `hubId`, the one its entries carry —
   revokes it like any device — its sessions die, nothing it signs is accepted from that moment, the

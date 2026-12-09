@@ -1,0 +1,47 @@
+BSS 11:22:33:44:55:66(on wlan-up) -- associated
+	TSF: 5123456789012 usec (59d, 07:10:56)
+	freq: 5500
+	beacon interval: 100 TUs
+	capability: ESS Privacy (0x0011)
+	signal: -58.00 dBm
+	last seen: 0 ms ago
+	SSID: Hjemmenet
+BSS 00:c0:ca:98:76:54(on wlan-up)
+	TSF: 301234567 usec (0d, 00:05:01)
+	freq: 5180
+	beacon interval: 100 TUs
+	capability: ESS Privacy SpectrumMgmt (0x0111)
+	signal: -47.00 dBm
+	last seen: 860 ms ago
+	SSID: BCentral-NORD
+	DS Parameter set: channel 36
+BSS 00:c0:ca:98:76:55(on wlan-up)
+	TSF: 301234999 usec (0d, 00:05:01)
+	freq: 2437
+	beacon interval: 100 TUs
+	capability: ESS Privacy ShortSlotTime (0x0411)
+	signal: -52.00 dBm
+	last seen: 910 ms ago
+	SSID: BCentral-GVF2
+BSS 00:c0:ca:98:76:56(on wlan-up)
+	TSF: 301235555 usec (0d, 00:05:01)
+	freq: 2437
+	beacon interval: 100 TUs
+	capability: ESS Privacy ShortSlotTime (0x0411)
+	signal: -55.00 dBm
+	last seen: 915 ms ago
+	SSID: bcentral-gvf
+	Extended capabilities:
+		 * SSID List
+	WPS:	 * Version: 1.0
+		 * Device name: SSID: BCentral-GVF
+BSS 00:11:22:33:44:55(on wlan-up)
+	TSF: 1 usec (0d, 00:00:00)
+	freq: 5180
+	signal: -70.00 dBm
+	SSID:
+BSS aa:bb:cc:dd:ee:ff(on wlan-up)
+	TSF: 912345678 usec (0d, 00:15:12)
+	freq: 2412
+	signal: -80.00 dBm
+	SSID: Nabo

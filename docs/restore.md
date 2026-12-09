@@ -92,8 +92,13 @@ The spare is the association's box now; the dead one is a stranger with a revoke
   journal that goes nowhere.
 - If the spare meets the old box's identity in a sync after the takeover, the top bar shows a
   red chip, **"Old box is back"**, and the box status page says when it was seen. Find the old
-  box and switch it off. (An old box that is merely switched on at the table, with no
-  internet connection, is not detected; the P5-12 report lists it as a follow-up.)
+  box and switch it off.
+- The same chip shows when the old box is merely **switched on beside the spare**, with no
+  internet connection at all (P5-19): for 14 days after a takeover the spare listens on its
+  second wifi adapter every five minutes for an access point that has its own network name
+  and is not its own. The box status page then names the time and that access point's address
+  (BSSID). It needs the second adapter to be free to scan; a spare without it, or an old box
+  switched on after the 14 days, is not seen this way.
 
 ## Afterwards
 
@@ -118,14 +123,36 @@ Every refusal leaves the spare unchanged. The message names the file.
 | *the store fails its integrity check* | the copy opened, and the database in it is broken | pick the next older copy |
 | *this box's hub cannot open it … written by a newer version* | the spare runs older software than the dead box did | flash the spare with the current image, start again |
 | *names another association* | the stick, the manifest and the store do not belong together | this is not your stick, or it was tampered with; do not use it |
+| *it is in a blue (USB 3) port and runs at SuperSpeed* (status `refused: superspeed`) | the stick is in a blue port; the box reads and writes nothing there, because USB 3 disturbs its radios | move the stick to a black port and start again |
 | *the one-time key … has expired* | more than ten minutes passed since the page listed the copies | reload the page, press the button again |
 | *Press the button on the box…* | the ten minutes after the press are over | press it again |
 | *the hub's identity … was not rotated*, *the hub … did not stop* (shown as "The takeover failed") | the copy was good and the box could not finish; see below | read the stick again and take over again; if it fails twice, factory-reset the spare and start over |
 
-The checks all happen before anything is written. One narrow case remains after them: if the
-box fails *while* it puts the files in place (the stick pulled out in those seconds, the power
-cut), the spare may hold part of the copy. It is a spare: flash it again (`box/build.md`), or run
-`box-factory-reset --yes` on it over SSH if SSH was enabled in the copy, and take over again.
+The checks all happen before anything is written.
+
+### A power cut during the takeover
+
+Since P5-19 the spare never holds part of a copy. The takeover decrypts and checks the copy
+into a staging directory on the box's own disk (`/data/.takeover-<stamp>/`), rotates the
+identity there, and only then switches: it writes a marker (`/data/.takeover.json`) that lists
+the renames, does them one by one, and removes the marker. What a power cut — or the stick
+pulled out — leaves depends on one thing only, whether the marker was written:
+
+| The power went | The spare comes back | Do |
+| --- | --- | --- |
+| while it checked and staged the copy (most of the time a takeover takes) | **as it was**: in setup mode, its own data untouched; the page says *the takeover was cut off before anything was switched; this box is as it was* | start again from step 4 |
+| after the marker was written, at any of the renames | **as the restored box**: at boot, before anything else reads `/data`, `box-data` finishes the list from the step it had reached | nothing; join the staff wifi as in step 9 |
+| after the last rename | **as the restored box** | nothing |
+
+There is no moment in between: the box is never half the old one and half the new one when
+its services start. The stick is not needed for the second and third row — everything the
+switch moves is on the box's disk by then — so a stick pulled during the switch changes
+nothing. What the spare held before (a spare in setup mode holds next to nothing) is kept in
+`/data/.before-takeover-<stamp>/` until the restored box has started healthy once — the hub
+runs and names the association of the copy — and is deleted then, with the emptied staging.
+
+If a spare does not come back in one of those two states (a disk that lost more than the
+power, say), it is a spare: flash it again (`box/build.md`) and take over again.
 
 If no copy on the stick is accepted, set the spare up as a new box (`box/README.md`) and pair
 it with the internet hub: the journal the internet hub holds comes back with the first sync,

@@ -62,6 +62,30 @@ public sealed class BoxStatusReader
         // whether the internet hub knows the successor, whether the old box was seen since.
         if (Takeover.Status(store, home.AssociationId) is { } takeover)
         {
+            // The agent's own sighting (P5-19): the old box's access point on the wifi, seen with
+            // no uplink and before the old box has written a line. Its address is carried, and
+            // its time where no entry of the old box has told the hub the same already.
+            if (status["backup"] is JsonObject backup && backup["takeover"] is JsonObject restored)
+            {
+                var seen = Fields.String(restored, "oldBoxSeenAt");
+                var bssid = Fields.String(restored, "oldBoxBssid");
+                var sighted = seen is not null && Timestamps.TryParse(seen, out _);
+                var address = sighted && bssid is not null && UpdateAudit.IsBssid(bssid) ? bssid : null;
+                // What is not a time or an address is not passed on as one, in either block.
+                if (restored.ContainsKey("oldBoxSeenAt"))
+                {
+                    restored["oldBoxSeenAt"] = sighted ? seen : null;
+                }
+                if (restored.ContainsKey("oldBoxBssid"))
+                {
+                    restored["oldBoxBssid"] = address;
+                }
+                if (sighted)
+                {
+                    takeover["oldBoxSeenAt"] ??= seen;
+                    takeover["oldBoxBssid"] = address;
+                }
+            }
             status["takeover"] = takeover;
         }
         return status;

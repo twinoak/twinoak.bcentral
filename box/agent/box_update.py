@@ -72,13 +72,67 @@ HUB_CONTAINER = "bcentral-hub"
 STATES = ("idle", "downloading", "verifying", "writing", "rebooting", "trial", "failed")
 RUNNING_STATES = ("downloading", "verifying", "writing", "rebooting")
 RELEASE_STATES = ("installed", "newer", "older", "cannot_install")
-REASON_CODES = ("schema_older", "min_from_version", "manifest_invalid")
+RECORD_STATES = ("started", "committed", "rolled_back")
+
+# --- why an update was refused or failed (P5-19) ------------------------------------------------
+# The one table: every refusal of an install and every failed step, as a code beside its English
+# sentence and the step it belongs to. The codes are the contract's UpdateReasonCode
+# (test_box_update.py holds the two equal); the sentence's {words} are the facts of the one
+# failure. The portal shows its own translation of a code and this sentence where it has none.
+# Nothing is in the table that the code below cannot say.
+REASONS = {
+    # a release the box will not install (the decision table, and the request judged against it)
+    "schema_older": ("manifest", "its hub knows store schema {schema}, the data on this box is at {data}: the older version would refuse the journal"),
+    "min_from_version": ("manifest", "it can be installed from version {minimum} or newer; this box runs {running}"),
+    "manifest_invalid": ("manifest", "its manifest could not be read: {why}"),
+    "not_a_tag": ("request", "not a release tag"),
+    "update_running": ("request", "an update is being installed"),
+    "not_in_list": ("request", "{tag} is not in the box's list of releases"),
+    "already_installed": ("request", "{tag} is the running version"),
+    "no_second_slot": ("slot", "this image has no second slot (it was not written from an A/B image)"),
+    # the steps of an install, in their order
+    "slot_unknown": ("slot", "the partitions of slot {slot} are not known: {why}"),
+    "no_space": ("space", "/data has {free} MB free, the update needs {needed} MB"),
+    "download_failed": ("download", "{why}"),
+    "trust_root_unreachable": ("signature", "Sigstore's root of trust could not be fetched from {host}; the signature was not checked: {why}"),
+    "signature_invalid": ("signature", "{why}"),
+    "bundle_invalid": ("bundle", "{why}"),
+    "part_mismatch": ("manifest", "{why}"),
+    "image_too_large": ("manifest", "the {part} image is larger than the slot's {part} partition"),
+    "write_failed": ("write", "{why}"),
+    "read_back_failed": ("read back", "{device} does not hold the image that was written"),
+    "slot_not_prepared": ("slot", "{why}"),
+    "store_backup_failed": ("backup", "the hub's store was not backed up: {why}"),
+    "reboot_failed": ("reboot", "{why}"),
+    "interrupted": ("install", "the installation of {tag} was interrupted; the running slot was not changed"),
+    # a trial boot that was not kept: the three of box-update-commit (which carries the same
+    # sentences; test_box_update.py compares), and the trial that never got as far as that unit
+    "trial_hub_unhealthy": ("trial", "the hub does not answer /healthz"),
+    "trial_agent_silent": ("trial", "the agent has written no status since the boot"),
+    "trial_radio_silent": ("trial", "the radio is plugged in and the hub has not connected to it"),
+    "trial_not_started": ("trial", "the new slot never reached its health check"),
+}
+REASON_CODES = tuple(REASONS)
+TRIAL_CODES = ("trial_hub_unhealthy", "trial_agent_silent", "trial_radio_silent", "trial_not_started")
+# The release list's own reasons (BoxRelease.reasonCode is one of these or none).
+RELEASE_REASON_CODES = ("schema_older", "min_from_version", "manifest_invalid")
+# The hub's error code for a refused install request (the contract's 4xx of the route); what is
+# not named here is 409 cannot_install.
+REQUEST_ERRORS = {"not_a_tag": "bad_request", "update_running": "update_running", "not_in_list": "not_found"}
+# Where cosign fetches Sigstore's root of trust from when its error names no address (TUF).
+TUF_HOST = "tuf-repo-cdn.sigstore.dev"
+
+
+def sentence(code: str, **facts) -> str:
+    """The English sentence of a reason code, with the facts of this failure."""
+    return REASONS[code][1].format(**facts)
 
 # The contract's patterns (sync-api.openapi.yaml: UpdateRepository, UpdateTag);
 # test_box_update.py reads the YAML and asserts they are equal.
 REPOSITORY_PATTERN = r"^[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9._-]{1,100}(?![\s\S])"
 TAG_PATTERN = r"^v(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})(-[0-9A-Za-z]+(\.[0-9A-Za-z]+){0,7})?(?![\s\S])"
 SHA256_PATTERN = r"^[0-9a-f]{64}(?![\s\S])"
+ULID_PATTERN = r"^[0-9A-HJKMNP-TV-Z]{26}(?![\s\S])"
 PARTS = ("boot", "root")
 
 
@@ -101,12 +155,17 @@ class Paths:
         # settles it (box-update-commit, or the old slot's agent).
         self.state = self.dir + "/state.json"
         self.last = self.dir + "/last.json"
+        # The update record (P5-19): one update from the request to its end, by its id. On /data,
+        # so the slot that comes up finds what the other slot began; the hub reads the copy the
+        # agent publishes (`record_published`) and writes the audit rows from it.
+        self.record = self.dir + "/record.json"
         self.tuf = self.dir + "/tuf"
         self.mount = self.dir + "/mnt"
         self.applied = data + "/box/applied.json"
         self.uplink = "/run/bcentral/uplink"
         # The hub's side: what GET /box/updates serves, and the two request flags.
         self.updates = hub + "/updates.json"
+        self.record_published = hub + "/update-record.json"
         self.install_flag = hub + "/update-install.flag"
         self.install_result = hub + "/update-install-result.json"
         self.check_flag = hub + "/update-check.flag"
@@ -117,12 +176,21 @@ class Paths:
 
 
 class UpdateError(Exception):
-    """One step of an install refused: the step and the reason the portal shows."""
+    """One step of an install refused: the reason's code (REASONS), the step it belongs to and
+    the sentence the portal shows where it has no translation of the code."""
 
-    def __init__(self, step: str, message: str):
-        super().__init__(f"{step}: {message}")
-        self.step = step
-        self.message = message
+    def __init__(self, code: str, **facts):
+        self.code = code
+        self.step = REASONS[code][0]
+        self.message = sentence(code, **facts)
+        super().__init__(f"{self.step}: {self.message}")
+
+
+def new_id(now: float) -> str:
+    """A ULID for an update record whose request carried none: 48 bits of time, 80 of chance."""
+    alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+    number = (int(now * 1000) << 80) | int.from_bytes(os.urandom(10), "big")
+    return "".join(alphabet[(number >> shift) & 31] for shift in range(125, -5, -5))
 
 
 # --- versions -----------------------------------------------------------------------------------
@@ -316,12 +384,11 @@ def decide(version: str, manifest, running_version, data_schema) -> tuple:
         return "installed", None, None
     if manifest is not None:
         if data_schema is not None and manifest["schemaVersion"] < data_schema:
-            return ("cannot_install", "schema_older",
-                    f"its hub knows store schema {manifest['schemaVersion']}, the data on this box is at {data_schema}: the older version would refuse the journal")
+            return "cannot_install", "schema_older", sentence("schema_older", schema=manifest["schemaVersion"], data=data_schema)
         minimum = manifest.get("minFromVersion")
         running = parse_version(running_version)
         if minimum is not None and (running is None or compare_versions(running, parse_version(minimum)) < 0):
-            return ("cannot_install", "min_from_version", f"it can be installed from version {minimum} or newer; this box runs {running_version}")
+            return "cannot_install", "min_from_version", sentence("min_from_version", minimum=minimum, running=running_version)
     running = parse_version(running_version)
     if running is None or compare_versions(parse_version(version), running) > 0:
         return "newer", None, None
@@ -354,20 +421,41 @@ def cosign_argv(cosign: str, blob: str, bundle: str, identity: str, repository: 
             blob]
 
 
+def trust_root_host(text: str) -> str | None:
+    """The host cosign could not fetch Sigstore's root of trust from, read off its error; None
+    when the error is about something else (a signature that does not verify). The root is not in
+    the image (docs/open-questions.md 4.17: a shipped root goes stale and then refuses every
+    update): cosign fetches it over TUF at a verification and keeps it under /data, so a box
+    whose uplink reaches GitHub and not Sigstore's mirror fails here — a failure of the network,
+    said as one, with the address to open. cosign 3.1.5 words it
+    `… getting trusted root from TUF …: tuf refresh failed: Get "https://<host>/15.root.json": dial tcp: …`."""
+    lowered = text.lower()
+    if "tuf" not in lowered and "trusted root" not in lowered:
+        return None
+    fetched = re.search(r'(?:Get|Head) "https?://([A-Za-z0-9.-]+)[/:"]', text)
+    if fetched is not None:
+        return fetched.group(1).lower()
+    if re.search(r"dial tcp|no such host|network is unreachable|connection refused|i/o timeout|deadline exceeded", lowered):
+        return TUF_HOST
+    return None
+
+
 def verify_blob(system, cosign: str, blob: str, bundle: str, identity: str, repository: str, ref: str, tuf_root: str | None = None) -> tuple:
-    """(True, "") when cosign verifies the blob; (False, why) otherwise — a missing signature
-    file included. cosign keeps Sigstore's root of trust up to date under TUF_ROOT."""
+    """(True, "", None) when cosign verifies the blob; (False, why, host) otherwise — a missing
+    signature file included. `host` is None for a signature that is not this release's, and the
+    address cosign could not reach when it never got to judge the signature (trust_root_host).
+    cosign keeps Sigstore's root of trust up to date under TUF_ROOT."""
     if not os.path.isfile(bundle):
-        return False, "the signature bundle is missing"
+        return False, "the signature bundle is missing", None
     if not os.path.isfile(blob):
-        return False, "the file to verify is missing"
+        return False, "the file to verify is missing", None
     argv = cosign_argv(cosign, blob, bundle, identity, repository, ref)
     if tuf_root is not None:
         argv = ["env", f"TUF_ROOT={tuf_root}", f"HOME={tuf_root}"] + argv
     result = system.run(argv, timeout=900)
     if result.code != 0:
-        return False, result.first_line
-    return True, ""
+        return False, result.first_line, trust_root_host(result.err + "\n" + result.out)
+    return True, "", None
 
 
 # --- a slot's three words -----------------------------------------------------------------------
@@ -473,12 +561,14 @@ class Box:
     def progress(self) -> dict:
         doc = self.read_json(self.paths.progress)
         if not isinstance(doc, dict) or doc.get("state") not in STATES:
-            return {"state": "idle", "tag": None, "progress": None, "message": None}
-        return {"state": doc["state"], "tag": doc.get("tag"), "progress": doc.get("progress"), "message": doc.get("message")}
+            return {"state": "idle", "tag": None, "progress": None, "message": None, "reasonCode": None}
+        code = doc.get("reasonCode")
+        return {"state": doc["state"], "tag": doc.get("tag"), "progress": doc.get("progress"), "message": doc.get("message"),
+                "reasonCode": code if code in REASONS else None}
 
-    def set_progress(self, state: str, tag, done: int | None = None, total: int | None = None, message: str | None = None) -> None:
+    def set_progress(self, state: str, tag, done: int | None = None, total: int | None = None, message: str | None = None, code: str | None = None) -> None:
         progress = None if done is None or total is None else {"doneBytes": done, "totalBytes": total}
-        self.write_json(self.paths.progress, {"state": state, "tag": tag, "progress": progress, "message": message, "at": iso(self.system.now())})
+        self.write_json(self.paths.progress, {"state": state, "tag": tag, "progress": progress, "message": message, "reasonCode": code, "at": iso(self.system.now())})
 
     def cache(self) -> dict:
         doc = self.read_json(self.paths.releases)
@@ -498,7 +588,7 @@ class Box:
             entry = cache["manifests"].get(release["tag"]) or {}
             manifest = entry.get("manifest")
             if entry.get("error"):
-                state, code, reason = "cannot_install", "manifest_invalid", "its manifest could not be read: " + entry["error"]
+                state, code, reason = "cannot_install", "manifest_invalid", sentence("manifest_invalid", why=entry["error"])
                 if release["version"] == running:
                     state, code, reason = "installed", None, None
             else:
@@ -524,7 +614,49 @@ class Box:
     def publish(self) -> dict:
         doc = self.listing()
         self.write_json(self.paths.updates, doc)
+        self.publish_record()
         return doc
+
+    # --- the update record (P5-19) --------------------------------------------------------------
+
+    def read_record(self) -> dict | None:
+        """The record of the update under way or last ended, when it is one: an id, a state."""
+        doc = self.read_json(self.paths.record)
+        if not isinstance(doc, dict) or doc.get("state") not in RECORD_STATES or not isinstance(doc.get("id"), str) \
+                or re.fullmatch(ULID_PATTERN, doc["id"]) is None:
+            return None
+        return doc
+
+    def begin_record(self, request_id, tag: str, to_version: str, device_id, now: float) -> dict:
+        """An install was accepted: the record the hub's audit rows are written from. Its id is
+        the request's when that is a ULID (the hub mints one per request), else one made here;
+        `deviceId` is the admin's device as the hub named it, or none."""
+        ulid = lambda value: isinstance(value, str) and re.fullmatch(ULID_PATTERN, value) is not None  # noqa: E731
+        record = {"id": request_id if ulid(request_id) else new_id(now), "tag": tag, "fromVersion": self.running_version(), "toVersion": to_version,
+                  "deviceId": device_id if ulid(device_id) else None, "state": "started", "reasonCode": None,
+                  "startedAt": iso(now), "endedAt": None}
+        self.write_json(self.paths.record, record)
+        self.publish_record()
+        return record
+
+    def end_record(self, tag, state: str, code: str | None) -> None:
+        """The update the record is about has ended: committed, or rolled back with its reason.
+        Only a started record of this tag is ended, and only once: an outcome found twice (the
+        commit unit and the agent both look) changes nothing."""
+        record = self.read_record()
+        if record is None or record["state"] != "started" or record.get("tag") != tag:
+            return
+        record.update(state=state, reasonCode=code if state == "rolled_back" else None, endedAt=iso(self.system.now()))
+        self.write_json(self.paths.record, record)
+        self.publish_record()
+
+    def publish_record(self) -> None:
+        """The record where the hub reads it (the hub's container sees /data/hub only)."""
+        record = self.read_record()
+        if record is None:
+            return
+        if self.read_json(self.paths.record_published) != record:
+            self.write_json(self.paths.record_published, record)
 
     def settle(self) -> None:
         """A trial boot that is over, seen from the slot the box ended on. state.json was written
@@ -542,7 +674,7 @@ class Box:
                 # An install that was cut off (a power cut during the write): the slot it was
                 # writing is not the default and is never booted.
                 tag = progress["tag"]
-                self.record(tag, None, "failed", f"the installation of {tag} was interrupted; the running slot was not changed")
+                self.record(tag, None, "failed", sentence("interrupted", tag=tag), "interrupted")
             return
         current = self.slot("current")
         tag = state.get("tag")
@@ -554,18 +686,29 @@ class Box:
                 self.set_progress("trial", tag)
             return
         running = self.running_version()
-        message = f"{tag} did not come up; still on v{running}"
-        if isinstance(state.get("failure"), str) and state["failure"]:
-            message += f" ({state['failure']})"
+        # Why the trial was not kept: box-update-commit's code and words when it got to say them,
+        # else the trial never reached that unit (a crash, the watchdog, a pulled plug).
+        code = state.get("failureCode") if state.get("failureCode") in TRIAL_CODES else None
+        failure = state.get("failure") if isinstance(state.get("failure"), str) and state["failure"] else None
+        if code is None and failure is None:
+            code = "trial_not_started"
+        elif code is None:
+            # A commit unit from before P5-19 (a rollback to an older release) left its words and
+            # no code: the code of the first sentence it shares with the table, else none.
+            code = next((c for c in TRIAL_CODES if failure.startswith(sentence(c))), None)
+        message = f"{tag} did not come up; still on v{running} ({failure or sentence(code)})"
         self.log(message)
-        self.record(tag, state.get("fromVersion"), "failed", message)
+        self.record(tag, state.get("fromVersion"), "failed", message, code)
         self.system.remove(self.paths.state)
 
-    def record(self, tag, from_version, result: str, message) -> None:
-        """The last update's outcome, kept for the portal; the update is over."""
+    def record(self, tag, from_version, result: str, message, code: str | None = None) -> None:
+        """The last update's outcome, kept for the portal; the update is over. A failure carries
+        its reason's code (REASONS) beside the sentence, and the update record is ended."""
         self.write_json(self.paths.last, {"tag": tag, "version": self.running_version(), "fromVersion": from_version,
-                                          "slot": self.slot("current"), "result": result, "message": message, "at": iso(self.system.now())})
-        self.set_progress("idle" if result == "installed" else "failed", tag, message=message)
+                                          "slot": self.slot("current"), "result": result, "message": message,
+                                          "reasonCode": code if result == "failed" else None, "at": iso(self.system.now())})
+        self.set_progress("idle" if result == "installed" else "failed", tag, message=message, code=code if result == "failed" else None)
+        self.end_record(tag, "committed" if result == "installed" else "rolled_back", code)
 
 
 # --- the agent's side ---------------------------------------------------------------------------
@@ -587,12 +730,13 @@ class Updates(Box):
         self.seen = self.marks()
 
     def marks(self) -> tuple:
-        return tuple(self.system.mtime(path) for path in (self.paths.progress, self.paths.releases, self.paths.last))
+        return tuple(self.system.mtime(path) for path in (self.paths.progress, self.paths.releases, self.paths.last, self.paths.record))
 
     def block(self, now: float) -> dict:
         """The `update` block of status.json (the contract's BoxStatus.update)."""
         progress = self.progress()
         return {"state": progress["state"], "tag": progress["tag"], "progress": progress["progress"], "message": progress["message"],
+                "reasonCode": progress["reasonCode"] if progress["state"] == "failed" else None,
                 "checkedAt": self.cache()["checkedAt"], "at": iso(now)}
 
     def running(self) -> bool:
@@ -624,35 +768,40 @@ class Updates(Box):
         return changed
 
     def take_install(self, request: str, now: float) -> dict:
-        """The hub's install request ({requestId, tag}), judged again here — the agent does not
-        trust the container: the tag is a release tag, the release is in the box's own list and
-        the decision table allows it, nothing else is being installed. Accepted: the request is
-        handed to box-update.service."""
+        """The hub's install request ({requestId, tag, deviceId}), judged again here — the agent
+        does not trust the container: the tag is a release tag, the release is in the box's own
+        list and the decision table allows it, nothing else is being installed. Accepted: the
+        update's record is begun (P5-19) and the request is handed to box-update.service. A
+        refusal names its reason's code (`reasonCode`, REASONS) beside the sentence."""
         try:
             doc = json.loads(request)
         except ValueError:
             doc = None
         request_id = doc.get("requestId") if isinstance(doc, dict) else None
         tag = doc.get("tag") if isinstance(doc, dict) else None
-        answer = {"requestId": request_id, "accepted": False, "code": None, "reason": None, "at": iso(now)}
+        answer = {"requestId": request_id, "accepted": False, "code": None, "reasonCode": None, "reason": None, "at": iso(now)}
 
-        def refuse(code: str, reason: str) -> dict:
-            # The code is the hub's error code for the refusal (the contract's 4xx of the route).
-            answer["code"], answer["reason"] = code, reason
-            self.log(f"install request refused: {reason}")
+        def refuse(reason_code: str, reason: str | None = None, **facts) -> dict:
+            # `code` is the hub's error code for the refusal (the contract's 4xx of the route).
+            answer["code"], answer["reasonCode"] = REQUEST_ERRORS.get(reason_code, "cannot_install"), reason_code
+            answer["reason"] = reason or sentence(reason_code, **facts)
+            self.log(f"install request refused ({reason_code}): {answer['reason']}")
             return answer
 
         if not isinstance(tag, str) or re.fullmatch(TAG_PATTERN, tag) is None:
-            return refuse("bad_request", "not a release tag")
+            return refuse("not_a_tag")
         if self.running():
-            return refuse("update_running", "an update is being installed")
+            return refuse("update_running")
         release = next((r for r in self.listing()["releases"] if r["tag"] == tag), None)
         if release is None:
-            return refuse("not_found", f"{tag} is not in the box's list of releases")
+            return refuse("not_in_list", tag=tag)
+        if release["state"] == "installed":
+            return refuse("already_installed", tag=tag)
         if release["state"] not in ("newer", "older"):
-            return refuse("cannot_install", release["reason"] or f"{tag} is the running version")
+            return refuse(release["reasonCode"], release["reason"])
         if self.slot("other") is None:
-            return refuse("cannot_install", "this image has no second slot (it was not written from an A/B image)")
+            return refuse("no_second_slot")
+        self.begin_record(request_id, tag, release["version"], doc.get("deviceId"), now)
         self.write_json(self.paths.request, {"tag": tag, "requestId": request_id, "at": iso(now)}, 0o600)
         self.set_progress("downloading", tag, 0, release["sizeBytes"])
         self.log(f"installation of {tag} requested by the hub: starting {self.SERVICE}")
@@ -821,8 +970,8 @@ class Installer:
             self.install()
             return 0
         except UpdateError as error:
-            box.log(f"{self.tag}: refused at {error.step}: {error.message}")
-            box.record(self.tag, None, "failed", f"{self.tag} was not installed ({error.step}): {error.message}")
+            box.log(f"{self.tag}: refused at {error.step} ({error.code}): {error.message}")
+            box.record(self.tag, None, "failed", f"{self.tag} was not installed ({error.step}): {error.message}", error.code)
             box.publish()
             return 1
 
@@ -834,17 +983,17 @@ class Installer:
         request = box.read_json(paths.request)
         self.tag = request.get("tag") if isinstance(request, dict) else None
         if not isinstance(self.tag, str) or re.fullmatch(TAG_PATTERN, self.tag) is None:
-            raise UpdateError("request", "no release tag was asked for")
+            raise UpdateError("not_a_tag")
         tag = self.tag
         self.system.remove(paths.request)
         repository = box.repository()
         running = box.running_version()
         release = next((r for r in box.cache()["releases"] if r["tag"] == tag), None)
         if release is None:
-            raise UpdateError("request", f"{tag} is not in the box's list of releases")
+            raise UpdateError("not_in_list", tag=tag)
         target = box.slot("other")
         if target is None or box.slot("current") is None:
-            raise UpdateError("slot", "this image has no second slot")
+            raise UpdateError("no_second_slot")
         devices = self.devices(target)
 
         # 1. room for the two files and the store's backup
@@ -857,7 +1006,7 @@ class Installer:
         if os.path.exists(bundle + ".part"):
             free += os.path.getsize(bundle + ".part")
         if free < needed:
-            raise UpdateError("space", f"/data has {free // (1024 * 1024)} MB free, the update needs {needed // (1024 * 1024)} MB")
+            raise UpdateError("no_space", free=free // (1024 * 1024), needed=needed // (1024 * 1024))
 
         # 2. download: the signature bundle, then the update bundle
         total = release["bundle"]["size"]
@@ -874,27 +1023,32 @@ class Installer:
 
             self.net.download(release["bundle"]["url"], bundle, total, on_progress)
         except OSError as error:
-            raise UpdateError("download", str(error)) from error
+            raise UpdateError("download_failed", why=str(error)) from error
 
         # 3. the signature: this repository's release workflow, on this tag
         self.progress("verifying")
-        ok, why = verify_blob(self.system, paths.cosign, bundle, signature, signer_identity(repository, tag), repository, f"refs/tags/{tag}", paths.tuf)
+        ok, why, host = verify_blob(self.system, paths.cosign, bundle, signature, signer_identity(repository, tag), repository, f"refs/tags/{tag}", paths.tuf)
         if not ok:
             self.clean()
-            raise UpdateError("signature", why)
+            if host is not None:
+                # cosign never got to judge the signature: its own failure, with the address.
+                raise UpdateError("trust_root_unreachable", host=host, why=why[:300])
+            raise UpdateError("signature_invalid", why=why)
         box.log(f"{tag}: signed by {signer_identity(repository, tag)}")
 
         # 4. the manifest, then every part against it
         try:
             with tarfile.open(bundle, "r:") as tar:
                 manifest = self.manifest(tar, tag)
-                state, _, reason = decide(manifest["version"], manifest, running, box.schema_reader(paths.store))
+                state, code, _ = decide(manifest["version"], manifest, running, box.schema_reader(paths.store))
+                if state == "cannot_install" and code == "schema_older":
+                    raise UpdateError("schema_older", schema=manifest["schemaVersion"], data=box.schema_reader(paths.store))
                 if state == "cannot_install":
-                    raise UpdateError("manifest", reason)
+                    raise UpdateError("min_from_version", minimum=manifest.get("minFromVersion"), running=running)
                 for name in PARTS:
                     self.check_part(tar, manifest["parts"][name])
                     if manifest["parts"][name]["rawSize"] > self.device_size(devices[name]):
-                        raise UpdateError("manifest", f"the {name} image is larger than the slot's {name} partition")
+                        raise UpdateError("image_too_large", part=name)
 
                 # 5. write the other slot, read it back
                 written = 0
@@ -906,7 +1060,7 @@ class Installer:
                     self.read_back(manifest["parts"][name], devices[name])
         except (tarfile.TarError, lzma.LZMAError, OSError) as error:
             self.clean()
-            raise UpdateError("bundle", str(error)) from error
+            raise UpdateError("bundle_invalid", why=str(error)) from error
         except UpdateError:
             self.clean()
             raise
@@ -916,7 +1070,7 @@ class Installer:
         # 6. the store's backup, the trial's state, the reboot into the trial
         backup = self.system.run(["docker", "exec", HUB_CONTAINER, "dotnet", "bcentral.dll", "backup"], timeout=600)
         if backup.code != 0:
-            raise UpdateError("backup", f"the hub's store was not backed up: {backup.first_line}")
+            raise UpdateError("store_backup_failed", why=backup.first_line)
         box.log(f"{tag}: store backed up to {backup.out.strip()}")
         # A copy on the USB stick too, when the box has one (P5-12): `before-update`, kept 90
         # days. A box without a stick updates all the same — the local backup above is the way
@@ -933,16 +1087,16 @@ class Installer:
         reboot = self.system.run(["systemctl", "reboot", "--reboot-argument=0 tryboot"])
         if reboot.code != 0:
             self.system.remove(paths.state)
-            raise UpdateError("reboot", reboot.first_line)
+            raise UpdateError("reboot_failed", why=reboot.first_line)
 
     def devices(self, slot: str) -> dict:
         result = self.system.run([self.paths.slot_tool, "devices", slot])
         lines = result.out.split()
         if result.code != 0 or len(lines) != 2:
-            raise UpdateError("slot", f"the partitions of slot {slot} are not known: {result.first_line}")
+            raise UpdateError("slot_unknown", slot=slot, why=result.first_line)
         for path in lines:
             if not os.path.exists(path):
-                raise UpdateError("slot", f"{path} does not exist")
+                raise UpdateError("slot_unknown", slot=slot, why=f"{path} does not exist")
         return {"boot": lines[0], "root": lines[1]}
 
     @staticmethod
@@ -956,13 +1110,13 @@ class Installer:
     def manifest(self, tar, tag: str) -> dict:
         member = self.member(tar, "manifest.json")
         if member.size > MANIFEST_MAX_BYTES:
-            raise UpdateError("manifest", "manifest.json is too large")
+            raise UpdateError("manifest_invalid", why="manifest.json is too large")
         try:
             manifest = validate_manifest(json.loads(tar.extractfile(member).read().decode("utf-8")))
         except (ValueError, UnicodeDecodeError) as error:
-            raise UpdateError("manifest", str(error)) from error
+            raise UpdateError("manifest_invalid", why=str(error)) from error
         if "v" + manifest["version"] != tag:
-            raise UpdateError("manifest", f"the bundle is version {manifest['version']}, not {tag}")
+            raise UpdateError("manifest_invalid", why=f"the bundle is version {manifest['version']}, not {tag}")
         return manifest
 
     @staticmethod
@@ -970,16 +1124,16 @@ class Installer:
         try:
             member = tar.getmember(name)
         except KeyError:
-            raise UpdateError("bundle", f"{name} is not in the bundle") from None
+            raise UpdateError("bundle_invalid", why=f"{name} is not in the bundle") from None
         if not member.isreg():
-            raise UpdateError("bundle", f"{name} is not a regular file")
+            raise UpdateError("bundle_invalid", why=f"{name} is not a regular file")
         return member
 
     def check_part(self, tar, part: dict) -> None:
         """The part as it lies in the bundle: its size and SHA-256 are the manifest's."""
         member = self.member(tar, part["file"])
         if member.size != part["size"]:
-            raise UpdateError("manifest", f"{part['file']} is {member.size} bytes, the manifest says {part['size']}")
+            raise UpdateError("part_mismatch", why=f"{part['file']} is {member.size} bytes, the manifest says {part['size']}")
         digest = hashlib.sha256()
         source = tar.extractfile(member)
         while True:
@@ -988,7 +1142,7 @@ class Installer:
                 break
             digest.update(chunk)
         if digest.hexdigest() != part["sha256"]:
-            raise UpdateError("manifest", f"{part['file']} does not have the manifest's SHA-256")
+            raise UpdateError("part_mismatch", why=f"{part['file']} does not have the manifest's SHA-256")
 
     def write_part(self, tar, part: dict, device: str, before: int, total: int) -> None:
         """The part decompressed onto the partition; what is written is hashed on the way and
@@ -1004,11 +1158,11 @@ class Installer:
             while not decompressor.eof:
                 chunk = source.read(CHUNK)
                 if not chunk:
-                    raise UpdateError("write", f"{part['file']} ends before its image does")
+                    raise UpdateError("write_failed", why=f"{part['file']} ends before its image does")
                 data = decompressor.decompress(chunk, max_length=8 * CHUNK)
                 while True:
                     if written + len(data) > part["rawSize"]:
-                        raise UpdateError("write", f"{part['file']} holds more than the manifest's {part['rawSize']} bytes")
+                        raise UpdateError("write_failed", why=f"{part['file']} holds more than the manifest's {part['rawSize']} bytes")
                     view = memoryview(data)
                     while view:
                         count = os.write(fd, view)
@@ -1025,9 +1179,9 @@ class Installer:
         finally:
             os.close(fd)
         if decompressor.unused_data or source.read(1):
-            raise UpdateError("write", f"{part['file']} carries data after its image")
+            raise UpdateError("write_failed", why=f"{part['file']} carries data after its image")
         if written != part["rawSize"] or digest.hexdigest() != part["rawSha256"]:
-            raise UpdateError("write", f"{part['file']} did not decompress to the manifest's image")
+            raise UpdateError("write_failed", why=f"{part['file']} did not decompress to the manifest's image")
 
     def read_back(self, part: dict, device: str) -> None:
         """What the partition holds now, read from the device again, is the manifest's image."""
@@ -1041,7 +1195,7 @@ class Installer:
                 digest.update(chunk)
                 left -= len(chunk)
         if left != 0 or digest.hexdigest() != part["rawSha256"]:
-            raise UpdateError("read back", f"{device} does not hold the image that was written")
+            raise UpdateError("read_back_failed", device=device)
 
     def personalise(self, slot: str, devices: dict) -> None:
         """The slot's three words: its own root on the command line, the box's machine id carried
@@ -1054,7 +1208,7 @@ class Installer:
             os.makedirs(self.paths.mount, exist_ok=True)
             mounted = self.system.run(["mount", "-t", fstype, device, self.paths.mount], timeout=120)
             if mounted.code != 0:
-                raise UpdateError("slot", f"{device} was not mounted: {mounted.first_line}")
+                raise UpdateError("slot_not_prepared", why=f"{device} was not mounted: {mounted.first_line}")
             try:
                 path = os.path.join(self.paths.mount, relative)
                 with open(path, encoding="utf-8", newline="") as source:
@@ -1064,11 +1218,11 @@ class Installer:
                     out.flush()
                     os.fsync(out.fileno())
             except (OSError, ValueError) as error:
-                raise UpdateError("slot", f"{relative} of slot {slot}: {error}") from error
+                raise UpdateError("slot_not_prepared", why=f"{relative} of slot {slot}: {error}") from error
             finally:
                 unmounted = self.system.run(["umount", self.paths.mount], timeout=120)
             if unmounted.code != 0:
-                raise UpdateError("slot", f"{device} was not unmounted: {unmounted.first_line}")
+                raise UpdateError("slot_not_prepared", why=f"{device} was not unmounted: {unmounted.first_line}")
 
     def clean(self, keep: tuple = ()) -> None:
         """The downloads go: a verified bundle that is written, and anything that was refused."""

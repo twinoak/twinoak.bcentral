@@ -60,7 +60,11 @@ reason for the 6.18 kernel requirement above.
   partition, so a Windows or macOS laptop reads it. The known USB 3 interference in the 2.4 GHz band comes from SuperSpeed signalling,
   which only happens when a USB 3 device is active — both adapters are USB 2.0 devices, so
   nothing in this box signals SuperSpeed. The rule that follows: **never plug a USB 3 device
-  (stick, SSD) into the box while it is operating.** The udev port paths for `wlan-ap` /
+  (stick, SSD) into the box while it is operating.** The box holds the backup stick to that
+  rule itself (P5-19): a stick whose USB device reports 5000 Mbit/s or more in sysfs (`speed`;
+  a USB 3 stick in a blue port) is not mounted and not written to, its status is
+  `refused: superspeed`, and the portal says to move it to a black port; the same stick in a
+  black port runs at 480 and is used. The udev port paths for `wlan-ap` /
   `wlan-up` are the two blue ports (**to be confirmed on the real box**: the two `ID_PATH`
   values in `box/udev/70-bcentral-wifi.rules` are reasoned, not read — `docs/manual-acceptance.md`
   §13); `/dev/meshcore` is matched by the T096's USB vendor id alone (`239a`), not its port,

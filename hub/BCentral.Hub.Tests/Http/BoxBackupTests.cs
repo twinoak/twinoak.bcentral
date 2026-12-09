@@ -123,6 +123,64 @@ public sealed class BoxBackupTests
 
     // --- the routes -------------------------------------------------------------------------
 
+    // P5-19: a stick at SuperSpeed is `refused: superspeed` in the list, and the old box's access
+    // point as the agent's scan saw it is in the hub's takeover block.
+    [Fact]
+    public async Task A_refused_stick_is_in_the_list_and_the_agents_sighting_of_the_old_box_is_in_the_takeover_block()
+    {
+        using var box = new HubFixture(HubOptions.RoleBox, name: "gvf");
+        var files = box.Services.GetRequiredService<BoxFiles>();
+        var contract = box.Services.GetRequiredService<BCentral.Hub.Contract.OpenApiContract>();
+        var admin = box.NewClient();
+        await admin.EnrollWithAdminPassword();
+
+        var published = Published(stickState: null);
+        published["stick"] = StickBlock("refused", "superspeed");
+        files.WriteJson(files.Backups, published);
+        var list = await HubClient.Json(await admin.Get("/box/backups"));
+        Assert.Equal("refused", Fields.String((JsonObject)list["stick"]!, "state"));
+        Assert.Equal("superspeed", Fields.String((JsonObject)list["stick"]!, "reason"));
+        Assert.Null(contract.Check("BoxBackups", list));
+
+        // A box that took over, as the store says after `bcentral takeover`.
+        var golden = Path.Combine(Path.GetDirectoryName(Fixtures.ContractDirectory)!, "box", "agent", "golden", "status-full.json");
+        box.Store.PutMeta(Takeover.MetaPreviousHubId, Ulids.New());
+        box.Store.PutMeta(Takeover.MetaBackupAt, "2026-12-09T18:15:00Z");
+        box.Store.PutMeta(Takeover.MetaAt, "2026-12-10T08:00:00Z");
+        async Task<JsonObject> Block(string? seen, string? bssid)
+        {
+            var status = Fields.ParseObject(File.ReadAllText(golden));
+            var backup = (JsonObject)status["backup"]!;
+            ((JsonObject)backup["stick"]!)["refused"] = "superspeed";
+            backup["takeover"] = new JsonObject { ["state"] = "done", ["copy"] = "20261209T181500Z-activity", ["message"] = "taken over", ["oldBoxSeenAt"] = seen, ["oldBoxBssid"] = bssid };
+            files.WriteJson(files.Status, status);
+            var merged = await HubClient.Json(await admin.Get("/box/status"));
+            Assert.True(contract.Check("BoxStatus", merged) is null, contract.Check("BoxStatus", merged) + ": " + Fields.Serialize(merged));
+            Assert.Equal(Fields.String(merged["takeover"]!.AsObject(), "oldBoxBssid"), Fields.String(merged["backup"]!["takeover"]!.AsObject(), "oldBoxBssid"));
+            return (JsonObject)merged["takeover"]!;
+        }
+
+        var quiet = await Block(null, null);
+        Assert.Null(quiet["oldBoxSeenAt"]);
+        Assert.Null(quiet["oldBoxBssid"]);
+        var sighted = await Block("2026-12-10T09:05:00Z", "00:c0:ca:11:22:33");
+        Assert.Equal("2026-12-10T09:05:00Z", Fields.String(sighted, "oldBoxSeenAt"));
+        Assert.Equal("00:c0:ca:11:22:33", Fields.String(sighted, "oldBoxBssid"));
+        // An address that is not one is not carried; the sighting is.
+        var odd = await Block("2026-12-10T09:05:00Z", "<script>");
+        Assert.Equal("2026-12-10T09:05:00Z", Fields.String(odd, "oldBoxSeenAt"));
+        Assert.Null(odd["oldBoxBssid"]);
+        // A time that is not one is no sighting at all.
+        var never = await Block("yesterday", "00:c0:ca:11:22:33");
+        Assert.Null(never["oldBoxSeenAt"]);
+        Assert.Null(never["oldBoxBssid"]);
+        // An entry of the old box reached the hub first: its time stays, the address is added.
+        box.Store.PutMeta(Takeover.MetaOldBoxSeenAt, "2026-12-10T08:30:00Z");
+        var both = await Block("2026-12-10T09:05:00Z", "00:c0:ca:11:22:33");
+        Assert.Equal("2026-12-10T08:30:00Z", Fields.String(both, "oldBoxSeenAt"));
+        Assert.Equal("00:c0:ca:11:22:33", Fields.String(both, "oldBoxBssid"));
+    }
+
     [Fact]
     public async Task The_backup_list_is_the_agents_file_for_an_admin_of_a_box()
     {

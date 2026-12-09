@@ -25,6 +25,12 @@ Two sides, as with updates:
     box-backup.timer, by the agent for "Back up now", by box-update before an update) decides
     whether a copy is due, writes it, and thins the old ones.
 
+Since P5-19: a stick that runs at SuperSpeed (a blue port) is refused, not mounted and not
+written; the takeover stages everything first and switches by a numbered list of renames under a
+marker, so a power cut leaves the box either as it was or — finished by `box-backup
+takeover-finish` from box-data at the next boot — fully restored; and for 14 days after a
+takeover the agent looks on the wifi for the box it replaced.
+
 Standard library only; every command is an argument list.
 """
 
@@ -68,7 +74,15 @@ LSBLK = ["lsblk", "--json", "--bytes", "--output", "NAME,PATH,TYPE,TRAN,FSTYPE,L
 
 REASONS = ("weekly", "activity", "manual", "before-update")
 RESULTS = ("ok", "nothing", "no_stick", "no_key", "stick_full", "failed")
-STICK_STATES = ("adopted", "new", "foreign", "unusable")
+STICK_STATES = ("adopted", "new", "foreign", "unusable", "refused")
+# Why a stick is unusable — and the one reason it is refused (P5-19): it runs at SuperSpeed.
+STICK_REASONS = ("filesystem", "partitions", "unreadable", "superspeed")
+SYS_BLOCK = "/sys/block"
+# A blue (USB 3) port signals at 5 Gbit/s and more, and that signalling is broadband noise around
+# 2.4 GHz, beside the box's radios (docs/box-hardware.md, the port rule). The same stick in a
+# black port runs at 480 and is fine, whatever its connector.
+SUPERSPEED_MBPS = 5000
+SUPERSPEED_WORDS = "it is in a blue (USB 3) port and runs at SuperSpeed, which disturbs the radios; move it to a black port"
 TAKEOVER_STATES = ("verifying", "restoring", "done", "failed")
 COPY_ID_PATTERN = r"^[0-9]{8}T[0-9]{6}Z-(weekly|activity|manual|before-update)(?![\s\S])"
 ULID_PATTERN = r"^[0-9A-HJKMNP-TV-Z]{26}(?![\s\S])"
@@ -81,6 +95,19 @@ SPACE_MARGIN_BYTES = 4 * 1024 * 1024
 RUNNING_STALE_SECONDS = 2 * 3600
 # The one-time key of a takeover offer lives this long (the presence window's length).
 OFFER_SECONDS = 600
+# The takeover's switch (P5-19): the marker, the staged new content and the old content, in /data.
+TAKEOVER_MARKER = ".takeover.json"
+STAGED_PREFIX = ".takeover-"
+BEFORE_PREFIX = ".before-takeover-"
+# How often the agent asks whether the restored box is healthy, to delete what the switch left.
+LEFTOVER_CHECK_SECONDS = 30
+# The old box on the wifi (P5-19): for 14 days after a takeover the uplink's adapter scans every
+# five minutes, also while it is associated (a scan interrupts the uplink for a second or two);
+# a scan the adapter refused (busy) is tried again sooner.
+OLD_BOX_WATCH_SECONDS = 14 * 86400
+OLD_BOX_SCAN_SECONDS = 300
+OLD_BOX_RETRY_SECONDS = 30
+BSSID_PATTERN = r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}(?![\s\S])"
 CHUNK = 1024 * 1024
 
 # One copy's three encrypted files: the name on the stick, and the plain name it is made from.
@@ -116,6 +143,7 @@ NOT_NEEDED = {
     "hub/status.json": "the agent's status, written again every few seconds",
     "hub/backups.json": "the agent's list of the stick's copies, written again from the stick",
     "hub/updates.json": "the agent's list of releases, fetched again",
+    "hub/update-record.json": "the agent's record of this machine's last update, which the hub's audit rows were written from",
     "hub/companion-clock.json": "the radio's last clock reading, read again",
     "hub/backup-staging": "a copy being made, deleted when it is on the stick",
     "hub/takeover-scratch": "a copy being checked before a takeover, deleted afterwards",
@@ -135,7 +163,14 @@ NOT_NEEDED = {
     "log": "the journal of this machine",
     "update": "an update's downloads and the trial's state: about this machine's slots",
     "lost+found": "the filesystem's own directory for what fsck recovers",
+    ".takeover.json": "the marker of a takeover's switch under way: about this machine, removed when the switch is finished",
+    ".takeover-*": "a takeover's staged content, moved into place by the switch",
+    ".before-takeover-*": "what this machine held before it took over, deleted after the first healthy start",
 }
+# The switch of a takeover (P5-19), in its order: the store, the box's own files, and last the note
+# that says the takeover is done. And what must go without anything taking its place.
+SWITCH_ORDER = ("hub/bcentral.sqlite",) + BOX_FILES + ("box/takeover.json",)
+SWITCH_AWAY = ("hub/bcentral.sqlite-wal", "hub/bcentral.sqlite-shm", "box/backup-state.json")
 
 
 def classify(path: str) -> str | None:
@@ -155,8 +190,10 @@ class Paths:
     """Every file of the backups; the tests point `data`, `hub`, `run` and `mount` at a temporary
     directory."""
 
-    def __init__(self, data: str = DATA, hub: str = HUB_DATA, run: str = RUN, lib: str = LIB, mount: str | None = None):
+    def __init__(self, data: str = DATA, hub: str = HUB_DATA, run: str = RUN, lib: str = LIB, mount: str | None = None, sys_block: str = SYS_BLOCK):
         self.data = data
+        self.sys_block = sys_block
+        self.marker = data + "/" + TAKEOVER_MARKER
         self.hub = hub
         self.run = run
         self.lib = lib
@@ -316,7 +353,8 @@ def find_stick(doc) -> dict | None:
         return None
     disk = disks[0]
     parts = [c for c in disk.get("children") or [] if isinstance(c, dict) and c.get("type") == "part"]
-    volume = {"device": None, "uuid": None, "label": None, "filesystem": disk.get("fstype"), "sizeBytes": _int(disk.get("size")), "reason": None}
+    volume = {"device": None, "uuid": None, "label": None, "filesystem": disk.get("fstype"), "sizeBytes": _int(disk.get("size")), "reason": None,
+              "disk": disk.get("name") if isinstance(disk.get("name"), str) else None}
     if len(parts) != 1:
         volume["reason"] = "partitions"
         return volume
@@ -384,6 +422,193 @@ def tar_member_ok(member: tarfile.TarInfo) -> bool:
     return classify(name) == "copied"
 
 
+# --- a stick at SuperSpeed (P5-19) --------------------------------------------------------------
+
+def usb_speed(disk: str, sys_block: str = SYS_BLOCK) -> int | None:
+    """The speed, in Mbit/s, the USB device behind the block device `disk` runs at: the `speed`
+    file of its nearest ancestor in sysfs that has one (the USB device: 480 in a black port,
+    5000 or 10000 in a blue one). None when no ancestor has the file or it holds no number."""
+    top = os.path.realpath(os.path.dirname(sys_block))
+    path = os.path.realpath(os.path.join(sys_block, disk))
+    while path != top and path.startswith(top + os.sep):
+        try:
+            with open(os.path.join(path, "speed"), encoding="ascii") as f:
+                text = f.read().strip()
+        except (OSError, ValueError):
+            text = None
+        if text is not None:
+            try:
+                return int(float(text))
+            except ValueError:
+                return None
+        path = os.path.dirname(path)
+    return None
+
+
+# --- the old box on the wifi (P5-19) ------------------------------------------------------------
+
+def iw_ssid(ssid: str) -> str:
+    """A network name as `iw` prints it: printable ASCII as it is, a space inside the name as a
+    space, every other byte of its UTF-8 as \\xNN."""
+    data = ssid.encode("utf-8")
+    out = []
+    for index, byte in enumerate(data):
+        if 0x21 <= byte <= 0x7E and byte != 0x5C:
+            out.append(chr(byte))
+        elif byte == 0x20 and 0 < index < len(data) - 1:
+            out.append(" ")
+        else:
+            out.append(f"\\x{byte:02x}")
+    return "".join(out)
+
+
+def old_box_bss(scan: str, ssid: str, own: set) -> str | None:
+    """In the output of `iw dev <interface> scan`: the address (BSSID) of an access point that
+    sends this box's own network name and is not this box's own access point; None when there is
+    none. After a takeover that is the box this one replaced, switched on again: it has the same
+    name, the same wifi and the same passphrase, and every device at the table may join it."""
+    wanted = iw_ssid(ssid)
+    bssid = None
+    for raw in scan.splitlines():
+        if raw.startswith("BSS "):
+            match = re.match(r"BSS ([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})(?![0-9A-Fa-f:])", raw)
+            bssid = match.group(1).lower() if match else None
+            continue
+        # The access point's own name is the line one tab in; deeper lines are its elements'.
+        if bssid is not None and raw.startswith("\tSSID: ") and raw[len("\tSSID: "):] == wanted and bssid not in own:
+            return bssid
+    return None
+
+
+# --- the takeover's switch (P5-19) --------------------------------------------------------------
+# A takeover replaces /data's content, and a power cut must never leave half of each. So the new
+# content is complete in /data/.takeover-<stamp>/ before anything is touched; the switch is a
+# numbered list of renames inside /data (one filesystem: each is atomic), the old content going to
+# /data/.before-takeover-<stamp>/; and the list, with the number of the last finished step, is in
+# a marker file from before the first rename until after the last. Whoever finds the marker — the
+# agent, or box-data at the next boot (`box-backup takeover-finish`) — finishes the list from
+# that step. Before the marker the box is what it was; after it, it becomes the restored box.
+
+def fsync_dir(path: str) -> None:
+    """A rename is on the disk when its directory is."""
+    if not hasattr(os, "O_DIRECTORY"):
+        return
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def switch_steps(data: str, stamp: str) -> list:
+    """The switch as a numbered list: what must go that nothing replaces, then for everything the
+    staged directory holds — in SWITCH_ORDER, the note that says "done" last — the old one out
+    (`out`) and the new one in (`in`). Paths are relative to /data."""
+    staged, before = STAGED_PREFIX + stamp, BEFORE_PREFIX + stamp
+    steps = []
+
+    def step(kind: str, source: str, target: str) -> None:
+        steps.append({"n": len(steps) + 1, "kind": kind, "from": source, "to": target})
+
+    for name in SWITCH_AWAY:
+        step("out", name, f"{before}/{name}")
+    for name in SWITCH_ORDER:
+        if os.path.lexists(os.path.join(data, staged, *name.split("/"))):
+            step("out", name, f"{before}/{name}")
+            step("in", f"{staged}/{name}", name)
+    return steps
+
+
+def _relative(name) -> bool:
+    return isinstance(name, str) and name != "" and not name.startswith("/") and all(part not in ("", ".", "..") for part in name.split("/"))
+
+
+def read_marker(data: str) -> dict | None:
+    """The marker of a switch under way; None when there is none. ValueError for a file that is
+    not a marker — it is written whole and renamed into place, so that is no torn write."""
+    try:
+        with open(os.path.join(data, TAKEOVER_MARKER), encoding="utf-8") as f:
+            doc = json.load(f)
+    except FileNotFoundError:
+        return None
+    stamp = doc.get("stamp") if isinstance(doc, dict) else None
+    steps = doc.get("steps") if isinstance(doc, dict) else None
+    done = _int(doc.get("done")) if isinstance(doc, dict) else None
+    if not isinstance(stamp, str) or re.fullmatch(r"[0-9]{8}T[0-9]{6}Z", stamp) is None or not isinstance(steps, list) or done is None or not 0 <= done <= len(steps):
+        raise ValueError(f"{TAKEOVER_MARKER} is not a takeover's marker")
+    staged, before = STAGED_PREFIX + stamp + "/", BEFORE_PREFIX + stamp + "/"
+    for step in steps:
+        ok = isinstance(step, dict) and _relative(step.get("from")) and _relative(step.get("to")) and (
+            (step.get("kind") == "out" and step["to"] == before + step["from"])
+            or (step.get("kind") == "in" and step["from"] == staged + step["to"]))
+        # Only what the switch is about: nothing else under /data is ever a step's (the host
+        # keys, the log, Docker's directory), whatever a file named like the marker says.
+        if not ok or (step["from"] if step["kind"] == "out" else step["to"]) not in SWITCH_ORDER + SWITCH_AWAY:
+            raise ValueError(f"{TAKEOVER_MARKER} holds a step that is no step of a takeover")
+    return doc
+
+
+def write_marker(data: str, doc: dict) -> None:
+    path = os.path.join(data, TAKEOVER_MARKER)
+    fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(doc, f, ensure_ascii=False, separators=(",", ":"))
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(path + ".tmp", path)
+    fsync_dir(data)
+
+
+def finish_switch(data: str, log, checkpoint=None) -> bool:
+    """The list of the marker, from the step after the last finished one to its end; then the
+    marker is removed. True when there was a marker. Every step is safe to repeat: a source that
+    is gone was moved already; an old file is never moved out twice (what stands in its place
+    then is the new one); the marker says a step is finished only after its rename is on the
+    disk. `checkpoint` is told after each step (a test stops the process there)."""
+    marker = read_marker(data)
+    if marker is None:
+        return False
+    steps = marker["steps"]
+    # What the box held goes here: its store and its secrets, root's alone.
+    os.makedirs(os.path.join(data, BEFORE_PREFIX + marker["stamp"]), mode=0o700, exist_ok=True)
+    for index in range(marker["done"], len(steps)):
+        step = steps[index]
+        source = os.path.join(data, *step["from"].split("/"))
+        target = os.path.join(data, *step["to"].split("/"))
+        if os.path.lexists(source) and not (step["kind"] == "out" and os.path.lexists(target)):
+            os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
+            if os.path.isdir(target) and not os.path.islink(target):
+                # Something made the directory again between its two steps: it goes aside too.
+                aside = os.path.join(data, BEFORE_PREFIX + marker["stamp"], f"{step['to']}.again-{step['n']}")
+                os.makedirs(os.path.dirname(aside), mode=0o700, exist_ok=True)
+                os.replace(target, aside)
+            os.replace(source, target)
+            fsync_dir(os.path.dirname(source))
+            fsync_dir(os.path.dirname(target))
+        marker["done"] = index + 1
+        write_marker(data, marker)
+        if checkpoint is not None:
+            checkpoint(f"step-{index + 1}")
+    os.remove(os.path.join(data, TAKEOVER_MARKER))
+    fsync_dir(data)
+    log(f"the takeover's switch is finished: {len(steps)} steps, the last of them now")
+    if checkpoint is not None:
+        checkpoint("marker-removed")
+    return True
+
+
+def leftovers(data: str) -> list:
+    """What a takeover leaves beside the new content: the old content, and the emptied staging."""
+    try:
+        return sorted(name for name in os.listdir(data) if name.startswith((STAGED_PREFIX, BEFORE_PREFIX)))
+    except OSError:
+        return []
+
+
 # --- the files and facts both sides share -------------------------------------------------------
 
 class Box:
@@ -393,6 +618,8 @@ class Box:
         self.system = system
         self.paths = paths or Paths()
         self.log = log or (lambda text: print(f"box-backup: {text}", flush=True))
+        # The disk whose USB speed could not be read, said once.
+        self.speed_said = None
 
     def read_json(self, path: str):
         text = self.system.read_text(path)
@@ -447,9 +674,23 @@ class Box:
         if result.code != 0:
             return None
         try:
-            return find_stick(json.loads(result.out))
+            volume = find_stick(json.loads(result.out))
         except ValueError:
             return None
+        if volume is None:
+            return None
+        # The speed the stick runs at (P5-19): at SuperSpeed it is refused before anything else
+        # is asked of it — never mounted, never adopted, never written. A speed that cannot be
+        # read is said once and allowed.
+        disk = volume["disk"]
+        speed = usb_speed(disk, self.paths.sys_block) if disk is not None and re.fullmatch(r"[A-Za-z0-9]+", disk) else None
+        if speed is None:
+            if disk != self.speed_said:
+                self.speed_said = disk
+                self.log(f"the USB speed of the stick ({disk}) is not known: no `speed` above {self.paths.sys_block}/{disk}; it is used all the same")
+        elif speed >= SUPERSPEED_MBPS:
+            volume["reason"] = "superspeed"
+        return volume
 
     def mount(self, volume: dict, readonly: bool = False) -> None:
         os.makedirs(self.paths.mount, exist_ok=True)
@@ -574,6 +815,8 @@ class Run(Box):
         known = self.known()
         if volume is None:
             raise BackupError("no_stick", decide(False, None, None, None, now)[1])
+        if volume["reason"] == "superspeed":
+            raise BackupError("no_stick", f"refused: superspeed — the stick is not used: {SUPERSPEED_WORDS}; nothing was written")
         if volume["reason"] is not None:
             raise BackupError("no_stick", f"no stick: the one in the port cannot be used ({volume['reason']})")
         if known is None or known["uuid"] != volume["uuid"]:
@@ -736,11 +979,18 @@ class Backups(Box):
     are the agent's own reading of the box's mode and the presence window — the agent does not
     take the hub's word for either; `apply_restored` re-applies a restored configuration."""
 
-    def __init__(self, system, paths: Paths | None = None, log=None, mode=None, presence_open=None, apply_restored=None):
+    def __init__(self, system, paths: Paths | None = None, log=None, mode=None, presence_open=None, apply_restored=None, wifi=None):
         super().__init__(system, paths, log)
         self.mode = mode or (lambda: "operational")
         self.presence_open = presence_open or (lambda now: False)
         self.apply_restored = apply_restored or (lambda: None)
+        # The agent's own wifi for the watch for an old box (P5-19): (the uplink's adapter, this
+        # box's network name, its own access point's addresses), or None without an adapter.
+        self.wifi = wifi or (lambda: None)
+        self.old_box_next = None
+        self.leftovers_at = None
+        # A test stops the process at the takeover's named points; nothing on a box.
+        self.on_checkpoint = None
         self.looked_at = None
         self.published = None
         self.pending_takeover = None
@@ -753,7 +1003,7 @@ class Backups(Box):
         already knows: its own stick by its filesystem id, any other from one read-only look."""
         if volume is None:
             return None
-        block = {"state": "unusable", "reason": volume["reason"], "label": volume["label"], "filesystem": volume["filesystem"],
+        block = {"state": "refused" if volume["reason"] == "superspeed" else "unusable", "reason": volume["reason"], "label": volume["label"], "filesystem": volume["filesystem"],
                  "sizeBytes": volume["sizeBytes"], "freeBytes": None, "boxName": None, "adoptedAt": None}
         if volume["reason"] is not None:
             return block
@@ -813,13 +1063,19 @@ class Backups(Box):
         stick = doc["stick"]
         adopted = stick is not None and stick["state"] == "adopted"
         block = {
-            "stick": {"present": adopted, "known": doc["known"], "label": stick["label"] if stick else None, "freeBytes": stick["freeBytes"] if adopted else None},
+            "stick": {"present": adopted, "known": doc["known"], "label": stick["label"] if stick else None, "freeBytes": stick["freeBytes"] if adopted else None,
+                      # `refused: superspeed` (P5-19): a stick is in the port and the box will not use it there.
+                      "refused": stick["reason"] if stick is not None and stick["state"] == "refused" else None},
             "last": doc["last"], "newestGoodAt": doc["newestGoodAt"], "nextCheckAt": doc["nextCheckAt"],
             "copies": len(doc["copies"]), "running": doc["running"], "at": iso(now),
         }
         takeover = self.read_json(self.paths.takeover)
         if isinstance(takeover, dict) and takeover.get("state") in TAKEOVER_STATES:
-            block["takeover"] = {"state": takeover["state"], "copy": takeover.get("copy"), "message": takeover.get("message")}
+            seen, bssid = takeover.get("oldBoxSeenAt"), takeover.get("oldBoxBssid")
+            block["takeover"] = {"state": takeover["state"], "copy": takeover.get("copy"), "message": takeover.get("message"),
+                                 # The box this one replaced, seen on the wifi since (P5-19).
+                                 "oldBoxSeenAt": seen if unix_of(seen) is not None else None,
+                                 "oldBoxBssid": bssid if isinstance(bssid, str) and re.fullmatch(BSSID_PATTERN, bssid) else None}
         return block
 
     def publish(self, now: float) -> bool:
@@ -838,10 +1094,15 @@ class Backups(Box):
     def tick(self, now: float) -> bool:
         """One look. True when the status should be written now."""
         changed = False
+        if self.system.exists(self.paths.marker):
+            # A switch that an error stopped: forward again, from the step it reached.
+            changed = self.resume(apply=True)
         if self.pending_takeover is not None:
             pending, self.pending_takeover = self.pending_takeover, None
             self.restore(pending)
             changed = True
+        changed = self.watch_old_box(now) or changed
+        self.clear_leftovers(now)
         asked = self.system.read_text(self.paths.now_flag)
         if asked is not None:
             self.system.remove(self.paths.now_flag)
@@ -900,6 +1161,8 @@ class Backups(Box):
         volume = self.stick()
         if volume is None:
             return refuse("no_stick", "no stick is plugged in")
+        if volume["reason"] == "superspeed":
+            return refuse("stick_refused", f"the stick is not used: {SUPERSPEED_WORDS}; nothing was written to it")
         if volume["reason"] is not None:
             why = {"filesystem": f"it is {volume['filesystem'] or 'not formatted'}, not FAT32 or exFAT", "partitions": "it does not have exactly one partition",
                    "unreadable": "it could not be read"}[volume["reason"]]
@@ -969,7 +1232,7 @@ class Backups(Box):
         volume = self.stick()
         if volume is None:
             return answer
-        block = {"state": "unusable", "reason": volume["reason"], "label": volume["label"], "filesystem": volume["filesystem"],
+        block = {"state": "refused" if volume["reason"] == "superspeed" else "unusable", "reason": volume["reason"], "label": volume["label"], "filesystem": volume["filesystem"],
                  "sizeBytes": volume["sizeBytes"], "freeBytes": None, "boxName": None, "adoptedAt": None}
         answer["stick"] = block
         if volume["reason"] is not None:
@@ -1032,6 +1295,8 @@ class Backups(Box):
                 raise Refused("the backup key", "it was not encrypted to this box's one-time key")
             os.chmod(paths.takeover_key, 0o600)
             volume = self.stick()
+            if volume is not None and volume["reason"] == "superspeed":
+                raise Refused("the stick", SUPERSPEED_WORDS + " and start again")
             if volume is None or volume["reason"] is not None:
                 raise Refused("the stick", "no usable stick is plugged in")
             self.set_takeover("verifying", copy, None)
@@ -1131,48 +1396,200 @@ class Backups(Box):
             for name in files:
                 os.chown(os.path.join(root, name), owner.st_uid, owner.st_gid)
 
+    def checkpoint(self, name: str) -> None:
+        """A named point of the takeover; a test stops the process there. Nothing on a box."""
+        if self.on_checkpoint is not None:
+            self.on_checkpoint(name)
+
+    def stage(self, pending: dict, stamp: str) -> None:
+        """Everything the restored box will hold, complete and beside what the box holds now, in
+        /data/.takeover-<stamp>/: the box's own files out of the checked tar, the store with its
+        rotated identity, which stick the box uses from now on (the one in the port: the dead
+        box's copies stay, and the next copy joins them), and the note that says the takeover is
+        done — the switch moves that one in last."""
+        paths = self.paths
+        copy, box, manifest, volume = pending["copy"], pending["box"], pending["manifest"], pending["stick"]
+        staged = os.path.join(paths.data, STAGED_PREFIX + stamp)
+        os.makedirs(staged, mode=0o700)
+        with tarfile.open(os.path.join(paths.scratch, BOX_TAR), "r:") as tar:
+            for member in tar.getmembers():
+                if tar_member_ok(member):
+                    tar.extract(member, staged, numeric_owner=True, filter="tar")
+        for folder in ("hub", "box"):
+            os.makedirs(os.path.join(staged, folder), exist_ok=True)
+        for suffix in ("-wal", "-shm"):
+            self.system.remove(os.path.join(paths.scratch, "bcentral.sqlite" + suffix))
+        store = os.path.join(staged, "hub", "bcentral.sqlite")
+        os.replace(os.path.join(paths.scratch, "bcentral.sqlite"), store)
+        self._own(store)
+        now = iso(self.system.now())
+        self.write_json(os.path.join(staged, "box", "backup-stick.json"), {"uuid": volume["uuid"], "label": volume["label"], "boxName": box, "adoptedAt": now}, 0o600)
+        message = (f"restored from the copy of {manifest['time']}; what the old box wrote after that and did not sync to the internet hub is missing "
+                   "and must be entered again. The old box must stay switched off, or be factory-reset before it is used.")
+        self.write_json(os.path.join(staged, "box", "takeover.json"), {
+            "state": "done", "copy": copy, "message": message, "at": now, "box": box, "backupAt": manifest["time"],
+            "associationId": manifest.get("associationId"), "stamp": stamp, "oldBoxSeenAt": None, "oldBoxBssid": None,
+            # False until what follows the switch is done (after_switch): whoever finds the note
+            # in place and this still false — the agent, after a cut — does it then.
+            "settled": False})
+
+    def discard_staged(self) -> None:
+        """A takeover that ended before its marker was written: what it staged is nobody's."""
+        if self.system.exists(self.paths.marker):
+            return
+        for name in leftovers(self.paths.data):
+            if name.startswith(STAGED_PREFIX):
+                shutil.rmtree(os.path.join(self.paths.data, name), ignore_errors=True)
+
     def restore(self, pending: dict) -> None:
-        """Steps 2 to 5, in their one order. Until the hub is stopped the box is what it was."""
+        """Steps 2 to 5, in their one order (staged since P5-19): the hub's identity is rotated in
+        the checked copy; the new content is staged, whole, beside the old; the hub is stopped;
+        the marker is written; the list of renames is run and the marker removed; the restored
+        configuration is applied and the hub started. Until the marker is written the box is what
+        it was — a failure, or a power cut, leaves it in setup mode with nothing changed. From the
+        marker on there is one way, forward: the list is finished, now or at the next start."""
         paths = self.paths
         copy, box, manifest = pending["copy"], pending["box"], pending["manifest"]
+        stamp = datetime.fromtimestamp(int(self.system.now()), tz=timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         try:
             # The hub's identity, rotated in the checked copy before it replaces anything: a new
             # hubId and key, the dead box's hub device revoked, this one named its successor.
             rotated = self.hub("takeover", "--backup-at", manifest["time"], "--name", box, "--data", paths.in_container(paths.scratch), timeout=300)
             if rotated.code != 0:
                 raise Refused("the hub's identity", f"it was not rotated: {rotated.first_line}")
+            self.discard_staged()
+            self.stage(pending, stamp)
+            self.system.run(["sync"], timeout=300)
+            self.checkpoint("staged")
             stopped = self.system.run(["systemctl", "stop", "box-hub.service"], timeout=120)
             if stopped.code != 0:
                 raise Refused("the hub", f"it did not stop: {stopped.first_line}")
-            # /data as the copy has it: the box's own files, then the store.
-            with tarfile.open(os.path.join(paths.scratch, BOX_TAR), "r:") as tar:
-                for member in tar.getmembers():
-                    if tar_member_ok(member):
-                        tar.extract(member, paths.data, numeric_owner=True, filter="tar")
-            for suffix in ("-wal", "-shm"):
-                self.system.remove(paths.store + suffix)
-                self.system.remove(os.path.join(paths.scratch, "bcentral.sqlite" + suffix))
-            os.replace(os.path.join(paths.scratch, "bcentral.sqlite"), paths.store)
-            self._own(paths.store)
-            # The stick in the port is this box's backup stick from now on: the dead box's copies
-            # stay, and the next copy joins them.
-            volume = pending["stick"]
-            self.write_json(paths.known, {"uuid": volume["uuid"], "label": volume["label"], "boxName": box, "adoptedAt": iso(self.system.now())}, 0o600)
-            self.system.remove(paths.state)
-            self.system.remove(paths.seen)
-            shutil.rmtree(paths.scratch, ignore_errors=True)
-            self.system.run(["sync"], timeout=300)
-            self.apply_restored()
-            self.system.run(["systemctl", "start", "box-hub.service"], timeout=120)
-            message = (f"restored from the copy of {manifest['time']}; what the old box wrote after that and did not sync to the internet hub is missing "
-                       "and must be entered again. The old box must stay switched off, or be factory-reset before it is used.")
-            self.set_takeover("done", copy, message)
-            self.log(f"takeover from {box}/{copy} done: {message}")
+            self.checkpoint("hub-stopped")
+            write_marker(paths.data, {"version": 1, "stamp": stamp, "copy": copy, "box": box, "steps": switch_steps(paths.data, stamp), "done": 0})
         except (Refused, OSError, tarfile.TarError) as error:
-            self.set_takeover("failed", copy, str(error))
-            self.log(f"takeover from {box}/{copy} failed: {error}")
+            self.set_takeover("failed", copy, f"{error}; nothing was switched, this box is as it was")
+            self.log(f"takeover from {box}/{copy} failed: {error}; nothing was switched")
             shutil.rmtree(paths.scratch, ignore_errors=True)
+            self.discard_staged()
             self.system.run(["systemctl", "start", "box-hub.service"], timeout=120)
+            return
+        self.checkpoint("marker")
+        finish_switch(paths.data, self.log, self.checkpoint)
+        self.after_switch(apply=True, wait=True)
+        self.log(f"takeover from {box}/{copy} done: restored from the copy of {manifest['time']}")
+        self.checkpoint("done")
+
+    def after_switch(self, apply: bool, wait: bool) -> None:
+        """The list is finished: this is the restored box. What only this machine knew of the
+        stick is forgotten, the restored configuration is applied (unless the agent's start does
+        that next) and the hub is started on the restored store."""
+        paths = self.paths
+        self.system.remove(paths.seen)
+        shutil.rmtree(paths.scratch, ignore_errors=True)
+        self.system.run(["sync"], timeout=300)
+        if apply:
+            self.apply_restored()
+        self.system.run(["systemctl", "start", "box-hub.service"] if wait else ["systemctl", "start", "--no-block", "box-hub.service"], timeout=120)
+        takeover = self.read_json(paths.takeover)
+        if isinstance(takeover, dict) and takeover.get("settled") is False:
+            takeover["settled"] = True
+            self.write_json(paths.takeover, takeover)
+        self.published = None
+        self.leftovers_at = self.system.now()
+
+    def resume(self, apply: bool) -> bool:
+        """What an interrupted takeover left, looked at when the agent starts (before it applies
+        anything; `apply` False: the start applies next) and whenever a marker is found. With a
+        marker the list is finished — box-data has done that already after a power cut; this is
+        the agent killed during the switch. Without one, a takeover that still says `verifying`
+        or `restoring` was cut off before anything was switched: its staging is deleted and it is
+        said to have failed, with the box as it was. True when a switch was finished here."""
+        paths = self.paths
+        try:
+            finished = finish_switch(paths.data, self.log, self.checkpoint)
+        except (OSError, ValueError) as error:
+            self.log(f"the takeover's switch was not finished: {error}")
+            return False
+        takeover = self.read_json(paths.takeover)
+        if finished or (isinstance(takeover, dict) and takeover.get("state") == "done" and takeover.get("settled") is False):
+            # The list is finished — here, or by box-data at boot, or by an agent that was stopped
+            # right after it — and what follows it is not done yet.
+            self.after_switch(apply, wait=False)
+            return True
+        if self.pending_takeover is not None:
+            return False
+        # Nothing is being taken over in this process: what a takeover checked and decrypted in
+        # the scratch directory is nobody's now (box-data finished the switch, or it never began).
+        shutil.rmtree(paths.scratch, ignore_errors=True)
+        if isinstance(takeover, dict) and takeover.get("state") in ("verifying", "restoring"):
+            self.discard_staged()
+            self.forget_keys()
+            self.set_takeover("failed", takeover.get("copy"), "the takeover was cut off before anything was switched; this box is as it was. Start again.")
+            self.log("a takeover was cut off before anything was switched; this box is as it was")
+            # The agent alone was stopped, after it had stopped the hub: the hub runs again.
+            self.system.run(["systemctl", "start", "--no-block", "box-hub.service"], timeout=120)
+        return False
+
+    def clear_leftovers(self, now: float) -> None:
+        """After the first healthy start as the restored box, what the switch left goes: the old
+        content (/data/.before-takeover-<stamp>/) and the emptied staging. Healthy: the hub's unit
+        is active and the hub itself opens the store and names the association of the copy."""
+        if self.leftovers_at is not None and now - self.leftovers_at < LEFTOVER_CHECK_SECONDS:
+            return
+        self.leftovers_at = now
+        names = leftovers(self.paths.data)
+        if not names or self.system.exists(self.paths.marker):
+            return
+        takeover = self.read_json(self.paths.takeover)
+        if not isinstance(takeover, dict) or takeover.get("state") != "done":
+            return
+        if self.system.run(["systemctl", "is-active", "--quiet", "box-hub.service"]).code != 0:
+            return
+        try:
+            info = self.hub_info()
+        except BackupError:
+            return
+        if info["associationId"] != takeover.get("associationId"):
+            return
+        for name in names:
+            shutil.rmtree(os.path.join(self.paths.data, name), ignore_errors=True)
+        self.log("the restored box is healthy: deleted what the takeover left (" + ", ".join(names) + ")")
+
+    def watch_old_box(self, now: float) -> bool:
+        """For 14 days after a takeover: a scan on the uplink's wifi adapter every five minutes,
+        also while it is associated, for an access point with this box's own network name that is
+        not this box's own. That is the box this one replaced, switched on again — seen here with
+        no uplink and before it has written a single entry. Noted once, with the address; the
+        status carries it and the portal warns. True when it was seen now."""
+        takeover = self.read_json(self.paths.takeover)
+        if not isinstance(takeover, dict) or takeover.get("state") != "done" or takeover.get("oldBoxSeenAt"):
+            return False
+        at = unix_of(takeover.get("at"))
+        if at is None or not 0 <= now - at <= OLD_BOX_WATCH_SECONDS:
+            return False
+        if self.old_box_next is not None and now < self.old_box_next:
+            return False
+        self.old_box_next = now + OLD_BOX_SCAN_SECONDS
+        wifi = self.wifi()
+        if wifi is None:
+            return False
+        interface, ssid, own = wifi
+        if not own:
+            # The box's own access point's address is not known (the adapter is not there): its
+            # own beacon could not be told from another box's. No scan, no accusation.
+            self.old_box_next = now + OLD_BOX_RETRY_SECONDS
+            return False
+        scan = self.system.run(["iw", "dev", interface, "scan"], timeout=20)
+        if scan.code != 0:
+            self.old_box_next = now + OLD_BOX_RETRY_SECONDS
+            return False
+        bssid = old_box_bss(scan.out, ssid, own)
+        if bssid is None:
+            return False
+        takeover.update(oldBoxSeenAt=iso(now), oldBoxBssid=bssid)
+        self.write_json(self.paths.takeover, takeover)
+        self.log(f"the box this one took over from is switched on: an access point {bssid} sends this box's network name '{ssid}'. Switch it off and factory-reset it before it is used")
+        return True
 
     def _own(self, path: str) -> None:
         if hasattr(os, "chown"):
@@ -1184,9 +1601,21 @@ class Backups(Box):
 # --- the command ----------------------------------------------------------------------------------
 
 def main(argv: list) -> int:
+    if argv and argv[0] == "takeover-finish" and (len(argv) == 1 or (len(argv) == 3 and argv[1] == "--data")):
+        # box-data at boot (P5-19): a takeover whose switch the power cut is finished from the
+        # step its marker records, before anything else reads /data. No marker: nothing to do.
+        data = argv[2] if len(argv) == 3 else DATA
+        try:
+            finished = finish_switch(data, lambda text: print(f"box-backup: {text}", flush=True))
+        except (OSError, ValueError) as error:
+            print(f"box-backup: the takeover's switch was not finished: {error}", file=sys.stderr)
+            return 1
+        if not finished:
+            print("box-backup: no takeover is under way", flush=True)
+        return 0
     import box_agent  # the agent's System; imported here because box_agent imports this module
     if not argv or argv[0] != "run" or len(argv) not in (1, 3) or (len(argv) == 3 and (argv[1] != "--reason" or argv[2] not in REASONS)):
-        print("usage: box-backup run [--reason weekly|activity|manual|before-update]", file=sys.stderr)
+        print("usage: box-backup run [--reason weekly|activity|manual|before-update] | takeover-finish [--data <dir>]", file=sys.stderr)
         return 2
     outcome = Run(box_agent.System()).run(argv[2] if len(argv) == 3 else None)
     # A run that found nothing to do, or no stick, did what it should; only a copy that was due

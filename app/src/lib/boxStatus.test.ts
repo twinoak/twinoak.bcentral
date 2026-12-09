@@ -72,6 +72,44 @@ describe("the backup block and its warning (P5-12)", () => {
     );
     expect(taken["takeoverPrevious"]).toBe("01JEXAMP1E0000000000000000");
     expect(taken["takeoverAnnounced"]).toBe("no");
+    expect(Object.keys(taken)).not.toContain("takeoverOldBoxBssid");
+  });
+
+  it("a stick in a blue port is said in the stick's row and warned about, known stick or not (P5-19)", () => {
+    const refused = {
+      present: true,
+      known: false,
+      label: null,
+      freeBytes: null,
+      refused: "superspeed" as const,
+    };
+    const status = { ...golden, backup: { ...backup, stick: refused } };
+    expect(rows(status, "backup")["backupStick"]).toBe("In a blue port, not used");
+    expect(backupWarning(status, at)).toBe("stickRefused");
+    expect(
+      backupWarning({ ...golden, backup: { ...backup, stick: { ...refused, known: true } } }, at),
+    ).toBe("stickRefused");
+    expect(
+      backupWarning({ ...golden, backup: { ...backup, stick: { ...refused, refused: null } } }, at),
+    ).toBeNull();
+  });
+
+  it("the old box's access point is a row when the agent's scan saw it (P5-19)", () => {
+    const seen = rows(
+      {
+        ...golden,
+        takeover: {
+          at: "2026-12-09T10:00:00Z",
+          backupAt: "2026-12-08T18:15:00Z",
+          previousHubId: "01JEXAMP1E0000000000000000",
+          announced: true,
+          oldBoxSeenAt: "2026-12-09T11:30:00Z",
+          oldBoxBssid: "00:c0:ca:98:76:54",
+        },
+      },
+      "backup",
+    );
+    expect(seen["takeoverOldBoxBssid"]).toBe("00:c0:ca:98:76:54");
   });
 
   it("warns for a known stick that is absent, a newest good copy older than 8 days, and an old box that is back", () => {
