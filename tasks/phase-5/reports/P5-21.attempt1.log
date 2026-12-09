@@ -1,0 +1,31 @@
+﻿# P5-21 attempt 1 - exit 0 - 24 min - model claude-opus-5-5 - session d76762d1-da54-4200-bda0-1fed78a61a7f - turns 227 - cost USD 11.867521200000006 - models used: claude-opus-5-5
+
+P5-21 is built and committed as `78f32fd` on `task/P5-21-strings-second-pass`. It is not merged or pushed, the tree is clean, and nothing I started is still running. Every verify command passed:
+
+| Command | Result |
+| --- | --- |
+| `cd app && npm run check`, `npm run lint`, `npm run test` | all exit 0: 85 test files, 865 tests |
+| `box/check.sh` | all passed; the box agent's 138 tests passed in the check container |
+| `cd hub && dotnet build -warnaserror` | 0 warnings |
+| `cd hub && dotnet test` | 444 passed |
+| `npm run e2e` | 26 passed |
+
+**What changed:**
+- **Plural forms:** when a string's number is passed as `{n}`, `t()` now picks the singular or plural version of the text. 16 keys have both forms in English and Danish. A test makes every string with `{n}` have both forms, or be on a short list of exceptions that each give a reason. Another test refuses task ids (like "P4-11") in any app text.
+- **English:** I rewrote eight strings. Two of them showed the user a task id, and the "manual certificate" text now says that the box asks for a TXT record to create at the DNS provider.
+- **Danish:** I made 38 review changes, each listed with before, after and reason. I added three rows to the glossary in `tasks/CONVENTIONS.md`.
+- **Update errors:** every reason code the box can send for a failed update now has a sentence in both languages (23 new). The box's own English detail goes in brackets at the end.
+- **The box's display in two languages:**
+  - The contract has a new `display.language` setting (Danish or English, Danish by default).
+  - The box agent checks it and draws from one text table per language.
+  - The setup wizard picks the language from the browser's, and Settings ÔåÆ Box has a choice for it.
+  - There are now 36 reference images of the display screens: the 16 English ones are the old images renamed, plus 20 new Danish ones.
+- **One decision to check:** the literal Danish note shown while the box's button window is open was cut off on the 2.9" display. I shortened it to "├àben i {minutes} min efter knaptryk" and added a test that no note is cut.
+
+The report is `tasks/phase-5/reports/P5-21.md`. It has the tables the task asks for: plural keys, rewritten English, Danish changes, and the display's texts in both languages. It also lists four follow-ups:
+- Numbers passed under other names (`{count}`, `{entries}`, `{days}`, `{radios}`) still have only one form.
+- One English string still says "operator chip".
+- The setup wizard does not show the TXT record the manual certificate is waiting for.
+- I did not regenerate the screenshots, so the new language choice and the rewritten text are not in them.
+
+## stderr
