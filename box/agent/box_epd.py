@@ -116,6 +116,20 @@ class Bus:
             self.sleep_ms(10)
 
 
+def turned(image, rotation: int):
+    """The finished picture as the glass must get it (P5-18, `display.rotation`): as drawn for 0,
+    turned half a turn for 180 — a panel that sits the other way up in its enclosure. Half a turn
+    moves the pixel at x, y to width − 1 − x, height − 1 − y and loses none; every driver calls
+    this on the whole picture just before it packs the panel's RAM, so nothing that draws a
+    screen knows about the setting."""
+    if rotation == 0:
+        return image
+    if rotation == 180:
+        from PIL import Image
+        return image.transpose(Image.Transpose.ROTATE_180)
+    raise ValueError(f"the rotation is {rotation!r}, a panel turns 0 or 180")
+
+
 def send(bus, command: int, *parameters: int) -> None:
     """One command and its parameters, each parameter a transfer of its own, as the reference
     code sends them."""

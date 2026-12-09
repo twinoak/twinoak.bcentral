@@ -90,9 +90,28 @@ CHRONY_SOURCES = (
     "^,*,169.254.169.123,2,6,377,35,-0.000012345,-0.000011000,0.000500000\n"
 )
 CHRONY_SOURCES_NO_GNSS = "^,*,169.254.169.123,2,6,377,35,-0.000012345,-0.000011000,0.000500000\n"
+# `chronyc -c -m sources tracking` (P5-18), a real answer: chrony 4.6.1 in the check container
+# (Debian trixie), chronyd started with box/chrony/bcentral.conf and `-x` (the container's clock
+# is not chronyd's to set), the agent's own SOCK samples fed to it for 80 s with the companion
+# 0.4 s ahead — taken 2026-12-09. Two lines with nothing between them: the one source, then
+# tracking (the orphan local reference, stratum 10: no name, the reference id 7F7F0101).
+CHRONY_REAL = (
+    "#,?,GNSS,0,6,1,17,-0.400000006,-0.400000006,0.100000001\n"
+    "7F7F0101,,10,1796835165.973607590,0.000000000,0.000000000,0.000000000,0.000,0.000,0.000,0.000000000,0.000000000,0.0,Normal\n"
+)
+# What the same call says with no chronyd to talk to (exit 1): one line, although two were asked for.
+CHRONY_NO_DAEMON = "506 Cannot talk to daemon\n"
+# `nft -j list set inet bcentral uplink` (P5-18), real answers: nftables 1.1.3 in the check
+# container with box/nftables/bcentral.nft loaded — the set as the file leaves it (and as
+# `systemctl reload nftables` leaves it), after the agent's uplink-wifi.nft, and with a second
+# interface added by hand. An empty set has no `elem` key at all.
+NFT_SET_EMPTY = '{"nftables": [{"metainfo": {"version": "1.1.3", "release_name": "Commodore Bullmoose #4", "json_schema_version": 1}}, {"set": {"family": "inet", "name": "uplink", "table": "bcentral", "type": "ifname", "handle": 8}}]}\n'
+NFT_SET_WIFI = '{"nftables": [{"metainfo": {"version": "1.1.3", "release_name": "Commodore Bullmoose #4", "json_schema_version": 1}}, {"set": {"family": "inet", "name": "uplink", "table": "bcentral", "type": "ifname", "handle": 8, "elem": ["wlan-up"]}}]}\n'
+NFT_SET_TWO = '{"nftables": [{"metainfo": {"version": "1.1.3", "release_name": "Commodore Bullmoose #4", "json_schema_version": 1}}, {"set": {"family": "inet", "name": "uplink", "table": "bcentral", "type": "ifname", "handle": 8, "elem": ["eth0", "wlan-up"]}}]}\n'
+NFT_NO_TABLE = "Error: No such file or directory\nlist set inet bcentral uplink\n              ^^^^^^^^\n"
 # The hub's companion-clock.json (contract: CompanionClock): the companion 0.4 s ahead of the box,
-# the fix unknown (the firmware the hub speaks reports none).
-COMPANION_CLOCK = json.dumps({"epochSeconds": 1765000000, "sampledAt": "2025-12-06T05:46:40.100Z", "offsetMs": 400.0, "gnssFix": "unknown"})
+# the fix not known (a firmware that reports none): the contract's null.
+COMPANION_CLOCK = json.dumps({"epochSeconds": 1765000000, "sampledAt": "2025-12-06T05:46:40.100Z", "offsetMs": 400.0, "gnssFix": None})
 OPENSSL_X509 = (
     "subject=CN = gvf.box.bcentral.dk\n"
     "issuer=C = US, O = Let's Encrypt, CN = R11\n"
@@ -131,6 +150,17 @@ class FakeSystem:
         # Every datagram sent to a Unix socket, as (path, bytes); `socket_open` is what sendto says.
         self.datagrams = []
         self.socket_open = True
+        # The firewall's live uplink set (P5-18): what `nft -f <the agent's file>` last loaded.
+        # `nft -j list set inet bcentral uplink` is answered from it in nft's own shape unless a
+        # test gave the command another answer; a test empties it to play `systemctl reload
+        # nftables`, which leaves the agent's file as it was.
+        self.nft_set = []
+
+    def nft_answer(self) -> str:
+        held = {"family": "inet", "name": "uplink", "table": "bcentral", "type": "ifname", "handle": 8}
+        if self.nft_set:
+            held["elem"] = sorted(self.nft_set)
+        return json.dumps({"nftables": [{"metainfo": {"version": "1.1.3", "release_name": "Commodore Bullmoose #4", "json_schema_version": 1}}, {"set": held}]}) + "\n"
 
     def respond(self, prefix, out="", code=0, err=""):
         self.responses.append((tuple(prefix), agent.Result(code, out, err)))
@@ -195,6 +225,10 @@ class FakeSystem:
         for prefix, result in self.responses:
             if tuple(argv[:len(prefix)]) == prefix and (best is None or len(prefix) >= len(best[0])):
                 best = (prefix, result)
+        if best is None and list(argv) == ["nft", "-f", agent.UPLINK_NFT]:
+            self.nft_set = re.findall(r'^add element inet bcentral uplink \{ "([^"]+)" \}$', self.files.get(agent.UPLINK_NFT, ""), re.MULTILINE)
+        if best is None and list(argv) == agent.NFT_LIST_UPLINK_SET:
+            return agent.Result(0, self.nft_answer(), "")
         return best[1] if best else agent.Result(0, "", "")
 
     def i2c_read_words(self, bus, address, registers):
@@ -406,8 +440,12 @@ class ContractPatterns(unittest.TestCase):
         self.assertEqual(("operational", "setup", "presence", "powered_off", "error"), config.DISPLAY_SCREENS)
         self.assertIn('lossGpio:\n              type: ["integer", "null"]\n              minimum: 0\n              maximum: 27\n', yaml.replace("\r\n", "\n"))
         self.assertEqual((0, 27), (config.GPIO_MIN, config.GPIO_MAX))
-        for display in ({}, {"model": "none"}, {"model": "waveshare-5in"}, {"model": "waveshare-2in9-v2", "showWifiQr": False}, {"showWifiQr": True}):
+        for display in ({}, {"model": "none"}, {"model": "waveshare-5in"}, {"model": "waveshare-2in9-v2", "showWifiQr": False}, {"showWifiQr": True},
+                        {"rotation": 0}, {"rotation": 180}, {"model": "waveshare-5in", "showWifiQr": True, "rotation": 180}):
             self.assertEqual(display, config.validate({**EXAMPLE, "display": display})["display"])
+        # P5-18: the panel the right way up or turned half a turn, nothing between.
+        self.assertIn("            rotation:\n              type: integer\n              enum: [0, 180]\n              default: 0\n", yaml.replace("\r\n", "\n"))
+        self.assertEqual((0, 180), config.DISPLAY_ROTATIONS)
         for power in ({}, {"lossGpio": None}, {"lossGpio": 6}, {"lossGpio": 0}, {"lossGpio": 27}):
             self.assertEqual(power, config.validate({**EXAMPLE, "power": power})["power"])
         self.assertEqual([0, 1, 4, 5, 6, 12, 14, 15, 16, 19, 20, 21, 22, 23, 26, 27], [pin for pin in range(-2, 40) if config.usable_gpio(pin)])
@@ -456,6 +494,12 @@ HOSTILE = [
     ("showWifiQr as a word", {**EXAMPLE, "display": {"model": "waveshare-5in", "showWifiQr": "yes"}}, "association", "/display/showWifiQr"),
     ("a display field the contract does not have", {**EXAMPLE, "display": {"model": "none", "rotate": 90}}, "association", "/display/rotate"),
     ("a display that is a string", {**EXAMPLE, "display": "waveshare-5in"}, "association", "/display"),
+    ("a rotation the panel cannot be mounted at", {**EXAMPLE, "display": {"model": "waveshare-5in", "rotation": 90}}, "association", "/display/rotation"),
+    ("a rotation the other way round", {**EXAMPLE, "display": {"rotation": -180}}, "association", "/display/rotation"),
+    ("a rotation as a word", {**EXAMPLE, "display": {"rotation": "180"}}, "association", "/display/rotation"),
+    ("a rotation as a truth value", {**EXAMPLE, "display": {"rotation": True}}, "association", "/display/rotation"),
+    ("a rotation with a fraction", {**EXAMPLE, "display": {"rotation": 180.0}}, "association", "/display/rotation"),
+    ("no rotation where one is named", {**EXAMPLE, "display": {"rotation": None}}, "association", "/display/rotation"),
     ("a power-loss pin off the header", {**EXAMPLE, "power": {"lossGpio": 28}}, "association", "/power/lossGpio"),
     ("a negative power-loss pin", {**EXAMPLE, "power": {"lossGpio": -1}}, "association", "/power/lossGpio"),
     ("a power-loss pin with an option after it", {**EXAMPLE, "power": {"lossGpio": "6 --bias=pull-down"}}, "association", "/power/lossGpio"),
@@ -633,16 +677,66 @@ class Parsers(unittest.TestCase):
         self.assertIsNone(parse.chrony_sources_gnss(""))
         self.assertIsNone(parse.chrony_sources_gnss("#,-,GNSS,0,6,377,41,garbage,0,0\n"))
 
+    def test_chrony_sources_and_tracking_from_one_answer(self):
+        # P5-18: the real answer of `chronyc -c -m sources tracking`, split by the commands' order.
+        sources, tracking = parse.chrony_answer(CHRONY_REAL)
+        self.assertEqual("#,?,GNSS,0,6,1,17,-0.400000006,-0.400000006,0.100000001\n", sources)
+        self.assertTrue(tracking.startswith("7F7F0101,,10,"))
+        self.assertEqual({"source": "rtc", "stratum": 10, "offsetMs": 0.0, "gnssFix": None}, parse.chrony_tracking(tracking))
+        self.assertEqual(-400.0, parse.chrony_sources_gnss(sources))
+        # Two sources, then tracking; no source at all, tracking alone.
+        sources, tracking = parse.chrony_answer(CHRONY_SOURCES + CHRONY_NTP)
+        self.assertEqual((CHRONY_SOURCES, CHRONY_NTP.strip()), (sources, tracking))
+        self.assertEqual(("", CHRONY_NTP.strip()), parse.chrony_answer(CHRONY_NTP))
+        self.assertEqual(("", ""), parse.chrony_answer(""))
+        # chronyc without -m answers the first command only (P5-04): the line that is left is a
+        # source's, and tracking's parser refuses it — no time block, never a wrong one.
+        sources, tracking = parse.chrony_answer(CHRONY_SOURCES)
+        self.assertIsNone(parse.chrony_tracking(tracking))
+        # No daemon: one line, no tracking.
+        self.assertIsNone(parse.chrony_tracking(parse.chrony_answer(CHRONY_NO_DAEMON)[1]))
+        self.assertIsNone(parse.chrony_sources_gnss(parse.chrony_answer(CHRONY_NO_DAEMON)[0]))
+
+    def test_the_firewalls_live_set_is_read_as_json(self):
+        # P5-18: nft's own answers; an empty set has no `elem` key.
+        read = lambda text: parse.nft_set_elements(text, "inet", "bcentral", "uplink")  # noqa: E731
+        self.assertEqual([], read(NFT_SET_EMPTY))
+        self.assertEqual(["wlan-up"], read(NFT_SET_WIFI))
+        self.assertEqual(["eth0", "wlan-up"], read(NFT_SET_TWO))
+        self.assertEqual(("inet", "bcentral", "uplink"), agent.NFT_UPLINK_SET)
+        self.assertEqual(["nft", "-j", "list", "set", "inet", "bcentral", "uplink"], agent.NFT_LIST_UPLINK_SET)
+        # The fake system answers in the same shape.
+        fake = FakeSystem()
+        self.assertEqual(json.loads(NFT_SET_EMPTY), json.loads(fake.nft_answer()))
+        fake.nft_set = ["wlan-up"]
+        self.assertEqual(json.loads(NFT_SET_WIFI), json.loads(fake.nft_answer()))
+        # Anything that is not this set, read whole, is not known — never an empty set.
+        another = json.loads(NFT_SET_WIFI)
+        another["nftables"][1]["set"]["table"] = "filter"
+        with_timeout = json.loads(NFT_SET_WIFI)
+        with_timeout["nftables"][1]["set"]["elem"] = [{"elem": {"val": "wlan-up", "timeout": 60}}]
+        not_a_list = json.loads(NFT_SET_WIFI)
+        not_a_list["nftables"][1]["set"]["elem"] = "wlan-up"
+        for bad in ("", "garbage", "[]", "{}", '{"nftables": {}}', '{"nftables": [{"metainfo": {}}]}', NFT_NO_TABLE,
+                    "table inet bcentral {\n\tset uplink {\n\t\ttype ifname\n\t}\n}\n",
+                    json.dumps(another), json.dumps(with_timeout), json.dumps(not_a_list)):
+            self.assertIsNone(read(bad), bad)
+
     def test_companion_clock_file(self):
         sample = parse.companion_clock(COMPANION_CLOCK)
         self.assertEqual({"epochSeconds": 1765000000, "sampledAt": "2025-12-06T05:46:40.100Z", "sampledAtUnix": NOW + 0.1, "offsetMs": 400.0, "gnssFix": None}, sample)
         self.assertIs(True, parse.companion_clock(json.dumps({"epochSeconds": 1, "sampledAt": "2025-12-06T06:26:40Z", "offsetMs": -1, "gnssFix": True}))["gnssFix"])
         self.assertIs(False, parse.companion_clock(json.dumps({"epochSeconds": 1, "sampledAt": "2025-12-06T06:26:40Z", "offsetMs": 0, "gnssFix": False}))["gnssFix"])
-        # "Not known" is the contract's null (P5-02) as well as the word the hub still writes.
+        # "Not known" is the contract's null (P5-02). The word the hub wrote before P5-17 is a
+        # word like any other since P5-18: the file is refused, nothing is fed.
         not_known = parse.companion_clock(json.dumps({"epochSeconds": 1, "sampledAt": "2025-12-06T06:26:40Z", "offsetMs": 0, "gnssFix": None}))
         self.assertIsNotNone(not_known)
         self.assertIsNone(not_known["gnssFix"])
+        self.assertIsNone(parse.companion_clock(COMPANION_CLOCK.replace('"gnssFix": null', '"gnssFix": "unknown"')))
+        self.assertIn('"gnssFix": null', COMPANION_CLOCK)
         for bad in (None, "", "garbage", "[]", json.dumps({"epochSeconds": "1", "sampledAt": "2025-12-06T06:26:40Z", "offsetMs": 0, "gnssFix": True}),
+                    json.dumps({"epochSeconds": 1, "sampledAt": "2025-12-06T06:26:40Z", "offsetMs": 0, "gnssFix": "unknown"}),
+                    json.dumps({"epochSeconds": 1, "sampledAt": "2025-12-06T06:26:40Z", "offsetMs": 0, "gnssFix": "null"}),
                     json.dumps({"epochSeconds": 1, "sampledAt": "2025-12-06T06:26:40Z", "offsetMs": 0}),
                     json.dumps({"epochSeconds": 1, "sampledAt": "2025-12-06T06:26:40Z", "offsetMs": 0, "gnssFix": 1}),
                     json.dumps({"epochSeconds": 1, "sampledAt": "yesterday", "offsetMs": 0, "gnssFix": True}),
@@ -819,7 +913,7 @@ class Apply(unittest.TestCase):
         self.system.writes.clear()
         result = self.agent.apply(json.loads(json.dumps(EXAMPLE)), "boot")
         self.assertTrue(all(i["result"] == "unchanged" for i in result["items"]), result)
-        mutating = [c for c in self.system.commands if c[0] in ("hostnamectl", "nft", "nmcli") and c[1] not in ("-g",) or c[:2] == ["systemctl", "restart"] or c[:2] == ["timedatectl", "set-timezone"]]
+        mutating = [c for c in self.system.commands if c[0] in ("hostnamectl", "nft", "nmcli") and c[1] not in ("-g", "-j") or c[:2] == ["systemctl", "restart"] or c[:2] == ["timedatectl", "set-timezone"]]
         self.assertEqual([], mutating)
         self.assertEqual([], self.system.writes)
 
@@ -994,8 +1088,8 @@ def box_with_everything(system: FakeSystem) -> None:
     system.respond(["iw", "dev", "wlan-up", "link"], IW_LINK)
     system.respond(["hostapd_cli", "-i", "wlan-ap", "status"], HOSTAPD_STATUS)
     system.respond(["hostapd_cli", "-i", "wlan-ap", "all_sta"], HOSTAPD_ALL_STA)
-    system.respond(["chronyc", "-c", "tracking"], CHRONY_NTP)
-    system.respond(["chronyc", "-c", "sources"], CHRONY_SOURCES)
+    # One call of chronyc: the sources' lines, then tracking's.
+    system.respond(agent.CHRONYC, CHRONY_SOURCES + CHRONY_NTP)
     system.files[agent.COMPANION_CLOCK_JSON] = COMPANION_CLOCK
     system.respond(["nvme", "smart-log", "-o", "json", "/dev/nvme0"], NVME_SMART)
     system.respond(["vcgencmd", "get_throttled"], "throttled=0x0\n")
@@ -1020,6 +1114,7 @@ class Status(unittest.TestCase):
         system.respond(["nmcli", "-g", "NAME", "connection", "show", "--active"], "")
         system.files[f"{agent.NM_DIR}/box-uplink-wifi.nmconnection"] = render.nm_wifi("Hjemmenet", "sommerhus2026", "wlan-up")
         system.files[agent.UPLINK_NFT] = render.uplink_nft("wlan-up")
+        system.nft_set = ["wlan-up"]
         box.reconcile(NOW - 1800)
         # An update is being downloaded (P5-11); the list was fetched twenty minutes ago.
         paths = update.Paths()
@@ -1381,11 +1476,13 @@ class Loop(unittest.TestCase):
             self.at(seconds)
         self.assertEqual([], self.nmcli(), "not before a minute after the boot's apply")
         self.at(60)
-        # Three questions, no change: the autoconnect, the active profiles, the profile's device.
+        # Four questions, no change: the autoconnect, the active profiles, the profile's device,
+        # and what the firewall's uplink set holds (P5-18).
         self.assertEqual(
             [["nmcli", "-g", "connection.autoconnect", "connection", "show", "box-eth0"],
              ["nmcli", "-g", "NAME", "connection", "show", "--active"],
-             ["nmcli", "-g", "GENERAL.DEVICES", "connection", "show", "box-uplink-wifi"]],
+             ["nmcli", "-g", "GENERAL.DEVICES", "connection", "show", "box-uplink-wifi"],
+             agent.NFT_LIST_UPLINK_SET],
             self.nmcli(),
         )
         self.assertNotIn("up", [c[4] for c in self.nmcli() if len(c) > 4], "nmcli up never on an active profile")
@@ -1394,7 +1491,7 @@ class Loop(unittest.TestCase):
             self.at(seconds)
         self.assertEqual([], self.nmcli())
         self.at(120)
-        self.assertEqual(3, len(self.nmcli()))
+        self.assertEqual(4, len(self.nmcli()))
         uplink = json.loads(self.system.files[agent.STATUS_JSON])["uplink"]
         self.assertEqual((0, None, None), (uplink["reconcileCount"], uplink["reconciledAt"], uplink["reconcileReason"]))
         self.assertEqual(["reconcile: the uplink is as applied"], [line for line in self.logs if line.startswith("reconcile")], "said once, not every minute")
@@ -1441,7 +1538,7 @@ class Loop(unittest.TestCase):
         self.system.respond(["nmcli", "-g", "NAME", "connection", "show", "--active"], "box-uplink-wifi\n")
         self.system.commands.clear()
         self.at(120)
-        self.assertEqual(3, len(self.nmcli()))
+        self.assertEqual(4, len(self.nmcli()))
         self.assertIn(path, self.system.files)
 
     def test_the_reconcile_leaves_the_firewall_set_alone_until_the_device_is_known(self):
@@ -1493,7 +1590,132 @@ class Loop(unittest.TestCase):
         self.at(108)
         self.assertEqual([], self.nmcli())
         self.at(110)
-        self.assertEqual(3, len(self.nmcli()))
+        self.assertEqual(4, len(self.nmcli()))
+
+    # --- the firewall's live uplink set (P5-18) ---
+
+    def test_the_reconcile_puts_the_firewall_set_back_after_a_reload_of_nftables(self):
+        self.applied_box()
+        load = ["nft", "-f", agent.UPLINK_NFT]
+        self.assertEqual(["wlan-up"], self.system.nft_set, "the boot's apply loaded the set")
+        rendered = self.system.files[agent.UPLINK_NFT]
+        # `systemctl reload nftables`: /etc/nftables.conf again — the set is empty, the agent's
+        # file is as it was, NetworkManager noticed nothing.
+        self.system.nft_set = []
+        self.at(60)
+        self.assertEqual(1, self.system.commands.count(load))
+        self.assertEqual(["wlan-up"], self.system.nft_set)
+        self.assertEqual(rendered, self.system.files[agent.UPLINK_NFT])
+        self.assertNotIn(agent.UPLINK_NFT, self.system.writes, "the file was right all along: loaded, not written")
+        uplink = json.loads(self.system.files[agent.STATUS_JSON])["uplink"]
+        self.assertEqual((1, parse.iso(self.base + 60), "firewall set: held nothing, wlan-up put back"), (uplink["reconcileCount"], uplink["reconciledAt"], uplink["reconcileReason"]))
+        self.assertTrue(uplink["reconcileReason"].startswith("firewall set"))
+        self.assertIn("reconcile: firewall set: held nothing, wlan-up put back", self.logs)
+        # Right again: the next rounds ask and load nothing, the counter stays.
+        self.at(120)
+        self.at(180)
+        self.assertEqual(1, self.system.commands.count(load))
+        self.assertEqual(1, json.loads(self.system.files[agent.STATUS_JSON])["uplink"]["reconcileCount"])
+        # An interface a hand added is as much a difference as one that went missing.
+        self.system.nft_set = ["wlan-up", "eth0"]
+        self.at(240)
+        self.assertEqual(["wlan-up"], self.system.nft_set)
+        uplink = json.loads(self.system.files[agent.STATUS_JSON])["uplink"]
+        self.assertEqual((2, "firewall set: held eth0 wlan-up, wlan-up put back"), (uplink["reconcileCount"], uplink["reconcileReason"]))
+
+    def test_a_box_with_no_uplink_keeps_the_firewall_set_empty(self):
+        self.system.files[agent.APPLIED_JSON] = json.dumps({**EXAMPLE, "uplink": {"kind": "none"}})
+        self.system.respond(["nmcli", "-g", "connection.autoconnect", "connection", "show", "box-eth0"], "no\n")
+        self.system.respond(["nmcli", "-g", "NAME", "connection", "show", "--active"], "")
+        self.agent.start()
+        self.base = self.system.now()
+        self.assertEqual([], self.system.nft_set)
+        self.system.nft_set = ["eth0"]
+        self.at(60)
+        self.assertEqual([], self.system.nft_set)
+        uplink = json.loads(self.system.files[agent.STATUS_JSON])["uplink"]
+        self.assertEqual((1, "firewall set: held eth0, nothing put back"), (uplink["reconcileCount"], uplink["reconcileReason"]))
+
+    def test_a_firewall_set_that_cannot_be_read_is_a_failed_round_never_an_empty_set(self):
+        self.applied_box()
+        load = ["nft", "-f", agent.UPLINK_NFT]
+        # The table is gone (nft's own words, exit 1): nothing is loaded on a guess.
+        self.system.respond(agent.NFT_LIST_UPLINK_SET, "", code=1, err=NFT_NO_TABLE)
+        self.at(60)
+        self.assertNotIn(load, self.system.commands)
+        uplink = json.loads(self.system.files[agent.STATUS_JSON])["uplink"]
+        self.assertEqual((1, "failed: firewall set: not read (Error: No such file or directory)"), (uplink["reconcileCount"], uplink["reconcileReason"]))
+        # An answer that is not JSON (an nft without -j's output) is not read either.
+        self.system.respond(agent.NFT_LIST_UPLINK_SET, "table inet bcentral {\n\tset uplink {\n\t\ttype ifname\n\t}\n}\n")
+        self.at(120)
+        self.assertNotIn(load, self.system.commands)
+        uplink = json.loads(self.system.files[agent.STATUS_JSON])["uplink"]
+        self.assertEqual((2, "failed: firewall set: not read (the answer is not the set as JSON)"), (uplink["reconcileCount"], uplink["reconcileReason"]))
+        # nft's real answer for the right set: as applied, nothing counted.
+        self.system.respond(agent.NFT_LIST_UPLINK_SET, NFT_SET_WIFI)
+        self.at(180)
+        self.assertEqual(2, json.loads(self.system.files[agent.STATUS_JSON])["uplink"]["reconcileCount"])
+        self.assertIn("reconcile: the uplink is as applied", self.logs)
+        # ... and its real answer after a reload: put back.
+        self.system.respond(agent.NFT_LIST_UPLINK_SET, NFT_SET_EMPTY)
+        self.at(240)
+        self.assertEqual(1, self.system.commands.count(load))
+        self.assertEqual("firewall set: held nothing, wlan-up put back", json.loads(self.system.files[agent.STATUS_JSON])["uplink"]["reconcileReason"])
+
+    # --- the LED word follows at once (P5-18) ---
+
+    def status_writes(self):
+        return self.system.writes.count(agent.STATUS_JSON)
+
+    def led_on_disk(self):
+        return json.loads(self.system.files[agent.STATUS_JSON])["led"]
+
+    def test_a_changed_led_word_is_on_disk_before_the_next_tick(self):
+        self.applied_box()
+        self.system.files[agent.MODE_ENV] = render.mode_env("operational", "gvf", "bcentral.dk")
+        self.system.files[agent.UPLINK_FILE] = "wlan-up wifi up\n"
+        self.at(10)
+        self.assertEqual(1, self.status_writes(), "the interval's own write")
+        before = self.led_on_disk()
+        self.assertNotEqual("presence", before)
+        self.at(12)
+        self.assertEqual(1, self.status_writes(), "nothing changed: nothing written between the intervals")
+        # The button is pressed between two ticks (box-presence writes the time of the press).
+        self.system.files[agent.PRESENCE_FILE] = f"{int(self.base + 13)}\n"
+        self.at(14)
+        self.assertEqual(2, self.status_writes(), "written by the tick that saw it, eight seconds before the interval")
+        self.assertEqual("presence", self.led_on_disk())
+        status = json.loads(self.system.files[agent.STATUS_JSON])
+        self.assertTrue(status["presence"]["open"], "the whole status, not the word alone")
+        self.assertEqual(parse.iso(self.base + 14), status["at"])
+        # The word stays: no write on every tick, the interval runs from the last write.
+        self.at(16)
+        self.at(18)
+        self.at(22)
+        self.assertEqual(2, self.status_writes())
+        self.at(24)
+        self.assertEqual(3, self.status_writes(), "the interval, ten seconds after the write the press caused")
+        # The window is closed again (the file is gone) and, two ticks later, the uplink drops:
+        # each is on disk at the tick that saw it.
+        del self.system.files[agent.PRESENCE_FILE]
+        self.at(26)
+        self.assertEqual((4, before), (self.status_writes(), self.led_on_disk()))
+        self.at(28)
+        self.assertEqual(4, self.status_writes())
+        del self.system.files[agent.UPLINK_FILE]
+        self.at(30)
+        self.assertEqual((5, "no_uplink"), (self.status_writes(), self.led_on_disk()))
+        # The mode's file changing under the agent (a fallback to setup) is seen the same way.
+        self.system.files[agent.MODE_ENV] = MODE_ENV_SETUP
+        self.at(32)
+        self.assertEqual((6, "setup"), (self.status_writes(), self.led_on_disk()))
+        self.at(34)
+        self.assertEqual(6, self.status_writes())
+
+    def test_the_led_watch_writes_nothing_before_the_first_status(self):
+        fresh = agent.Agent(self.system, log=self.logs.append)
+        fresh.watch_led(NOW)
+        self.assertEqual(0, self.status_writes())
 
     # --- the LED word (P5-05) ---
 
@@ -1554,12 +1776,12 @@ class Loop(unittest.TestCase):
 
     # --- the companion's clock into chrony (P4-15) ---
 
-    def companion_clock(self, sampled_at, offset_ms, fix="unknown"):
+    def companion_clock(self, sampled_at, offset_ms, fix=None):
         self.system.files[agent.COMPANION_CLOCK_JSON] = json.dumps({"epochSeconds": 1765000000, "sampledAt": sampled_at, "offsetMs": offset_ms, "gnssFix": fix})
 
     def test_a_new_companion_reading_is_fed_to_chrony_once_as_a_sock_sample(self):
         import struct
-        self.system.respond(["chronyc", "-c", "tracking"], CHRONY_NTP)
+        self.system.respond(agent.CHRONYC, CHRONY_NTP)
         self.companion_clock("2025-12-06T05:46:40.100Z", 400.0)
         self.agent.tick(NOW)
         self.assertEqual(1, len(self.system.datagrams))
@@ -1582,7 +1804,7 @@ class Loop(unittest.TestCase):
         self.assertIsNone(status["time"]["gnssFix"])
 
     def test_a_reading_with_a_fix_is_fed_whatever_the_boxs_clock_a_reading_without_is_not(self):
-        self.system.respond(["chronyc", "-c", "tracking"], CHRONY_NONE)
+        self.system.respond(agent.CHRONYC, CHRONY_NONE)
         self.companion_clock("2025-12-06T06:26:40Z", 3600_000.0, fix=True)
         self.agent.tick(NOW)
         self.assertEqual(1, len(self.system.datagrams), "a fix is the better clock, even an hour from an unsynchronised box")
@@ -1599,7 +1821,7 @@ class Loop(unittest.TestCase):
         # firmware — is 56 years ahead of it. The sample goes out with the whole offset; chrony's
         # `makestep 1 3` does the step.
         import struct
-        self.system.respond(["chronyc", "-c", "tracking"], CHRONY_NONE)
+        self.system.respond(agent.CHRONYC, CHRONY_NONE)
         offset_ms = 1765000000_500.0 - 100_000.0
         self.system.files[agent.COMPANION_CLOCK_JSON] = json.dumps({"epochSeconds": 1765000000, "sampledAt": "1970-01-01T00:01:40.000Z", "offsetMs": offset_ms, "gnssFix": True})
         self.agent.tick(NOW)
@@ -1623,7 +1845,7 @@ class Loop(unittest.TestCase):
         # P5-06. A companion without a fix that is within 2 s of the box is the box's own time
         # coming back (the hub set it from NTP at the connect): no reference, and the firmware
         # says so. The 2 s rule is for a firmware that says nothing, not for one that says no.
-        self.system.respond(["chronyc", "-c", "tracking"], CHRONY_NTP)
+        self.system.respond(agent.CHRONYC, CHRONY_NTP)
         self.companion_clock("2025-12-06T05:46:40.100Z", 400.0, fix=False)
         self.agent.tick(NOW)
         self.assertEqual([], self.system.datagrams)
@@ -1635,7 +1857,7 @@ class Loop(unittest.TestCase):
     def test_an_unknown_fix_is_believed_only_within_2_s_of_a_synchronised_clock(self):
         # Indoors after a week without power: the companion's clock is nonsense, the RTC-backed box
         # clock is what chrony serves — nothing is fed, nothing is claimed.
-        self.system.respond(["chronyc", "-c", "tracking"], CHRONY_RTC)
+        self.system.respond(agent.CHRONYC, CHRONY_RTC)
         self.companion_clock("2025-12-06T06:26:40Z", -86400_000.0)
         self.agent.tick(NOW)
         self.assertEqual([], self.system.datagrams)
@@ -1645,13 +1867,13 @@ class Loop(unittest.TestCase):
         self.agent.tick(NOW + 60)
         self.assertEqual(1, len(self.system.datagrams))
         # A box whose chrony has no reference at all believes nothing.
-        self.system.respond(["chronyc", "-c", "tracking"], CHRONY_NONE)
+        self.system.respond(agent.CHRONYC, CHRONY_NONE)
         self.companion_clock("2025-12-06T06:28:40Z", 100.0)
         self.agent.tick(NOW + 120)
         self.assertEqual(1, len(self.system.datagrams))
         self.assertIn("companion clock not fed to chrony: fix unknown and the box's clock is not synchronised", self.logs)
         # chronyd not answering on the socket is said once, not every tick.
-        self.system.respond(["chronyc", "-c", "tracking"], CHRONY_NTP)
+        self.system.respond(agent.CHRONYC, CHRONY_NTP)
         self.system.socket_open = False
         self.companion_clock("2025-12-06T06:29:40Z", 100.0)
         self.agent.tick(NOW + 180)
@@ -1659,7 +1881,7 @@ class Loop(unittest.TestCase):
         self.assertEqual(1, [line for line in self.logs if "did not take the sample" in line].__len__())
 
     def test_a_removed_or_broken_reading_file_feeds_nothing(self):
-        self.system.respond(["chronyc", "-c", "tracking"], CHRONY_NTP)
+        self.system.respond(agent.CHRONYC, CHRONY_NTP)
         self.companion_clock("2025-12-06T06:26:40Z", 100.0)
         self.agent.tick(NOW)
         self.assertEqual(1, len(self.system.datagrams))

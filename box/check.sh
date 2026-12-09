@@ -244,16 +244,37 @@ absent_check "nftables: outbound port 80 is not open on the uplinks" 'oifname \$
 grep_check "nftables: the apt chain, empty in the file" '^\s*chain apt \{$' box/nftables/bcentral.nft
 check "nftables: the apt chain holds no rule" bash -c "[ \"\$(sed -n '/^\tchain apt {\$/,/^\t}\$/p' box/nftables/bcentral.nft | grep -cvE '^\s*(#|chain apt \{\$|\}\$|\$)')\" = 0 ]"
 grep_check "nftables: output on the uplinks jumps to the apt chain" '^\s*oifname \$uplinks jump apt$' box/nftables/bcentral.nft
-grep_check "box-apt: opens port 80 in the apt chain" '^nft add rule inet bcentral apt tcp dport 80 accept$' box/bin/box-apt
-grep_check "box-apt: empties the chain however apt-get ends" "^trap 'nft flush chain inet bcentral apt; .*' EXIT\$" box/bin/box-apt
+# P5-18: apt-get runs in a transient unit, and the port is the unit's: ExecStartPre opens it,
+# ExecStopPost empties the chain however the unit ends (kill -9 of box-apt included: the unit's
+# terminal hangs up). The script itself adds no rule and sets no trap.
+grep_check "box-apt: the unit's name" '^UNIT=box-apt\.service$' box/bin/box-apt
+grep_check "box-apt: nft by its path (a unit has no PATH of the caller's)" '^NFT=/usr/sbin/nft$' box/bin/box-apt
+grep_check "box-apt: becomes the systemd-run of the transient unit" '^exec systemd-run --unit="\$UNIT" --description="[^"]*" \\$' box/bin/box-apt
+grep_check "box-apt: the unit is waited for and collected, the terminal passed through" '^\s--wait --collect --pty --quiet --same-dir --setenv=DEBIAN_FRONTEND \\$' box/bin/box-apt
+grep_check "box-apt: the unit starts from an empty chain" '^\s--property=ExecStartPre="\$NFT flush chain inet bcentral apt" \\$' box/bin/box-apt
+grep_check "box-apt: the unit opens port 80 in the apt chain" '^\s--property=ExecStartPre="\$NFT add rule inet bcentral apt tcp dport 80 accept" \\$' box/bin/box-apt
+grep_check "box-apt: the unit's ExecStopPost empties the chain" '^\s--property=ExecStopPost="\$NFT flush chain inet bcentral apt" \\$' box/bin/box-apt
+grep_check "box-apt: the unit runs apt-get with the arguments" '^\s/usr/bin/apt-get "\$@"$' box/bin/box-apt
 grep_check "box-apt: one run at a time" '^flock 9$' box/bin/box-apt
-grep_check "box-apt: runs apt-get with its arguments" '^apt-get "\$@" \|\| code=\$\?$' box/bin/box-apt
+box_apt_outside_the_unit() {
+	# Every line of the script that is not a comment and names nft or a rule: the path's
+	# definition and the unit's three properties, nothing else.
+	local lines
+	lines=$(grep -vE '^\s*#' box/bin/box-apt | grep -E 'nft|NFT|add rule|insert rule|add element|flush chain' | grep -vE '^NFT=/usr/sbin/nft$' | grep -vE '^\s--property=Exec(StartPre|StopPost)="\$NFT (flush chain inet bcentral apt|add rule inet bcentral apt tcp dport 80 accept)" \\$')
+	if [ -n "$lines" ]; then
+		printf '%s\n' "$lines"
+		return 1
+	fi
+	[ "$(grep -c -- '--property=Exec' box/bin/box-apt)" = 3 ]
+}
+check "box-apt: the script adds no rule outside the unit (three properties, no nft line of its own)" box_apt_outside_the_unit
+absent_check "box-apt: no shell trap stands in for the unit" '^\s*trap ' box/bin/box-apt
 {
 	cat box/nftables/bcentral.nft
-	sed -n 's/^nft \(add rule inet bcentral apt .*\)$/\1/p' box/bin/box-apt
-	echo "flush chain inet bcentral apt"
+	sed -n 's/^\t--property=Exec[A-Za-z]*="\$NFT \(.*\)" \\$/\1/p' box/bin/box-apt
 } > "$TMP/apt.nft"
-check "box-apt's rule and its flush apply to the ruleset (nft -c -f)" nft -c -f "$TMP/apt.nft"
+check "box-apt: the unit's three nft commands are read off the script" bash -c "[ \"\$(grep -cE '^(flush chain|add rule) inet bcentral apt' '$TMP/apt.nft')\" = 3 ]"
+check "box-apt's rule and its flushes apply to the ruleset (nft -c -f)" nft -c -f "$TMP/apt.nft"
 grep_check "provision: box-apt on the admin's PATH" 'for f in box-ssh box-overlay box-eeprom box-factory-reset box-apt box-slot; do' box/provision.sh
 grep_check "nftables: every uplink name" '"wlan-up", "eth0", "usb0", "wwan0"' box/nftables/bcentral.nft
 grep_check "nftables: SSH chain empty by default" '^\s*chain ssh \{$' box/nftables/bcentral.nft
@@ -565,6 +586,35 @@ check "LED: the agent, the contract and box-led name the same eight words" led_w
 grep_check "contract: BoxStatus.uplink.reconcileCount" '^            reconcileCount:$' contract/sync-api.openapi.yaml
 grep_check "contract: BoxStatus.system.swapBytes" '^            swapBytes:$' contract/sync-api.openapi.yaml
 check "box_presence.py: no shebang (run by python3 from its unit, mode 644 like the agent's modules)" bash -c "! head -1 box/agent/box_presence.py | grep -q '^#!'"
+echo "the agent, second round (P5-18)"
+grep_check "agent: the firewall's live uplink set is asked for as JSON" '^NFT_LIST_UPLINK_SET = \["nft", "-j", "list", "set", \*NFT_UPLINK_SET\]$' box/agent/box_agent.py
+grep_check "agent: the set is the firewall file's" '^NFT_UPLINK_SET = \(\*render\.NFT_TABLE\.split\(\), render\.NFT_UPLINK_SET\)$' box/agent/box_agent.py
+grep_check "nftables: the set the agent asks for" '^\sset uplink \{$' box/nftables/bcentral.nft
+grep_check "agent: a differing set is a counted round named 'firewall set'" 'actions\.append\(f"firewall set: held ' box/agent/box_agent.py
+check "agent: nft's answer is parsed as JSON, never matched as text" bash -c "grep -q 'json.loads' box/agent/box_agent_parse.py && sed -n '/^def nft_set_elements/,/^def /p' box/agent/box_agent_parse.py | grep -q 'json\.loads' && ! sed -n '/^def nft_set_elements/,/^def /p' box/agent/box_agent_parse.py | grep -qE 're\.(search|match|findall)'"
+grep_check "agent: chronyc once for sources and tracking" '^CHRONYC = \["chronyc", "-c", "-m", "sources", "tracking"\]$' box/agent/box_agent.py
+check "agent: chronyc is run through that one command only" bash -c "[ \"\$(grep -c '\"chronyc\"' box/agent/box_agent.py)\" = 1 ] && grep -q 'self\.system\.run(CHRONYC)' box/agent/box_agent.py"
+check "agent: the LED's word is watched on every tick, before the interval" bash -c "sed -n '/^    def tick/,/^    def /p' box/agent/box_agent.py | grep -n 'self\.watch_led(now)\|>= STATUS_SECONDS' | cut -d: -f2- | tr -s ' ' | tr '\n' '|' | grep -q '^ self\.watch_led(now)| if now - self\.last_status_at >= STATUS_SECONDS:|\$'"
+check "agent: the word unknown is no fix" bash -c "! grep -nE 'gnssFix.*\"unknown\"|\"unknown\".*gnssFix' box/agent/box_agent_parse.py box/agent/box_agent.py | grep -v '^[^:]*:[0-9]*:\s*#' | grep -q ."
+grep_check "agent: the display's rotations" '^DISPLAY_ROTATIONS = \(0, 180\)$' box/agent/box_agent_config.py
+check "contract: BoxConfig.display.rotation is 0 or 180, default 0" bash -c "grep -A3 '^            rotation:\$' contract/sync-api.openapi.yaml | tr -d '\r' | tr '\n' '|' | grep -q '^            rotation:|              type: integer|              enum: \[0, 180\]|              default: 0|\$'"
+check "drivers: both turn the finished picture just before the RAM is packed" bash -c "grep -q 'turned(image.convert(\"1\"), self.rotation)' box/agent/box_epd_waveshare_5in.py && grep -q 'turned(image.convert(\"1\"), self.rotation)' box/agent/box_epd_waveshare_2in9_v2.py"
+agent_modules() {
+	# provision.sh installs the agent's modules by name: every module in the tree, no test.
+	local listed tree
+	listed=$(sed -n '/^AGENT_MODULES=($/,/^)$/s/^\t\(.*\.py\)$/\1/p' box/provision.sh | sort)
+	tree=$(find box/agent -maxdepth 1 -name '*.py' ! -name 'test_*' -printf '%f\n' | sort)
+	if [ -z "$listed" ] || [ "$listed" != "$tree" ] || printf '%s\n' "$listed" | grep -q '^test_'; then
+		printf 'provision.sh:\n%s\nbox/agent:\n%s\n' "$listed" "$tree"
+		return 1
+	fi
+}
+check "provision: AGENT_MODULES is every module of the agent and no test" agent_modules
+grep_check "provision: the modules are installed from the list" '^\sfor f in "\$\{AGENT_MODULES\[@\]\}"; do$' box/provision.sh
+absent_check "provision: no glob over the agent's directory" 'agent/\*\.py|agent/\*' box/provision.sh
+grep_check "provision: a test file an earlier run left is removed" "^\sfind \"\\\$LIB\" -name 'test_\*\.py' -delete\$" box/provision.sh
+grep_check "verify-image: no test_*.py under /usr/lib/bcentral" "find \"\\\$MNT/usr/lib/bcentral\" -name 'test_\*\.py'" box/verify-image.sh
+grep_check "verify-image: test code fails the image" 'fail "test code in the image: \$tests_found"' box/verify-image.sh
 
 echo "updates (P5-11: two slots, the signed bundle, the trial boot)"
 # The verifier: one cosign, pinned in three places that must agree — the workflow that signs, the

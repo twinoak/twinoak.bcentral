@@ -159,8 +159,9 @@ fix). `gps fix` on the CLI says what the hub will be told.
   settled and the box leaves the pin alone. Its output under the Pi 5's 5 V/5 A requirement
   with both wifi adapters transmitting is unmeasured.
 - The 5" display's controller, its real full-refresh time and which way up it sits in the lid
-  (the service draws landscape, connector side as Waveshare's demo has it; there is no
-  rotation setting) are read off the real panel at its manual acceptance.
+  (the service draws landscape, connector side as Waveshare's demo has it; `display.rotation`
+  180 turns the picture when the lid holds the panel the other way up, P5-18) are read off the
+  real panel at its manual acceptance.
 - The fit checklist in `hardware/enclosure/BOM.md` before any aluminium is cut.
 - Whether the companion board should be one of TwinOak's own (RAK4630 adapter) for a cleaner
   internal mount, or a stock WisBlock base for zero fabrication.

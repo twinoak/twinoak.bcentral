@@ -6,7 +6,13 @@
 // the operator types, so the 400 never comes as a surprise; the hub stays the judge. Every
 // failure is an i18n key under box.invalid.*.
 
-import type { BoxConfig, CertificateProvider, DisplayModel, UplinkKind } from "../sync/boxTypes.ts";
+import type {
+  BoxConfig,
+  CertificateProvider,
+  DisplayModel,
+  DisplayRotation,
+  UplinkKind,
+} from "../sync/boxTypes.ts";
 
 // The contract's patterns, verbatim (the test reads them out of the contract and compares). Some
 // exclude the control characters by code point, which is what the contract says and what
@@ -177,6 +183,9 @@ export interface ConfigDrafts {
   // The e-paper panel (P5-13): the model fitted and whether a press shows the wifi's QR code.
   displayModel: DisplayModel;
   displayShowWifiQr: boolean;
+  // Which way up the panel sits (P5-18): no form edits it yet, so it is carried from the read
+  // to the save like the kept blocks — an Apply of any card must not turn the picture back.
+  displayRotation: DisplayRotation;
   // The blocks no form edits (the update repository, P5-11; the backup key's public half and
   // the retention, P5-12; the UPS's power-loss pin, P5-13), carried from the read to the save
   // so that an Apply of any card does not drop them: PUT /box/config replaces the whole
@@ -204,6 +213,7 @@ export function emptyDrafts(timezone = DEFAULT_TIMEZONE): ConfigDrafts {
     sshKey: "",
     displayModel: "none",
     displayShowWifiQr: true,
+    displayRotation: 0,
     kept: {},
   };
 }
@@ -229,6 +239,7 @@ export function draftsFrom(config: BoxConfig): ConfigDrafts {
     sshKey: config.ssh?.authorizedKey ?? "",
     displayModel: config.display?.model ?? "none",
     displayShowWifiQr: config.display?.showWifiQr ?? true,
+    displayRotation: config.display?.rotation === 180 ? 180 : 0,
     kept: {
       ...(config.updates === undefined ? {} : { updates: config.updates }),
       ...(config.backups === undefined ? {} : { backups: config.backups }),
@@ -391,9 +402,13 @@ export function toBoxConfig(drafts: ConfigDrafts): BoxConfig {
     config.ssh = { enabled: true, authorizedKey: drafts.sshKey };
   }
   // The display block only when it says something: a box without a display, with the code at
-  // its default, saves the configuration it saved before P5-13.
-  if (drafts.displayModel !== "none" || !drafts.displayShowWifiQr) {
+  // its default and the panel the right way up, saves the configuration it saved before P5-13.
+  // The rotation is named only when it is not the default (P5-18).
+  if (drafts.displayModel !== "none" || !drafts.displayShowWifiQr || drafts.displayRotation !== 0) {
     config.display = { model: drafts.displayModel, showWifiQr: drafts.displayShowWifiQr };
+    if (drafts.displayRotation !== 0) {
+      config.display.rotation = drafts.displayRotation;
+    }
   }
   return config;
 }

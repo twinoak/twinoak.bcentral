@@ -63,6 +63,24 @@ EXPECTED_CODENAME=trixie
 COSIGN_VERSION=v3.1.5
 COSIGN_SHA256_ARM64=516893301e9ec0f2594edfcf8f943ec3b3ba96f3aad2b507eff2b71e644e5fca
 COSIGN_SHA256_AMD64=912502def4baf810eaf36b210a4f51e1da214f9f6d664e2a9a2154cfc67ee0d6
+# The agent's Python modules, an explicit list (P5-18): the image carries the code that runs and
+# none of its tests — no test_*.py, no fixtures/, golden/ or display-golden/. A new module is
+# added here; box/check.sh holds the list against box/agent/, and box/verify-image.sh fails an
+# image with a test_*.py under /usr/lib/bcentral.
+AGENT_MODULES=(
+	box_agent.py
+	box_agent_config.py
+	box_agent_parse.py
+	box_agent_render.py
+	box_backup.py
+	box_display.py
+	box_display_screens.py
+	box_epd.py
+	box_epd_waveshare_2in9_v2.py
+	box_epd_waveshare_5in.py
+	box_presence.py
+	box_update.py
+)
 
 log() { echo "provision: $*"; }
 
@@ -225,9 +243,12 @@ files() {
 	for f in "$SRC"/bin/*; do
 		install_file "$f" "$LIB/$(basename "$f")" 755
 	done
-	for f in "$SRC"/agent/*.py; do
-		install_file "$f" "$LIB/agent/$(basename "$f")" 644
+	# The agent's modules, by name (AGENT_MODULES above): what runs on a box and nothing else. A
+	# test file an earlier image or an earlier run of this script left there is removed.
+	for f in "${AGENT_MODULES[@]}"; do
+		install_file "$SRC/agent/$f" "$LIB/agent/$f" 644
 	done
+	find "$LIB" -name 'test_*.py' -delete
 	install_file "$SRC/agent/box-agent" "$LIB/agent/box-agent" 755
 	# The two commands of an update (P5-11): box-update-check.service and box-update.service.
 	install_file "$SRC/agent/box-update" "$LIB/agent/box-update" 755

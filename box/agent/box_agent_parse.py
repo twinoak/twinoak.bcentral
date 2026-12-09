@@ -184,6 +184,31 @@ def uplink_line(text: str | None) -> dict | None:
     return {"interface": parts[0], "kind": parts[1], "up": parts[2] == "up"}
 
 
+def nft_set_elements(json_text: str, family: str, table: str, name: str) -> list | None:
+    """`nft -j list set <family> <table> <name>` (P5-18): the elements the live set holds, sorted;
+    [] for an empty set — nft then leaves the `elem` key out. The answer is one object,
+    `{"nftables": [{"metainfo": …}, {"set": {"family", "table", "name", "type", "handle",
+    "elem": ["wlan-up"]}}]}`. None for anything else: text that is not JSON, an answer without
+    this set, an element that is not a plain string (the box's set has no timeouts or counters,
+    which nft would write as objects) — a set that cannot be read is not known, never guessed."""
+    try:
+        doc = json.loads(json_text)
+    except ValueError:
+        return None
+    items = doc.get("nftables") if isinstance(doc, dict) else None
+    if not isinstance(items, list):
+        return None
+    for item in items:
+        held = item.get("set") if isinstance(item, dict) else None
+        if not isinstance(held, dict) or (held.get("family"), held.get("table"), held.get("name")) != (family, table, name):
+            continue
+        elements = held.get("elem", [])
+        if not isinstance(elements, list) or not all(isinstance(element, str) for element in elements):
+            return None
+        return sorted(elements)
+    return None
+
+
 def interface_role(name: str, ap: str, uplink: str | None) -> str | None:
     """The role of a network interface by its name (the box names them deterministically); None
     for the ones not reported (loopback, virtual ethernet)."""
@@ -207,6 +232,20 @@ def interface_role(name: str, ap: str, uplink: str | None) -> str | None:
 
 
 # --- time source -------------------------------------------------------------------------------
+
+
+def chrony_answer(text: str) -> tuple:
+    """`chronyc -c -m sources tracking` (P5-18): one call, two commands, their answers one after
+    the other with nothing between them — the sources, a line each (none on a box without a
+    source), then tracking's one line. Split by that order: the last line is tracking's, every
+    line before it a source's. Returns (the sources' text, tracking's line); chronyc without `-m`
+    would drop the second command without a word (P5-04), and tracking's parser then refuses the
+    source line it is handed. A daemon that does not answer says `506 Cannot talk to daemon` once
+    and chronyc exits 1; the agent does not parse that."""
+    lines = [line for line in text.splitlines() if line.strip()]
+    if not lines:
+        return "", ""
+    return "".join(line + "\n" for line in lines[:-1]), lines[-1]
 
 
 def chrony_tracking(csv_line: str) -> dict | None:
@@ -266,11 +305,11 @@ def parse_iso(text: str) -> float | None:
 # The hub's companion-clock.json: the contract's CompanionClock — the companion's whole seconds
 # (CMD_GET_DEVICE_TIME), the hub's time at the answer, companion minus hub in ms with the
 # companion's second taken at its middle, and whether the companion's GNSS has a fix: True,
-# False, or not known — the contract's null since P5-02, read here since P5-05, and still the
-# word "unknown", which the hub writes into this file until it drops it. Since P5-06 the fix is
-# what the companion's firmware answers to `gps fix` (hub: GnssFixReply, CompanionClockRules.FixOf):
-# True once it has reported a fix for ten seconds, False for no fix or no receiver, not known
-# for a firmware that does not answer.
+# False, or not known — the contract's null (P5-02). The word "unknown" the hub once wrote into
+# this file is refused like any other word since P5-18: the hub writes null (P5-17). Since P5-06
+# the fix is what the companion's firmware answers to `gps fix` (hub: GnssFixReply,
+# CompanionClockRules.FixOf): True once it has reported a fix for ten seconds, False for no fix or
+# no receiver, not known for a firmware that does not answer.
 
 
 def companion_clock(text: str | None) -> dict | None:
@@ -293,9 +332,9 @@ def companion_clock(text: str | None) -> dict | None:
         return None
     if sampled_at is None:
         return None
-    if "gnssFix" not in raw or not (fix is None or isinstance(fix, bool) or fix == "unknown"):
+    if "gnssFix" not in raw or not (fix is None or isinstance(fix, bool)):
         return None
-    return {"epochSeconds": epoch, "sampledAt": raw["sampledAt"], "sampledAtUnix": sampled_at, "offsetMs": float(offset), "gnssFix": fix if fix != "unknown" else None}
+    return {"epochSeconds": epoch, "sampledAt": raw["sampledAt"], "sampledAtUnix": sampled_at, "offsetMs": float(offset), "gnssFix": fix}
 
 
 def gnss_verdict(sample: dict, tracking: dict | None, agreement_seconds: float) -> tuple:

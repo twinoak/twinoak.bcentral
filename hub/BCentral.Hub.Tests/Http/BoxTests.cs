@@ -209,6 +209,15 @@ public sealed class BoxTests
         Assert.Equal("""{"model":"waveshare-5in","showWifiQr":false}""", Fields.Serialize((JsonObject)withPanel["display"]!));
         Assert.Equal("""{"lossGpio":6}""", Fields.Serialize((JsonObject)withPanel["power"]!));
         Assert.Equal("""{"lossGpio":6}""", Fields.Serialize((JsonObject)Fields.ParseObject(File.ReadAllText(files.Config))["power"]!));
+        // The display's rotation (P5-18): 0 or 180, stored and read back as sent.
+        foreach (var rotation in new[] { 180, 0 })
+        {
+            again["display"] = new JsonObject { ["model"] = "waveshare-5in", ["showWifiQr"] = false, ["rotation"] = rotation };
+            Assert.Equal(HttpStatusCode.OK, (await wizard.Send(HttpMethod.Put, "/box/config", again)).StatusCode);
+            var turned = $$"""{"model":"waveshare-5in","showWifiQr":false,"rotation":{{rotation}}}""";
+            Assert.Equal(turned, Fields.Serialize((JsonObject)(await HubClient.Json(await wizard.Get("/box/config")))["display"]!));
+            Assert.Equal(turned, Fields.Serialize((JsonObject)Fields.ParseObject(File.ReadAllText(files.Config))["display"]!));
+        }
         again["power"] = new JsonObject { ["lossGpio"] = null };
         again["display"] = new JsonObject { ["model"] = "none" };
         Assert.Equal(HttpStatusCode.OK, (await wizard.Send(HttpMethod.Put, "/box/config", again)).StatusCode);
@@ -218,6 +227,12 @@ public sealed class BoxTests
             ("display", new JsonObject { ["model"] = "waveshare-7in5" }),
             ("display", new JsonObject { ["model"] = "waveshare-5in", ["showWifiQr"] = "yes" }),
             ("display", new JsonObject { ["model"] = "none", ["rotate"] = 90 }),
+            ("display", new JsonObject { ["model"] = "waveshare-5in", ["rotation"] = 90 }),
+            ("display", new JsonObject { ["model"] = "waveshare-5in", ["rotation"] = 270 }),
+            ("display", new JsonObject { ["model"] = "waveshare-5in", ["rotation"] = -180 }),
+            ("display", new JsonObject { ["model"] = "waveshare-5in", ["rotation"] = "180" }),
+            ("display", new JsonObject { ["model"] = "waveshare-5in", ["rotation"] = true }),
+            ("display", new JsonObject { ["rotation"] = null }),
             ("power", new JsonObject { ["lossGpio"] = 28 }),
             ("power", new JsonObject { ["lossGpio"] = -1 }),
             ("power", new JsonObject { ["lossGpio"] = "6" }),

@@ -46,6 +46,11 @@ The stack is four boards high: the X1202 UPS with its cells at the bottom, the P
 pins, the Active Cooler, and the X1001 NVMe board over the cooler. It needs nothing from the
 40-pin header except what the display and the LED use.
 
+Which way up the e-paper panel sits in the lid is the lid's decision, not the software's: the
+box draws the picture as Waveshare's demo has it, and `display.rotation` 180 in the box's
+configuration turns it half a turn (P5-18, `box/README.md`). Whichever lid is built, write the
+value it needs here.
+
 ## RF
 
 - **Two wifi antennas as far apart as the box allows**, on opposite walls (printed) or

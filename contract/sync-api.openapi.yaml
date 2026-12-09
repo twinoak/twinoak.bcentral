@@ -3622,7 +3622,10 @@ components:
             no pin. `showWifiQr`: a press of the box's button shows the staff wifi as a QR
             code for 60 seconds (the name and the passphrase — what is on the kit card, shown
             to whoever stands at the box). The display never shows a vouching or enrolment
-            code, and never spells the passphrase out.
+            code, and never spells the passphrase out. `rotation` (P5-18) says which way up
+            the panel sits in its enclosure: `0`, the picture as it is drawn, or `180`, the
+            finished picture turned half a turn before it is sent to the glass. Nothing else
+            about a screen changes, and a changed rotation is drawn at once.
           properties:
             model:
               type: string
@@ -3631,6 +3634,10 @@ components:
             showWifiQr:
               type: boolean
               default: true
+            rotation:
+              type: integer
+              enum: [0, 180]
+              default: 0
           additionalProperties: false
         power:
           type: object
@@ -3699,7 +3706,9 @@ components:
             Ethernet port), `setup` (setup mode), `on_battery` (`power.source`),
             `cert_soon` (`cert.daysLeft` under 14), `no_uplink` (an uplink is configured and
             it is down), `operational`. Absent in a status written by an agent older than
-            P5-05.
+            P5-05. When the word changes between two of the agent's ten-second writes — the
+            button, the mode, the uplink — the status is written then (P5-18), so the LED
+            follows within the agent's two-second look.
         interfaces:
           type: array
           description: Every network interface of the box, by name, with the role the box gave it.
@@ -3763,9 +3772,10 @@ components:
               description: |
                 How many of the agent's once-a-minute looks at the uplink had to put something
                 back since the agent started (P5-05): a deleted keyfile, a changed autoconnect,
-                a profile NetworkManager dropped and did not bring back. 0 on a box whose
-                uplink stayed as applied; a number that keeps growing is an uplink that keeps
-                falling.
+                a profile NetworkManager dropped and did not bring back — and, since P5-18,
+                the firewall's live uplink set holding something else than the applied uplink
+                (a reload of nftables empties it). 0 on a box whose uplink stayed as applied;
+                a number that keeps growing is an uplink that keeps falling.
             reconciledAt:
               type: ["string", "null"]
               format: date-time
@@ -3774,7 +3784,9 @@ components:
               type: ["string", "null"]
               description: |
                 What it did that time, in the agent's words (`box-uplink-wifi: was not active,
-                brought up`); null while `reconcileCount` is 0.
+                brought up`; `firewall set: held nothing, wlan-up put back` — the reason of a
+                round that put the firewall's set right starts with `firewall set`); null
+                while `reconcileCount` is 0.
             at:
               type: string
               format: date-time

@@ -13,7 +13,7 @@ no waveform table for the full refresh: update sequence 0xF7 runs the one the co
 The interface every driver has: `size`, `init()`, `show(image)`, `sleep()`.
 """
 
-from box_epd import send
+from box_epd import send, turned
 
 WIDTH = 960
 HEIGHT = 552
@@ -22,8 +22,10 @@ HEIGHT = 552
 class Panel:
     size = (WIDTH, HEIGHT)
 
-    def __init__(self, bus):
+    def __init__(self, bus, rotation: int = 0):
         self.bus = bus
+        # `display.rotation` (P5-18): 0, or 180 for a panel mounted the other way up.
+        self.rotation = rotation
 
     def init(self) -> None:
         bus = self.bus
@@ -45,10 +47,11 @@ class Panel:
 
     def buffer(self, image) -> bytes:
         """The image as the panel's RAM: one bit a pixel, rows from the top, the most significant
-        bit first, 1 white — what PIL's mode "1" packs."""
+        bit first, 1 white — what PIL's mode "1" packs. The finished picture is turned first when
+        the panel sits the other way up."""
         if image.size != self.size:
             raise ValueError(f"the image is {image.size}, the panel {self.size}")
-        return image.convert("1").tobytes()
+        return turned(image.convert("1"), self.rotation).tobytes()
 
     def show(self, image) -> None:
         bus = self.bus

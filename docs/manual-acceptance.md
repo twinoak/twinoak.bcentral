@@ -164,6 +164,22 @@ and the code is not spent. There are two ways out, and neither is run for a fres
 - [ ] [P5-05] With an uplink: `sudo box-apt update`, then `sudo nft list chain inet bcentral apt`,
       then a plain `sudo apt-get update`. Record: `box-apt` succeeded, the chain is empty afterwards,
       the plain `apt-get` timed out on port 80.
+- [ ] [P5-18] `box-apt` killed: in one SSH session `sudo box-apt update`; in a second, while it
+      runs, `sudo nft list chain inet bcentral apt`, then
+      `sudo pkill -9 -f 'systemd-run --unit=box-apt.service'` and, at once and a second later,
+      `sudo nft list chain inet bcentral apt` and `systemctl is-active box-apt.service`.
+      Record: the rule `tcp dport 80 accept` before the kill, the empty chain within a second
+      after it, the unit's word (`inactive` expected), and that no `apt-get` is left
+      (`pgrep -a apt-get`). The same once more with Ctrl-C instead of the kill.
+- [ ] [P5-18] The firewall's set after a reload: with a wifi uplink applied and a phone on the
+      AP with a page open, `sudo systemctl reload nftables`, then
+      `sudo nft list set inet bcentral uplink` at once and
+      `sudo jq '.uplink | {reconcileCount, reconciledAt, reconcileReason}' /data/status.json`
+      every 20 s. Record: the empty set at once, seconds until the interface is back in it (60 at
+      most), the reason (`firewall set: held nothing, wlan-up put back` expected), and that the
+      phone reaches the internet again.
+- [ ] [P5-18] The LED after a press: press the button once with a stopwatch running. Record:
+      seconds until the LED shows the `presence` pattern (about 3 expected, 12 before P5-18).
 - [ ] [P5-05] The LED's eight patterns by eye: `powering_off`, `presence`, `error`, `setup`,
       `on_battery` (pull the plug), `cert_soon`, `no_uplink`, `operational`, each beside
       `sudo jq .led /data/status.json`. Record: the word and what the LED did, for each one seen.
@@ -225,6 +241,11 @@ The phone is paired with a second MeshCore radio. Use an operation that is **not
 - [ ] [P4-15] Indoors, no uplink; `sudo jq .time /data/status.json`.
       Record: minutes until `source` is `rtc`.
 - [ ] [P4-15] `ls -l /run/chrony.meshcore.sock`. Record: owner and mode.
+- [ ] [P5-18] With the companion as a source: `chronyc -c -m sources tracking` beside
+      `sudo jq .time /data/status.json`. Record: the answer's lines (one for each source, then
+      tracking's as the last), the status's `source`, `stratum`, `offsetMs` and `gnssOffsetMs`,
+      and the sign of the GNSS line's offset beside the sign of `companionOffsetSeconds` (in the check
+      container chrony printed −0.400 for a companion 0.4 s ahead of the box).
 - [ ] [P5-06] The T096's firmware: `sudo docker logs bcentral-hub 2>&1 | grep -E "companion:|gnss:"`.
       Record: firmware version and protocol (14 or more expected), every `gnss:` line with its time
       (`fix, not yet settled`, then `fix; the companion's clock is GNSS time` a minute later, is
@@ -372,6 +393,10 @@ display on its 9-pin lead, the panel LED on GPIO13 and the button on J2. Setting
 - [ ] [P5-13] After boot. Record: the operational screen — name, address, wifi, power, the
       time of drawing — the seconds the refresh takes, and which way up the picture is in the
       lid.
+- [ ] [P5-18] The panel the other way up: `PUT /box/config` with `display.rotation` 180 (the
+      Box card has no control for it yet), Apply. Record: the picture is redrawn at once, turned
+      half a turn with nothing cut off on either display; a save of another card keeps the 180;
+      and which of 0 and 180 the lid needs (write it into `hardware/enclosure/README.md`).
 - [ ] [P5-13] A press of the button. Record: the wifi's QR code within a few seconds; an
       iPhone and an Android phone each join from it; the normal screen is back after 60 s.
 - [ ] [P5-13] The panel LED beside the ACT LED through setup, presence and operational.

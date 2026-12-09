@@ -16,6 +16,7 @@
 #   - the box's packages present with their versions, and what Pi OS Lite ships that the box must
 #     not run absent (cloud-init, Raspberry Pi Connect; netplan present but with no YAML);
 #   - the box's units enabled, trixie's first-boot root growth not, the hub archive baked in;
+#   - no test code (P5-18): no test_*.py under /usr/lib/bcentral, none of the tests' directories;
 #   - the pins of box/provision.sh (P5-05): Docker's two packages and the kernel at exactly the
 #     pinned versions, a compose that reads `env_file: required: false`;
 #   - under the overlay every boot is a first boot to systemd (P5-05): every unit that carries
@@ -239,6 +240,15 @@ for f in /etc/bcentral/image.env /var/lib/bcentral/hub-image.tar /etc/nftables.c
 	/usr/bin/gpioget /usr/bin/gpiodetect /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf; do
 	if [ -e "$MNT$f" ]; then pass "$f"; else fail "$f missing"; fi
 done
+# No test code in the image (P5-18): provision.sh installs the agent's modules from a list, and
+# nothing that tests them — no test_*.py, no fixture, no golden file — lies beside them.
+tests_found=$(find "$MNT/usr/lib/bcentral" -name 'test_*.py' | sed "s|^$MNT||" | tr '\n' ' ')
+if [ -z "$tests_found" ]; then pass "no test_*.py under /usr/lib/bcentral"; else fail "test code in the image: $tests_found"; fi
+for d in fixtures golden display-golden; do
+	if [ -e "$MNT/usr/lib/bcentral/agent/$d" ]; then fail "/usr/lib/bcentral/agent/$d is in the image (the tests' files)"; else pass "no /usr/lib/bcentral/agent/$d"; fi
+done
+agent_modules=$(find "$MNT/usr/lib/bcentral/agent" -maxdepth 1 -name '*.py' -printf '%f\n' | sort | tr '\n' ' ')
+echo "       the agent's modules: $agent_modules"
 grep_check "image.env: the version" '^BOX_IMAGE_VERSION=' "$MNT/etc/bcentral/image.env"
 grep_check "image.env: the hub's store schema version" '^BCENTRAL_HUB_SCHEMA_VERSION=[1-9][0-9]*$' "$MNT/etc/bcentral/image.env"
 # The verifier of every update: the file in the image is the pinned release binary.
