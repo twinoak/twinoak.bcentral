@@ -1,0 +1,30 @@
+﻿# P5-23 attempt 1 - exit 0 - 49 min - model default - session a7b8e032-c2c9-4582-b442-9c02910268de - turns 232 - cost USD 16.597314600000004 - models used: claude-fable-5-2
+
+P5-23 is built and committed as `302420f` on `task/P5-23-the-app-under-the-real-csp`, not merged and not pushed. The working tree is clean and no e2e container or browser is left running.
+
+Every verify command passed on the final tree:
+
+| Command | Result |
+| --- | --- |
+| `npm run check` (app) | 683 files, 0 errors |
+| `npm run lint` (app) | clean, including the new no-bypass check |
+| `npm run test` (app) | 871 tests passed |
+| `dotnet format --verify-no-changes` | no changes |
+| `dotnet build -warnaserror` | 0 warnings |
+| `dotnet test` | 445 passed |
+| `npm run e2e` | 46 passed: 38 Chromium, 4 WebKit, 4 Firefox |
+
+`npm run e2e` takes longer than the tool's ten-minute foreground limit, so it ran detached and I waited for it.
+
+- **No app refusal found:** no screen had a refusal of its own under the real header. The only ones are the expected `connect-src` refusals for pages loaded before the pairing, which the steps declare.
+- **Style guide:** its five `style=` attributes were never refused; I ran the old markup under the header and it passed. I replaced them with `style:` directives anyway, because a static `style=` attribute is refused and the new source test forbids both kinds.
+- **The recorder works:** with a static `style=` attribute put in for one run, the step failed naming `style-src-attr` and the source line. I took the attribute out again.
+- **Header:** no directive changed. The setup portal already served the same header with `connect-src 'self'` alone; it is now tested and written into `docs/security.md`.
+- **Harness change:** the `short` hub in the e2e stack is HTTPS now, because WebKit does not keep a `Secure` cookie from `http://localhost`.
+- **Local setup:** `npm run e2e` now fails at the start unless WebKit and Firefox are installed (`npx playwright install webkit firefox` once).
+
+Not verified: the new CI action that installs WebKit and Firefox has never run on a runner, since nothing is pushed.
+
+The report is `tasks/phase-5/reports/P5-23.md`. Its follow-ups include two app behaviours seen once each and left alone as out of scope: a freshly enrolled browser showed a closed operation as open, and two browsers each created an open operation of the same name.
+
+## stderr
