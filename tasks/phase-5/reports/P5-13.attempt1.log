@@ -1,0 +1,31 @@
+﻿# P5-13 attempt 1 - exit 0 - 28 min - model default - session 65cd785a-753c-4455-91da-41c072ce8b3d - turns 318 - cost USD 20.36652477500001 - models used: claude-fable-5-2, claude-haiku-5-5
+
+P5-13 is built and committed as `d3a84ac` on `task/P5-13-panel-display-led-and-power-signal`, not merged and not pushed. The tree is clean. The one container still running is `meshmaster-db-1` (mysql:8), which belongs to another project and was not started by this run, so I left it alone.
+
+All Verify commands ran in the foreground on the final tree and passed:
+
+| Command | Result |
+| --- | --- |
+| `box/check.sh` | all passed |
+| `dotnet build -warnaserror` | 0 warnings, 0 errors |
+| `dotnet test` | 419 passed |
+| `npm run check` | 0 errors |
+| `npm run test` | 801 passed |
+
+Nothing has run on a Pi, a display, an X1202 or a built image. No box image was built, so the new `box/verify-image.sh` lines have not met a real image.
+
+What you should know before merging:
+
+- **Hardware facts came from vendor code, not vendor pages.** Web fetch was not granted in this run, so I read Geekworm's, Waveshare's and Raspberry Pi's public repositories instead of the wiki and manuals. The power-loss pin (GPIO 6, high = input has power) and the fuel gauge address (0x36) are recorded in `docs/box-hardware.md` from Geekworm's scripts.
+- **The charge-control pin is not settled.** Geekworm's script drives GPIO 16, but which level stops the charge is on the wiki I could not read. The box never touches the pin.
+- **A box with the old DFRobot HAT flashed with a new image will misread its power source.** It reads a floating GPIO 6 until its configuration says `"power": {"lossGpio": null}`, and the portal has no control for that yet (a follow-up in the report). Boxes set up before this task are not affected.
+- **The image's default pin lives in `agent.env`, not in the agent's code.** `box-data` writes `BOX_POWER_LOSS_GPIO=6` on a new `/data`; the configuration's `power.lossGpio` overrides it.
+- **The display service is enabled on every box and idles without a model.** It opens no pin and no SPI device while `display.model` is absent or `none`.
+- **A fresh box shows nothing during the wizard.** The Setup screen appears only once a configuration naming a display model has been applied; listed as a follow-up.
+- **Display text is English only.** The portal strings are in English and Danish.
+
+The contract gained `BoxConfig.display`, `BoxConfig.power.lossGpio` and `BoxStatus.display`. The last carries two fields beyond the task's list, `error` and `at`.
+
+I looked at all 18 golden pictures (nine scenarios on each display) and `zbarimg` reads the wifi code back off both presence screens. The report at `tasks/phase-5/reports/P5-13.md` has the table of what each shows, the decisions, the follow-ups, and the manual acceptance lines as "manual check pending". Those lines are also in `docs/manual-acceptance.md` as a new ┬º16.
+
+## stderr
