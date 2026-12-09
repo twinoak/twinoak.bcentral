@@ -8,8 +8,8 @@ public enum GnssFixState
 {
     // "> Fix (n sat): lat, lon" — the receiver has a valid fix now.
     Current,
-    // "> Fix <age> ago (n sat)…" — it had one since it started and has none now (indoors, or the
-    // receiver is switched off between periodic acquisitions).
+    // "> Fix <age> ago (n sat)…" or "> Last fix <age> ago (n sat)…" — it had one since it started
+    // and has none now (indoors, or the receiver is switched off between periodic acquisitions).
     Earlier,
     // "> No fix…" — no valid fix since the node started (also a receiver that is switched off).
     Never,
@@ -38,9 +38,13 @@ public enum GnssFixState
 //   "> No fix, acq %s"                                no fix since start, searching for that long
 //   "Error, gps provider not found"                   no GNSS in this build
 //   "Unknown command"                                 MyMesh.cpp:1115, a CLI without `gps`
+// The earlier fix has two spellings and both are read, each by its exact prefix (P5-17):
+// "> Fix <age> ago" is what the code at a2921870 prints, "> Last fix <age> ago" what the
+// firmware's own docs/companion_cli.md documents — whichever of the two upstream settles on, the
+// hub reads it. `acq <time>` is there only while the receiver is running (isActive): Searching.
 // Anything else is not this reply and throws: a frame that does not parse is dropped, never
 // guessed at. The position in the line is not kept — the hub wants the fix, not the place.
-public sealed partial record GnssFixReply(GnssFixState State, int? Satellites)
+public sealed partial record GnssFixReply(GnssFixState State, int? Satellites, bool Searching = false)
 {
     // The CLI line that asks for it.
     public const string Command = "gps fix";
@@ -58,9 +62,10 @@ public sealed partial record GnssFixReply(GnssFixState State, int? Satellites)
         {
             return new GnssFixReply(GnssFixState.NotReported, null);
         }
-        if (NeverLine().IsMatch(line))
+        var never = NeverLine().Match(line);
+        if (never.Success)
         {
-            return new GnssFixReply(GnssFixState.Never, null);
+            return new GnssFixReply(GnssFixState.Never, null, never.Groups["acq"].Success);
         }
         var current = CurrentLine().Match(line);
         if (current.Success)
@@ -70,7 +75,7 @@ public sealed partial record GnssFixReply(GnssFixState State, int? Satellites)
         var earlier = EarlierLine().Match(line);
         if (earlier.Success)
         {
-            return new GnssFixReply(GnssFixState.Earlier, Count(earlier, line));
+            return new GnssFixReply(GnssFixState.Earlier, Count(earlier, line), earlier.Groups["acq"].Success);
         }
         throw new FrameException($"{nameof(GnssFixReply)}: not a reply to `{Command}` ({frame.Length} bytes)");
     }
@@ -90,9 +95,10 @@ public sealed partial record GnssFixReply(GnssFixState State, int? Satellites)
     [GeneratedRegex(@"\A> Fix \((?<sat>[0-9]+) sat\): " + Position + @"\z", RegexOptions.CultureInvariant)]
     private static partial Regex CurrentLine();
 
-    [GeneratedRegex(@"\A> Fix " + Duration + @" ago \((?<sat>[0-9]+) sat\)(?:, acq " + Duration + @")?: " + Position + @"\z", RegexOptions.CultureInvariant)]
+    // The two exact prefixes of an earlier fix, "> Fix " and "> Last fix ", and nothing looser.
+    [GeneratedRegex(@"\A> (?:Fix|Last fix) " + Duration + @" ago \((?<sat>[0-9]+) sat\)(?<acq>, acq " + Duration + @")?: " + Position + @"\z", RegexOptions.CultureInvariant)]
     private static partial Regex EarlierLine();
 
-    [GeneratedRegex(@"\A> No fix(?:, acq " + Duration + @")?\z", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\A> No fix(?<acq>, acq " + Duration + @")?\z", RegexOptions.CultureInvariant)]
     private static partial Regex NeverLine();
 }

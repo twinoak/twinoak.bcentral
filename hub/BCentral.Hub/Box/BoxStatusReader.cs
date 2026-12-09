@@ -8,7 +8,8 @@ using BCentral.Hub.Http;
 namespace BCentral.Hub.Box;
 
 // GET /box/status and the `box` event: the agent's status.json with the hub's own facts merged in
-// — the radio's connection state into the agent's radio block, the peers from the store. Before
+// — the radio's connection state into the agent's radio block, the reason behind the GNSS fix
+// into its time block, the peers from the store. Before
 // the agent has written anything the answer is the little the hub knows: its mode and a closed
 // presence window, never a faked block.
 public sealed class BoxStatusReader
@@ -46,6 +47,12 @@ public sealed class BoxStatusReader
         if (status["radio"] is JsonObject radioBlock)
         {
             radioBlock["state"] = RadioWords.Of(radio.State.Connection);
+        }
+        if (status["time"] is JsonObject timeBlock)
+        {
+            // Why the fix is what it is (P5-17): the hub's own latest reading, null without one.
+            var state = radio.State;
+            timeBlock["gnssFixReason"] = state.IsConnected ? state.CompanionClock?.GnssFixReason : null;
         }
         status["peers"] = new JsonArray(store.Peers(home.AssociationId)
             .OrderBy(p => Fields.RequireString(p, "pairedAt"), StringComparer.Ordinal)

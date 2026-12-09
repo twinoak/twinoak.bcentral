@@ -145,6 +145,8 @@ export interface TimeBlock extends Timed {
   stratum?: number | null;
   offsetMs?: number | null;
   gnssFix?: boolean | null;
+  // Why (P5-17), put into the block by the hub from its own reading; null without one.
+  gnssFixReason?: "fix" | "searching" | "receiver_off" | "no_receiver" | "not_reported" | null;
   companionOffsetSeconds?: number | null;
   // When the agent last handed a companion reading to chrony (P4-15), and the GNSS reference
   // clock's last sample offset as chrony measured it.

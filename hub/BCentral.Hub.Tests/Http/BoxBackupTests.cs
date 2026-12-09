@@ -372,6 +372,118 @@ public sealed class BoxBackupTests
         return (code, stdout.ToString(), stderr.ToString());
     }
 
+    // P5-17: the copy is one file. A store in WAL mode gets a `-wal` and a `-shm` from whoever
+    // opens it, and a copy that carried the WAL header got them from the integrity check — two
+    // files beside `store.sqlite` that the agent then had to know not to put on the stick. And
+    // the copy is taken from a hub that is being written to: an entry committed just before the
+    // command is in it, whatever another connection writes meanwhile.
+    [Fact]
+    public async Task Backup_set_leaves_no_wal_or_shm_beside_its_copy_and_holds_the_entry_written_just_before_while_a_writer_writes()
+    {
+        using var box = new HubFixture(HubOptions.RoleBox, name: "gvf");
+        var admin = box.NewClient();
+        await admin.EnrollWithAdminPassword();
+        var association = box.HomeAssociationId;
+        var incident = Ulids.New();
+        await admin.Push(Fixtures.Envelope(admin.DeviceId!, [Incident(incident, admin.DeviceId!)], [], [Note(admin.DeviceId!, 1, incident, "første")]));
+        // The live store is in WAL mode: the copy must not inherit that.
+        using (var live = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Path.Combine(box.DataDirectory, "bcentral.sqlite"), Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString()))
+        {
+            live.Open();
+            using var liveMode = live.CreateCommand();
+            liveMode.CommandText = "PRAGMA journal_mode";
+            Assert.Equal("wal", (string?)liveMode.ExecuteScalar());
+        }
+
+        // Another connection keeps writing, before, during and after the command.
+        var stop = false;
+        var writes = 0;
+        Exception? writerFailed = null;
+        var writer = new Thread(() =>
+        {
+            try
+            {
+                while (!Volatile.Read(ref stop))
+                {
+                    box.Store.AppendHubEntry(association, HubNote(incident, "skriver " + writes.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+                    Interlocked.Increment(ref writes);
+                }
+            }
+            catch (Exception error)
+            {
+                writerFailed = error;
+            }
+        });
+        writer.Start();
+        try
+        {
+            await Wait.Until(() => Volatile.Read(ref writes) >= 5, "the writer to be writing");
+            // The entry written just before the command.
+            var last = Note(admin.DeviceId!, 2, incident, "lige før kopien");
+            await admin.Push(Fixtures.Envelope(admin.DeviceId!, [], [], [last]));
+            var lastId = Fields.RequireString(last, "id");
+            var writesBefore = Volatile.Read(ref writes);
+
+            var set = Path.Combine(box.DataDirectory, "backup-staging", "while-writing");
+            var written = Run("backup-set", set, "--data", box.DataDirectory);
+            Assert.True(written.Code == 0, written.Out + written.Err);
+            // The writer was not held up for the whole of it, and goes on afterwards.
+            await Wait.Until(() => Volatile.Read(ref writes) > writesBefore + 5, "the writer to go on after the copy");
+
+            // The three files of a set and nothing else: no -wal, no -shm, no -journal.
+            var copy = Path.Combine(set, StickBackup.StoreFile);
+            Assert.Equal(
+                new[] { StickBackup.ExportFile, StickBackup.InfoFile, StickBackup.StoreFile }.OrderBy(name => name, StringComparer.Ordinal),
+                Directory.GetFiles(set).Select(Path.GetFileName).OrderBy(name => name, StringComparer.Ordinal));
+            foreach (var suffix in SqliteStore.BesideAStore)
+            {
+                Assert.False(File.Exists(copy + suffix), copy + suffix);
+            }
+
+            // The copy holds the entry, and reading it — as the agent, a restore or a person with
+            // sqlite3 would — leaves nothing beside it either.
+            Assert.Equal(SqliteStore.IntegrityOk, SqliteStore.IntegrityCheck(copy));
+            long held;
+            long entries;
+            string? journalMode;
+            using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = copy, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString()))
+            {
+                connection.Open();
+                using var find = connection.CreateCommand();
+                find.CommandText = "SELECT COUNT(*) FROM entries WHERE association_id = @association_id AND id = @id";
+                find.Parameters.AddWithValue("@association_id", association);
+                find.Parameters.AddWithValue("@id", lastId);
+                held = (long)find.ExecuteScalar()!;
+                using var count = connection.CreateCommand();
+                count.CommandText = "SELECT COUNT(*) FROM entries WHERE association_id = @association_id";
+                count.Parameters.AddWithValue("@association_id", association);
+                entries = (long)count.ExecuteScalar()!;
+                using var mode = connection.CreateCommand();
+                mode.CommandText = "PRAGMA journal_mode";
+                journalMode = (string?)mode.ExecuteScalar();
+            }
+            Assert.Equal(1, held);
+            Assert.Equal("delete", journalMode);
+            foreach (var suffix in SqliteStore.BesideAStore)
+            {
+                Assert.False(File.Exists(copy + suffix), copy + suffix);
+            }
+
+            // The export beside it is taken after the copy and holds the entry too; the copy is
+            // one moment of the store: at least everything before the command, never more than
+            // the export read a moment later.
+            var envelope = Fields.ParseObject(File.ReadAllText(Path.Combine(set, StickBackup.ExportFile)));
+            Assert.Contains(envelope["entries"]!.AsArray(), entry => Fields.String((JsonObject)entry!, "id") == lastId);
+            Assert.InRange(entries, 2 + writesBefore, envelope["entries"]!.AsArray().Count);
+        }
+        finally
+        {
+            Volatile.Write(ref stop, true);
+            writer.Join();
+        }
+        Assert.Null(writerFailed);
+    }
+
     [Fact]
     public async Task Backup_set_writes_a_checked_store_an_export_that_verifies_and_the_facts_and_the_marker_follows_the_journal()
     {
@@ -573,8 +685,28 @@ public sealed class BoxBackupTests
             // synced; then the uplink goes and a fourth is written that nobody will ever get.
             var afterCopy = Timestamps.Wire(DateTimeOffset.UtcNow.AddDays(1));
             dead.Store.AppendHubEntry(association, HubNote(incident, "boks 3, efter kopien", afterCopy));
-            await Wait.Until(() => dead.Store.Peer(association, peerId) is { } row && Fields.Boolean(row, "syncing") != true, "the first round to end");
-            Assert.Equal(HttpStatusCode.Accepted, (await laptop.Post($"/peers/{peerId}/sync-now")).StatusCode);
+            // The scheduler may start a round of its own between the look and the request, and
+            // the row says "not syncing" a moment before the scheduler has let go of the round
+            // (PeerSyncService.RunRound: Record, then `running.Remove`): both are 409
+            // sync_running, the contract's answer while a round runs, and the request is made
+            // again a moment later (P5-17: the test asserted 202 at once and lost this race in
+            // two of some twenty full runs).
+            var asked = HttpStatusCode.Conflict;
+            for (var attempt = 0; attempt < 200 && asked == HttpStatusCode.Conflict; attempt++)
+            {
+                if (attempt > 0)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(50));
+                }
+                await Wait.Until(() => dead.Store.Peer(association, peerId) is { } row && Fields.Boolean(row, "syncing") != true, "the running round to end");
+                var answer = await laptop.Post($"/peers/{peerId}/sync-now");
+                asked = answer.StatusCode;
+                if (asked == HttpStatusCode.Conflict)
+                {
+                    Assert.Equal(ErrorCodes.SyncRunning, await HubClient.Code(answer));
+                }
+            }
+            Assert.Equal(HttpStatusCode.Accepted, asked);
             await Wait.Until(() => internet.Store.Summary(association).Devices.Any(d => d.DeviceId == oldHubId && d.MaxSeq == 3), "the line written after the copy to reach the internet hub", () => Fields.Serialize(dead.Store.Peer(association, peerId)!));
             dead.SetUplink(false);
             dead.Store.AppendHubEntry(association, HubNote(incident, "boks 4, aldrig synkroniseret", afterCopy));

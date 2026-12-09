@@ -205,7 +205,7 @@ internal static class Cli
 // as its logins.
 internal static class Boxes
 {
-    private const string NamePattern = "^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$";
+    private const string NamePattern = "^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?(?![\\s\\S])";
 
     public static int Run(string[] args, TextWriter stdout, TextWriter stderr)
     {

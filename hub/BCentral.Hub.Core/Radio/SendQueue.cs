@@ -204,7 +204,7 @@ public sealed class SendQueue
         {
             logger.LogInformation("batch {Batch}: {Count} message(s) queued{Restored}", batch.Id, batch.MessageIds.Count, batch.Restored ? " (restored)" : "");
         }
-        Changed?.Invoke();
+        Notify();
         wake.Release();
         return touched;
     }
@@ -222,9 +222,25 @@ public sealed class SendQueue
             }
         }
         logger.LogInformation("{Message} cancelled while waiting", messageId);
-        Changed?.Invoke();
+        Notify();
         wake.Release();
         return true;
+    }
+
+    // Tells the listeners. A handler that throws — they write the `radio` event to the store —
+    // must not end the loop: every later message would wait for ever behind a radio that reads
+    // `connected` (P5-17; the same guard as RadioService's background work, P5-04). It is logged
+    // and the queue goes on; the next change tells the listeners again.
+    private void Notify()
+    {
+        try
+        {
+            Changed?.Invoke();
+        }
+        catch (Exception error)
+        {
+            logger.LogError(error, "a listener of the send queue failed; the queue goes on");
+        }
     }
 
     private QueueItem? Head()
@@ -246,7 +262,7 @@ public sealed class SendQueue
         }
         if (changed)
         {
-            Changed?.Invoke();
+            Notify();
         }
     }
 
@@ -330,7 +346,7 @@ public sealed class SendQueue
                 {
                     logger.LogWarning("{Message} refused by the outbox: {Reason}", taken.MessageId, refused);
                 }
-                Changed?.Invoke();
+                Notify();
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -345,7 +361,7 @@ public sealed class SendQueue
                 nextTransmissionAt = null;
                 phase = QueuePhase.Idle;
             }
-            Changed?.Invoke();
+            Notify();
         }
     }
 

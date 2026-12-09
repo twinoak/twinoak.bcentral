@@ -53,6 +53,32 @@ delivered message has been *acted on* is not a property of the message: the staf
 Messages on other transports (`phone`, `courier`, `verbal`) have no status chain; they are
 records.
 
+### Sent another way
+
+A `given_up` radio message can be sent another way: the operator records a copy by courier,
+phone or in person (a `message_out` on that transport, usually with a point on it), and the
+hub writes one more `given_up` on the original (`POST /radio/give-up`) whose `text` is the
+reason, one of three fixed texts — Danish, as the staff's journal is, and never translated:
+
+| The copy went by | `text` of the give-up on the original |
+| --- | --- |
+| `courier` | `sendt via Bud` |
+| `phone` | `sendt via Telefon` |
+| `verbal` | `sendt via Mundtligt` |
+
+The original stays `given_up` in the journal. It is **handed over** while that give-up is the
+latest transition of its chain, read by the exact text and nothing else; a retry afterwards
+(`sent`) starts a new run and it is an ordinary message again.
+
+### Undelivered
+
+The **undelivered** list — the journal's card, the handover's lists, the board, and what
+"Retry all" takes — is one rule, the same on a hub and in a client (P5-17): the mesh
+`message_out` entries whose status is `pending`, `sent` or `given_up`, except the ones that
+are handed over. Per register entry, oldest first; the groups in the order of their oldest
+message. `fixtures/undelivered.json` is one journal with the list that must be derived from it,
+and the hub's tests and the app's both read it.
+
 ## Send to all
 
 Send-to-all expands into one `message_out` per recipient, each with its own status, all

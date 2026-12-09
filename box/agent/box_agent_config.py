@@ -16,16 +16,16 @@ import re
 # --- the contract's patterns (sync-api.openapi.yaml, components/schemas) ------------------------
 
 PATTERNS = {
-    "BoxName": r"^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$",
+    "BoxName": r"^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?(?![\s\S])",
     "Ssid": r'^[^\x00-\x20\x7F"#\\;]([^\x00-\x1F\x7F"#\\;]{0,30}[^\x00-\x20\x7F"#\\;])?(?![\s\S])',
     "Passphrase": r"^[\x21-\x3A\x3C-\x5B\x5D-\x7E][\x20-\x3A\x3C-\x5B\x5D-\x7E]{6,61}[\x21-\x3A\x3C-\x5B\x5D-\x7E](?![\s\S])",
-    "Apn": r"^[A-Za-z0-9.-]{1,63}$",
-    "Timezone": r"^[A-Za-z_]+(/[A-Za-z0-9_+-]+)+$",
-    "association.name": r"^[^\x00-\x1F\x7F]{1,64}$",
-    "certificate.token": r"^[A-Za-z0-9._-]{8,256}$",
+    "Apn": r"^[A-Za-z0-9.-]{1,63}(?![\s\S])",
+    "Timezone": r"^[A-Za-z_]+(/[A-Za-z0-9_+-]+)+(?![\s\S])",
+    "association.name": r"^[^\x00-\x1F\x7F]{1,64}(?![\s\S])",
+    "certificate.token": r"^[A-Za-z0-9._-]{8,256}(?![\s\S])",
     "certificate.email": r"^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?![\s\S])",
     "UpdateRepository": r"^[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9._-]{1,100}(?![\s\S])",
-    "ssh.authorizedKey": r"^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/]+={0,3}( [^\x00-\x1F\x7F ]{1,64})?$",
+    "ssh.authorizedKey": r"^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/]+={0,3}( [^\x00-\x1F\x7F ]{1,64})?(?![\s\S])",
     "AgeRecipient": r"^age1[02-9ac-hj-np-z]{58}(?![\s\S])",
 }
 # BoxConfig.backups: the contract's minimum and maximum of each number, and its default.

@@ -518,6 +518,21 @@ function transitionsByMessage(entries: readonly JournalEntry[]): Map<string, Jou
   return map;
 }
 
+// Whether one message was handed over, read straight off the entries that refer to it (its
+// incident's, or more): what the queue's "Retry all" asks, so it skips a message that went by
+// courier (P5-17, docs/open-questions.md 4.6). The same rule as undeliveredItems below, and
+// the hub's (Derive/Undelivered.cs, Handoff.IsHandedOver); contract/fixtures/undelivered.json
+// holds both to one list.
+export function isMessageHandedOver(
+  entries: readonly JournalEntry[],
+  message: JournalEntry,
+): boolean {
+  const changes = sortedOldestFirst(
+    entries.filter((entry) => inChain(entry) && entry.refersTo === message.id),
+  );
+  return isHandedOver(statusStrip(changes));
+}
+
 // Undelivered messages per register entry (counterpartyId), oldest first within a group, and
 // the groups in the order of their oldest item, oldest first (P4-00: the one that has waited
 // longest is on top, like the handover's lists; docs/open-questions.md §2). Entries without

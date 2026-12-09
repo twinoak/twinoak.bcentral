@@ -71,7 +71,7 @@ RESULTS = ("ok", "nothing", "no_stick", "no_key", "stick_full", "failed")
 STICK_STATES = ("adopted", "new", "foreign", "unusable")
 TAKEOVER_STATES = ("verifying", "restoring", "done", "failed")
 COPY_ID_PATTERN = r"^[0-9]{8}T[0-9]{6}Z-(weekly|activity|manual|before-update)(?![\s\S])"
-ULID_PATTERN = r"^[0-9A-HJKMNP-TV-Z]{26}$"
+ULID_PATTERN = r"^[0-9A-HJKMNP-TV-Z]{26}(?![\s\S])"
 
 WEEK_SECONDS = 7 * 86400
 CHECK_SECONDS = 3600

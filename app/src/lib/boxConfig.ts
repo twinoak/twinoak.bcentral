@@ -11,22 +11,22 @@ import type { BoxConfig, CertificateProvider, DisplayModel, UplinkKind } from ".
 // The contract's patterns, verbatim (the test reads them out of the contract and compares). Some
 // exclude the control characters by code point, which is what the contract says and what
 // ESLint's no-control-regex warns about.
-export const BOX_NAME_PATTERN = /^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/;
+export const BOX_NAME_PATTERN = /^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?(?![\s\S])/;
 // eslint-disable-next-line no-control-regex -- the contract's pattern
-export const ASSOCIATION_NAME_PATTERN = /^[^\x00-\x1F\x7F]{1,64}$/;
+export const ASSOCIATION_NAME_PATTERN = /^[^\x00-\x1F\x7F]{1,64}(?![\s\S])/;
 export const SSID_PATTERN =
   // eslint-disable-next-line no-control-regex -- the contract's pattern
   /^[^\x00-\x20\x7F"#\\;]([^\x00-\x1F\x7F"#\\;]{0,30}[^\x00-\x20\x7F"#\\;])?(?![\s\S])/;
 export const PASSPHRASE_PATTERN =
   /^[\x21-\x3A\x3C-\x5B\x5D-\x7E][\x20-\x3A\x3C-\x5B\x5D-\x7E]{6,61}[\x21-\x3A\x3C-\x5B\x5D-\x7E](?![\s\S])/;
-export const APN_PATTERN = /^[A-Za-z0-9.-]{1,63}$/;
-export const TIMEZONE_PATTERN = /^[A-Za-z_]+(\/[A-Za-z0-9_+-]+)+$/;
+export const APN_PATTERN = /^[A-Za-z0-9.-]{1,63}(?![\s\S])/;
+export const TIMEZONE_PATTERN = /^[A-Za-z_]+(\/[A-Za-z0-9_+-]+)+(?![\s\S])/;
 export const SSH_KEY_PATTERN =
   // eslint-disable-next-line no-control-regex -- the contract's pattern
-  /^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/]+={0,3}( [^\x00-\x1F\x7F ]{1,64})?$/;
-export const PAIRING_CODE_PATTERN = /^[A-Z2-7]{16}$/;
-export const PAIRING_URL_PATTERN = /^https:\/\/[A-Za-z0-9.-]+(:[0-9]{2,5})?$/;
-export const CERT_TOKEN_PATTERN = /^[A-Za-z0-9._-]{8,256}$/;
+  /^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/]+={0,3}( [^\x00-\x1F\x7F ]{1,64})?(?![\s\S])/;
+export const PAIRING_CODE_PATTERN = /^[A-Z2-7]{16}(?![\s\S])/;
+export const PAIRING_URL_PATTERN = /^https:\/\/[A-Za-z0-9.-]+(:[0-9]{2,5})?(?![\s\S])/;
+export const CERT_TOKEN_PATTERN = /^[A-Za-z0-9._-]{8,256}(?![\s\S])/;
 export const CERT_EMAIL_PATTERN =
   /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?![\s\S])/;
 export const CERT_EMAIL_MAX = 254;

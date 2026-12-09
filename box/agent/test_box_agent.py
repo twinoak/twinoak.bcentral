@@ -279,6 +279,98 @@ class ContractPatterns(unittest.TestCase):
             self.assertIsNotNone(re.fullmatch(config.PATTERNS[name], good), name)
             self.assertIsNone(re.fullmatch(config.PATTERNS[name], good + "\n"), name)
 
+    # --- contract/fixtures/patterns-hostile.json (P5-17) ----------------------------------------
+
+    def api_pattern(self, lines: list, name: str) -> str:
+        """`BoxName` or `BoxConfig.association.name`: a component schema, then its properties by
+        name; the pattern is the first one inside. The same walk as the app's test does."""
+
+        def indent(line: str) -> int:
+            return len(line) - len(line.lstrip())
+
+        start, end, above = lines.index("  schemas:"), len(lines), 2
+        for segment in name.split("."):
+            found = None
+            for i in range(start + 1, end):
+                if lines[i].strip() == segment + ":" and indent(lines[i]) > above:
+                    found = i
+                    break
+            self.assertIsNotNone(found, name)
+            above = indent(lines[found])
+            stop = found + 1
+            while stop < end and (lines[stop].strip() == "" or indent(lines[stop]) > above):
+                stop += 1
+            start, end = found, stop
+        for line in lines[start + 1 : end]:
+            match = re.fullmatch(r'\s+pattern: ("(?:[^"\\]|\\.)*")', line)
+            if match:
+                return json.loads(match.group(1))
+        self.fail(f"{name} has no pattern in the contract")
+
+    def journal_pattern(self, defs: dict, name: str) -> str:
+        first, *rest = name.split(".")
+        node = defs.get(first)
+        for segment in rest:
+            node = (node or {}).get("properties", {}).get(segment)
+        for _ in range(4):
+            if not isinstance(node, dict):
+                break
+            if "pattern" in node:
+                return node["pattern"]
+            if "$ref" not in node:
+                break
+            node = defs.get(node["$ref"].replace("#/$defs/", ""))
+        self.fail(f"journal:{name} has no pattern in the contract")
+
+    def hostile_cases(self):
+        with open(os.path.join(REPO, "contract", "fixtures", "patterns-hostile.json"), encoding="utf-8") as f:
+            cases = json.load(f)["cases"]
+        self.assertGreaterEqual(len(cases), 150)
+        return cases
+
+    def test_the_hostile_values_are_judged_as_the_fixture_says(self):
+        # Every pattern of the contract, as Python's engine reads it: searched, as JSON Schema
+        # says a pattern is. A `$` would accept the value with a final line feed here.
+        lines = self.read_contract().replace("\r\n", "\n").split("\n")
+        with open(os.path.join(REPO, "contract", "journal.schema.json"), encoding="utf-8") as f:
+            defs = json.load(f)["$defs"]
+        patterns = {}
+        wrong = []
+        for case in self.hostile_cases():
+            name = case["schema"]
+            if name not in patterns:
+                patterns[name] = self.journal_pattern(defs, name[len("journal:") :]) if name.startswith("journal:") else self.api_pattern(lines, name)
+            self.assertIn(case["expect"], ("accept", "refuse"))
+            accepted = re.search(patterns[name], case["value"]) is not None
+            if accepted != (case["expect"] == "accept"):
+                wrong.append(f"{name} {case['value']!r}: expected {case['expect']}")
+        self.assertEqual([], wrong)
+        self.assertEqual(backup.ULID_PATTERN, patterns["journal:ulid"])
+        self.assertEqual(backup.COPY_ID_PATTERN, patterns["BackupCopyId"])
+
+    def test_the_agents_own_copies_judge_the_hostile_values_the_same_way(self):
+        # The patterns the agent carries, matched the way the agent matches them (the whole value).
+        # The agent's keys are the schema's name, or a property of BoxConfig by its path.
+        carried = {("BoxConfig." + name if "." in name else name): name for name in config.PATTERNS}
+        seen = set()
+        wrong = []
+        for case in self.hostile_cases():
+            key = carried.get(case["schema"])
+            if key is None:
+                continue
+            seen.add(key)
+            accepted = re.fullmatch(config.PATTERNS[key], case["value"]) is not None
+            if accepted != (case["expect"] == "accept"):
+                wrong.append(f"{key} {case['value']!r}: expected {case['expect']}")
+        self.assertEqual([], wrong)
+        self.assertEqual(sorted(config.PATTERNS), sorted(seen))
+
+    def test_no_pattern_the_agent_carries_ends_in_a_bare_dollar(self):
+        for name, pattern in config.PATTERNS.items():
+            self.assertTrue(pattern.endswith(r"(?![\s\S])"), name)
+        for pattern in (backup.ULID_PATTERN, backup.COPY_ID_PATTERN, update.SHA256_PATTERN):
+            self.assertTrue(pattern.endswith(r"(?![\s\S])"), pattern)
+
     def test_the_led_words_are_the_contracts(self):
         yaml = self.read_contract()
         match = re.search(r"\n        led:\n(?:          .*\n)*?          enum: \[([a-z_, ]+)\]\n", yaml)

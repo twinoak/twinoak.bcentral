@@ -265,6 +265,33 @@ public sealed class SignedEntriesTests : IClassFixture<HubFixture>
         var audit = await HubClient.Json(await admin.Get("/admin/audit?limit=50"));
         Assert.Contains(audit["rows"]!.AsArray(), r => Fields.String((JsonObject)r!, "event") == AuditEvents.EntryRejected && Fields.String((JsonObject)r!, "deviceId") == laptop.DeviceId && Fields.String((JsonObject)r!, "detail") == RejectReasons.KeyRotated + " " + Fields.String(day8, "id"));
 
+        // P5-17: `known` before the signature. The day-6 note is in the store; the client that
+        // pushes it again on day 8 — its outbox replayed after a restore, say — is answered
+        // `known`, not key_rotated: nothing about an entry the hub holds is judged again.
+        var rowsBefore = audit["rows"]!.AsArray().Count(r => Fields.String((JsonObject)r!, "event") == AuditEvents.EntryRejected);
+        var replay = await again.Push(Fixtures.Envelope(laptop.DeviceId!, [], [], [day6]));
+        Assert.Equal(0, replay["accepted"]!.GetValue<long>());
+        Assert.Equal(1, replay["known"]!.GetValue<long>());
+        Assert.Empty(replay["rejected"]!.AsArray());
+        // The same id with other content is not the entry the hub holds: it is judged — the old
+        // signature over a changed text is bad_signature, a fresh one by the old key key_rotated
+        // — and the held entry stands.
+        var altered = Fields.Clone(day6);
+        altered["text"] = "the same id, another text";
+        var resigned = Fields.Clone(altered);
+        resigned.Remove("signature");
+        resigned["signature"] = laptop.Sign(resigned);
+        foreach (var (candidate, reason) in new[] { (altered, RejectReasons.BadSignature), (resigned, RejectReasons.KeyRotated) })
+        {
+            var judged = await again.Push(Fixtures.Envelope(laptop.DeviceId!, [], [], [candidate]));
+            Assert.Equal(0, judged["known"]!.GetValue<long>());
+            Assert.Equal(reason, Fields.String((JsonObject)Assert.Single(judged["rejected"]!.AsArray())!, "reason"));
+        }
+        Assert.Equal("written offline before the key moved", Fields.String(own.Store.Entry(own.HomeAssociationId, Fields.RequireString(day6, "id"))!, "text"));
+        // The replay left no audit row; the two judged entries left one each.
+        audit = await HubClient.Json(await admin.Get("/admin/audit?limit=50"));
+        Assert.Equal(rowsBefore + 2, audit["rows"]!.AsArray().Count(r => Fields.String((JsonObject)r!, "event") == AuditEvents.EntryRejected));
+
         // validUntil is an ingest rule, not a verification rule: everything the old key signed
         // and the hub took — the walkthrough, the day-6 note — verifies on day 8 and for ever.
         var devices = own.Store.AllDevices(own.HomeAssociationId);

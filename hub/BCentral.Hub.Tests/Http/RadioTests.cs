@@ -1133,19 +1133,41 @@ public sealed class RadioTests
     }
 
     // P5-06: what the firmware says about its fix reaches /radio/state and the agent's file as a
-    // boolean — here "no fix since start", so false in both, in the contract's shape.
-    [Fact]
-    public async Task The_firmware_s_word_on_the_GNSS_fix_is_in_the_state_and_in_the_agent_s_file()
+    // boolean — "no fix", so false in both, in the contract's shape — and (P5-17) with the reason:
+    // the receiver searching, the receiver not running, no receiver at all. The box status
+    // carries the same reason in its time block, put there by the hub.
+    [Theory]
+    [InlineData("searching", GnssFixReasons.Searching)]
+    [InlineData("off", GnssFixReasons.ReceiverOff)]
+    [InlineData("absent", GnssFixReasons.NoReceiver)]
+    public async Task The_firmware_s_word_on_the_GNSS_fix_is_in_the_state_and_in_the_agent_s_file(string gnss, string reason)
     {
-        await using var rig = await RadioRig.StartAsync(script => script.SetGnss("never"));
+        await using var rig = await RadioRig.StartAsync(script => script.SetGnss(gnss));
         await Wait.Until(() => rig.Supervisor.State.CompanionClock is not null, "the clock to be read");
         var companionClock = (JsonObject)(await rig.State())["companionClock"]!;
         Assert.False(companionClock["gnssFix"]!.GetValue<bool>());
-        Assert.Null(rig.Hub.Services.GetRequiredService<OpenApiContract>().Check("CompanionClock", companionClock));
+        Assert.Equal(reason, Fields.String(companionClock, "gnssFixReason"));
+        var contract = rig.Hub.Services.GetRequiredService<OpenApiContract>();
+        Assert.Null(contract.Check("CompanionClock", companionClock));
         var files = rig.Hub.Services.GetRequiredService<BoxFiles>();
         await Wait.Until(() => files.Exists(files.CompanionClock), "the companion clock file for the agent");
         Assert.False(files.ReadJson(files.CompanionClock)!["gnssFix"]!.GetValue<bool>());
-        Assert.Contains("gps fix", rig.Script.CliLines);
+        Assert.Equal(reason, Fields.String(files.ReadJson(files.CompanionClock)!, "gnssFixReason"));
+        // The hub asks and changes nothing: no `gps on`, no other CLI line (4.11).
+        Assert.All(rig.Script.CliLines, line => Assert.Equal("gps fix", line));
+        Assert.NotEmpty(rig.Script.CliLines);
+
+        // The agent's status with a time block (the agent copies gnssFix; the reason is the hub's).
+        files.WriteJson(files.Status, new JsonObject
+        {
+            ["mode"] = "operational",
+            ["at"] = Timestamps.Wire(rig.Hub.Clock.Now),
+            ["presence"] = new JsonObject { ["open"] = false, ["until"] = null },
+            ["time"] = new JsonObject { ["source"] = "rtc", ["gnssFix"] = false },
+        });
+        var status = await HubClient.Json(await rig.Admin.Get("/box/status"));
+        Assert.Equal(reason, Fields.String((JsonObject)status["time"]!, "gnssFixReason"));
+        Assert.Null(contract.Check("BoxStatus", status));
     }
 
     [Fact]
@@ -1173,6 +1195,7 @@ public sealed class RadioTests
         // One shape for the fix (P5-02): true, false, or null when the companion did not say.
         Assert.True(companionClock.ContainsKey("gnssFix"));
         Assert.Null(companionClock["gnssFix"]);
+        Assert.Equal(GnssFixReasons.NotReported, Fields.String(companionClock, "gnssFixReason"));
         // The offset is the companion's second at its middle against the moment of the reading,
         // however long the hub took to start (sampledAt is cut to the millisecond).
         Assert.True(Timestamps.TryParse(Fields.RequireString(companionClock, "sampledAt"), out var sampledAt));
@@ -1180,12 +1203,14 @@ public sealed class RadioTests
         Assert.InRange(companionClock["offsetMs"]!.GetValue<double>(), offset - 2, offset + 2);
         var files = rig.Hub.Services.GetRequiredService<BoxFiles>();
         await Wait.Until(() => files.Exists(files.CompanionClock), "the companion clock file for the agent");
-        // The agent's file is the same reading; it keeps the agent's word for "did not say"
-        // until the agent reads null (P5-05).
+        // The agent's file is the same reading, the same object: `"gnssFix": null` for "did not
+        // say" (P5-17; the word that stood there is gone from the hub).
         var forAgent = files.ReadJson(files.CompanionClock)!;
-        Assert.Equal("unknown", Fields.String(forAgent, "gnssFix"));
-        forAgent["gnssFix"] = null;
+        Assert.True(forAgent.ContainsKey("gnssFix"));
+        Assert.Null(forAgent["gnssFix"]);
+        Assert.Equal(GnssFixReasons.NotReported, Fields.String(forAgent, "gnssFixReason"));
         Assert.Equal(companionClock.ToJsonString(), forAgent.ToJsonString());
+        Assert.DoesNotContain("unknown", File.ReadAllText(files.CompanionClock), StringComparison.Ordinal);
         Assert.Null(rig.Hub.Services.GetRequiredService<OpenApiContract>().Check("CompanionClock", companionClock));
         Assert.Equal(new[] { 2, 2, 200 }, new[] { state["contacts"]!["known"]!.GetValue<int>(), state["contacts"]!["registered"]!.GetValue<int>(), state["contacts"]!["max"]!.GetValue<int>() });
         var queue = (JsonObject)state["queue"]!;

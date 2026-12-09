@@ -75,12 +75,16 @@ export interface QueueState {
 }
 
 // The hub's latest reading of the companion's clock (P4-15): companion minus hub in ms, the
-// companion's second at its middle; gnssFix is the word "unknown" while the firmware reports none.
+// companion's second at its middle; gnssFix is null while the firmware reports none (P5-02), and
+// gnssFixReason says why it is what it is (P5-17).
+export type GnssFixReason = "fix" | "searching" | "receiver_off" | "no_receiver" | "not_reported";
+
 export interface CompanionClock {
   epochSeconds: number;
   sampledAt: string;
   offsetMs: number;
-  gnssFix: boolean | "unknown";
+  gnssFix: boolean | null;
+  gnssFixReason: GnssFixReason;
 }
 
 export interface RadioState {

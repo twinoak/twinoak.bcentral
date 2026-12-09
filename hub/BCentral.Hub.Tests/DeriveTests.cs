@@ -175,6 +175,51 @@ public sealed class DeriveTests
         Assert.Equal(Statuses.Pending, two[0].Items[0].Status);
     }
 
+    // P5-17 (open-questions 4.6): one undelivered rule. contract/fixtures/undelivered.json is
+    // read by this test and by the app's (store/undeliveredFixture.test.ts); both must derive
+    // the list the fixture states — a given-up message that was then sent another way has left it.
+    [Fact]
+    public void The_shared_fixture_gives_the_list_it_states_and_a_handed_over_message_has_left_it()
+    {
+        var fixture = Fields.ParseObject(File.ReadAllText(Path.Combine(Fixtures.ContractDirectory, "fixtures", "undelivered.json")));
+        var journal = (JsonObject)fixture["journal"]!;
+        Assert.Null(Fixtures.Validator.Check(BCentral.Hub.Core.Validation.SchemaShape.Envelope, journal));
+        var reasons = (JsonObject)fixture["handoffReasons"]!;
+        Assert.Equal(Handoff.Courier, Fields.String(reasons, Transports.Courier));
+        Assert.Equal(Handoff.Phone, Fields.String(reasons, Transports.Phone));
+        Assert.Equal(Handoff.Verbal, Fields.String(reasons, Transports.Verbal));
+        Assert.Equal(3, reasons.Count);
+
+        var entries = Entry.From(journal["entries"]!.AsArray().Select(node => (JsonObject)node!).ToList());
+        var derived = new JsonArray(Undelivered.UndeliveredFor(entries).Select(group => (JsonNode)new JsonObject
+        {
+            ["counterpartyId"] = group.CounterpartyId,
+            ["items"] = new JsonArray(group.Items.Select(item => (JsonNode)new JsonObject
+            {
+                ["messageId"] = item.Message.Id,
+                ["text"] = item.Text,
+                ["status"] = item.Status,
+                ["givenUp"] = item.GivenUp,
+            }).ToArray()),
+        }).ToArray());
+        Assert.Equal(Fields.Serialize(fixture["undelivered"]!), Fields.Serialize(derived));
+
+        // The handed-over messages are still given up in the journal: they left the list, not the chain.
+        var handedOver = fixture["handedOver"]!.AsArray().Select(node => node!.GetValue<string>()).ToList();
+        Assert.NotEmpty(handedOver);
+        foreach (var id in handedOver)
+        {
+            var message = entries.First(entry => entry.Id == id);
+            Assert.Equal(Statuses.GivenUp, StatusChain.StatusOf(entries, message));
+            Assert.True(Handoff.IsHandedOver(entries, message));
+        }
+        // Whatever order the entries are read in.
+        var reversed = entries.Reverse().ToList();
+        Assert.Equal(
+            Undelivered.UndeliveredFor(entries).SelectMany(group => group.Items).Select(item => item.Message.Id),
+            Undelivered.UndeliveredFor(reversed).SelectMany(group => group.Items).Select(item => item.Message.Id));
+    }
+
     [Fact]
     public void Status_follows_the_chain_whatever_the_order_read_and_delivered_is_the_end()
     {

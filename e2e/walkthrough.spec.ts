@@ -389,6 +389,63 @@ test("7. the fake drops the companion link: both chips disconnected; it returns:
   );
 });
 
+// The GNSS fix and the reason behind it (P5-06, P5-17), read off the box hub's own API: the fake
+// firmware reports a fix, then a receiver that is searching. The hub reads the firmware's
+// protocol version when it connects, so each change of the fake is followed by a dropped link;
+// a fix is `true` only at the second reading that sees it (the firmware's settle time), which
+// is the hub's next minute.
+test("7a. the companion's GNSS: a fix reads true with the reason fix; a searching receiver reads false, searching", async () => {
+  test.setTimeout(300_000);
+  type Clock = { gnssFix: boolean | null; gnssFixReason: string } | null;
+  const companionClock = () =>
+    a.evaluate(async () => {
+      const response = await fetch("/radio/state", { credentials: "include" });
+      const state = (await response.json()) as { companionClock: unknown };
+      return state.companionClock;
+    }) as Promise<Clock>;
+  const relink = async (gnss: string) => {
+    const said = await fake(`gnss ${gnss}`);
+    expect(said[0]).toMatch(/^gnss: /);
+    await fake("drop");
+    // The link is back when the hub has read the clock on it: a new sampledAt.
+    await expectRadio(a, "connected", 90_000);
+  };
+
+  // Before: this fake says nothing about a fix (protocol 7), and the hub says so.
+  await expect.poll(companionClock, { timeout: 30_000 }).toMatchObject({
+    gnssFix: null,
+    gnssFixReason: "not_reported",
+  });
+
+  await relink("fix");
+  const asked = Date.now();
+  // Reported, not yet settled: the reason is there at the first reading.
+  await expect
+    .poll(async () => (await companionClock())?.gnssFixReason, { timeout: 60_000 })
+    .toBe("fix");
+  await expect.poll(companionClock, { timeout: 150_000, intervals: [2_000] }).toMatchObject({
+    gnssFix: true,
+    gnssFixReason: "fix",
+  });
+  const settled = Date.now() - asked;
+
+  await relink("searching");
+  await expect.poll(companionClock, { timeout: 90_000 }).toMatchObject({
+    gnssFix: false,
+    gnssFixReason: "searching",
+  });
+
+  // Back to the firmware the rest of the walkthrough runs against.
+  await relink("unknown");
+  await expect.poll(companionClock, { timeout: 90_000 }).toMatchObject({
+    gnssFix: null,
+    gnssFixReason: "not_reported",
+  });
+  await expectRadio(b, "connected", 90_000);
+  await expectRadio(d, "connected", 90_000);
+  timings.push(`step 7a: gnssFix was true ${settled} ms after the fake began to report a fix`);
+});
+
 // The rules of P5-03: a given-up radio message that went by courier instead is no longer
 // undelivered anywhere, and closing a point releases the contact on it.
 test("7b. a message given up while the radio is away goes by courier: off both lists; closing its point releases Peter", async () => {

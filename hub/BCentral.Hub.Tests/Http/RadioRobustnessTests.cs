@@ -251,6 +251,9 @@ public sealed class RadioRobustnessTests
     {
         await using var rig = await RadioRig.StartAsync();
         var stranger = RadioRig.Key(0x7c);
+        // Connected is published before the connect's contact list is in (P5-17: the count was
+        // asserted at once and read 0 in one run of twelve in the 2-CPU container).
+        await Wait.Until(() => rig.Supervisor.State.Contacts.Count == 2 && rig.Radio.Contacts.Loaded is not null, "the connect's contact list");
         var readsBefore = rig.Script.Commands.Count(code => code == Cmd.GetContacts);
         Assert.Equal(2, (await HubClient.JsonArray(await rig.Admin.Get("/radio/contacts"))).Count);
 

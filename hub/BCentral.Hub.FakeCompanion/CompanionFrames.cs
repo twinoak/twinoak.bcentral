@@ -173,6 +173,10 @@ public static class CompanionFrames
     public const string GnssFixNow = "> Fix (7 sat): 55.676098, 12.568337";
     public const string GnssFixEarlier = "> Fix 12m ago (6 sat): 55.676098, 12.568337";
     public const string GnssFixEarlierSearching = "> Fix 3h ago (5 sat), acq 45s: 55.676098, 12.568337";
+    // The same two lines as the firmware's docs/companion_cli.md spells them ("> Last fix <age>
+    // ago (n sat)[, acq <time>]: <lat>, <lon>"); the hub reads both spellings (P5-17).
+    public const string GnssLastFix = "> Last fix 12m ago (6 sat): 55.676098, 12.568337";
+    public const string GnssLastFixSearching = "> Last fix 3h ago (5 sat), acq 45s: 55.676098, 12.568337";
     public const string GnssNoFix = "> No fix";
     public const string GnssNoFixSearching = "> No fix, acq 12m";
     public const string GnssNoReceiver = "Error, gps provider not found";

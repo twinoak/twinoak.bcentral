@@ -453,6 +453,12 @@ public static class AuthRoutes
         var capped = invitations.CappedForSeconds(session!.AssociationId, session.DeviceId);
         if (capped is not null)
         {
+            // One row when the pause begins, with the device that hit the cap (P5-17); the
+            // refusals that follow in the same pause add nothing to the audit.
+            if (invitations.CapPauseBegins(session.DeviceId, capped.Value))
+            {
+                audit.Write(context, session.AssociationId, AuditEvents.InvitationsPaused, session.DeviceId, role: session.Role, detail: AuditEvents.OpenCodesAtTheCap);
+            }
             return Errors.TooMany(ErrorCodes.InvitationsPaused, "Too many open invitation codes; use one, or wait for one to expire.", capped.Value);
         }
         var (code, expiresAt) = invitations.MintStaff(session.AssociationId, session.DeviceId, forDeviceId);

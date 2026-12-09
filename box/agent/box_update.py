@@ -78,7 +78,7 @@ REASON_CODES = ("schema_older", "min_from_version", "manifest_invalid")
 # test_box_update.py reads the YAML and asserts they are equal.
 REPOSITORY_PATTERN = r"^[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9._-]{1,100}(?![\s\S])"
 TAG_PATTERN = r"^v(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})(-[0-9A-Za-z]+(\.[0-9A-Za-z]+){0,7})?(?![\s\S])"
-SHA256_PATTERN = r"^[0-9a-f]{64}$"
+SHA256_PATTERN = r"^[0-9a-f]{64}(?![\s\S])"
 PARTS = ("boot", "root")
 
 

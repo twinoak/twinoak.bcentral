@@ -156,9 +156,9 @@ public sealed class CompanionScript
         }
     }
 
-    // The GNSS receiver by a word (the console app's `gnss` command): fix | earlier | never |
-    // absent, each the firmware's reply line and protocol 14; `unknown` is a firmware that
-    // reports nothing (protocol 7 again). False for any other word.
+    // The GNSS receiver by a word (the console app's `gnss` command): fix | earlier | last |
+    // searching | off | absent, each the firmware's reply line and protocol 14; `unknown` is a
+    // firmware that reports nothing (protocol 7 again). False for any other word.
     public bool SetGnss(string word)
     {
         string? line;
@@ -170,8 +170,14 @@ public sealed class CompanionScript
             case "earlier":
                 line = CompanionFrames.GnssFixEarlier;
                 break;
-            case "never":
+            case "last":
+                line = CompanionFrames.GnssLastFixSearching;
+                break;
+            case "searching":
                 line = CompanionFrames.GnssNoFixSearching;
+                break;
+            case "off":
+                line = CompanionFrames.GnssNoFix;
                 break;
             case "absent":
                 line = CompanionFrames.GnssNoReceiver;
