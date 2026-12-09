@@ -1,0 +1,35 @@
+﻿# P5-15 attempt 1 - exit 0 - 31 min - model default - session a1da4321-2e3c-473b-84f7-1c907b52c153 - turns 311 - cost USD 22.886291000000003 - models used: claude-fable-5-2
+
+P5-15 is built and committed as `ccd9f18` on `task/P5-15-association-id-with-the-pairing`; it is not merged and not pushed. The tree is clean and no container of this task is running (`meshmaster-db-1` was already up and is not mine).
+
+## Verify
+
+| Command | Result |
+| --- | --- |
+| `dotnet format --verify-no-changes && dotnet build -warnaserror && dotnet test` | clean, 0 warnings, 427 passed |
+| `npm run check && npm run test` (app) | 0 errors, 803 tests passed |
+| `box/check.sh` | all passed, exit 0 |
+| `npm run e2e` | 25 passed in 3.2 min |
+
+The first e2e run failed in the new step 1a on my own test helper (node does not resolve `*.localhost`). I changed the helper to read from the page and the second run is the one counted.
+
+## What it does now
+
+- **Pairing:** a box that holds no journal entry, incident or register row takes the internet hub's association id in `POST /peers/pair`, in one transaction, before the code is spent. A box that holds any of the three answers 409 `association_mismatch` with both ids, and the code stays unspent.
+- **No restart:** the running hub reads the id from one holder. Devices let in before the pairing keep their ids, keys and sessions.
+- **Client:** a browser that sees the same hub under another association id drops what it cached about that hub and reads it again. What it wrote before and never pushed stays on the device and in its export.
+- **Portal:** the Hubs card says "Par, f├©r boksen tages i brug" and shows both ids with "will join" or "cannot" before Pair, in Danish and English.
+- **Docs:** `docs/manual-acceptance.md` section 4 no longer tells anyone to edit `hub.env` for a fresh box.
+
+The report at `tasks/phase-5/reports/P5-15.md` lists the re-keyed tables and the dump comparison of the three refusing cases (byte-identical before and after in each).
+
+## Things I decided that you should look at
+
+- **A new route, `POST /peers/pair/preview`.** The task's contract list did not name it. The card has to show the ids before Pair, and the browser cannot read the internet hub's identity itself, so the box does it.
+- **The e2e walkthrough pairs at step 1a instead of step 10.** A box with a journal can no longer be paired with a hub of another id. Two later steps changed with it: step 6 stops both hub containers, and in step 12c the wall reads as logged out, not offline.
+- **How unpushed objects are refused.** Entries and incidents carry no association id, so the client withholds the incidents and register entries it holds when it notices the change, and the hub then refuses their entries as `unknown_incident`. An incident written offline after the pairing, on a device that has not met the box since, is withheld too; that is an open question in the report.
+- **Passwords after an adoption.** The existing "newest wins" rule means a fresh box's wizard passwords can replace the internet hub's when it pairs. I left it as it was and listed it under Follow-ups.
+
+The manual checks (five `[P5-15]` lines and one conditional in section 4) are listed as pending under Open questions.
+
+## stderr
