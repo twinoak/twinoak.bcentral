@@ -29,3 +29,4 @@
 - 2026-12-09 20:10 run finished: ok 23, failed 0 [], skipped 0 []
 - 2026-12-09 20:33 run started: phase 5, 26 task file(s), retries 1, keep going, push after every outcome
 - 2026-12-09 21:22 P5-23 OK (merged task/P5-23-the-app-under-the-real-csp (default model), 49 min)
+- 2026-12-09 22:17 P5-24 OK (merged task/P5-24-defects-from-the-second-round (default model), 55 min)

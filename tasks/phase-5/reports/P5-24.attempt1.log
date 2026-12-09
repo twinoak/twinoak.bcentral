@@ -1,0 +1,31 @@
+﻿# P5-24 attempt 1 - exit 0 - 55 min - model default - session f842ff31-f4aa-4cb6-acce-7dec1c69c77e - turns 358 - cost USD 19.307165599999998 - models used: claude-fable-5-2
+
+P5-24 is built and committed as `3d5811b` on `task/P5-24-defects-from-the-second-round`; nothing is merged or pushed, the tree is clean, and no container of mine is left running.
+
+**Cause of the "early" row:** no row was written early. `AppendAudit` gave each audit row a random ULID (`hub/BCentral.Hub.Core/Store/SqliteStore.Auth.cs:694`) while the log is read `ORDER BY id DESC` (`hub/BCentral.Hub.Core/Store/Sql.cs:287`). Two rows written in the same millisecond came out in either order, so the test read the started row where it expected the ending row with its reason. Audit ids now ascend, and the hub writes an update's rows only from a whole record, once.
+
+**The 200 runs:** 0 failed, 1216 s wall, in a Docker container limited with `--cpus 2 --cpuset-cpus 0,1` and `/tmp` on tmpfs. The tmpfs is what made the fault show: before the fix the same loop failed 23 of 30 runs, while without tmpfs it passed 40 of 40.
+
+**Verify, on the final tree:**
+
+| Command | Result |
+| --- | --- |
+| `dotnet format --verify-no-changes`, `dotnet build -warnaserror` | clean, 0 warnings |
+| `dotnet test` | 446 passed |
+| `npm run check`, `npm run test` (app) | 0 errors; 875 passed |
+| `box/check.sh` | all passed (303 agent tests) |
+| `npm run e2e` | 46 passed |
+
+The e2e run and the 200-run loop ran in the background with a foreground wait, because each exceeds the 10-minute foreground limit.
+
+All seven scope items are done. Points where I chose or deviated:
+
+- **No audit page exists in the app**, so "the audit page's two languages" had nothing to change; it is a follow-up in the report.
+- **Old-box watch:** it requires both the manifest's BSSID and this box's SSID, so the old box after a factory reset raises nothing. Copies written before this task carry no BSSID and are therefore not watched for; the status says so.
+- **Refused entries:** one refused list serves all hubs, and a row does not say which hub refused.
+- **Id-less refusals:** an entry refused without an id is still offered and counted every round, as before, because it cannot be told apart.
+- **`docs/open-questions.md`:** I marked rows 4.29, 4.30 and 4.31 as ended, which the task did not ask for explicitly.
+
+Nothing was tried on a real box; the old-box watch and `provision.sh` on a live box are covered by fixtures and stand-ins only. The report is `tasks/phase-5/reports/P5-24.md`.
+
+## stderr
