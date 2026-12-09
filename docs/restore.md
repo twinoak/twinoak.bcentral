@@ -95,10 +95,13 @@ The spare is the association's box now; the dead one is a stranger with a revoke
   box and switch it off.
 - The same chip shows when the old box is merely **switched on beside the spare**, with no
   internet connection at all (P5-19): for 14 days after a takeover the spare listens on its
-  second wifi adapter every five minutes for an access point that has its own network name
-  and is not its own. The box status page then names the time and that access point's address
-  (BSSID). It needs the second adapter to be free to scan; a spare without it, or an old box
-  switched on after the 14 days, is not seen this way.
+  second wifi adapter every five minutes for the old box's access point: the address (BSSID)
+  the copy carries in its `manifest.json`, sending the box's network name. A neighbour's
+  network that merely has the same name raises nothing (P5-24). The box status page then names
+  the time and that access point's address. It needs the second adapter to be free to scan; a
+  spare without it, an old box switched on after the 14 days, or a copy made before the
+  manifest carried the address (the status page says "Old box watched for on the wifi: no") is
+  not seen this way.
 
 ## Afterwards
 

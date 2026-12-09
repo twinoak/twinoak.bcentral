@@ -1814,8 +1814,9 @@ paths:
         does not is rebooted back, and the old version reports it. Progress and the outcome are
         `BoxStatus.update` (the `box` event) and `BoxUpdates.last`; a failure carries its
         `UpdateReasonCode` beside the agent's sentence. The update is in the audit log (P5-19):
-        `box_update_started` with the admin's device, then `box_update_committed` or
-        `box_update_rolled_back`.
+        `box_update_started` with the admin's device, then one of `box_update_committed`,
+        `box_update_rolled_back` (the trial boot was undone) and `box_update_failed` (the update
+        never reached the trial boot, P5-24).
 
         Admin role, the caller's home association. Refusals, in the order they are checked:
         404 `not_found` (no list yet, or the tag is not in it); 409 `update_running`; 409
@@ -2700,6 +2701,7 @@ components:
             - box_update_started
             - box_update_committed
             - box_update_rolled_back
+            - box_update_failed
         deviceId:
           $ref: "#/components/schemas/Ulid"
         voucherDeviceId:
@@ -2710,7 +2712,7 @@ components:
           type: string
         detail:
           type: string
-          description: The reason code of a failure, the peer's hubId, `for device <id>` on an invitation minted for a device, `on by cli` / `off by cli` on `signatures_changed` (P5-10), `from <old id> to <new id>` on `association_adopted` (P5-15 — the box took its internet hub's association id at pairing; the row's device is the admin who paired, absent from the wizard), `from <version> to <version>` on `box_update_started` (the row's device is the admin who asked) and `box_update_committed`, `<UpdateReasonCode>, from <version> to <version>` on `box_update_rolled_back` (P5-19 — a box's own update, written once per update from the agent's record of it, by the hub that is running when the record shows it, so the committed or rolled-back row is written by the slot that came up; `rolled_back` is every update that began and was not kept, a refused download as much as a trial that did not come up; no journal entry is written), …; never a secret.
+          description: The reason code of a failure, the peer's hubId, `for device <id>` on an invitation minted for a device, `on by cli` / `off by cli` on `signatures_changed` (P5-10), `from <old id> to <new id>` on `association_adopted` (P5-15 — the box took its internet hub's association id at pairing; the row's device is the admin who paired, absent from the wizard), `from <version> to <version>` on `box_update_started` (the row's device is the admin who asked) and `box_update_committed`, `<UpdateReasonCode>, from <version> to <version>` on `box_update_rolled_back` and `box_update_failed` (P5-19 — a box's own update, written once per update from the agent's record of it, by the hub that is running when the record shows it, so the row that ends an update is written by the slot that came up; since P5-24 `box_update_rolled_back` is only a trial boot that was undone, and an update that never reached the trial boot — refused at a step, a failed download, a bad signature, no room, cut off — is `box_update_failed`; the row of an end is written only from a record that carries the end's time and, for these two, its reason code; no journal entry is written), …; never a secret. Rows are listed by `id`, newest first, and an id is above every id the association's log already holds, so rows stand in the order they were written however close together that was (P5-24).
       required: [id, at, event]
       additionalProperties: false
 
@@ -3951,7 +3953,11 @@ components:
             companion clock reading (`RadioState.companionClock`; null when there is none) —
             `gnssFix` is the firmware's own word on its GNSS fix since P5-06, see `CompanionClock` —
             `gnssFedAt` is when the agent last handed a reading to chrony, `gnssOffsetMs` the
-            GNSS reference clock's last sample offset as `chronyc sources` reports it.
+            GNSS reference clock's last sample offset as chrony measured it.
+            **One sign for both offsets (P5-24):** `companionOffsetSeconds` and `gnssOffsetMs`
+            are positive when the other clock, the companion's, is ahead of the box's, and
+            negative when it is behind. `chronyc sources` prints the opposite sign; the agent
+            turns it.
           properties:
             source:
               type: string
@@ -3969,11 +3975,13 @@ components:
               description: "`CompanionClock.gnssFixReason` (P5-17), put into the block by the hub from its latest reading when it answers `GET /box/status` or sends the `box` event — the agent's own file does not carry it; `null` when there is no reading (no radio connected)."
             companionOffsetSeconds:
               type: ["number", "null"]
+              description: "The companion's clock against the box's at the hub's latest reading (`CompanionClock.offsetMs`, in seconds). Positive when the companion's clock is ahead of the box's, negative when it is behind (P5-24); null without a reading."
             gnssFedAt:
               type: ["string", "null"]
               format: date-time
             gnssOffsetMs:
               type: ["number", "null"]
+              description: "The same fact as chrony measured it, the last sample offset of the GNSS reference clock, in milliseconds. Positive when the companion's clock is ahead of the box's, negative when it is behind, the sign of `companionOffsetSeconds` and the opposite of what `chronyc sources` prints (P5-24); null when chrony lists no GNSS source."
             at:
               type: string
               format: date-time
@@ -4613,8 +4621,15 @@ components:
         days. `takeover` is there on a spare box while it takes over from a copy, and stays on
         the box that did: `oldBoxSeenAt` and `oldBoxBssid` are set when, within 14 days of the
         takeover, the agent's scan on the uplink's wifi adapter (every five minutes, with or
-        without an uplink) found an access point that sends this box's own network name and is
-        not its own — the box it replaced, switched on again (P5-19). The hub carries both into
+        without an uplink) found the old box's access point sending this box's own network name
+        — the box it replaced, switched on again (P5-19). The old box is known by its
+        access point's address (P5-24), which every copy's unencrypted `manifest.json` carries
+        as `apBssid` (a `Bssid`, or null when the box had no adapter to read it from) and the
+        takeover keeps. The network name alone raises nothing, since a neighbour's network may
+        share it, and neither does the address under another name, which is the old box after
+        its factory reset. `oldBoxWatched` is false when the copy carried no address, or carried
+        this box's own (the old box's adapter was moved into this one); such an old box is not
+        watched for on the wifi and is seen by its entries only. The hub carries all three into
         `BoxStatus.takeover`.
       properties:
         stick:
@@ -4668,6 +4683,9 @@ components:
               oneOf:
                 - $ref: "#/components/schemas/Bssid"
                 - type: "null"
+            oldBoxWatched:
+              type: boolean
+              description: Whether the agent can know the old box on the wifi (P5-24), true when the copy's manifest carried the address of the old box's access point and it is not this box's own.
           required: [state, copy, message]
           additionalProperties: false
         at:
@@ -4687,7 +4705,9 @@ components:
         wrote after the takeover reached this hub, or (P5-19) the agent saw the old box's access
         point on the wifi — `oldBoxBssid` is then its address — whichever came first: the old
         box is still running and must be factory-reset before it is used again. The wifi
-        sighting needs no uplink and no entry.
+        sighting needs no uplink and no entry. It is raised only for the address the copy's
+        manifest carried (P5-24), never for the network name alone; `oldBoxWatched` says whether
+        there is such an address to watch for.
       properties:
         at:
           type: ["string", "null"]
@@ -4707,6 +4727,9 @@ components:
             - $ref: "#/components/schemas/Bssid"
             - type: "null"
           description: The address of the old box's access point as the agent's scan saw it; null when the old box was seen by an entry only, or not at all.
+        oldBoxWatched:
+          type: boolean
+          description: "`BackupStatus.takeover.oldBoxWatched` as the agent reports it (P5-24); absent until the agent has. False means the copy named no access point for the old box, and the wifi is not watched for it."
       required: [at, backupAt, previousHubId, announced, oldBoxSeenAt]
       additionalProperties: false
 

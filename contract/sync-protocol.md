@@ -341,7 +341,10 @@ A **round** is what a client does on start, on every reconnect, and after every 
    above the hub's `maxSeq` for it (the summary said), plus every incident and register entry
    it has written since its last push. Read `accepted`, `known`, `rejected` and `stamped`; a
    rejection is shown to the operator and the entry stays local (it is never deleted — the
-   export has it); each incident and register entry named in `stamped` takes that `updatedAt`
+   export has it). A rejected entry is not offered again by itself and does not count as
+   waiting to be sent: the client keeps the list of what was rejected, with the time, in its
+   own database, and offers one entry once more when the operator asks for it (P5-24). Each
+   incident and register entry named in `stamped` takes that `updatedAt`
    on the client ("Incidents, the register and the devices" below).
 5. Open or keep `GET /events` from the summary's `eventSeq` (or the last event id seen), and
    apply what arrives as it arrives.
@@ -635,11 +638,17 @@ Rules that follow from the table:
   an older version on newer data.
   **An update is in the audit log (P5-19)**, not in the journal — the journal is the staff's
   communication. The agent keeps one record per update (its id, the tag, from and to version,
-  the admin's device as the hub named it in the request, `started` → `committed` or
-  `rolled_back` with the reason code) on `/data`, where both slots find it, and publishes it
-  beside the list (`update-record.json`, not served). The hub writes `box_update_started`,
-  then `box_update_committed` or `box_update_rolled_back`, each once per record id, whenever
-  the record shows it — so the row that ends an update is written by the slot that came up.
+  the admin's device as the hub named it in the request, `started` → `committed`, or
+  `rolled_back` or `failed` with the reason code) on `/data`, where both slots find it, and
+  publishes it beside the list (`update-record.json`, not served). The hub writes
+  `box_update_started`, then `box_update_committed`, `box_update_rolled_back` or
+  `box_update_failed`, each once per record id, whenever the record shows it — so the row that
+  ends an update is written by the slot that came up. `rolled_back` is a trial boot that was
+  undone; an update that never reached the trial boot (refused at a step, a failed download, a
+  bad signature, no room, cut off) is `failed` (P5-24). The record changes only as a whole file
+  renamed into place, an end with its time and its reason code in that one write, and the hub
+  writes a row only from a record that is whole: an end without them writes nothing until the
+  file changes. Audit rows stand in the order they were written, also within one millisecond.
 - **Backups and takeover (P5-12).** A box copies its data to a USB stick an admin has told it
   to use: the store, the journal export and the box's own configuration, each encrypted with
   `age` to the association's backup key, whose public half is `BoxConfig.backups.recipient`
@@ -676,8 +685,13 @@ Rules that follow from the table:
   the box was restored, whether every internet hub knows the successor (`announced`), and
   `oldBoxSeenAt` when an entry of the old box written after the takeover has arrived — the
   old box is running somewhere and must be switched off — or when the agent, which scans the
-  wifi every five minutes for 14 days after a takeover, saw an access point with the box's own
-  network name that is not its own (`oldBoxBssid`; P5-19): that needs no uplink.
+  wifi every five minutes for 14 days after a takeover, saw the old box's access point sending
+  the box's own network name (`oldBoxBssid`; P5-19): that needs no uplink. The old box is known
+  by its address (P5-24): a copy's `manifest.json` carries the address of the box's own access
+  point (`apBssid`), the takeover keeps it, and the watch raises `oldBoxSeenAt` for that address
+  only — the network name alone raises nothing, a neighbour's network may share it. A copy
+  whose manifest carries no address is not watched for, and the status says so
+  (`oldBoxWatched: false`).
 - Lost box: on the internet hub, `bcentral box revoke <short>` or `DELETE /admin/devices/{id}`
   of the box's hub device — the row with the box's own `hubId`, the one its entries carry —
   revokes it like any device — its sessions die, nothing it signs is accepted from that moment, the

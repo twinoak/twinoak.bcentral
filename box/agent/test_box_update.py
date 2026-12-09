@@ -826,7 +826,9 @@ class AgentSide(unittest.TestCase):
                                                                "at": parse.iso(NOW - 400), "failure": failure, "failedAt": parse.iso(NOW - 60)})
             self.updates.start()
             self.assertEqual(code, self.published()["last"]["reasonCode"], failure)
-            self.assertEqual(("rolled_back", code), (self.record()["state"], self.record()["reasonCode"]))
+            # The record's end carries a code always (P5-24): words that are nobody's code end it
+            # as a trial that did not come up.
+            self.assertEqual(("rolled_back", code or "trial_not_started"), (self.record()["state"], self.record()["reasonCode"]))
             self.assertIn(failure, self.published()["last"]["message"])
 
     def test_a_trial_that_was_kept_ends_the_record_committed_whoever_finds_it(self):
@@ -862,11 +864,42 @@ class AgentSide(unittest.TestCase):
         self.system.files[self.paths.progress] = json.dumps({"state": "writing", "tag": "v1.1.0", "progress": {"doneBytes": 5, "totalBytes": 10}, "message": None})
         self.updates.start()
         self.assertEqual("interrupted", self.published()["last"]["reasonCode"])
-        self.assertEqual(("rolled_back", "interrupted"), (self.record()["state"], self.record()["reasonCode"]))
+        # Cut off before any trial boot: failed, not rolled back (P5-24).
+        self.assertEqual(("failed", "interrupted"), (self.record()["state"], self.record()["reasonCode"]))
         # Another tag's outcome does not end this record; an ended record is not ended again.
         self.begun()
         self.updates.record("v1.2.0-rc.1", "1.0.0", "failed", "x", "download_failed")
         self.assertEqual("started", self.record()["state"])
+
+    def test_the_end_of_a_record_is_one_whole_write_with_its_reason(self):
+        # P5-24: the hub writes the audit row of an end once, from the record it reads. The end —
+        # state, time, reason code — is one write of the whole file (System.write_text renames it
+        # into place), to the record and then to the copy the hub reads; no write in between shows
+        # an end without its reason.
+        for state, code in (("failed", "download_failed"), ("rolled_back", "trial_hub_unhealthy"), ("committed", None)):
+            self.begun()
+            seen = []
+            written = self.system.write_text
+
+            def watching(path, text, mode, written=written, seen=seen):
+                written(path, text, mode)
+                if path in (self.paths.record, self.paths.record_published):
+                    seen.append((path, json.loads(text)))
+
+            self.system.write_text = watching
+            try:
+                self.updates.end_record("v1.1.0", state, code)
+            finally:
+                self.system.write_text = written
+            self.assertEqual([self.paths.record, self.paths.record_published], [path for path, _ in seen])
+            for _, doc in seen:
+                self.assertEqual((state, code, parse.iso(self.system.time)), (doc["state"], doc["reasonCode"], doc["endedAt"]))
+        # An end that is not kept names its reason, or it is not written at all.
+        for state, code in (("failed", None), ("rolled_back", None), ("rolled_back", "nobody's code"), ("started", None), ("done", "no_space")):
+            self.begun()
+            with self.assertRaises(ValueError):
+                self.updates.end_record("v1.1.0", state, code)
+            self.assertEqual(("started", None, None), (self.record()["state"], self.record()["reasonCode"], self.record()["endedAt"]))
         self.begun(state="committed", endedAt=parse.iso(NOW - 10))
         self.updates.record("v1.1.0", "1.0.0", "failed", "x", "download_failed")
         self.assertEqual(("committed", None), (self.record()["state"], self.record()["reasonCode"]))
@@ -1361,13 +1394,13 @@ class Install(unittest.TestCase):
         self.assertEqual([], self.ran("mount"))
         self.assertEqual([], self.ran("docker"))
 
-    def test_a_refused_step_ends_the_updates_record_rolled_back_and_a_reboot_leaves_it_started(self):
+    def test_a_refused_step_ends_the_updates_record_failed_and_a_reboot_leaves_it_started(self):
         request = "01JEFG00000000000000000REQ"
         self.box.begin_record(request, self.TAG, "1.1.0", None, NOW)
         self.system.free_bytes = 100 * 1024 * 1024
         self.assertEqual(1, self.install())
         record = self.box.read_record()
-        self.assertEqual((request, "rolled_back", "no_space"), (record["id"], record["state"], record["reasonCode"]))
+        self.assertEqual((request, "failed", "no_space"), (record["id"], record["state"], record["reasonCode"]))
         self.assertEqual(record, self.box.read_json(self.paths.record_published))
         # The next request: a new record; the install goes through and the trial is the commit unit's.
         self.system.free_bytes = 10 * 1024 * 1024 * 1024

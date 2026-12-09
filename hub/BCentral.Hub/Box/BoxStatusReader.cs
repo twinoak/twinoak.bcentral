@@ -85,6 +85,16 @@ public sealed class BoxStatusReader
                     takeover["oldBoxSeenAt"] ??= seen;
                     takeover["oldBoxBssid"] = address;
                 }
+                // Whether the agent has an address to know the old box by (P5-24): a yes or a
+                // no is carried; anything else is not passed on.
+                if (Fields.Boolean(restored, "oldBoxWatched") is { } watched)
+                {
+                    takeover["oldBoxWatched"] = watched;
+                }
+                else
+                {
+                    restored.Remove("oldBoxWatched");
+                }
             }
             status["takeover"] = takeover;
         }

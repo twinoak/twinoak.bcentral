@@ -155,6 +155,8 @@ export class FakeHub {
   readonly register = new Map<string, RegisterEntry>();
   // Register entries a test has this hub refuse (`invalid_schema`), by id (P5-16).
   readonly refuseRegister = new Set<string>();
+  // Entries a test has this hub refuse (`invalid_schema`), by id (P5-24).
+  readonly refuseEntries = new Set<string>();
   readonly invitations = new Map<string, FakeInvitation>();
   // The last journal verification this hub ran (P5-10): GET answers it, POST runs a new one.
   lastVerification: JournalVerification | null = null;
@@ -951,6 +953,10 @@ export class FakeHub {
       for (const entry of envelope.entries) {
         // The hub's order (P4-16): the device must be known, the signature must verify, then
         // the questions of who pushes.
+        if (this.refuseEntries.has(entry.id)) {
+          rejected.push({ id: entry.id, kind: "entry", reason: "invalid_schema" });
+          continue;
+        }
         const named = this.devices.get(entry.deviceId);
         if (named === undefined) {
           rejected.push({ id: entry.id, kind: "entry", reason: "unknown_device" });

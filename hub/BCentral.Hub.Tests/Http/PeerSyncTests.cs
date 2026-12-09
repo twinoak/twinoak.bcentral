@@ -284,9 +284,37 @@ public sealed class PeerSyncTests
         var running = await rig.BoxAdmin.Post($"/peers/{rig.PeerId}/sync-now");
         Assert.Equal(HttpStatusCode.Conflict, running.StatusCode);
         Assert.Equal(ErrorCodes.SyncRunning, await HubClient.Code(running));
+        // P5-24: `syncing` on the row is set and cleared under the lock that decides that 409.
+        // With the round held open both say so, at one moment and over HTTP …
+        var scheduler = rig.Box.Services.GetRequiredService<PeerSyncService>();
+        Assert.Equal((true, true), scheduler.State(rig.PeerId));
+        var listedWhileHeld = (await HubClient.JsonArray(await rig.BoxAdmin.Get("/peers"))).Single()!;
+        Assert.True(listedWhileHeld["syncing"]!.GetValue<bool>());
+        var heldAt = Fields.RequireString(rig.LastAttempt()!, "at");
+        // … and from the moment the row says "not syncing" a round is not refused as running:
+        // the row is watched from another thread while the round ends, and the first sync-now
+        // after it reads false is accepted (it was 409 for a moment before: the row was written
+        // first and the round let go of afterwards).
+        var never = true;
+        using var stop = new CancellationTokenSource();
+        var watcher = Task.Run(() =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                var (isRunning, syncing) = scheduler.State(rig.PeerId);
+                never &= !(isRunning && !syncing);
+            }
+        });
         gate.SetResult();
         rig.Box.PeerHook = null;
         await Wait.Until(() => !rig.PeerRow()["syncing"]!.GetValue<bool>(), "the held round to finish");
+        var afterIdle = await rig.BoxAdmin.Post($"/peers/{rig.PeerId}/sync-now");
+        Assert.Equal(HttpStatusCode.Accepted, afterIdle.StatusCode);
+        await rig.RoundAfter(heldAt, "the held round and the one asked for after it");
+        await Wait.Until(() => scheduler.State(rig.PeerId) == (false, false), "both to say the rounds are over");
+        stop.Cancel();
+        await watcher;
+        Assert.True(never, "a round was running while the row said not syncing");
 
         // The uplink goes: no call leaves the box, and sync-now says why.
         rig.Box.SetUplink(false);

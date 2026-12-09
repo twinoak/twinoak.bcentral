@@ -304,7 +304,9 @@ sudo reboot
   trap could not promise. The terminal is passed through, so Ctrl-C and apt's questions work as
   before; a second `box-apt` waits for the first. `sudo nft list chain inet bcentral apt` shows
   an empty chain at any other time, and `systemctl status box-apt.service` a run in progress. What apt installs is gone at the next
-  boot unless the overlay is off (above).
+  boot unless the overlay is off (above). `provision.sh` run again on a live, provisioned box
+  runs its own `apt-get update` and `install` the same way, through the `box-apt` beside it
+  (P5-24): it opens nothing itself and sets no trap.
 - **No swap**: `swapon --show` prints nothing on a box; the agent reports the same fact as
   `system.swapBytes` (0) in `status.json` and says one line in its log when it is not.
 - **The agent's settings** are in `/data/box/agent.env` (`BOX_POWER_OFF_PERCENT=10`, written once

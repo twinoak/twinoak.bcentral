@@ -22,10 +22,12 @@ import {
   type SyncRig,
 } from "../test-support/syncRig.ts";
 import { openTestStore, steppingClock } from "../test-support/testStore.ts";
+import { META_REFUSED } from "../store/db.ts";
 import type { Envelope } from "../store/types.ts";
 import { hubList } from "./hubs.ts";
 import { createHubRadio, RadioActionError } from "./radio.svelte.ts";
-import { createSyncClient } from "./syncClient.svelte.ts";
+import { loadRefused } from "./refused.ts";
+import { createSyncClient, type SyncNotice } from "./syncClient.svelte.ts";
 import { loadWatermarks } from "./watermarks.ts";
 
 const START = Date.parse("2026-10-28T19:00:00Z");
@@ -1037,6 +1039,7 @@ describe("the sync client", () => {
         reason: "invalid_schema",
         at: second.updatedAt,
         text: "Peter",
+        refusedAt: at(0),
       },
       {
         id: first.id,
@@ -1044,6 +1047,7 @@ describe("the sync client", () => {
         reason: "invalid_schema",
         at: first.updatedAt,
         text: "Hans",
+        refusedAt: at(0),
       },
     ]);
     expect(rig.sync.stats().rejected).toBe(2);
@@ -1068,5 +1072,189 @@ describe("the sync client", () => {
     expect(rig.box.register.get(first.id)?.label).toBe("Hans Jensen");
     expect(rig.sync.rejections().map((r) => r.text)).toEqual(["Peter"]);
     expect(rig.sync.stats().rejected).toBe(1);
+  });
+
+  describe("an entry the hub refused (P5-24)", () => {
+    const pushes = () => rig.box.requestsTo("/sync/entries");
+    const offered = (index: number) =>
+      (pushes()[index]!.body as Envelope).entries.map((entry) => entry.text);
+    const note = async (incidentId: string, text: string) =>
+      await rig.store.appendEntry({ incidentId, operator: "Thomas", type: "note", text });
+    const written = async () => {
+      rig.sync.localWrite();
+      await vi.advanceTimersByTimeAsync(300);
+      await rig.settle();
+    };
+    // A second page load: another client over the same database, the first one stopped.
+    const reload = async () => {
+      rig.sync.stop();
+      await rig.settle();
+      const notices: SyncNotice[] = [];
+      const next = createSyncClient({
+        store: async () => rig.store,
+        deviceId: rig.deviceId,
+        hubs: () => hubList(BOX, rig.auth.announcedHubs(), []),
+        client: rig.client,
+        ensureSession: rig.auth.ensureSession,
+        association: (origin) => rig.auth.me(origin)?.associationId ?? null,
+        openStream: rig.browser.openStream(),
+        now: () => Date.now(),
+        onRadio: () => {},
+        onNotice: (notice) => notices.push(notice),
+      });
+      return { next, notices };
+    };
+
+    it("is not counted as waiting to be sent and is not offered again by itself; what is written after it is sent without it", async () => {
+      const incident = await rig.store.createIncident({ name: "Strømsvigt", createdBy: "Thomas" });
+      const refusedNote = await note(incident.id, "afvist");
+      rig.box.refuseEntries.add(refusedNote.id);
+      rig.sync.start();
+      await rig.settle();
+      expect(offered(0)).toEqual(["afvist"]);
+      expect(rig.sync.rejections()).toEqual([
+        {
+          id: refusedNote.id,
+          kind: "entry",
+          reason: "invalid_schema",
+          at: refusedNote.timestamp,
+          text: "afvist",
+          refusedAt: at(0),
+        },
+      ]);
+      expect(rig.sync.stats()).toMatchObject({ pendingPush: 0, rejected: 1 });
+      const told = () => rig.notices.filter((n) => n.kind === "rejected");
+      expect(told()).toHaveLength(1);
+      // The hub holds nothing of this device, so its summary still says 0 — and the entry is
+      // not offered all the same: round after round there is no push at all.
+      for (let i = 0; i < 3; i++) {
+        await rig.sync.syncNow();
+        await rig.settle();
+      }
+      expect(pushes()).toHaveLength(1);
+      expect(rig.sync.stats()).toMatchObject({ pendingPush: 0, rejected: 1 });
+      expect(told()).toHaveLength(1);
+      // The next entry is counted while it waits, sent alone, and the count is 0 again.
+      await note(incident.id, "næste");
+      rig.sync.localWrite();
+      expect(rig.sync.stats().pendingPush).toBe(1);
+      await vi.advanceTimersByTimeAsync(300);
+      await rig.settle();
+      expect(pushes()).toHaveLength(2);
+      expect(offered(1)).toEqual(["næste"]);
+      expect(rig.sync.stats()).toMatchObject({ pendingPush: 0, rejected: 1 });
+      expect(rig.sync.rejections().map((r) => r.text)).toEqual(["afvist"]);
+      // The entry itself stays on the device and in its export.
+      expect((await rig.store.exportEnvelope()).entries.map((e) => e.id)).toContain(refusedNote.id);
+    });
+
+    it("the list is in the device's database with the time of the refusal: after a reload it reads the same, before any hub answers, and nothing on it is offered", async () => {
+      const incident = await rig.store.createIncident({ name: "Strømsvigt", createdBy: "Thomas" });
+      const contact = await rig.store.createRegisterEntry({ label: "Hans" });
+      rig.box.refuseRegister.add(contact.id);
+      vi.setSystemTime(START + 90_000);
+      const refusedNote = await note(incident.id, "afvist");
+      rig.box.refuseEntries.add(refusedNote.id);
+      rig.sync.start();
+      await rig.settle();
+      const before = rig.sync.rejections();
+      expect(before.map((r) => [r.kind, r.text, r.refusedAt])).toEqual([
+        ["entry", "afvist", at(90)],
+        ["register", "Hans", at(90)],
+      ]);
+      expect(await loadRefused(rig.store)).toEqual(before);
+      const sent = pushes().length;
+
+      // The page is loaded again an hour later, and no hub answers at first.
+      vi.setSystemTime(START + 3_690_000);
+      rig.box.reachable = false;
+      rig.net.reachable = false;
+      const { next, notices } = await reload();
+      try {
+        next.start();
+        await rig.settle();
+        expect(next.rejections()).toEqual(before);
+        expect(next.stats()).toMatchObject({ pendingPush: 0, rejected: 2 });
+        // The box answers again: a round, and neither the entry nor the contact is offered.
+        rig.box.reachable = true;
+        await next.syncNow();
+        await rig.settle();
+        expect(next.phase()).toBe("live");
+        expect(pushes()).toHaveLength(sent);
+        expect(next.rejections()).toEqual(before);
+        expect(next.stats()).toMatchObject({ pendingPush: 0, rejected: 2 });
+        expect(notices).toEqual([]);
+      } finally {
+        next.stop();
+        await rig.settle();
+      }
+    });
+
+    it("“Try again” offers that one entry once more — also after a reload, and when the hub has taken later entries; taken, it leaves the list and the database", async () => {
+      const incident = await rig.store.createIncident({ name: "Strømsvigt", createdBy: "Thomas" });
+      const first = await note(incident.id, "første");
+      const second = await note(incident.id, "anden");
+      rig.box.refuseEntries.add(first.id);
+      rig.box.refuseEntries.add(second.id);
+      rig.sync.start();
+      await rig.settle();
+      // The hub takes a later entry: its summary is past both refused ones now.
+      await note(incident.id, "tredje");
+      await written();
+      expect(offered(1)).toEqual(["tredje"]);
+      expect(rig.sync.rejections().map((r) => r.text)).toEqual(["anden", "første"]);
+
+      // Refused once more: one push with that entry alone, the row carries the new time, and
+      // the entry is back to waiting for the operator.
+      vi.setSystemTime(START + 600_000);
+      await rig.sync.retry(first.id);
+      await rig.settle();
+      expect(pushes()).toHaveLength(3);
+      expect(offered(2)).toEqual(["første"]);
+      expect(rig.sync.rejections().map((r) => [r.text, r.refusedAt])).toEqual([
+        ["anden", at(0)],
+        ["første", at(600)],
+      ]);
+      expect(rig.sync.stats()).toMatchObject({ pendingPush: 0, rejected: 2 });
+      await rig.sync.syncNow();
+      await rig.settle();
+      expect(pushes()).toHaveLength(3);
+      // An id that is not a refused entry on the list does nothing.
+      await rig.sync.retry("01JEJ0000000000000000N0NE1");
+      await rig.sync.retry("");
+      await rig.settle();
+      expect(pushes()).toHaveLength(3);
+
+      // After a reload, with the hub taking it now: off the list, here and in the database.
+      const { next } = await reload();
+      try {
+        next.start();
+        await rig.settle();
+        expect(pushes()).toHaveLength(3);
+        rig.box.refuseEntries.delete(first.id);
+        await next.retry(first.id);
+        await rig.settle();
+        expect(pushes()).toHaveLength(4);
+        expect(offered(3)).toEqual(["første"]);
+        expect(rig.box.entries.has(first.id)).toBe(true);
+        expect(next.rejections().map((r) => r.text)).toEqual(["anden"]);
+        expect((await loadRefused(rig.store)).map((r) => r.text)).toEqual(["anden"]);
+        expect(next.stats()).toMatchObject({ pendingPush: 0, rejected: 1 });
+        // Once: the entry that was taken is not sent again, the other one not at all.
+        await next.syncNow();
+        await rig.settle();
+        expect(pushes()).toHaveLength(4);
+        expect(rig.box.entries.has(second.id)).toBe(false);
+        // The last one taken: the list is gone from the database.
+        rig.box.refuseEntries.delete(second.id);
+        await next.retry(second.id);
+        await rig.settle();
+        expect(next.rejections()).toEqual([]);
+        expect(await rig.store.getMeta(META_REFUSED)).toBeUndefined();
+      } finally {
+        next.stop();
+        await rig.settle();
+      }
+    });
   });
 });

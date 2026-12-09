@@ -471,6 +471,11 @@ function backupBlock(status: BoxStatus): StatusBlock {
       // The agent saw the old box's access point on the wifi (P5-19): its address.
       rows.push({ key: "takeoverOldBoxBssid", value: takeover.oldBoxBssid });
     }
+    if (takeover.oldBoxWatched !== undefined) {
+      // Whether the copy named the old box's access point (P5-24): "no" means the wifi is not
+      // watched for the old box, and only an entry of it would tell.
+      rows.push({ key: "takeoverOldBoxWatched", value: yesNo(takeover.oldBoxWatched) });
+    }
   }
   return block("backup", backup.at ?? status.at, rows);
 }

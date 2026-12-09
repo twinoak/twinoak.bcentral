@@ -60,6 +60,7 @@ import {
   type KnownHub,
 } from "./hubs.ts";
 import type { RadioState } from "./radioTypes.ts";
+import { loadRefused, saveRefused } from "./refused.ts";
 import {
   emptyWatermarks,
   laterOf,
@@ -81,6 +82,8 @@ export type SyncPhase =
 export interface SyncStats {
   pulled: number;
   pushed: number;
+  // What is written here and waits to be sent. An entry a hub refused is not among them
+  // (P5-24): it is on the refused list and is offered again only when the operator asks.
   pendingPush: number;
   // How many objects a hub has refused and not taken since (P5-16: rejections().length).
   rejected: number;
@@ -101,6 +104,8 @@ export interface Rejection {
   at: string | null;
   // What it says: an entry's text, an incident's name, a register entry's label.
   text: string;
+  // When the hub refused it, by this device's clock (P5-24); a second refusal moves it.
+  refusedAt: string;
 }
 
 export type SyncNotice =
@@ -167,9 +172,14 @@ export interface SyncClient {
   // The association's devices as the hub lists them at /sync/devices (P5-01: Settings → Hub),
   // by name; empty until the first round of this page load.
   devices(): Device[];
-  // What a hub refused since this page was loaded and has not taken since (P5-16), newest
-  // first by the object's own time.
+  // What a hub refused and has not taken since (P5-16), newest first by the object's own
+  // time. Kept in the device's database (P5-24), so the list is the same after a reload.
   rejections(): Rejection[];
+  // "Try again" on a refused entry (P5-24): that one entry is offered to the hub once more, in
+  // a round that is run now and waited for. Taken, it leaves the list; refused again, its row
+  // carries the new reason and time and it waits for the next "Try again". An id that is not a
+  // refused entry on the list does nothing.
+  retry(id: string): Promise<void>;
   // The active hub's client, or null while none is reachable.
   activeClient(): HubClient | null;
 }
@@ -268,6 +278,12 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
   // What a hub refused and has not taken since (P5-16), by kind and id.
   let rejections: Rejection[] = $state.raw([]);
   const refused = new Map<string, Rejection>();
+  // The list as the device's database holds it (P5-24), read once per page load: at start(),
+  // so it is on the screen before any hub answers, and awaited by every round before its push.
+  let restoring: Promise<void> | null = null;
+  // The refused entries the operator asked to have offered once more (P5-24), by id: each
+  // leaves the set when a hub has answered a push that carried it.
+  const retries = new Set<string>();
 
   const failures = new Map<string, number[]>();
   // The hubs declared unreachable and not heard from since.
@@ -292,6 +308,27 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
 
   function bump(patch: Partial<SyncStats>) {
     stats = { ...stats, ...patch };
+  }
+
+  function restoreRefused(): Promise<void> {
+    restoring ??= (async () => {
+      const rows = await loadRefused(await deps.store());
+      for (const [index, row] of rows.entries()) {
+        // A row a round has written meanwhile is newer than the stored one.
+        const key =
+          row.id === "" ? `${row.kind}:#${row.refusedAt}:${index}` : `${row.kind}:${row.id}`;
+        if (!refused.has(key)) {
+          refused.set(key, row);
+        }
+      }
+      rejections = [...refused.values()].sort(byNewest);
+      bump({ rejected: rejections.length });
+    })().catch((error: unknown) => {
+      // Not read: the next caller reads it again.
+      restoring = null;
+      throw error;
+    });
+    return restoring;
   }
 
   function noteDevice(device: Device) {
@@ -683,7 +720,32 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
       const hubHas = summary.devices.find((device) => device.deviceId === mine)?.maxSeq ?? 0;
       // What is written from here on is the next round's (flush() asks for one).
       const writesRead = writes;
-      const entries = mine === "" ? [] : await store.entriesOfDeviceAbove(mine, hubHas);
+      // An entry a hub refused is not offered again by itself (P5-24): only when the operator
+      // pressed "Try again" on its row, and then once — also when the hub's summary has moved
+      // past it since.
+      await restoreRefused();
+      const again = new Set(retries);
+      const entries =
+        mine === ""
+          ? []
+          : (await store.entriesOfDeviceAbove(mine, hubHas)).filter(
+              (entry) => again.has(entry.id) || !refused.has(`entry:${entry.id}`),
+            );
+      if (mine !== "") {
+        for (const id of again) {
+          if (entries.some((entry) => entry.id === id)) {
+            continue;
+          }
+          const held = await store.getEntry(id);
+          if (held !== undefined && held.deviceId === mine && refused.has(`entry:${id}`)) {
+            entries.push(held);
+          } else {
+            // Not this device's any more, or gone from the list: nothing to offer.
+            retries.delete(id);
+          }
+        }
+        entries.sort((a, b) => a.deviceSeq - b.deviceSeq);
+      }
       // The mutable shapes written since the last push to this hub, and — whatever their
       // `updatedAt` says — every edit made here that no hub has answered yet (P5-16).
       const incidents = byId(
@@ -696,6 +758,9 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
       );
       let pushed = 0;
       let rejected = 0;
+      // The refusals that still wait to be sent by themselves: everything but an entry the
+      // list now holds by its id.
+      let waiting = 0;
       if (entries.length + incidents.length + register.length > 0 && mine !== "") {
         const envelope: Envelope = {
           format: "bcentral-journal",
@@ -728,8 +793,12 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
         }
         // The list for the sync popover: what was offered and not refused is off it, what
         // was refused is on it with the object as it was sent.
+        const listed = refused.size;
+        const refusedAt = new Date(deps.now()).toISOString();
         for (const entry of entries) {
           refused.delete(`entry:${entry.id}`);
+          // Offered and answered: the one more time is used.
+          retries.delete(entry.id);
         }
         for (const incident of incidents) {
           refused.delete(`incident:${incident.id}`);
@@ -761,7 +830,11 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
                   : rejection.kind === "register"
                     ? (contact?.label ?? "")
                     : "",
+            refusedAt,
           };
+          if (!(rejection.kind === "entry" && rejection.id !== "")) {
+            waiting += 1;
+          }
           // An object without an id cannot be told from the next one: one row per refusal.
           refused.set(
             rejection.id === ""
@@ -771,6 +844,11 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
           );
         }
         rejections = [...refused.values()].sort(byNewest);
+        // Into the device's database before the round is over (P5-24): a reload after this
+        // push must not offer the refused entries again.
+        if (rejected > 0 || refused.size !== listed) {
+          await saveRefused(store, rejections);
+        }
         if (rejected > 0) {
           deps.onNotice?.({
             kind: "rejected",
@@ -788,8 +866,9 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
           newest = laterOf(newest, stamp.updatedAt);
         }
         marks.pushedSince = newest;
-        // A rejected entry stays local and is offered again next round: the hub's summary,
-        // not a watermark here, says what it holds of this device.
+        // A rejected entry stays local and on the list, and is not offered again by itself
+        // (P5-24): the hub's summary says what it holds of this device, the list what it
+        // refused.
       }
       await saveWatermarks(store, hub.origin, marks);
       pushedWrites = writesRead;
@@ -797,7 +876,7 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
       bump({
         pulled: stats.pulled + pulled,
         pushed: stats.pushed + pushed,
-        pendingPush: rejected,
+        pendingPush: waiting,
         rejected: rejections.length,
         replaced,
       });
@@ -991,6 +1070,15 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
     }
   }
 
+  async function retry(id: string): Promise<void> {
+    await restoreRefused();
+    if (id === "" || refused.get(`entry:${id}`)?.kind !== "entry") {
+      return;
+    }
+    retries.add(id);
+    await syncNow();
+  }
+
   // While on a fallback hub: the higher hubs, every 30 s; the first that answers is returned to.
   async function probe(): Promise<void> {
     const current = active;
@@ -1019,6 +1107,9 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
     }
     started = true;
     probeTimer = setInterval(() => void probe(), PROBE_INTERVAL_MS);
+    void restoreRefused().catch((error: unknown) => {
+      log(`refused list: not read: ${error instanceof Error ? error.message : String(error)}`);
+    });
     void syncNow();
   }
 
@@ -1073,6 +1164,7 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
     flush,
     devices: () => deviceRows,
     rejections: () => rejections,
+    retry,
     activeClient: () =>
       active === null || phase === "unreachable" || phase === "idle"
         ? null

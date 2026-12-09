@@ -72,7 +72,10 @@ HUB_CONTAINER = "bcentral-hub"
 STATES = ("idle", "downloading", "verifying", "writing", "rebooting", "trial", "failed")
 RUNNING_STATES = ("downloading", "verifying", "writing", "rebooting")
 RELEASE_STATES = ("installed", "newer", "older", "cannot_install")
-RECORD_STATES = ("started", "committed", "rolled_back")
+# An update record (P5-19): started, then one end. `rolled_back` is a trial boot that was undone;
+# `failed` is an update that never reached the trial boot (P5-24).
+RECORD_STATES = ("started", "committed", "rolled_back", "failed")
+RECORD_ENDS = ("committed", "rolled_back", "failed")
 
 # --- why an update was refused or failed (P5-19) ------------------------------------------------
 # The one table: every refusal of an install and every failed step, as a code beside its English
@@ -640,13 +643,22 @@ class Box:
         return record
 
     def end_record(self, tag, state: str, code: str | None) -> None:
-        """The update the record is about has ended: committed, or rolled back with its reason.
-        Only a started record of this tag is ended, and only once: an outcome found twice (the
-        commit unit and the agent both look) changes nothing."""
+        """The update the record is about has ended: committed, rolled back (a trial boot that was
+        undone) or failed (it never reached the trial boot), the last two with their reason. Only
+        a started record of this tag is ended, and only once: an outcome found twice (the commit
+        unit and the agent both look) changes nothing.
+
+        The end is one write (P5-24): the state, its time and its reason code go into the record
+        together, as a whole file renamed into place (System.write_text), and the hub writes the
+        audit row of an end once — so an end without its reason is never written here."""
+        if state not in RECORD_ENDS:
+            raise ValueError(f"{state} does not end an update")
+        if state != "committed" and code not in REASONS:
+            raise ValueError(f"an update that is {state} carries a reason code")
         record = self.read_record()
         if record is None or record["state"] != "started" or record.get("tag") != tag:
             return
-        record.update(state=state, reasonCode=code if state == "rolled_back" else None, endedAt=iso(self.system.now()))
+        record.update(state=state, reasonCode=None if state == "committed" else code, endedAt=iso(self.system.now()))
         self.write_json(self.paths.record, record)
         self.publish_record()
 
@@ -698,17 +710,26 @@ class Box:
             code = next((c for c in TRIAL_CODES if failure.startswith(sentence(c))), None)
         message = f"{tag} did not come up; still on v{running} ({failure or sentence(code)})"
         self.log(message)
-        self.record(tag, state.get("fromVersion"), "failed", message, code)
+        # The record's end carries a code always (the hub writes its row once): words that are
+        # nobody's code end it as a trial that did not come up, which is what is known.
+        self.record(tag, state.get("fromVersion"), "failed", message, code, trial_code=code or "trial_not_started")
         self.system.remove(self.paths.state)
 
-    def record(self, tag, from_version, result: str, message, code: str | None = None) -> None:
+    def record(self, tag, from_version, result: str, message, code: str | None = None, trial_code: str | None = None) -> None:
         """The last update's outcome, kept for the portal; the update is over. A failure carries
-        its reason's code (REASONS) beside the sentence, and the update record is ended."""
+        its reason's code (REASONS) beside the sentence, and the update record is ended:
+        committed; rolled back when a trial boot was undone (`trial_code`, its reason); failed
+        when the update never reached the trial boot."""
         self.write_json(self.paths.last, {"tag": tag, "version": self.running_version(), "fromVersion": from_version,
                                           "slot": self.slot("current"), "result": result, "message": message,
                                           "reasonCode": code if result == "failed" else None, "at": iso(self.system.now())})
         self.set_progress("idle" if result == "installed" else "failed", tag, message=message, code=code if result == "failed" else None)
-        self.end_record(tag, "committed" if result == "installed" else "rolled_back", code)
+        if result == "installed":
+            self.end_record(tag, "committed", None)
+        elif trial_code is not None:
+            self.end_record(tag, "rolled_back", trial_code)
+        else:
+            self.end_record(tag, "failed", code)
 
 
 # --- the agent's side ---------------------------------------------------------------------------

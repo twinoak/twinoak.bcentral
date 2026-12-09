@@ -108,6 +108,10 @@ OLD_BOX_WATCH_SECONDS = 14 * 86400
 OLD_BOX_SCAN_SECONDS = 300
 OLD_BOX_RETRY_SECONDS = 30
 BSSID_PATTERN = r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}(?![\s\S])"
+# The box's own access point's address (P5-24): a copy's manifest carries it as `apBssid`, and
+# the box that takes over from the copy knows the old box on the wifi by it — not by the network
+# name, which a neighbour's network may share.
+AP_ADDRESS = "/sys/class/net/wlan-ap/address"
 CHUNK = 1024 * 1024
 
 # One copy's three encrypted files: the name on the stick, and the plain name it is made from.
@@ -193,6 +197,7 @@ class Paths:
     def __init__(self, data: str = DATA, hub: str = HUB_DATA, run: str = RUN, lib: str = LIB, mount: str | None = None, sys_block: str = SYS_BLOCK):
         self.data = data
         self.sys_block = sys_block
+        self.ap_address = AP_ADDRESS
         self.marker = data + "/" + TAKEOVER_MARKER
         self.hub = hub
         self.run = run
@@ -462,11 +467,28 @@ def iw_ssid(ssid: str) -> str:
     return "".join(out)
 
 
-def old_box_bss(scan: str, ssid: str, own: set) -> str | None:
-    """In the output of `iw dev <interface> scan`: the address (BSSID) of an access point that
-    sends this box's own network name and is not this box's own access point; None when there is
-    none. After a takeover that is the box this one replaced, switched on again: it has the same
-    name, the same wifi and the same passphrase, and every device at the table may join it."""
+def bssid_of(value) -> str | None:
+    """An access point's address as the contract's Bssid spells one (lower-case hex), or None:
+    what sysfs holds, what a manifest carries, what a note kept."""
+    if not isinstance(value, str):
+        return None
+    address = value.strip().lower()
+    return address if re.fullmatch(BSSID_PATTERN, address) else None
+
+
+def old_box_bss(scan: str, ssid: str, old: str | None) -> str | None:
+    """In the output of `iw dev <interface> scan`: `old` — the address (BSSID) of the old box's
+    access point, from the manifest of the copy this box took over from — when an access point
+    with that address sends this box's own network name; None otherwise. That is the box this one
+    replaced, switched on again: it has the same name, the same wifi and the same passphrase, and
+    every device at the table may join it.
+
+    The address decides (P5-24; docs/open-questions.md 4.31): the network name alone raises
+    nothing — a neighbour's network may carry it — and neither does the address under another
+    name, which is the old box after its factory reset, as it should be. Without an address to
+    look for nothing is seen."""
+    if old is None:
+        return None
     wanted = iw_ssid(ssid)
     bssid = None
     for raw in scan.splitlines():
@@ -475,7 +497,7 @@ def old_box_bss(scan: str, ssid: str, own: set) -> str | None:
             bssid = match.group(1).lower() if match else None
             continue
         # The access point's own name is the line one tab in; deeper lines are its elements'.
-        if bssid is not None and raw.startswith("\tSSID: ") and raw[len("\tSSID: "):] == wanted and bssid not in own:
+        if bssid == old and raw.startswith("\tSSID: ") and raw[len("\tSSID: "):] == wanted:
             return bssid
     return None
 
@@ -908,6 +930,9 @@ class Run(Box):
             "time": iso(now), "reason": reason, "hubVersion": info.get("hubVersion"), "schemaVersion": info.get("schemaVersion"),
             "counts": {"entries": info.get("entries"), "incidents": info.get("incidents"), "register": info.get("register")},
             "devices": info.get("devices"), "marker": info.get("marker"), "files": files,
+            # This box's own access point's address (P5-24): the box that takes over from this
+            # copy watches the wifi for it. None when the adapter is not there to say.
+            "apBssid": bssid_of(self.system.read_text(paths.ap_address)),
         }
 
         # 3. room: thin first, and when that is not enough the stick is full — nothing is written
@@ -1075,8 +1100,22 @@ class Backups(Box):
             block["takeover"] = {"state": takeover["state"], "copy": takeover.get("copy"), "message": takeover.get("message"),
                                  # The box this one replaced, seen on the wifi since (P5-19).
                                  "oldBoxSeenAt": seen if unix_of(seen) is not None else None,
-                                 "oldBoxBssid": bssid if isinstance(bssid, str) and re.fullmatch(BSSID_PATTERN, bssid) else None}
+                                 "oldBoxBssid": bssid if isinstance(bssid, str) and re.fullmatch(BSSID_PATTERN, bssid) else None,
+                                 # Whether the old box can be known on the wifi at all (P5-24).
+                                 "oldBoxWatched": self.old_box_address(takeover) is not None}
         return block
+
+    def old_box_address(self, takeover: dict) -> str | None:
+        """The address the watch for the old box looks for: the access point's address the copy's
+        manifest carried, kept in the takeover's note. None — nothing is watched for — when the
+        copy carried none, and when it is this box's own access point's address (the old box's
+        wifi adapter was moved into this one: the old box cannot send with it, and this box's own
+        beacon must not be taken for it)."""
+        old = bssid_of(takeover.get("oldBoxApBssid"))
+        wifi = self.wifi()
+        if old is None or (wifi is not None and old in wifi[2]):
+            return None
+        return old
 
     def publish(self, now: float) -> bool:
         doc = self.listing(now)
@@ -1429,6 +1468,9 @@ class Backups(Box):
         self.write_json(os.path.join(staged, "box", "takeover.json"), {
             "state": "done", "copy": copy, "message": message, "at": now, "box": box, "backupAt": manifest["time"],
             "associationId": manifest.get("associationId"), "stamp": stamp, "oldBoxSeenAt": None, "oldBoxBssid": None,
+            # The old box's access point, from the copy's manifest (P5-24): what the watch looks
+            # for. None from a copy that does not carry it — that old box is not watched for.
+            "oldBoxApBssid": bssid_of(manifest.get("apBssid")),
             # False until what follows the switch is done (after_switch): whoever finds the note
             # in place and this still false — the agent, after a cut — does it then.
             "settled": False})
@@ -1557,15 +1599,20 @@ class Backups(Box):
 
     def watch_old_box(self, now: float) -> bool:
         """For 14 days after a takeover: a scan on the uplink's wifi adapter every five minutes,
-        also while it is associated, for an access point with this box's own network name that is
-        not this box's own. That is the box this one replaced, switched on again — seen here with
-        no uplink and before it has written a single entry. Noted once, with the address; the
-        status carries it and the portal warns. True when it was seen now."""
+        also while it is associated, for the old box's access point — the address the copy's
+        manifest carried (P5-24), sending this box's own network name. That is the box this one
+        replaced, switched on again — seen here with no uplink and before it has written a
+        single entry. Noted once, with the address; the status carries it and the portal warns.
+        A copy without the address is not watched for: no scan, and the status says so
+        (`oldBoxWatched`). True when it was seen now."""
         takeover = self.read_json(self.paths.takeover)
         if not isinstance(takeover, dict) or takeover.get("state") != "done" or takeover.get("oldBoxSeenAt"):
             return False
         at = unix_of(takeover.get("at"))
         if at is None or not 0 <= now - at <= OLD_BOX_WATCH_SECONDS:
+            return False
+        old = self.old_box_address(takeover)
+        if old is None:
             return False
         if self.old_box_next is not None and now < self.old_box_next:
             return False
@@ -1575,20 +1622,21 @@ class Backups(Box):
             return False
         interface, ssid, own = wifi
         if not own:
-            # The box's own access point's address is not known (the adapter is not there): its
-            # own beacon could not be told from another box's. No scan, no accusation.
+            # The box's own access point's address is not known (the adapter is not there): that
+            # the address looked for is not this box's own could not be told. No scan, no
+            # accusation.
             self.old_box_next = now + OLD_BOX_RETRY_SECONDS
             return False
         scan = self.system.run(["iw", "dev", interface, "scan"], timeout=20)
         if scan.code != 0:
             self.old_box_next = now + OLD_BOX_RETRY_SECONDS
             return False
-        bssid = old_box_bss(scan.out, ssid, own)
+        bssid = old_box_bss(scan.out, ssid, old)
         if bssid is None:
             return False
         takeover.update(oldBoxSeenAt=iso(now), oldBoxBssid=bssid)
         self.write_json(self.paths.takeover, takeover)
-        self.log(f"the box this one took over from is switched on: an access point {bssid} sends this box's network name '{ssid}'. Switch it off and factory-reset it before it is used")
+        self.log(f"the box this one took over from is switched on: its access point {bssid} sends this box's network name '{ssid}'. Switch it off and factory-reset it before it is used")
         return True
 
     def _own(self, path: str) -> None:

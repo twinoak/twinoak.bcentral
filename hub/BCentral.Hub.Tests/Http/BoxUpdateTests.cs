@@ -388,12 +388,38 @@ public sealed class BoxUpdateTests
         Assert.Equal(admin.DeviceId, Fields.String(rows[2], "deviceId"));
         Assert.Equal("trial_hub_unhealthy, from 1.5.0 to 1.6.0-rc.1", Fields.String(rows[3], "detail"));
 
-        // A download that failed is an update that was not kept: started, then rolled back.
+        // A download that failed never reached a trial boot: started, then failed — the fourth
+        // event (P5-24; open-questions 4.29), not a rollback.
         var third = Ulids.New();
         Assert.Equal(1, UpdateAudit.Write(box.Store, box.HomeAssociationId, Record(third, "started", admin.DeviceId), DateTimeOffset.UtcNow));
         Assert.Equal(0, UpdateAudit.Write(box.Store, box.HomeAssociationId, Record(third, "started", admin.DeviceId), DateTimeOffset.UtcNow));
-        Assert.Equal(1, UpdateAudit.Write(box.Store, box.HomeAssociationId, Record(third, "rolled_back", admin.DeviceId, "trust_root_unreachable"), DateTimeOffset.UtcNow));
-        Assert.Equal("trust_root_unreachable, from 1.4.0 to 1.5.0", Fields.String((await UpdateRows(admin, contract))[^1], "detail"));
+        Assert.Equal(1, UpdateAudit.Write(box.Store, box.HomeAssociationId, Record(third, "failed", admin.DeviceId, "trust_root_unreachable"), DateTimeOffset.UtcNow));
+        rows = await UpdateRows(admin, contract);
+        Assert.Equal(AuditEvents.BoxUpdateFailed, Fields.String(rows[^1], "event"));
+        Assert.Equal("trust_root_unreachable, from 1.4.0 to 1.5.0", Fields.String(rows[^1], "detail"));
+        // Ended once: neither the same end again nor another one writes a row.
+        Assert.Equal(0, UpdateAudit.Write(box.Store, box.HomeAssociationId, Record(third, "failed", admin.DeviceId, "trust_root_unreachable"), DateTimeOffset.UtcNow));
+        Assert.Equal(0, UpdateAudit.Write(box.Store, box.HomeAssociationId, Record(third, "rolled_back", admin.DeviceId, "trial_hub_unhealthy"), DateTimeOffset.UtcNow));
+
+        // A record that shows an end and is not whole — no reason code, no time of the end —
+        // writes nothing, not even the started row: the row of an end is written once, so it is
+        // written when its reason is there (P5-24). The whole record then writes both.
+        var fourth = Ulids.New();
+        var noCode = Record(fourth, "failed", admin.DeviceId);
+        var noEnd = Record(fourth, "rolled_back", admin.DeviceId, "trial_agent_silent");
+        noEnd["endedAt"] = null;
+        var committedNoEnd = Record(fourth, "committed", admin.DeviceId);
+        committedNoEnd.Remove("endedAt");
+        foreach (var partial in new[] { noCode, noEnd, committedNoEnd })
+        {
+            Assert.False(UpdateAudit.IsWhole(partial));
+            Assert.Equal(0, UpdateAudit.Write(box.Store, box.HomeAssociationId, partial, DateTimeOffset.UtcNow));
+        }
+        Assert.Null(box.Store.GetMeta(UpdateAudit.MetaKey(fourth)));
+        Assert.Equal(2, UpdateAudit.Write(box.Store, box.HomeAssociationId, Record(fourth, "failed", admin.DeviceId, "no_space"), DateTimeOffset.UtcNow));
+        rows = await UpdateRows(admin, contract);
+        Assert.Equal([AuditEvents.BoxUpdateStarted, AuditEvents.BoxUpdateFailed], rows.TakeLast(2).Select(r => Fields.String(r, "event")));
+        Assert.Equal("no_space, from 1.4.0 to 1.5.0", Fields.String(rows[^1], "detail"));
 
         // The agent is trusted with the box, not with the log's words: what is not a version, a
         // code or a device is not written as one; what is not a record writes nothing.
@@ -414,6 +440,39 @@ public sealed class BoxUpdateTests
 
         // No journal entry anywhere: the journal is the staff's.
         Assert.Empty(box.Store.AllEntries(box.HomeAssociationId));
+    }
+
+    // P5-24: the log is read by id, newest first, and a row's id was a fresh ULID — a millisecond
+    // and 80 random bits — so two rows written within one millisecond stood in either order, and
+    // an update's started row could follow the row that ended it. Rows now stand in the order
+    // they were written however close that is, also when the clock steps back between them.
+    [Fact]
+    public void Audit_rows_stand_in_the_order_they_were_written_within_one_millisecond_and_across_a_clock_step()
+    {
+        using var box = new HubFixture(HubOptions.RoleBox, name: "gvf");
+        var at = DateTimeOffset.UtcNow;
+        var written = new List<string>();
+        for (var i = 0; i < 400; i++)
+        {
+            // The clock's word is the row's `at`; halfway it steps back a day.
+            written.Add(box.Store.AppendAudit(box.HomeAssociationId, AuditEvents.BoxUpdateStarted, i < 200 ? at : at.AddDays(-1), detail: $"row {i}"));
+        }
+        Assert.All(written, id => Assert.True(Ulids.IsValid(id)));
+        Assert.Equal(written.Count, written.Distinct().Count());
+        var page = box.Store.AuditPage(box.HomeAssociationId, null, 1000).Where(row => (Fields.String(row, "detail") ?? "").StartsWith("row ", StringComparison.Ordinal)).ToList();
+        Assert.Equal(Enumerable.Range(0, 400).Reverse().Select(i => $"row {i}"), page.Select(row => Fields.String(row, "detail")));
+        Assert.Equal(written.AsEnumerable().Reverse(), page.Select(row => Fields.String(row, "id")));
+
+        // Two hands at once (the route that started an update and the watcher): one started row.
+        var record = Record(Ulids.New(), "started", null);
+        var counts = new int[8];
+        Parallel.For(0, counts.Length, i => counts[i] = UpdateAudit.Write(box.Store, box.HomeAssociationId, Fields.Clone(record), DateTimeOffset.UtcNow));
+        Assert.Equal(1, counts.Sum());
+
+        // The id above an id, where the last characters carry.
+        Assert.Equal("01ARZ3NDEKTSV4RRFFQ69G5FB0", Ulids.After("01ARZ3NDEKTSV4RRFFQ69G5FAZ"));
+        Assert.Equal("01ARZ3NDEKTSV4RRFFQ69G6000", Ulids.After("01ARZ3NDEKTSV4RRFFQ69G5ZZZ"));
+        Assert.Throws<ArgumentException>(() => Ulids.After("ZZZZZZZZZZZZZZZZZZZZZZZZZZ"));
     }
 
     [Fact]

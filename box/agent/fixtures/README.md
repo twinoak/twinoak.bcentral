@@ -28,10 +28,15 @@ public log entry.
 takeover (P5-19). **Written by hand** after iw's output format (`BSS <address>(on <interface>)`,
 then tab-indented fields, `SSID:` among them); no scan of a real box existed when the task was
 written, and `docs/manual-acceptance.md` §16 asks for one to replace them. This box's own
-access point is `00:c0:ca:11:22:33` with the network name `BCentral-GVF`:
+access point is `00:c0:ca:11:22:33` with the network name `BCentral-GVF`, and the access point
+of the box it took over from — the address the copy's manifest carried (P5-24) — is
+`00:c0:ca:98:76:54`:
 
+    old-bssid.txt                 the old box's address with the own name, in capitals: the old box
+    other-bssid-same-ssid.txt     a third address with the own name (a neighbour's network), and
+                                  the old box's address under the setup name (it was factory-reset):
+                                  nothing seen
     own-bssid-only.txt            the own access point and strangers: nothing seen
-    other-bssid-same-ssid.txt     another address with the own name, in capitals: the old box
     other-ssid.txt                another address whose name only contains or resembles the own
 
 The addresses are made up (ALFA's prefix and counting digits) and name no real device.

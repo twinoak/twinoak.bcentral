@@ -85,8 +85,12 @@ CHRONY_NTP = "A9FEA97B,169.254.169.123,3,1765000000.123456789,-0.000012345,0.000
 CHRONY_RTC = "7F7F0101,127.127.1.1,10,1765000000.000000000,0.000000000,0.000000000,0.000000000,0.000,0.000,0.000,0.000000,0.000000,0.0,Normal\n"
 CHRONY_GNSS = "474E5353,GNSS,1,1765000000.000000000,0.000500000,0.000400000,0.000100000,0.100,0.010,0.100,0.000000,0.000100,16.0,Normal\n"
 CHRONY_NONE = "00000000,,0,0.000000000,0.000000000,0.000000000,0.000000000,0.000,0.000,0.000,0.000000,0.000000,0.0,Not synchronised\n"
+# The GNSS line is the companion of COMPANION_CLOCK below, 0.4 s ahead of the box, as chrony
+# prints it: a negative offset (the local clock is behind the source), a third of a millisecond
+# off the hub's own reading (P5-24: the line said +0.000312 before, which is no companion that
+# is 0.4 s ahead).
 CHRONY_SOURCES = (
-    "#,-,GNSS,0,6,377,41,0.000312000,0.000305000,0.050000000\n"
+    "#,-,GNSS,0,6,377,41,-0.400312000,-0.400305000,0.050000000\n"
     "^,*,169.254.169.123,2,6,377,35,-0.000012345,-0.000011000,0.000500000\n"
 )
 CHRONY_SOURCES_NO_GNSS = "^,*,169.254.169.123,2,6,377,35,-0.000012345,-0.000011000,0.000500000\n"
@@ -682,10 +686,33 @@ class Parsers(unittest.TestCase):
         self.assertIsNone(parse.chrony_tracking("506 Cannot talk to daemon\n"))
 
     def test_chrony_sources_gnss_line(self):
-        self.assertEqual(0.312, parse.chrony_sources_gnss(CHRONY_SOURCES))
+        # Positive when the companion is ahead of the box (P5-24): chrony's sign, turned.
+        self.assertEqual(400.312, parse.chrony_sources_gnss(CHRONY_SOURCES))
+        self.assertEqual(-1500.0, parse.chrony_sources_gnss("#,-,GNSS,0,6,377,41,1.500000000,1.5,0.05\n"), "a companion 1.5 s behind")
+        zero = parse.chrony_sources_gnss("#,-,GNSS,0,6,377,41,0.000000000,0.0,0.05\n")
+        self.assertEqual("0.0", repr(zero), "never -0.0")
         self.assertIsNone(parse.chrony_sources_gnss(CHRONY_SOURCES_NO_GNSS))
         self.assertIsNone(parse.chrony_sources_gnss(""))
         self.assertIsNone(parse.chrony_sources_gnss("#,-,GNSS,0,6,377,41,garbage,0,0\n"))
+
+    def test_one_companion_ahead_of_the_box_is_positive_in_both_offsets(self):
+        # P5-24 (open-questions 4.30): one fact, one sign. The companion is 0.4 s ahead of the
+        # box. The hub says so as the companion's time minus its own (+400 ms), chrony — fed that
+        # very sample — as -0.400 (CHRONY_REAL is its real answer); the status says positive twice.
+        system = FakeSystem()
+        box_with_everything(system)
+        system.respond(agent.CHRONYC, CHRONY_REAL)
+        system.files[agent.COMPANION_CLOCK_JSON] = COMPANION_CLOCK
+        box = agent.Agent(system, log=lambda text: None)
+        time = box.status(NOW)["time"]
+        self.assertEqual((0.4, 400.0), (time["companionOffsetSeconds"], time["gnssOffsetMs"]))
+        self.assertGreater(time["companionOffsetSeconds"], 0)
+        self.assertGreater(time["gnssOffsetMs"], 0)
+        # And one behind is negative twice.
+        system.respond(agent.CHRONYC, CHRONY_REAL.replace("-0.400000006", "0.250000000"))
+        system.files[agent.COMPANION_CLOCK_JSON] = COMPANION_CLOCK.replace('"offsetMs": 400.0', '"offsetMs": -250.0')
+        time = box.status(NOW)["time"]
+        self.assertEqual((-0.25, -250.0), (time["companionOffsetSeconds"], time["gnssOffsetMs"]))
 
     def test_chrony_sources_and_tracking_from_one_answer(self):
         # P5-18: the real answer of `chronyc -c -m sources tracking`, split by the commands' order.
@@ -693,7 +720,7 @@ class Parsers(unittest.TestCase):
         self.assertEqual("#,?,GNSS,0,6,1,17,-0.400000006,-0.400000006,0.100000001\n", sources)
         self.assertTrue(tracking.startswith("7F7F0101,,10,"))
         self.assertEqual({"source": "rtc", "stratum": 10, "offsetMs": 0.0, "gnssFix": None}, parse.chrony_tracking(tracking))
-        self.assertEqual(-400.0, parse.chrony_sources_gnss(sources))
+        self.assertEqual(400.0, parse.chrony_sources_gnss(sources), "the companion is ahead: positive (P5-24)")
         # Two sources, then tracking; no source at all, tracking alone.
         sources, tracking = parse.chrony_answer(CHRONY_SOURCES + CHRONY_NTP)
         self.assertEqual((CHRONY_SOURCES, CHRONY_NTP.strip()), (sources, tracking))
@@ -1166,7 +1193,7 @@ class Status(unittest.TestCase):
         self.assertEqual(0, doc["system"]["swapBytes"])
         self.assertEqual({"source": "mains", "percent": 92, "voltage": 4.032, "minutesLeft": None, "powerOffPercent": 10, "history": [{"at": parse.iso(NOW), "percent": 92}], "at": parse.iso(NOW)}, doc["power"])
         self.assertNotIn("scan", doc["uplink"], "no scan in operational mode: it would interrupt the uplink")
-        self.assertEqual({"source": "ntp", "stratum": 3, "offsetMs": -0.012, "gnssFix": None, "companionOffsetSeconds": 0.4, "gnssFedAt": parse.iso(NOW - 30), "gnssOffsetMs": 0.312, "at": parse.iso(NOW)}, doc["time"])
+        self.assertEqual({"source": "ntp", "stratum": 3, "offsetMs": -0.012, "gnssFix": None, "companionOffsetSeconds": 0.4, "gnssFedAt": parse.iso(NOW - 30), "gnssOffsetMs": 400.312, "at": parse.iso(NOW)}, doc["time"])
         self.assertEqual({"dataUsedBytes": 40_960_000_000, "dataFreeBytes": 200_704_000_000, "nvmeTempC": 37.9, "smartHealthy": True, "lastBackupAt": parse.iso(NOW - 16000), "lastBackupBytes": 4096, "at": parse.iso(NOW)}, doc["disk"])
         self.assertEqual("0.5.0", doc["system"]["imageVersion"])
         self.assertEqual("0.5.0", doc["system"]["hubVersion"])
