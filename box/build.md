@@ -127,8 +127,9 @@ filesystem, slot B empty, `autoboot.txt` as `box-slot autoboot a` prints it, `cm
 SHA-256, `box-update-commit` enabled and the two update units not, and the hub's schema version
 in `image.env`; the command line carries the overlay root and the
 regulatory domain and no `resize`; `config.txt` includes `bcentral.txt`; the box's packages are
-installed with their versions printed and cloud-init, Raspberry Pi Connect, netplan,
-dphys-swapfile, `raspberrypi-net-mods` and `rpi-usb-gadget` are not; the box's units are enabled
+installed with their versions printed and cloud-init, Raspberry Pi Connect,
+dphys-swapfile, `raspberrypi-net-mods` and `rpi-usb-gadget` are not; netplan is installed (Pi's
+`network-manager` depends on `netplan.io`) and inert, with no YAML under `/etc/netplan`; the box's units are enabled
 and `rpi-resize` is not; the hub archive and `image.env` are in place; no `pi` user, no password,
 no SSH host key. Since P5-05 also: Docker's two packages and both kernel packages are at the
 versions `provision.sh` pins (read from the script beside it) and the compose plugin is at or over
@@ -242,7 +243,7 @@ A box provisioned on a live Pi OS (`provision.sh` without `--image`) has one roo
 **Not confirmed on hardware (P5-11):** that the Pi 5 bootloader takes `autoboot.txt` and
 `tryboot_a_b` from a GPT disk on NVMe exactly as it does from the SD card the documentation
 describes, and that `box-firstboot` grows GPT partition 6. Both are lines of
-`docs/manual-acceptance.md`, section 15.
+`docs/manual-acceptance.md`, section 14 ("Updating the box").
 
 ## The Pi 5 EEPROM
 

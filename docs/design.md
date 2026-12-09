@@ -418,6 +418,12 @@ from the text above, and why; the reports under `tasks/phase-2/reports/` have th
   wizard itself enrols nobody. The certificate card has **Renew now**: a toast, then "renewal
   started at …" under the rows, which follow the box's status when the renewal is done. In the
   devices table the box's own row reads "the box itself".
+- The sync client (P5-01, 2026-12-07): Settings → Hub has a read-only **Devices** line — one
+  row per device of the association with its name, "this device", who let it in, last seen
+  where the row has it, and revoked — which reads "Read from the hub when it answers" until the
+  hub has; the journal shows a "Reading the journal …" line until the
+  entries read belong to the incident picked, instead of flashing the closed notice. The board's
+  clock now takes the hub's time from the stream's heartbeat, not the `Date` header.
 - The polish list (P5-03, 2026-12-07): the board at `xl` between 1600 and 2199 px puts the latest
   lines under the other two columns, across the width, with the header's chips on a line of their
   own and the quiet strip at one line; everywhere else the strip wraps to a second line. A stream

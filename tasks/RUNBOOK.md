@@ -99,6 +99,12 @@ A task file may also carry `**Add-dir:** ../meshguide.dk` (one or more directori
 to the repository) when it must read another repository's sources; `run-all.ps1` passes them
 to the session with `--add-dir`. Reading is the point — nothing is written there.
 
+`../meshguide.dk` is the web site and its JavaScript radio library, not the radio's firmware
+(P5-06 found no `.cpp`, `.h` or `.ini` in it). A task that needs the MeshCore firmware names a
+checkout of `github.com/meshcore-dev/MeshCore` and the commit it was read at (P5-06 read
+`a2921870ce519bc05db29e1a8aa6d717ba19624c`), and the report cites files and lines of that
+commit.
+
 ## Report template
 
 ```markdown

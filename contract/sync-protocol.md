@@ -614,11 +614,17 @@ that clock (`CMD_GET_DEVICE_TIME`, whole seconds). The chain from there:
 - The **hub's own `clockTrust`** is `ntp` while `chrony` reports a synchronised source (NTP or
   the GNSS reference clock), read off `status.json`'s `time` block, else `unknown`; it stamps
   every entry the hub writes and is announced in `GET /auth/me` → `clockTrust`.
-- A **client** whose hub says `ntp` takes its clock from the hub: this PC's clock plus the
-  offset read off the `Date` header of `/auth/me` (the request's midpoint against the header's
-  second at its middle), measured again every ten minutes. Its entries then carry `ntp` for the
-  rest of the session, with nothing for the operator to confirm. A hub that says `unknown`
-  changes nothing: the client keeps the operator's confirmation rule.
+- A client reads the hub's time in two places, for two purposes, and both stay (P5-01):
+  - **The journal's clock** — the one that stamps entries. A client whose hub says `ntp` takes
+    its clock from the hub: this PC's clock plus the offset read off the `Date` header of
+    `/auth/me` (the request's midpoint against the header's second at its middle), measured
+    again every ten minutes. Its entries then carry `ntp` for the rest of the session, with
+    nothing for the operator to confirm. A hub that says `unknown` changes nothing: the client
+    keeps the operator's confirmation rule.
+  - **The board's clock** — shown on the wall, stamping nothing. The projector board takes the
+    hub's time from the `at` of each `heartbeat` on the event stream (every 15 s, one way, no
+    round-trip correction), and says "this PC's clock" until the first heartbeat has arrived. It
+    reads no `Date` header.
 
 ## Errors and limits
 
