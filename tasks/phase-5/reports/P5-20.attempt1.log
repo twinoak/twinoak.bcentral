@@ -1,0 +1,41 @@
+﻿# P5-20 attempt 1 - exit 0 - 21 min - model claude-opus-5-5 - session 450c9eb6-e7e3-4074-94f6-45aca72262a3 - turns 200 - cost USD 12.085625000000004 - models used: claude-opus-5-5
+
+P5-20 is done and committed as `ca659ff` on `task/P5-20-portal-follow-through`, not merged or pushed. Every verify command passed:
+
+- **App:** `check` 0 errors, `lint` clean, `test` 856 of 856.
+- **Screenshots:** 114 files, no page errors.
+- **e2e:** 26 of 26 passed in 4.5 minutes.
+
+The tree is clean and none of my containers are running.
+
+**What changed**
+- **Status page:** new rows for how often the box had to restore its internet connection and its last reason. Swap shows as a warning only when it's above 0. There's a new Display block, with the display's last error as a warning row. The GNSS receiver now reads as a sentence for each of its five states; "switched off" says that `gps on` is sent to the radio when the kit is built. The LED word isn't shown.
+- **Settings ÔåÆ Box:**
+  - **Display card:** the model, the QR switch and the rotation (0 or 180).
+  - **Power card:** the UPS is one choice, "Geekworm X1202 / DFRobot FIT0992" (GPIO 6) or "Other or none", with no number field. A pin set by hand appears as a third, read-only line and saving keeps it.
+  - **Takeover:** the overview says which box this one took over from, when, and from which copy, plus the old-box warning. The backups card shows the blue-port (SuperSpeed) refusal straight from the status.
+- **Wizard:**
+  - **First screen:** once the button has been pressed, it says what the USB stick holds, e.g. "3 copies, the newest from 28 Oct 2026, 19:30 (box gvf)", with a "Read the stick again" button.
+  - **Done screen:** once the box has switched, the top bar says "Box set up" instead of "Box in setup mode".
+- **Tables:** below 1440 px the devices table puts the sessions under the device's name and the Revoke button under the row, inside the same row. From 1440 px all columns show, and Settings ÔåÆ Box is wider there (60 rem instead of 44). On the status page the Network card now spans both columns, so the Interfaces table fits at 1280.
+- **Screens:**
+  - **New captures:** the wizard's first screen with a stick, the takeover step, the display, power, updates and backups cards, the backups card with a refused stick, and Settings ÔåÆ Box after a takeover.
+  - **Two cards and old label:** the two-cards captures are committed for the first time, and the old `label-*` files are deleted.
+  - **Test:** the screens test now checks that each of these is taken and committed at both sizes.
+- **e2e:** step 7a also checks the status page's GNSS row, reading the "fix" sentence and then the "searching" one.
+- **Strings:** 50 new strings in English and Danish, left for P5-21 to review.
+
+**Decisions**
+- **"Which box" is shown as the old box's hub id.** The contract has no name for it, and a takeover restores the old box's own name anyway. Adding a name would be a contract change, so it's listed as a follow-up.
+- **The first screen reads the stick only when asked.** The route it uses mints a one-time key each call, so it's read once when the button is pressed and again only on "Read the stick again".
+
+**For you to decide**
+- **UPS options:** confirm the "Geekworm X1202 / DFRobot FIT0992 = GPIO 6" pairing. The contract calls the no-signal case "the first build's DFRobot HAT", so I followed the task's wording as given.
+- **Out-of-scope follow-ups:**
+  - The takeover step's header says "Trin 5 af 5". This predates this task.
+  - The Hubs table on Settings ÔåÆ Box still scrolls sideways at 1280.
+  - The agent's sample status file is dated 2025, so every operational capture shows a "Backup for gammel" chip.
+
+The full report is in `tasks/phase-5/reports/P5-20.md`, with the status page, the power card and the wizard's first screen at 1280 ├ù 720.
+
+## stderr
