@@ -1,0 +1,30 @@
+﻿# P5-25 attempt 1 - exit 0 - 29 min - model claude-opus-5-5 - session caed0109-ba1a-407a-a70a-ce63ebf6535c - turns 277 - cost USD 15.49005020000001 - models used: claude-opus-5-5
+
+P5-25 is done and committed as `9c9a402` on `task/P5-25-portal-and-docs-leftovers`. Every verify command passed. It is not merged or pushed, the tree is clean, and nothing from the run is still running.
+
+**Verify results**
+- **App:** svelte-check found 0 errors and lint is clean. The unit tests pass: 880 tests in 86 files. `npm run screenshots` ran in full and wrote 118 files, all committed; four are new and no `label-*` file is left.
+- **Hub:** the build has 0 warnings and all 447 tests pass.
+  - One earlier run failed `Backup_set_ÔÇª` with "database is locked" and passed on the rerun. It is the known SQLite backup flake from P5-17, and this task doesn't touch that code.
+- **`box/check.sh`:** all checks passed, including the loop-mount test, with nothing failed or skipped.
+- **`npm run e2e`:** 46 passed in 5.0 minutes. The only container still up, `meshmaster-db`, belongs to another project and was running before this run.
+
+**The three acceptance screens** are embedded in `tasks/phase-5/reports/P5-25.md`, and I checked each one:
+- `wizard-done-record-1280x720.png`: the wizard's last step shows the TXT record's name, type and value, with copy buttons.
+- `wizard-takeover-1280x720.png`: the takeover step no longer shows "Trin 5 af 5".
+- `box-peers-1280x720.png`: the Hubs table fits its card at 1280 px.
+
+**One fix late in the run:** the new test that compares `docs/screens` with the screenshot script's captures failed at first. Its pattern didn't count the `cardShot("ÔÇª")` calls, so it reported the box card captures as leftovers. I fixed the pattern and the tests passed on the rerun.
+
+**Decisions to check in the report**
+- **Count placeholders:** the task asked for a short list of numeric placeholders that aren't counts, such as a version, a port or an id. The strings hold more of those than that (line numbers, totals, durations, radio settings), so the list has 36 names, each with its reason. svelte-check now refuses a number passed under any name that is neither `{n}` nor on the list.
+- **Backup sentence:** the sentence about which backups are kept held four counts in one string. It is now built from four phrases, each with its own singular and plural form.
+- **Pebble pins:** the two Pebble images are pinned as `latest@sha256:ÔÇª`. Dependabot can follow them, but it has no version number to compare. I didn't look up which version tag matches the pinned digest.
+- **Name of the old box:** after a takeover, the new box usually has the same name as the one it replaced. So the settings sentence will often name the box it appears on.
+
+**Follow-ups listed in the report**
+- The string `queue.compose.partial` is used nowhere.
+- The flake above still needs a fix.
+- The column header "Senest synkroniseret" only just fits in the Hubs table at 1280 px.
+
+## stderr
