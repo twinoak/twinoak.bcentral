@@ -1,0 +1,40 @@
+﻿# P5-11 attempt 1 - exit 0 - 62 min - model default - session 7be20d00-2a21-458d-a8e2-2b44c946a140 - turns 322 - cost USD 32.995484360000006 - models used: claude-fable-5-2, claude-haiku-5-5
+
+P5-11 is built and committed as `2a73cb4` on `task/P5-11-box-updates-from-github-releases`, not merged and not pushed. Every verify command is green, but three things have never run: the release workflow on a tag, a full image build with the new layout, and anything on a Pi 5.
+
+## Verify
+
+| Command | Result |
+| --- | --- |
+| `box/check.sh` (in the check container) | all passed, 535 checks, exit 0 |
+| `dotnet format --verify-no-changes` | no changes |
+| `dotnet build -warnaserror` | 0 warnings, 0 errors |
+| `dotnet test` | 411 passed |
+| `npm run check` | 0 errors, 0 warnings |
+| `npm run test` | 80 files passed |
+
+I also ran the app's lint and build, the contract lint and the e2e harness (24 passed), all clean. The gitleaks pre-commit hook passed.
+
+## What was built
+
+- **Disk layout:** a GPT disk with `autoboot` (64 MiB), `boot-a`/`boot-b` (512 MiB each), `root-a`/`root-b` (6 GiB each) and `data` last. Each slot has its own boot partition; 6 GiB is more than twice today's 2.7 GiB root.
+- **Update bundle:** the release workflow builds `bcentral-box-<version>.update.tar` and signs it keyless with cosign.
+- **Box agent:** it lists releases hourly while the uplink is up, verifies the signature against this repository's release workflow on the chosen tag, and writes the other slot. It then backs the store up and reboots on trial; a commit unit keeps the slot only if the hub, the agent and the radio come up.
+- **Hub:** three `/box/updates` routes, and it now refuses to open a store newer than it knows, without writing to it.
+- **Portal:** an Updates card under Settings ÔåÆ Box, with the typed sentence while an operation is open.
+- **Docs:** security, threat model, decisions, build, release, the staff guide and a new manual-acceptance section 15.
+
+## Not verified
+
+- **Release workflow on a tag:** nothing could be pushed from this run. The maintainer's steps are in the report: set the `v*` tag ruleset, run the Box workflow once by manual dispatch, then do the `v0.0.0-test` rehearsal.
+- **Full image build:** the layout script is only exercised on a synthetic image in `box/check.sh`, and `verify-image.sh`'s new checks have never met a real image. The manual dispatch is the first real test, so expect it may need fixes before tagging.
+- **Pi 5 behaviour:** I could not confirm that the Pi 5 bootloader honours `tryboot_a_b` on a GPT disk on NVMe, or that first boot grows GPT partition 6. The four manual acceptance lines are listed as "manual check pending".
+- **Signature tests:** they use Sigstore's own published test vector (a real GitHub Actions signature), not a bundle from this repository. The release-list fixture is hand-written, because no release with a bundle exists yet.
+
+## One incident
+
+A helper script of mine damaged `box/check.sh`, and the next check run executed `release.yml` as a shell script inside the container. It reached `cosign sign-blob` with empty variables and waited for an interactive login. Nobody logged in, nothing was signed or published; I killed the container and repaired the file. The committed `check.sh` is the repaired one that passed.
+
+The tree is clean and no container of ours is running (your `meshmaster-db-1` is untouched). The full report is `tasks/phase-5/reports/P5-11.md`.
+
+## stderr
