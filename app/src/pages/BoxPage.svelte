@@ -51,6 +51,7 @@
   import type { ApplyResult, HubVersion, Peer } from "../sync/boxTypes.ts";
   import { boxErrorText, boxPortal, isAdmin, onBox, sync } from "../sync/index.ts";
   import ApplyProgress from "../components/ApplyProgress.svelte";
+  import BoxUpdatesCard from "../components/BoxUpdatesCard.svelte";
   import DevicesCard from "../components/DevicesCard.svelte";
   import Icon from "../components/Icon.svelte";
 
@@ -898,6 +899,9 @@
         </div>
       </form>
     </section>
+
+    <!-- The box's own updates (P5-11) -->
+    <BoxUpdatesCard />
 
     <!-- Reboot and factory reset -->
     <section class="card section" aria-labelledby="box-power-heading" data-box-actions>

@@ -7,8 +7,10 @@
 #     what `uname -r` will say: one for the Pi 5, one for the Pi 4 line) with the two wifi drivers
 #     the box supports (rtw88_8821au for the AWUS036ACS, mt76x0u for the AWUS036ACHM) and their
 #     firmware files;
-#   - the three partitions (boot, root, `data`), the command line (the overlay root, the
-#     regulatory domain, no first-boot root resize) and config.txt's include;
+#   - the six partitions of the A/B layout (P5-11: GPT; autoboot, boot-a, boot-b, root-a, root-b,
+#     `data`, by partition label), autoboot.txt naming slot a, the command line (the slot's root
+#     by label, the overlay root, the regulatory domain, no first-boot root resize) and
+#     config.txt's include; the pinned cosign and the update units;
 #   - the box's packages present with their versions, and what Pi OS Lite ships that the box must
 #     not run absent (cloud-init, Raspberry Pi Connect; netplan present but with no YAML);
 #   - the box's units enabled, trixie's first-boot root growth not, the hub archive baked in;
@@ -49,12 +51,13 @@ pin() {
 PIN_DOCKER_CE=$(pin DOCKER_CE_VERSION)
 PIN_COMPOSE=$(pin DOCKER_COMPOSE_PLUGIN_VERSION)
 PIN_KERNEL=$(pin KERNEL_PACKAGE_VERSION)
+PIN_COSIGN_ARM64=$(sed -n 's/^COSIGN_SHA256_ARM64=//p' "$BOX/provision.sh")
 COMPOSE_MIN=$(sed -n 's/^COMPOSE_MIN_VERSION=//p' "$BOX/provision.sh")
-if [ -z "$PIN_DOCKER_CE" ] || [ -z "$PIN_COMPOSE" ] || [ -z "$PIN_KERNEL" ] || [ -z "$COMPOSE_MIN" ]; then
+if [ -z "$PIN_DOCKER_CE" ] || [ -z "$PIN_COMPOSE" ] || [ -z "$PIN_KERNEL" ] || [ -z "$COMPOSE_MIN" ] || [ -z "$PIN_COSIGN_ARM64" ]; then
 	echo "verify-image: could not read the pins from $BOX/provision.sh" >&2
 	exit 1
 fi
-ENABLED=(box-data box-firstboot box-hub-image box-hub box-hostapd box-uplink box-docker-forward box-led box-presence box-agent nftables dnsmasq caddy docker chrony NetworkManager ModemManager)
+ENABLED=(box-data box-firstboot box-hub-image box-hub box-hostapd box-uplink box-docker-forward box-led box-presence box-agent box-update-commit nftables dnsmasq caddy docker chrony NetworkManager ModemManager)
 
 failed=0
 pass() { printf '  ok   %s\n' "$1"; }
@@ -76,6 +79,7 @@ LOOP=""
 cleanup() {
 	set +e
 	mountpoint -q "$MNT/boot/firmware" && umount "$MNT/boot/firmware"
+	mountpoint -q "$TMP/autoboot" && umount "$TMP/autoboot"
 	mountpoint -q "$MNT" && umount "$MNT"
 	[ -n "$LOOP" ] && losetup -d "$LOOP"
 	rm -rf "$TMP"
@@ -95,7 +99,18 @@ echo "verify-image: $(basename "$IMG"), raw $(du -h "$raw" | cut -f1)"
 echo "partitions"
 sfdisk -l "$raw"
 parts=$(sfdisk -l -o Device "$raw" | grep -cE "^${raw}[0-9]+$" || true)
-if [ "$parts" = 3 ]; then pass "three partitions (boot, root, data)"; else fail "three partitions expected, $parts found"; fi
+if [ "$parts" = 6 ]; then pass "six partitions (autoboot, two boot, two root, data)"; else fail "six partitions expected, $parts found"; fi
+if sfdisk -l "$raw" | grep -qx 'Disklabel type: gpt'; then pass "the partition table is GPT"; else fail "the partition table is not GPT"; fi
+# The partition labels are what the box mounts and what box-slot writes by: number, name, size.
+names=$(sfdisk --dump "$raw" | sed -n 's/^.*[^0-9]\([0-9]\+\) : .*size= *\([0-9]\+\),.*name="\([^"]*\)".*$/\1 \3 \2/p')
+printf '%s\n' "$names" | while read -r line; do echo "       $line"; done
+want=(autoboot boot-a boot-b root-a root-b data)
+for i in 1 2 3 4 5 6; do
+	name=$(echo "$names" | awk -v n="$i" '$1 == n {print $2}')
+	if [ "$name" = "${want[$((i - 1))]}" ]; then pass "partition $i is ${want[$((i - 1))]}"; else fail "partition $i is '$name', expected ${want[$((i - 1))]}"; fi
+done
+size_of() { echo "$names" | awk -v n="$1" '$1 == n {print $3}'; }
+if [ "$(size_of 2)" = "$(size_of 3)" ] && [ "$(size_of 4)" = "$(size_of 5)" ]; then pass "the two slots are the same size (boot $(($(size_of 2) / 2048)) MiB, root $(($(size_of 4) / 2048)) MiB)"; else fail "the two slots differ in size"; fi
 # Inside a container /dev is static: the loop device and its partitions get no nodes by themselves,
 # so they are made from the kernel's numbers (pi-gen's ensure_next_loopdev / ensure_loopdev_partitions).
 next=$(losetup -f)
@@ -105,15 +120,31 @@ udevadm settle -t 10 2> /dev/null || sleep 1
 lsblk -r -n -o NAME,MAJ:MIN "$LOOP" | grep -v "^${LOOP#/dev/} " | while read -r name majmin; do
 	[ -b "/dev/$name" ] || mknod "/dev/$name" b "${majmin%:*}" "${majmin#*:}"
 done
-for i in 1 2 3; do
+for i in 1 2 3 4 5 6; do
 	[ -b "${LOOP}p$i" ] || { fail "${LOOP}p$i missing (partscan)"; exit 1; }
 done
-label=$(e2label "${LOOP}p3" 2> /dev/null || true)
-if [ "$label" = data ]; then pass "partition 3 is ext4, label data"; else fail "partition 3 label is '$label', expected data"; fi
-mkdir -p "$MNT"
-mount -o ro "${LOOP}p2" "$MNT"
+label=$(e2label "${LOOP}p6" 2> /dev/null || true)
+if [ "$label" = data ]; then pass "partition 6 is ext4, label data"; else fail "partition 6 label is '$label', expected data"; fi
+# The root filesystem is smaller than its slot (it is pi-gen's, byte for byte): twice must fit.
+root_fs_blocks=$(dumpe2fs -h "${LOOP}p4" 2> /dev/null | sed -n 's/^Block count: *//p')
+root_fs_block=$(dumpe2fs -h "${LOOP}p4" 2> /dev/null | sed -n 's/^Block size: *//p')
+root_fs_mib=$((root_fs_blocks * root_fs_block / 1048576))
+if [ $((root_fs_mib * 2)) -le $(($(size_of 4) / 2048)) ]; then pass "the root slot is at least twice the root filesystem ($root_fs_mib MiB)"; else fail "the root filesystem ($root_fs_mib MiB) is more than half its slot"; fi
+if [ "$(blkid -o value -s TYPE "${LOOP}p3" 2> /dev/null)" = "" ] && [ "$(blkid -o value -s TYPE "${LOOP}p5" 2> /dev/null)" = "" ]; then pass "slot b is empty (boot-b, root-b)"; else fail "slot b holds a filesystem in a fresh image"; fi
+mkdir -p "$MNT" "$TMP/autoboot"
+mount -o ro "${LOOP}p4" "$MNT"
 mkdir -p "$MNT/boot/firmware" 2> /dev/null || true
-mount -o ro "${LOOP}p1" "$MNT/boot/firmware"
+mount -o ro "${LOOP}p2" "$MNT/boot/firmware"
+mount -o ro "${LOOP}p1" "$TMP/autoboot"
+
+echo "the bootloader's partition"
+if [ -f "$TMP/autoboot/autoboot.txt" ]; then
+	sed 's/^/       /' "$TMP/autoboot/autoboot.txt"
+	if [ "$(cat "$TMP/autoboot/autoboot.txt")" = "$(bash "$BOX/bin/box-slot" autoboot a)" ]; then pass "autoboot.txt is box-slot's file for slot a (tryboot_a_b=1, boot 2, trial 3)"; else fail "autoboot.txt is not what box-slot writes for slot a"; fi
+	if [ "$(BOX_SLOT_AUTOBOOT_DIR="$TMP/autoboot" bash "$BOX/bin/box-slot" default)" = a ]; then pass "box-slot reads the default slot off it: a"; else fail "box-slot does not read slot a off autoboot.txt"; fi
+else
+	fail "no autoboot.txt on partition 1"
+fi
 
 echo "the release and the kernel"
 # shellcheck disable=SC1091
@@ -141,12 +172,18 @@ CMDLINE="$MNT/boot/firmware/cmdline.txt"
 echo "       cmdline.txt: $(head -1 "$CMDLINE")"
 grep_check "cmdline: the overlay root" 'overlayroot=tmpfs:recurse=0' "$CMDLINE"
 grep_check "cmdline: regulatory domain DK" 'cfg80211\.ieee80211_regdom=DK' "$CMDLINE"
-grep_check "cmdline: the root by PARTUUID" 'root=PARTUUID=[0-9a-f]{8}-02' "$CMDLINE"
+grep_check "cmdline: the root by the slot's partition label" '(^| )root=PARTLABEL=root-a( |$)' "$CMDLINE"
+absent_check "cmdline: no placeholder and no PARTUUID left" 'ROOTDEV|root=PARTUUID' "$CMDLINE"
+if [ "$(BOX_SLOT_CMDLINE="$CMDLINE" bash "$BOX/bin/box-slot" current)" = a ]; then pass "box-slot reads the running slot off it: a"; else fail "box-slot does not read slot a off cmdline.txt"; fi
 absent_check "cmdline: no first-boot root resize (trixie's resize word removed)" '(^| )resize( |$)' "$CMDLINE"
 grep_check "config.txt includes bcentral.txt" '^include bcentral\.txt$' "$MNT/boot/firmware/config.txt"
 grep_check "bcentral.txt: onboard wifi off" '^dtoverlay=disable-wifi$' "$MNT/boot/firmware/bcentral.txt"
 grep_check "fstab: the data partition by label" '^LABEL=data  /data  ext4' "$MNT/etc/fstab"
-grep_check "fstab: the root by PARTUUID" '^PARTUUID=[0-9a-f]{8}-02  /' "$MNT/etc/fstab"
+grep_check "fstab: the root by the slot's partition label" '^PARTLABEL=root-a[[:space:]]+/[[:space:]]' "$MNT/etc/fstab"
+grep_check "fstab: the boot partition by the slot's partition label" '^PARTLABEL=boot-a[[:space:]]+/boot/firmware[[:space:]]' "$MNT/etc/fstab"
+grep_check "fstab: the bootloader's partition, read-only" '^PARTLABEL=autoboot[[:space:]]+/boot/autoboot[[:space:]]+vfat[[:space:]]+ro,' "$MNT/etc/fstab"
+absent_check "fstab: no placeholder and no PARTUUID left" 'BOOTDEV|ROOTDEV|^PARTUUID=' "$MNT/etc/fstab"
+if [ -d "$MNT/boot/autoboot" ]; then pass "/boot/autoboot exists"; else fail "/boot/autoboot missing"; fi
 
 echo "packages (/var/lib/dpkg/status)"
 pkg_version() {
@@ -187,10 +224,18 @@ compose_v=$(pkg_version docker-compose-plugin)
 if dpkg --compare-versions "${compose_v:-0}" ge "$COMPOSE_MIN"; then pass "docker-compose-plugin ${compose_v} >= $COMPOSE_MIN (env_file: required: false)"; else fail "docker-compose-plugin '${compose_v}' is older than $COMPOSE_MIN"; fi
 
 echo "the box's files and units"
-for f in /etc/bcentral/image.env /var/lib/bcentral/hub-image.tar /etc/nftables.conf /etc/dnsmasq.conf /etc/bcentral/hostapd/hostapd-setup.conf /etc/rpi/swap.conf.d/bcentral.conf /etc/udev/rules.d/70-bcentral-wifi.rules /usr/lib/bcentral/agent/box-agent; do
+for f in /etc/bcentral/image.env /var/lib/bcentral/hub-image.tar /etc/nftables.conf /etc/dnsmasq.conf /etc/bcentral/hostapd/hostapd-setup.conf /etc/rpi/swap.conf.d/bcentral.conf /etc/udev/rules.d/70-bcentral-wifi.rules /usr/lib/bcentral/agent/box-agent \
+	/usr/lib/bcentral/agent/box-update /usr/lib/bcentral/agent/box_update.py /usr/lib/bcentral/box-slot /usr/lib/bcentral/box-update-commit /usr/lib/bcentral/cosign \
+	/etc/systemd/system/box-update.service /etc/systemd/system/box-update-check.service; do
 	if [ -e "$MNT$f" ]; then pass "$f"; else fail "$f missing"; fi
 done
 grep_check "image.env: the version" '^BOX_IMAGE_VERSION=' "$MNT/etc/bcentral/image.env"
+grep_check "image.env: the hub's store schema version" '^BCENTRAL_HUB_SCHEMA_VERSION=[1-9][0-9]*$' "$MNT/etc/bcentral/image.env"
+# The verifier of every update: the file in the image is the pinned release binary.
+if echo "$PIN_COSIGN_ARM64  $MNT/usr/lib/bcentral/cosign" | sha256sum --check --status 2> /dev/null; then pass "cosign is the pinned binary (SHA-256 $PIN_COSIGN_ARM64)"; else fail "/usr/lib/bcentral/cosign does not have the SHA-256 pinned in box/provision.sh"; fi
+for u in box-update box-update-check; do
+	if compgen -G "$MNT/etc/systemd/system/*.wants/$u.service" > /dev/null; then fail "$u.service is enabled (the agent starts it)"; else pass "$u.service not enabled (the agent starts it)"; fi
+done
 grep -E '^(BOX_IMAGE_VERSION|BOX_GIT_SHA|BCENTRAL_HUB_IMAGE.*)=' "$MNT/etc/bcentral/image.env" | sed 's/^/       /'
 if [ -n "$HUB_DIGEST" ]; then
 	grep_check "image.env: the hub image is $HUB_DIGEST" "^BCENTRAL_HUB_IMAGE_DIGEST=$HUB_DIGEST\$" "$MNT/etc/bcentral/image.env"

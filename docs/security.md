@@ -120,8 +120,35 @@ traffic, limits the box's own outbound to DNS, NTP and HTTPS (plain HTTP for the
 mirrors only while an admin's `box-apt` runs, P5-05), and never forwards between the
 AP network and the uplink's private ranges. The certificate's private key is generated on the
 box and never leaves it (`lego` on the box, DNS-01 with a token that can write exactly one
-TXT record). The hub image is the one baked into the box image, referenced by digest; updates
-arrive as a new box image. Setup mode and factory reset require the presence button.
+TXT record). The hub image is the one baked into the box image, referenced by digest. Setup mode and
+factory reset require the presence button.
+
+**Updates (P5-11).** A box updates itself from a release on GitHub, and accepts one thing only:
+an update bundle with a valid keyless signature (cosign, Sigstore) made by **this repository's
+release workflow on that tag**. The agent runs a cosign binary that is in the image (pinned by
+version and SHA-256 at image build) with the identity
+`https://github.com/<repository>/.github/workflows/release.yml@refs/tags/<tag>` and the issuer
+`https://token.actions.githubusercontent.com`; the workflow's file name and the issuer are
+constants in the agent, the repository is `box.json`'s `updates.repository` (an admin's
+setting on the box, default this repository), and the tag is the one the admin picked — so a
+valid signature on another tag's bundle, on another workflow's output or from a fork is refused,
+as is a bundle with a changed byte or without its signature. The signature bundle carries the
+transparency log's inclusion proof, which cosign checks against Sigstore's trust root. Nothing
+that decides is read from the network: the release list only says what is on offer, and the
+download addresses are followed only to GitHub's own hosts over HTTPS. After the signature come
+the manifest's SHA-256 of each part, the write to the slot the box is not running from, and a
+read-back of what was written. No private key exists anywhere; there is nothing to steal from
+the box or the maintainer's machine that signs an update.
+
+What this does not stop: **whoever can push a `v*` tag to the repository can publish an
+update**, because the release workflow signs whatever the tag holds. The controls are GitHub's:
+the maintainer's account (two-factor), and a tag protection rule for `v*` so only the
+maintainer creates such a tag — the reviewer's step, in `docs/release.md`. A box also never
+installs unasked: an admin picks the release in the portal, and types a sentence first while an
+operation is open. A new version runs on trial and is kept only when the hub, the agent and
+(when one is plugged in) the radio have come up; `/data` is not written by an update, the
+store is backed up right before the reboot, and a hub refuses a store newer than it knows
+without changing it.
 
 ## On the internet hub
 

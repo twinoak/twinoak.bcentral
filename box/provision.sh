@@ -56,6 +56,13 @@ KERNEL_PACKAGES=(linux-image-rpi-2712 linux-image-rpi-v8)
 # The Debian release the box is built on (P4-19: trixie). Docker's repository is picked by the
 # root's own codename, so the script says so when run on the wrong release instead of mixing them.
 EXPECTED_CODENAME=trixie
+# cosign, the one program that decides whether an update is the repository's own (P5-11;
+# box/agent/box_update.py, docs/security.md "On the box"): the release binary, pinned by version
+# and by the SHA-256 of the file per architecture (the release's cosign_checksums.txt). The version
+# is the one .github/workflows/release.yml signs with; box/check.sh compares the two.
+COSIGN_VERSION=v3.1.5
+COSIGN_SHA256_ARM64=516893301e9ec0f2594edfcf8f943ec3b3ba96f3aad2b507eff2b71e644e5fca
+COSIGN_SHA256_AMD64=912502def4baf810eaf36b210a4f51e1da214f9f6d664e2a9a2154cfc67ee0d6
 
 log() { echo "provision: $*"; }
 
@@ -178,6 +185,38 @@ packages() {
 	check_pins
 }
 
+# ---- cosign ------------------------------------------------------------------------------------
+# The pinned cosign at $LIB/cosign. A file that is already there with the pinned hash is kept; a
+# download whose hash differs is removed and the script fails — an image is never built with a
+# verifier nobody checked.
+cosign_binary() {
+	local arch want tmp
+	arch=$(dpkg --print-architecture)
+	case "$arch" in
+	arm64) want=$COSIGN_SHA256_ARM64 ;;
+	amd64) want=$COSIGN_SHA256_AMD64 ;;
+	*)
+		echo "provision: no cosign pin for the architecture $arch" >&2
+		exit 1
+		;;
+	esac
+	install -d -m 755 "$LIB"
+	if [ -f "$LIB/cosign" ] && echo "$want  $LIB/cosign" | sha256sum --check --status; then
+		log "cosign $COSIGN_VERSION already in place"
+		return 0
+	fi
+	tmp=$(mktemp)
+	curl -fsSL --proto '=https' --tlsv1.2 -o "$tmp" "https://github.com/sigstore/cosign/releases/download/$COSIGN_VERSION/cosign-linux-$arch"
+	if ! echo "$want  $tmp" | sha256sum --check --status; then
+		rm -f "$tmp"
+		echo "provision: the downloaded cosign $COSIGN_VERSION ($arch) does not have the pinned SHA-256" >&2
+		exit 1
+	fi
+	install -m 755 -o root -g root "$tmp" "$LIB/cosign"
+	rm -f "$tmp"
+	log "cosign $COSIGN_VERSION ($arch) installed, SHA-256 $want"
+}
+
 # ---- files -------------------------------------------------------------------------------------
 files() {
 	local f
@@ -190,8 +229,10 @@ files() {
 		install_file "$f" "$LIB/agent/$(basename "$f")" 644
 	done
 	install_file "$SRC/agent/box-agent" "$LIB/agent/box-agent" 755
+	# The two commands of an update (P5-11): box-update-check.service and box-update.service.
+	install_file "$SRC/agent/box-update" "$LIB/agent/box-update" 755
 	# Admin commands on the PATH.
-	for f in box-ssh box-overlay box-eeprom box-factory-reset box-apt; do
+	for f in box-ssh box-overlay box-eeprom box-factory-reset box-apt box-slot; do
 		ln -sfn "$LIB/$f" "/usr/local/sbin/$f"
 	done
 
@@ -276,6 +317,18 @@ boot_config() {
 	if grep -qwE 'resize' "$BOOT/cmdline.txt"; then
 		sed -i -E '1 s/ resize( |$)/\1/' "$BOOT/cmdline.txt"
 	fi
+	# The image has two slots (P5-11; box/build.md, "The layout"): the root is named by its GPT
+	# partition label, so the same files boot from either slot once the installer has changed the
+	# one letter. pi-gen's ROOTDEV placeholder is replaced here, before its export step looks for
+	# it; the image is built as slot a. A live Pi OS Lite install keeps the root it has (and can
+	# not update itself: it has one slot).
+	if [ "$MODE" = image ]; then
+		sed -i '1 s/root=ROOTDEV/root=PARTLABEL=root-a/' "$BOOT/cmdline.txt"
+		if ! grep -qw 'root=PARTLABEL=root-a' "$BOOT/cmdline.txt"; then
+			echo "provision: $BOOT/cmdline.txt carries no root=ROOTDEV to name the slot's root with" >&2
+			exit 1
+		fi
+	fi
 	while read -r word; do
 		case "$word" in
 		'' | '#'*) continue ;;
@@ -286,8 +339,27 @@ boot_config() {
 	done < "$SRC/boot/cmdline-extra.txt"
 }
 
-# The data partition in fstab (pi-gen's BOOTDEV/ROOTDEV placeholders stay for its export step).
+# The slot's own two partitions and the bootloader's partition in fstab (P5-11), then the data
+# partition. In the image pi-gen's BOOTDEV/ROOTDEV placeholders become the partition labels of
+# slot a (box/fstab is the result; box/pi-gen/postrun.sh gives the partitions those labels).
 fstab_data() {
+	local label
+	if [ "$MODE" = image ]; then
+		sed -i -e 's/^BOOTDEV\([[:space:]]\)/PARTLABEL=boot-a\1/' -e 's/^ROOTDEV\([[:space:]]\)/PARTLABEL=root-a\1/' /etc/fstab
+		for label in boot-a root-a; do
+			if ! grep -q "^PARTLABEL=${label}[[:space:]]" /etc/fstab; then
+				echo "provision: /etc/fstab carries no line to name PARTLABEL=$label with" >&2
+				exit 1
+			fi
+		done
+		install -d -m 755 /boot/autoboot
+		if ! grep -q '^PARTLABEL=autoboot' /etc/fstab; then
+			{
+				echo "# The bootloader's own partition: autoboot.txt names the slot to boot (box/bin/box-slot)."
+				echo "PARTLABEL=autoboot  /boot/autoboot  vfat  ro,nofail,x-systemd.device-timeout=15  0  2"
+			} >> /etc/fstab
+		fi
+	fi
 	if ! grep -q '^LABEL=data' /etc/fstab; then
 		{
 			echo "# The data partition: the only writable one (box/fstab)."
@@ -334,6 +406,12 @@ services() {
 	# by the agent, never enabled. box-cert-force.service (the portal's "renew now", P4-18) is
 	# started by the agent on the hub's cert-renew.flag and never enabled either.
 	systemctl enable box-cert.timer > /dev/null 2>&1 || systemctl enable box-cert.timer
+	# Updates (P5-11). box-update-commit.service runs at every boot and does something only on a
+	# trial boot: it makes the new slot permanent once the box is healthy, or reboots into the old
+	# one. box-update-check.service (the release list) and box-update.service (the install) are
+	# started by the agent — the first once an hour, the second on the admin's request — and never
+	# enabled.
+	systemctl enable box-update-commit.service > /dev/null 2>&1 || systemctl enable box-update-commit.service
 	# rpi-resize is trixie's first-boot root growth (raspberrypi-sys-mods; the `resize` command-line
 	# word, removed above, is its trigger): the box grows its data partition instead.
 	for u in ssh rpi-resize regenerate_ssh_host_keys avahi-daemon bluetooth hciuart \
@@ -389,6 +467,7 @@ hostnamectl_or_file() {
 # ---- run ---------------------------------------------------------------------------------------
 log "mode $MODE, source $SRC"
 packages
+cosign_binary
 files
 boot_config
 fstab_data

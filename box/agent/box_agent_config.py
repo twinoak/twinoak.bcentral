@@ -24,6 +24,7 @@ PATTERNS = {
     "association.name": r"^[^\x00-\x1F\x7F]{1,64}$",
     "certificate.token": r"^[A-Za-z0-9._-]{8,256}$",
     "certificate.email": r"^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?![\s\S])",
+    "UpdateRepository": r"^[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9._-]{1,100}(?![\s\S])",
     "ssh.authorizedKey": r"^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/]+={0,3}( [^\x00-\x1F\x7F ]{1,64})?$",
 }
 UPLINK_KINDS = ("none", "wifi", "ethernet", "tether", "lte")
@@ -109,7 +110,7 @@ def validate(config) -> dict:
     _require_object(
         config,
         "",
-        ("association", "wifi", "uplink", "certificate", "timezone", "ssh"),
+        ("association", "wifi", "uplink", "certificate", "timezone", "ssh", "updates"),
         ("association", "wifi", "uplink", "certificate", "timezone"),
     )
 
@@ -163,4 +164,12 @@ def validate(config) -> dict:
             _require_pattern(ssh["authorizedKey"], "/ssh/authorizedKey", PATTERNS["ssh.authorizedKey"], "an SSH public key")
         if ssh["enabled"] and "authorizedKey" not in ssh:
             raise _fail("/ssh/authorizedKey", "is required to enable SSH")
+    if "updates" in config:
+        # Where the box looks for its updates (P5-11): a GitHub repository, <owner>/<name>. Absent
+        # means the default (box_update.DEFAULT_REPOSITORY). The signer an update must carry is
+        # built from this value, so it is the admin's statement of whose releases the box trusts.
+        updates = config["updates"]
+        _require_object(updates, "/updates", ("repository",), ())
+        if "repository" in updates:
+            _require_pattern(updates["repository"], "/updates/repository", PATTERNS["UpdateRepository"], "a GitHub repository (owner/name)")
     return config

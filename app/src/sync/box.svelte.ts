@@ -21,6 +21,7 @@ import type {
   ApplyResult,
   BoxConfig,
   BoxStatus,
+  BoxUpdates,
   CertBlock,
   Device,
   HubIdentity,
@@ -114,6 +115,14 @@ export interface BoxPortal {
   // GET /box/verify-journal (P5-10): the report the box kept from its last check, with its
   // time; null when it has run none since it started.
   lastVerification(): Promise<JournalVerification | null>;
+  // GET /box/updates (P5-11): the releases the box could install and what it runs; null before
+  // the box has published a list (404).
+  updates(): Promise<BoxUpdates | null>;
+  // POST /box/updates/check: the box reads its releases again, now.
+  checkUpdates(): Promise<void>;
+  // POST /box/updates/install: the box downloads, verifies and writes the release and reboots
+  // into it. `confirmOpenOperation` is the typed sentence, asked for while an operation is open.
+  installUpdate(tag: string, confirmOpenOperation: string | null): Promise<void>;
 }
 
 export function isPresence(value: unknown): value is Presence {
@@ -281,6 +290,19 @@ export function createBoxPortal(deps: BoxPortalDeps): BoxPortal {
     }
   }
 
+  async function updates(): Promise<BoxUpdates | null> {
+    try {
+      return (await require().get("/box/updates")) as BoxUpdates;
+    } catch (error) {
+      const translated = translateBoxError(error);
+      if (translated.status === 404) {
+        // The box has published no list yet.
+        return null;
+      }
+      throw translated;
+    }
+  }
+
   return {
     status: () => status,
     statusAt: () => statusAt,
@@ -329,6 +351,18 @@ export function createBoxPortal(deps: BoxPortalDeps): BoxPortal {
     syncPeerNow: (peerId) => call<Peer>((client) => client.post(`/peers/${peerId}/sync-now`)),
     verifyJournal: () => call<JournalVerification>((client) => client.post("/box/verify-journal")),
     lastVerification,
+    updates,
+    checkUpdates: async () => {
+      await call<null>((client) => client.post("/box/updates/check"));
+    },
+    installUpdate: async (tag, confirmOpenOperation) => {
+      await call<null>((client) =>
+        client.post(
+          "/box/updates/install",
+          confirmOpenOperation === null ? { tag } : { tag, confirmOpenOperation },
+        ),
+      );
+    },
     probe: async (origin) => {
       try {
         const response = await (deps.fetch ?? fetch)(`${origin.replace(/\/+$/, "")}/healthz`, {

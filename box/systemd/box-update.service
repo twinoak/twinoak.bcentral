@@ -1,0 +1,16 @@
+# One update of the box (P5-11, box/agent/box_update.py): download the release's bundle and its
+# signature, verify both, write the slot the box is not running from, set the trial boot, back the
+# hub's store up and reboot. Started by the agent when the hub hands it an install request from the
+# portal (/data/update/request.json names the tag); never enabled, never on a timer — a box never
+# updates itself unasked. Progress goes to /data/update/progress.json, which the agent copies into
+# status.json.
+[Unit]
+Description=BCentral box: install an update into the other slot
+After=box-data.service box-uplink.service network-online.target
+Wants=network-online.target
+RequiresMountsFor=/data
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/bcentral/agent/box-update install
+TimeoutStartSec=3h

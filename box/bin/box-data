@@ -34,6 +34,9 @@ install -d -m 755 -o root -g root "$DATA/ssh"
 install -d -m 700 -o root -g root "$DATA/ssh/host"
 install -d -m 710 -o root -g root "$DATA/docker"
 install -d -m 700 -o root -g root "$DATA/lego"
+# An update's downloads, its state across the trial boot and cosign's copy of Sigstore's root of
+# trust (P5-11; box/agent/box_update.py).
+install -d -m 700 -o root -g root "$DATA/update"
 if getent group caddy > /dev/null; then
 	install -d -m 750 -o root -g caddy "$DATA/cert"
 else

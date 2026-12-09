@@ -1,6 +1,12 @@
 proc            /proc           proc    defaults          0       0
-BOOTDEV  /boot/firmware  vfat    defaults          0       2
-ROOTDEV  /               ext4    defaults,noatime  0       1
+# The slot's own boot and root partitions, by GPT partition label (P5-11). The image is built as
+# slot a; an update writes the other slot and changes the one letter in both lines
+# (box/agent/box_update.py, slot_fstab). pi-gen writes these two lines with BOOTDEV and ROOTDEV,
+# box/provision.sh puts the labels in.
+PARTLABEL=boot-a  /boot/firmware  vfat    defaults          0       2
+PARTLABEL=root-a  /               ext4    defaults,noatime  0       1
+# The bootloader's own partition: autoboot.txt names the slot to boot (box/bin/box-slot).
+PARTLABEL=autoboot  /boot/autoboot  vfat  ro,nofail,x-systemd.device-timeout=15  0  2
 # The data partition (box/pi-gen/postrun.sh makes it, box-firstboot grows it to the disk): the only
 # writable partition — Docker's data root, the hub's /data, the journal, box.env. fsck'ed at boot.
 LABEL=data  /data  ext4  defaults,noatime,nofail,x-systemd.device-timeout=15  0  2

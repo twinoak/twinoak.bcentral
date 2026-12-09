@@ -25,9 +25,18 @@ internal static class Cli
     {
         if (args.Length == 0 || args[0] == "serve")
         {
-            var app = HubHost.Build(args.Length == 0 ? args : args[1..]);
-            app.Run();
-            return 0;
+            try
+            {
+                var app = HubHost.Build(args.Length == 0 ? args : args[1..]);
+                app.Run();
+                return 0;
+            }
+            catch (StoreTooNewException error)
+            {
+                // An older hub on a newer store (P5-11): one clear line, not a stack trace.
+                stderr.WriteLine(error.Message);
+                return 1;
+            }
         }
         if (args[0] is "--help" or "-h" or "help")
         {

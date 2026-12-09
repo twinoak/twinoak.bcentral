@@ -157,6 +157,17 @@
     "pendingChallenge": null,
     "at": "2025-12-06T05:46:40Z"
   },
+  "update": {
+    "state": "downloading",
+    "tag": "v0.6.0",
+    "progress": {
+      "doneBytes": 104857600,
+      "totalBytes": 734003200
+    },
+    "message": null,
+    "checkedAt": "2025-12-06T05:26:40Z",
+    "at": "2025-12-06T05:46:40Z"
+  },
   "lastApply": {
     "at": "2025-12-06T05:36:40Z",
     "items": [

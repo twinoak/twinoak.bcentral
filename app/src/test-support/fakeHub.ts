@@ -109,6 +109,12 @@ export class FakeHub {
   // "Renew now" (P4-18): how often the agent was asked, and whether a request is still with it.
   renewCalls = 0;
   renewRunning = false;
+  // The box's updates (P5-11): the list the agent published (without `operationOpen`), whether
+  // an operation is open, and what the admin asked for.
+  boxUpdates: Record<string, unknown> | null = null;
+  operationOpen = false;
+  updateChecks = 0;
+  readonly updateInstalls: { tag: string; confirmed: boolean }[] = [];
   rebootFlag = false;
   factoryResetFlag = false;
   readonly auditKinds: string[] = [];
@@ -1090,6 +1096,56 @@ export class FakeHub {
       this.renewCalls += 1;
       const cert = this.status()["cert"] ?? { name: "gvf.box.bcentral.dk", daysLeft: null };
       return { status: 202, body: cert };
+    }
+    if (path === "/box/updates" && method === "GET") {
+      if (device?.role !== "admin") {
+        return this.error(401, "session_required", "A device session is required here.");
+      }
+      if (this.boxUpdates === null) {
+        return this.error(404, "not_found", "The box has published no list yet.");
+      }
+      return { status: 200, body: { ...this.boxUpdates, operationOpen: this.operationOpen } };
+    }
+    if (path === "/box/updates/check" && method === "POST") {
+      if (device?.role !== "admin") {
+        return this.error(401, "session_required", "A device session is required here.");
+      }
+      if ((this.boxStatus?.["uplink"] as { up?: boolean } | undefined)?.up !== true) {
+        return this.error(503, "no_uplink", "The box has no uplink.");
+      }
+      this.updateChecks += 1;
+      return { status: 202, body: null };
+    }
+    if (path === "/box/updates/install" && method === "POST") {
+      if (device?.role !== "admin") {
+        return this.error(401, "session_required", "A device session is required here.");
+      }
+      const asked = body as { tag?: string; confirmOpenOperation?: string };
+      const releases = (this.boxUpdates?.["releases"] ?? []) as {
+        tag: string;
+        state: string;
+        reason: string | null;
+      }[];
+      const release = releases.find((item) => item.tag === asked.tag);
+      if (release === undefined) {
+        return this.error(404, "not_found", "No such release.");
+      }
+      const update = this.boxStatus?.["update"] as { state?: string } | undefined;
+      if (["downloading", "verifying", "writing", "rebooting"].includes(update?.state ?? "")) {
+        return this.error(409, "update_running", "An update is being installed.");
+      }
+      if (release.state !== "newer" && release.state !== "older") {
+        return this.error(409, "cannot_install", release.reason ?? "The box runs this version.");
+      }
+      if ((this.boxStatus?.["uplink"] as { up?: boolean } | undefined)?.up !== true) {
+        return this.error(503, "no_uplink", "The box has no uplink.");
+      }
+      const confirmed = asked.confirmOpenOperation === "Indsatsen er åben — opdatér alligevel";
+      if (this.operationOpen && !confirmed) {
+        return this.error(409, "operation_open", "An operation is open.");
+      }
+      this.updateInstalls.push({ tag: release.tag, confirmed });
+      return { status: 202, body: null };
     }
     if (path === "/box/factory-reset" && method === "POST") {
       if (device?.role !== "admin") {

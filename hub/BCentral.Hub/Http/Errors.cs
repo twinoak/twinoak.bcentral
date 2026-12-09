@@ -52,6 +52,12 @@ public static class ErrorCodes
     public const string RenewalRunning = "renewal_running";
     public const string NameMismatch = "name_mismatch";
     public const string AgentTimeout = "agent_timeout";
+    // P5-11, the box's updates: an install under way, an operation open without the typed
+    // confirmation, a release this box cannot install, and no uplink to GitHub.
+    public const string UpdateRunning = "update_running";
+    public const string OperationOpen = "operation_open";
+    public const string CannotInstall = "cannot_install";
+    public const string NoUplink = "no_uplink";
     public const string SetupMode = "setup_mode";
     public const string NoRadioHere = "no_radio_here";
     public const string StoreUnavailable = "store_unavailable";

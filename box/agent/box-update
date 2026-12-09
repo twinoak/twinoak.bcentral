@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+"""box-update: the two commands of the box's updates (box_update.py beside this file). Installed
+as /usr/lib/bcentral/agent/box-update and run as root by box-update-check.service (`check`: fetch
+the repository's release list) and box-update.service (`install`: download, verify, write the
+other slot and reboot into it on trial). The agent starts both; neither is run by hand in normal
+use."""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import box_update  # noqa: E402  (the path above must come first)
+
+sys.exit(box_update.main(sys.argv[1:]))

@@ -24,6 +24,8 @@ export interface BoxConfig {
   certificate: { provider: CertificateProvider; token?: string; email?: string };
   timezone: string;
   ssh?: { enabled: boolean; authorizedKey?: string };
+  // Where the box reads its releases (P5-11): "<owner>/<name>" on GitHub.
+  updates?: { repository?: string };
 }
 
 export type ApplyItemName =
@@ -228,7 +230,60 @@ export interface BoxStatus {
   system?: SystemBlock;
   radio?: RadioBlock;
   cert?: CertBlock;
+  update?: BoxUpdateStatus;
   peers?: Peer[];
+}
+
+// The box's own updates (P5-11; contract BoxUpdateStatus, BoxRelease, BoxUpdateOutcome,
+// BoxUpdates): the install under way as the status carries it, and the list GET /box/updates
+// answers — the releases of the box's repository, each judged by the box.
+export type BoxUpdateState =
+  "idle" | "downloading" | "verifying" | "writing" | "rebooting" | "trial" | "failed";
+
+export interface BoxUpdateStatus extends Timed {
+  state: BoxUpdateState;
+  tag: string | null;
+  progress: { doneBytes: number; totalBytes: number } | null;
+  message?: string | null;
+  checkedAt?: string | null;
+}
+
+export type BoxReleaseState = "installed" | "newer" | "older" | "cannot_install";
+
+export interface BoxRelease {
+  tag: string;
+  version: string;
+  name?: string | null;
+  publishedAt?: string | null;
+  prerelease: boolean;
+  notes?: string | null;
+  sizeBytes?: number | null;
+  schemaVersion?: number | null;
+  state: BoxReleaseState;
+  reasonCode?: "schema_older" | "min_from_version" | "manifest_invalid" | null;
+  reason?: string | null;
+}
+
+export interface BoxUpdateOutcome {
+  tag: string;
+  version: string;
+  fromVersion?: string | null;
+  slot?: "a" | "b" | null;
+  result: "installed" | "failed";
+  message?: string | null;
+  at: string;
+}
+
+export interface BoxUpdates {
+  running: { version: string; slot: "a" | "b" | null };
+  repository: string;
+  checkedAt: string | null;
+  checkError: string | null;
+  dataSchemaVersion?: number | null;
+  // An operation is open: installing needs the typed sentence (lib/boxUpdates.ts).
+  operationOpen: boolean;
+  releases: BoxRelease[];
+  last: BoxUpdateOutcome | null;
 }
 
 export interface Device {

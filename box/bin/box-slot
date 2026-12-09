@@ -1,0 +1,179 @@
+#!/bin/bash
+# box-slot: the two root slots of the box (P5-11) and the Pi bootloader's tryboot A/B switch.
+#
+# The disk (box/pi-gen/postrun.sh makes it; GPT, the names are the partition labels):
+#   1 autoboot  FAT   autoboot.txt, read by the bootloader before anything else
+#   2 boot-a    FAT   slot A's firmware, kernel and cmdline.txt (root=PARTLABEL=root-a)
+#   3 boot-b    FAT   slot B's
+#   4 root-a    ext4  slot A's read-only root
+#   5 root-b    ext4  slot B's
+#   6 data      ext4  /data, the only writable partition; never touched by an update
+#
+# autoboot.txt names the slot that boots ([all] boot_partition) and the one a trial boot takes
+# ([tryboot] boot_partition); tryboot_a_b=1 makes the trial a switch of partition, not of files
+# (Raspberry Pi documentation, config.txt, "autoboot.txt"). A trial boot is asked for with
+# `systemctl reboot --reboot-argument="0 tryboot"`: the flag holds for one boot, so a crash, a
+# watchdog reset or a plain reboot comes back on the slot [all] names.
+#
+#   box-slot current         a | b   the slot this boot runs from (root=PARTLABEL=root-<slot>)
+#   box-slot default         a | b   the slot autoboot.txt boots
+#   box-slot other           a | b   the slot this boot does not run from
+#   box-slot trial           exit 0 when this boot is a trial (the running slot is not the default)
+#   box-slot tryboot-flag    0 | 1 | unknown   the bootloader's own word (device tree)
+#   box-slot devices <slot>  the slot's boot and root partitions, one path per line
+#   box-slot autoboot <slot> autoboot.txt with <slot> as the default, on stdout
+#   box-slot commit          make the running slot the default (rewrites autoboot.txt)
+#   box-slot status          all of it, for a human
+#
+# The paths can be pointed elsewhere (box/check.sh runs every command against a fake bootloader
+# directory): BOX_SLOT_CMDLINE, BOX_SLOT_AUTOBOOT_DIR, BOX_SLOT_DEVICE_TREE, BOX_SLOT_PARTLABEL_DIR.
+set -euo pipefail
+
+CMDLINE=${BOX_SLOT_CMDLINE:-/proc/cmdline}
+AUTOBOOT_DIR=${BOX_SLOT_AUTOBOOT_DIR:-/boot/autoboot}
+AUTOBOOT="$AUTOBOOT_DIR/autoboot.txt"
+DEVICE_TREE=${BOX_SLOT_DEVICE_TREE:-/proc/device-tree/chosen/bootloader}
+PARTLABEL_DIR=${BOX_SLOT_PARTLABEL_DIR:-/dev/disk/by-partlabel}
+
+die() {
+	echo "box-slot: $*" >&2
+	exit 1
+}
+
+# The boot partition's number: slot A is partition 2, slot B partition 3.
+partition_of() {
+	case "$1" in
+	a) echo 2 ;;
+	b) echo 3 ;;
+	*) die "no such slot '$1' (a or b)" ;;
+	esac
+}
+
+slot_of_partition() {
+	case "$1" in
+	2) echo a ;;
+	3) echo b ;;
+	*) return 1 ;;
+	esac
+}
+
+other_of() {
+	case "$1" in
+	a) echo b ;;
+	b) echo a ;;
+	*) die "no such slot '$1' (a or b)" ;;
+	esac
+}
+
+current() {
+	local word slot=""
+	[ -r "$CMDLINE" ] || die "$CMDLINE cannot be read"
+	for word in $(head -1 "$CMDLINE"); do
+		case "$word" in
+		root=PARTLABEL=root-a) slot=a ;;
+		root=PARTLABEL=root-b) slot=b ;;
+		esac
+	done
+	[ -n "$slot" ] || die "the kernel command line names no slot (root=PARTLABEL=root-a or root-b); not an A/B image"
+	echo "$slot"
+}
+
+# The boot_partition of the [all] section of autoboot.txt, as a slot.
+default() {
+	local number
+	[ -r "$AUTOBOOT" ] || die "$AUTOBOOT cannot be read"
+	number=$(awk '
+		{ sub(/\r$/, "") }
+		/^\[/ { section = $0; next }
+		section == "[all]" && /^boot_partition=[0-9]+$/ { sub(/^boot_partition=/, ""); print; exit }
+	' "$AUTOBOOT")
+	slot_of_partition "$number" || die "$AUTOBOOT names no slot in [all] (boot_partition='$number')"
+}
+
+# The file for a default slot: the other one is what a trial boot takes.
+autoboot_text() {
+	local slot=$1
+	printf '[all]\ntryboot_a_b=1\nboot_partition=%s\n[tryboot]\nboot_partition=%s\n' \
+		"$(partition_of "$slot")" "$(partition_of "$(other_of "$slot")")"
+}
+
+# The bootloader's tryboot flag at the start of this boot: a 32-bit big-endian integer.
+tryboot_flag() {
+	local file="$DEVICE_TREE/tryboot" hex
+	if [ ! -r "$file" ]; then
+		echo unknown
+		return 0
+	fi
+	hex=$(od -v -An -t x1 "$file" | tr -d ' \n')
+	case "$hex" in
+	00000000) echo 0 ;;
+	00000001) echo 1 ;;
+	*) echo unknown ;;
+	esac
+}
+
+is_trial() {
+	[ "$(current)" != "$(default)" ]
+}
+
+commit() {
+	local slot text remounted=0
+	slot=$(current)
+	text=$(autoboot_text "$slot")
+	if [ "$(default)" = "$slot" ]; then
+		echo "box-slot: slot $slot is the default already"
+		return 0
+	fi
+	# The autoboot partition is mounted read-only (box/fstab); it is writable for this one file.
+	if mountpoint -q "$AUTOBOOT_DIR" 2> /dev/null && ! touch "$AUTOBOOT_DIR/.rw" 2> /dev/null; then
+		mount -o remount,rw "$AUTOBOOT_DIR"
+		remounted=1
+	fi
+	rm -f "$AUTOBOOT_DIR/.rw"
+	# Whole file to a new name, synced, then renamed over the old one: a power cut leaves either.
+	printf '%s\n' "$text" > "$AUTOBOOT.new"
+	sync "$AUTOBOOT.new" 2> /dev/null || sync
+	mv -f "$AUTOBOOT.new" "$AUTOBOOT"
+	sync "$AUTOBOOT_DIR" 2> /dev/null || sync
+	if [ "$remounted" = 1 ]; then
+		mount -o remount,ro "$AUTOBOOT_DIR"
+	fi
+	[ "$(default)" = "$slot" ] || die "$AUTOBOOT does not name slot $slot after the write"
+	echo "box-slot: slot $slot is the default now"
+}
+
+case "${1:-status}" in
+current) current ;;
+default) default ;;
+other) other_of "$(current)" ;;
+trial)
+	if is_trial; then
+		echo "trial: running slot $(current), the default is $(default)"
+	else
+		exit 1
+	fi
+	;;
+tryboot-flag) tryboot_flag ;;
+devices)
+	slot=${2:-}
+	partition_of "$slot" > /dev/null
+	echo "$PARTLABEL_DIR/boot-$slot"
+	echo "$PARTLABEL_DIR/root-$slot"
+	;;
+autoboot)
+	autoboot_text "${2:-}"
+	;;
+commit) commit ;;
+status)
+	echo "running slot: $(current)"
+	echo "default slot: $(default)"
+	echo "tryboot flag: $(tryboot_flag)"
+	if is_trial; then
+		echo "this boot is a trial: box-update-commit makes it the default when the box is healthy"
+	fi
+	;;
+*)
+	echo "usage: box-slot current | default | other | trial | tryboot-flag | devices <slot> | autoboot <slot> | commit | status" >&2
+	exit 2
+	;;
+esac

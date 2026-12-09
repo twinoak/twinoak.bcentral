@@ -15,7 +15,7 @@ set -euo pipefail
 
 BOX="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$BOX/.." && pwd)"
-TOOLS=(shellcheck hostapd dnsmasq nft caddy chronyd systemd-analyze python3 docker openssl jq nmcli)
+TOOLS=(shellcheck hostapd dnsmasq nft caddy chronyd systemd-analyze python3 docker openssl jq nmcli cosign mcopy mkfs.vfat sfdisk mke2fs xz)
 IMAGE=bcentral-box-check
 
 mode=auto
@@ -209,7 +209,7 @@ grep_check "box-apt: runs apt-get with its arguments" '^apt-get "\$@" \|\| code=
 	echo "flush chain inet bcentral apt"
 } > "$TMP/apt.nft"
 check "box-apt's rule and its flush apply to the ruleset (nft -c -f)" nft -c -f "$TMP/apt.nft"
-grep_check "provision: box-apt on the admin's PATH" 'for f in box-ssh box-overlay box-eeprom box-factory-reset box-apt; do' box/provision.sh
+grep_check "provision: box-apt on the admin's PATH" 'for f in box-ssh box-overlay box-eeprom box-factory-reset box-apt box-slot; do' box/provision.sh
 grep_check "nftables: every uplink name" '"wlan-up", "eth0", "usb0", "wwan0"' box/nftables/bcentral.nft
 grep_check "nftables: SSH chain empty by default" '^\s*chain ssh \{$' box/nftables/bcentral.nft
 grep_check "nftables: masquerade from the AP network only, behind the active uplink" 'ip saddr \$ap_net oifname @uplink masquerade' box/nftables/bcentral.nft
@@ -316,7 +316,7 @@ systemd_verify() {
 		install -m 755 "$f" "$root/usr/lib/bcentral/$(basename "$f")"
 	done
 	install -m 644 box/agent/*.py "$root/usr/lib/bcentral/agent/"
-	install -m 755 box/agent/box-agent "$root/usr/lib/bcentral/agent/box-agent"
+	install -m 755 box/agent/box-agent box/agent/box-update "$root/usr/lib/bcentral/agent/"
 	install -m 755 /dev/null "$root/usr/bin/python3"
 	systemd-analyze verify --root="$root" --recursive-errors=no --man=no "$root"/etc/systemd/system/box-*.service "$root"/etc/systemd/system/box-*.timer
 }
@@ -351,8 +351,8 @@ echo "python (agent, presence)"
 check "python3 syntax (ast.parse; the tree may be read-only)" python3 -c 'import ast, sys
 for f in sys.argv[1:]:
     with open(f, encoding="utf-8") as h:
-        ast.parse(h.read(), f)' box/agent/box-agent box/agent/box_agent.py box/agent/box_agent_config.py box/agent/box_agent_parse.py box/agent/box_agent_render.py box/agent/box_presence.py box/agent/test_box_agent.py
-check "python3 -m unittest (the contract's patterns, hostile inputs, goldens, parsers, apply, status, the loop)" env PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s box/agent -p 'test_*.py' -q
+        ast.parse(h.read(), f)' box/agent/box-agent box/agent/box_agent.py box/agent/box_agent_config.py box/agent/box_agent_parse.py box/agent/box_agent_render.py box/agent/box_presence.py box/agent/test_box_agent.py box/agent/box-update box/agent/box_update.py box/agent/test_box_update.py
+check "python3 -m unittest (the contract's patterns, hostile inputs, goldens, parsers, apply, status, the loop; P5-11: the release list, the decision table, the verifier, the install)" env PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s box/agent -p 'test_*.py' -q
 check "agent: no shell=True, no os.system, no string-built command" bash -c "! grep -nE 'shell=True|os\.system|os\.popen|subprocess\.(call|check_output|Popen)\(\"' box/agent/*.py"
 check "agent: the full status golden is JSON" python3 -m json.tool box/agent/golden/status-full.json
 check "agent: every golden ends with a newline" bash -c 'for f in box/agent/golden/*; do [ "$(tail -c1 "$f" | od -An -c | tr -d " ")" = "\\n" ] || { echo "$f"; exit 1; }; done'
@@ -520,6 +520,285 @@ check "LED: the agent, the contract and box-led name the same eight words" led_w
 grep_check "contract: BoxStatus.uplink.reconcileCount" '^            reconcileCount:$' contract/sync-api.openapi.yaml
 grep_check "contract: BoxStatus.system.swapBytes" '^            swapBytes:$' contract/sync-api.openapi.yaml
 check "box_presence.py: no shebang (run by python3 from its unit, mode 644 like the agent's modules)" bash -c "! head -1 box/agent/box_presence.py | grep -q '^#!'"
+
+echo "updates (P5-11: two slots, the signed bundle, the trial boot)"
+# The verifier: one cosign, pinned in three places that must agree — the workflow that signs, the
+# image that verifies (provision.sh, by the binary's SHA-256) and this container.
+cosign_pins() {
+	local workflow image container
+	workflow=$(sed -n 's/^ *cosign-release: //p' .github/workflows/release.yml | sort -u)
+	image=$(sed -n 's/^COSIGN_VERSION=//p' box/provision.sh)
+	container=$(sed -n 's|^COPY --from=ghcr\.io/sigstore/cosign/cosign:\(v[0-9.]*\)@sha256:[0-9a-f]\{64\} .*|\1|p' box/check/Dockerfile)
+	if [ -z "$workflow" ] || [ "$workflow" != "$image" ] || [ "$workflow" != "$container" ]; then
+		echo "release.yml signs with '$workflow', provision.sh installs '$image', box/check/Dockerfile carries '$container'"
+		return 1
+	fi
+	cosign version 2>&1 | grep -qE "^GitVersion: +$workflow\$" || {
+		echo "the cosign on the PATH is not $workflow:"
+		cosign version 2>&1 | grep GitVersion
+		return 1
+	}
+}
+check "cosign: the workflow, the image and this container use one version" cosign_pins
+grep_check "provision: cosign pinned by the arm64 binary's SHA-256" '^COSIGN_SHA256_ARM64=[0-9a-f]{64}$' box/provision.sh
+grep_check "provision: a cosign with another hash fails the build" 'does not have the pinned SHA-256' box/provision.sh
+grep_check "provision: cosign over https only" "curl -fsSL --proto '=https' --tlsv1\.2 -o \"\\\$tmp\" \"https://github\.com/sigstore/cosign/releases/download/\\\$COSIGN_VERSION/cosign-linux-\\\$arch\"" box/provision.sh
+verifier_tests() {
+	# The real cosign against the real signature (box/agent/fixtures): none of the six may be skipped.
+	local out
+	out=$(cd box/agent && env PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v test_box_update.Verifier 2>&1) || {
+		printf '%s\n' "$out"
+		return 1
+	}
+	if ! printf '%s\n' "$out" | grep -q '^Ran 6 tests' || printf '%s\n' "$out" | grep -q 'skipped'; then
+		printf '%s\n' "$out"
+		return 1
+	fi
+}
+check "verifier: a signed blob verifies; wrong identity, wrong tag, changed byte, missing signature, no log entry are refused" verifier_tests
+grep_check "agent: the signer is the repository's release workflow on the tag" 'return f"\{GITHUB\}/\{repository\}/\.github/workflows/\{RELEASE_WORKFLOW\}@refs/tags/\{tag\}"$' box/agent/box_update.py
+grep_check "agent: the issuer is GitHub Actions'" '^OIDC_ISSUER = "https://token\.actions\.githubusercontent\.com"$' box/agent/box_update.py
+check "agent: the workflow it trusts is the one in this repository" bash -c '[ -f ".github/workflows/$(sed -n "s/^RELEASE_WORKFLOW = \"\(.*\)\"$/\1/p" box/agent/box_update.py)" ]'
+absent_check "agent: cosign is never told to skip a check" '"--insecure|-regexp"|--private-infrastructure' box/agent/box_update.py
+grep_check "agent: the release list at most once an hour" '^CHECK_SECONDS = 3600$' box/agent/box_update.py
+grep_check "agent: the default repository" '^DEFAULT_REPOSITORY = "twinoak/twinoak\.bcentral"$' box/agent/box_update.py
+absent_check "agent: no credentials are ever sent to GitHub" 'Authorization|GITHUB_TOKEN|GH_TOKEN' box/agent/box_update.py
+grep_check "agent: the trial is one boot (the bootloader's one-shot flag)" '\["systemctl", "reboot", "--reboot-argument=0 tryboot"\]' box/agent/box_update.py
+grep_check "agent: the store is backed up right before the reboot" '\["docker", "exec", HUB_CONTAINER, "dotnet", "bcentral\.dll", "backup"\]' box/agent/box_update.py
+grep_check "box-update.service: runs the install" '^ExecStart=/usr/lib/bcentral/agent/box-update install$' box/systemd/box-update.service
+grep_check "box-update-check.service: runs the check" '^ExecStart=/usr/lib/bcentral/agent/box-update check$' box/systemd/box-update-check.service
+check "box-update and box-update-check: no [Install], no timer (the agent starts them)" bash -c '! grep -l "^\[Install\]" box/systemd/box-update.service box/systemd/box-update-check.service && ! ls box/systemd/box-update*.timer 2> /dev/null | grep -q .'
+absent_check "provision: neither is ever enabled" 'enable box-update(-check)?\.service' box/provision.sh
+grep_check "provision: the commit unit is enabled" '^\s*systemctl enable box-update-commit\.service ' box/provision.sh
+grep_check "box-update-commit.service: after the hub and the agent" '^After=.*box-hub\.service box-agent\.service$' box/systemd/box-update-commit.service
+grep_check "box-update-commit: five minutes" '^WAIT_SECONDS=\$\{BOX_COMMIT_WAIT_SECONDS:-300\}$' box/bin/box-update-commit
+grep_check "box-data: /data/update is root's" '^install -d -m 700 -o root -g root "\$DATA/update"$' box/bin/box-data
+grep_check "fstab: the slot's root by partition label" '^PARTLABEL=root-a  /  ' box/fstab
+grep_check "fstab: the slot's boot partition by partition label" '^PARTLABEL=boot-a  /boot/firmware  ' box/fstab
+grep_check "fstab: the bootloader's partition read-only" '^PARTLABEL=autoboot  /boot/autoboot  vfat  ro,' box/fstab
+grep_check "provision: the image's root is slot a, by label" "sed -i '1 s/root=ROOTDEV/root=PARTLABEL=root-a/' \"\\\$BOOT/cmdline\.txt\"" box/provision.sh
+grep_check "build: the store schema version goes into the image" '^\s*BCENTRAL_HUB_SCHEMA_VERSION=\$schema_version$' box/build.sh
+grep_check "workflow: the bundle and its manifest are kept with the image" '^\s*box/build/out/bcentral-box-\*\.update\.tar$' .github/workflows/box.yml
+grep_check "release: the update bundle is signed" '^\s*cosign sign-blob --yes --bundle "\$bundle\.sigstore\.json" "\$bundle"$' .github/workflows/release.yml
+grep_check "release: and verified as a box will verify it (identity, issuer, repository, tag)" '^\s*cosign verify-blob --bundle "\$bundle\.sigstore\.json" --certificate-identity "\$IDENTITY" --certificate-oidc-issuer "\$ISSUER" --certificate-github-workflow-repository "\$GITHUB_REPOSITORY" --certificate-github-workflow-ref "\$GITHUB_REF" "\$bundle"$' .github/workflows/release.yml
+grep_check "release: the identity is this workflow on the tag" '^\s*IDENTITY: \$\{\{ github\.server_url \}\}/\$\{\{ github\.workflow_ref \}\}$' .github/workflows/release.yml
+
+# The slots, against a fake bootloader directory: the command line, autoboot.txt and the device
+# tree are files under $TMP.
+SLOTS="$TMP/slots"
+mkdir -p "$SLOTS/autoboot" "$SLOTS/dt" "$SLOTS/by-partlabel"
+slot() {
+	env BOX_SLOT_CMDLINE="$SLOTS/cmdline" BOX_SLOT_AUTOBOOT_DIR="$SLOTS/autoboot" BOX_SLOT_DEVICE_TREE="$SLOTS/dt" BOX_SLOT_PARTLABEL_DIR="$SLOTS/by-partlabel" bash box/bin/box-slot "$@"
+}
+slot_is() {
+	# slot_is <expected output> <box-slot arguments…>
+	local want=$1 got
+	shift
+	got=$(slot "$@" 2>&1) || {
+		echo "box-slot $* failed: $got"
+		return 1
+	}
+	[ "$got" = "$want" ] || {
+		echo "box-slot $*: '$got', expected '$want'"
+		return 1
+	}
+}
+slot_fails() {
+	! slot "$@" > /dev/null 2>&1
+}
+echo "console=serial0,115200 console=tty1 root=PARTLABEL=root-a rootfstype=ext4 rootwait overlayroot=tmpfs:recurse=0" > "$SLOTS/cmdline"
+slot autoboot a > "$SLOTS/autoboot/autoboot.txt"
+check "box-slot: autoboot.txt for slot a is the bootloader's A/B file" bash -c "[ \"\$(cat '$SLOTS/autoboot/autoboot.txt')\" = \"\$(printf '[all]\ntryboot_a_b=1\nboot_partition=2\n[tryboot]\nboot_partition=3')\" ]"
+check "box-slot: the running slot is read off the kernel command line" slot_is a current
+check "box-slot: the default slot is read off autoboot.txt" slot_is a default
+check "box-slot: the other slot" slot_is b other
+check "box-slot: a boot from the default slot is no trial" slot_fails trial
+check "box-slot: the partitions of slot b, by label" slot_is "$SLOTS/by-partlabel/boot-b
+$SLOTS/by-partlabel/root-b" devices b
+check "box-slot: no slot c" slot_fails devices c
+check "box-slot: the tryboot flag is unknown without a device tree" slot_is unknown tryboot-flag
+printf '\000\000\000\001' > "$SLOTS/dt/tryboot"
+check "box-slot: the tryboot flag is a 32-bit big-endian 1" slot_is 1 tryboot-flag
+printf '\000\000\000\000' > "$SLOTS/dt/tryboot"
+check "box-slot: … or 0" slot_is 0 tryboot-flag
+check "box-slot: a commit on the default slot changes nothing" bash -c "$(declare -f slot); SLOTS='$SLOTS'; before=\$(cat \"\$SLOTS/autoboot/autoboot.txt\"); slot commit > /dev/null && [ \"\$(cat \"\$SLOTS/autoboot/autoboot.txt\")\" = \"\$before\" ]"
+# The trial: the bootloader took [tryboot], so the kernel runs from slot b while [all] still says a.
+sed -i 's/root-a/root-b/' "$SLOTS/cmdline"
+check "box-slot: running b with a as the default is a trial" slot trial
+check "box-slot: the default is still a (a reset now returns to it)" slot_is a default
+check "box-slot: commit makes the running slot the default" slot commit
+check "box-slot: autoboot.txt now boots 3 and tries 2" bash -c "$(declare -f slot); SLOTS='$SLOTS'; [ \"\$(cat \"\$SLOTS/autoboot/autoboot.txt\")\" = \"\$(slot autoboot b)\" ] && grep -qx 'boot_partition=3' \"\$SLOTS/autoboot/autoboot.txt\""
+check "box-slot: the commit left no half-written file" bash -c "[ \"\$(ls -A '$SLOTS/autoboot')\" = autoboot.txt ]"
+check "box-slot: after the commit the boot is no trial" slot_fails trial
+printf '[all]\r\ntryboot_a_b=1\r\nboot_partition=2\r\n[tryboot]\r\nboot_partition=3\r\n' > "$SLOTS/autoboot/autoboot.txt"
+check "box-slot: an autoboot.txt saved with CRLF is read all the same" slot_is a default
+printf '[tryboot]\nboot_partition=3\n[all]\ntryboot_a_b=1\n' > "$SLOTS/autoboot/autoboot.txt"
+check "box-slot: an autoboot.txt that names no default is an error, never a guess" slot_fails default
+echo "console=tty1 root=PARTUUID=0a1b2c3d-02 rootwait" > "$SLOTS/cmdline"
+check "box-slot: an image that is not A/B has no slot" slot_fails current
+check "box-slot: … and no other slot to install into" slot_fails other
+
+# The commit unit, against the same fake bootloader directory, a fake curl for /healthz and a
+# file for the reboot.
+COMMIT="$TMP/commit"
+mkdir -p "$COMMIT/bin" "$COMMIT/hub"
+cat > "$COMMIT/bin/curl" << 'FAKE_CURL'
+#!/bin/bash
+# A fake curl for box/check.sh: answers /healthz with the content of $FAKE_HEALTHZ, or fails.
+[ -f "${FAKE_HEALTHZ:-/nonexistent}" ] || exit 7
+cat "$FAKE_HEALTHZ"
+FAKE_CURL
+cat > "$COMMIT/bin/box-slot" << FAKE_SLOT
+#!/bin/bash
+# box-slot with the fake bootloader directory of box/check.sh.
+export BOX_SLOT_CMDLINE="$SLOTS/cmdline" BOX_SLOT_AUTOBOOT_DIR="$SLOTS/autoboot" BOX_SLOT_DEVICE_TREE="$SLOTS/dt" BOX_SLOT_PARTLABEL_DIR="$SLOTS/by-partlabel"
+exec bash "$REPO/box/bin/box-slot" "\$@"
+FAKE_SLOT
+chmod 755 "$COMMIT/bin/curl" "$COMMIT/bin/box-slot"
+echo "BOX_IMAGE_VERSION=1.1.0" > "$COMMIT/image.env"
+echo '{"status":"ok","ok":true}' > "$COMMIT/healthz"
+commit_unit() {
+	# commit_unit [KEY=VALUE…]: one run of box-update-commit in the fake box.
+	env PATH="$COMMIT/bin:$PATH" BOX_SLOT="$COMMIT/bin/box-slot" BOX_UPDATE_DIR="$COMMIT/update" BOX_IMAGE_ENV="$COMMIT/image.env" \
+		BOX_COMMIT_STATUS="$COMMIT/hub/status.json" BOX_COMMIT_COMPANION_CLOCK="$COMMIT/hub/companion-clock.json" BOX_COMMIT_RADIO_DEVICE="$COMMIT/meshcore" \
+		BOX_COMMIT_WAIT_SECONDS=2 BOX_COMMIT_POLL_SECONDS=1 BOX_COMMIT_BOOT_EPOCH="$(($(date +%s) - 60))" BOX_COMMIT_REBOOT="touch $COMMIT/rebooted" \
+		FAKE_HEALTHZ="$COMMIT/healthz" "$@" bash box/bin/box-update-commit
+}
+trial_boot() {
+	# The box as the installer left it and the bootloader started it: a as the default, b running.
+	rm -rf "$COMMIT/update" "$COMMIT/rebooted" "$COMMIT/meshcore" "$COMMIT/hub/companion-clock.json"
+	mkdir -p "$COMMIT/update"
+	slot autoboot a > "$SLOTS/autoboot/autoboot.txt"
+	echo "console=tty1 root=PARTLABEL=root-b rootwait" > "$SLOTS/cmdline"
+	echo '{"tag":"v1.1.0","version":"1.1.0","fromVersion":"1.0.0","fromSlot":"a","toSlot":"b","at":"2026-01-01T00:00:00Z"}' > "$COMMIT/update/state.json"
+	echo '{"mode":"operational"}' > "$COMMIT/hub/status.json"
+}
+trial_boot
+echo "console=tty1 root=PARTLABEL=root-a rootwait" > "$SLOTS/cmdline"
+check "box-update-commit: a boot that is no trial does nothing" bash -c "$(declare -f commit_unit); COMMIT='$COMMIT'; commit_unit | grep -q 'not a trial boot' && [ -f '$COMMIT/update/state.json' ] && [ ! -e '$COMMIT/update/last.json' ]"
+trial_boot
+check "box-update-commit: a healthy trial is committed" commit_unit
+check "box-update-commit: … the slot is the default" slot_is b default
+check "box-update-commit: … the outcome is recorded for the portal" bash -c "[ \"\$(jq -c '[.tag, .version, .fromVersion, .slot, .result, .message]' '$COMMIT/update/last.json')\" = '[\"v1.1.0\",\"1.1.0\",\"1.0.0\",\"b\",\"installed\",null]' ]"
+check "box-update-commit: … the trial's state is gone and nothing rebooted" bash -c "[ ! -e '$COMMIT/update/state.json' ] && [ ! -e '$COMMIT/rebooted' ]"
+trial_boot
+commit_fails() {
+	! commit_unit "$@" > "$COMMIT/out.txt" 2>&1
+}
+check "box-update-commit: a hub that does not answer /healthz is given up on" commit_fails FAKE_HEALTHZ="$COMMIT/absent"
+check "box-update-commit: … with a reboot" test -e "$COMMIT/rebooted"
+check "box-update-commit: … the default slot untouched (the bootloader returns to it)" slot_is a default
+check "box-update-commit: … and the reason left for the old slot's agent" bash -c "[ \"\$(jq -r '.failure' '$COMMIT/update/state.json')\" = 'the hub does not answer /healthz' ] && [ ! -e '$COMMIT/update/last.json' ]"
+trial_boot
+echo '{"status":"degraded","ok":false}' > "$COMMIT/unhealthy"
+check "box-update-commit: a hub that answers not-ok is given up on" commit_fails FAKE_HEALTHZ="$COMMIT/unhealthy"
+trial_boot
+touch -d '2 hours ago' "$COMMIT/hub/status.json"
+check "box-update-commit: a status from before the boot is no status" commit_fails
+check "box-update-commit: … said in words" bash -c "[ \"\$(jq -r '.failure' '$COMMIT/update/state.json')\" = 'the agent has written no status since the boot' ]"
+trial_boot
+touch "$COMMIT/meshcore"
+check "box-update-commit: a plugged-in radio the hub has not connected to is given up on" commit_fails
+check "box-update-commit: … said in words" bash -c "[ \"\$(jq -r '.failure' '$COMMIT/update/state.json')\" = 'the radio is plugged in and the hub has not connected to it' ]"
+trial_boot
+touch "$COMMIT/meshcore" "$COMMIT/hub/companion-clock.json"
+check "box-update-commit: with the radio connected the trial is committed" commit_unit
+check "box-update-commit: … the slot is the default" slot_is b default
+
+# The layout and the bundle: box/pi-gen/postrun.sh on a made-up pi-gen image (a FAT with a
+# cmdline.txt, an ext4 with an fstab), small sizes, no loop device.
+LAYOUT="$TMP/layout"
+# mtools on an image file: no geometry check.
+export MTOOLS_SKIP_CHECK=1
+mkdir -p "$LAYOUT/deploy" "$LAYOUT/rootfs/etc" "$LAYOUT/work"
+pigen_image() {
+	# pigen_image <cmdline word for the root>: deploy/2026-01-01-bcentral-box.img as pi-gen exports it.
+	local img="$LAYOUT/deploy/2026-01-01-bcentral-box.img"
+	rm -rf "$LAYOUT/deploy" && mkdir -p "$LAYOUT/deploy"
+	echo "console=serial0,115200 console=tty1 root=$1 rootfstype=ext4 rootwait overlayroot=tmpfs:recurse=0" > "$LAYOUT/work/cmdline.txt"
+	cp box/fstab "$LAYOUT/rootfs/etc/fstab"
+	rm -f "$LAYOUT/work/boot.img" "$LAYOUT/work/root.img"
+	mkfs.vfat -n BOOTFS -C "$LAYOUT/work/boot.img" 8192 > /dev/null
+	mcopy -i "$LAYOUT/work/boot.img" "$LAYOUT/work/cmdline.txt" ::cmdline.txt
+	truncate -s 12M "$LAYOUT/work/root.img"
+	mke2fs -q -F -t ext4 -L rootfs -d "$LAYOUT/rootfs" "$LAYOUT/work/root.img"
+	truncate -s 24M "$img"
+	printf 'label: dos\nunit: sectors\nstart=8192, size=16384, type=c\nstart=24576, size=24576, type=83\n' | sfdisk --quiet --no-reread --no-tell-kernel "$img"
+	dd if="$LAYOUT/work/boot.img" of="$img" bs=1M seek=4 conv=notrunc status=none
+	dd if="$LAYOUT/work/root.img" of="$img" bs=1M seek=12 conv=notrunc status=none
+}
+postrun() {
+	# postrun <version> [KEY=VALUE…]
+	local version=$1
+	shift
+	env DEPLOY_DIR="$LAYOUT/deploy" BOX_VERSION="$version" BOX_SLOT="$REPO/box/bin/box-slot" BOX_AUTOBOOT_MIB=8 BOX_BOOT_SLOT_MIB=8 BOX_ROOT_SLOT_MIB=24 BOX_DATA_MIB=16 \
+		BOX_HUB_DIGEST="sha256:$(printf '%064d' 0)" BOX_SCHEMA_VERSION=5 BOX_XZ_LEVEL=0 "$@" bash box/pi-gen/postrun.sh
+}
+pigen_image PARTLABEL=root-a
+check "postrun: runs on a pi-gen image" postrun 1.1.0
+xz --decompress --stdout "$LAYOUT/deploy/bcentral-box-1.1.0.img.xz" > "$LAYOUT/disk.img" 2> /dev/null || true
+check "layout: GPT" bash -c "sfdisk -l '$LAYOUT/disk.img' | grep -qx 'Disklabel type: gpt'"
+check "layout: six partitions, by label: autoboot, boot-a, boot-b, root-a, root-b, data" bash -c "[ \"\$(sfdisk --dump '$LAYOUT/disk.img' | sed -n 's/.*name=\"\([^\"]*\)\".*/\1/p' | tr '\n' ' ')\" = 'autoboot boot-a boot-b root-a root-b data ' ]"
+check "layout: the two boot slots and the two root slots are the same size" bash -c "[ \"\$(sfdisk --dump '$LAYOUT/disk.img' | sed -n 's/.*size= *\([0-9]*\),.*/\1/p' | tr '\n' ' ')\" = '16384 16384 16384 49152 49152 32768 ' ]"
+part_of() {
+	# part_of <number> <file>: the partition's bytes
+	local start size
+	read -r start size < <(sfdisk --dump "$LAYOUT/disk.img" | sed -n "s/.*disk\.img$1 : start= *\([0-9]*\), size= *\([0-9]*\),.*/\1 \2/p")
+	dd if="$LAYOUT/disk.img" of="$2" bs=512 skip="$start" count="$size" status=none
+}
+for n in 1 2 3 4 5 6; do
+	part_of "$n" "$LAYOUT/p$n.img" || true
+done
+check "layout: autoboot.txt on partition 1 is box-slot's file for slot a" bash -c "[ \"\$(mtype -i '$LAYOUT/p1.img' ::autoboot.txt)\" = \"\$(bash box/bin/box-slot autoboot a)\" ]"
+check "layout: boot-a is pi-gen's boot filesystem, byte for byte" cmp "$LAYOUT/p2.img" "$LAYOUT/work/boot.img"
+check "layout: root-a starts with pi-gen's root filesystem, byte for byte" cmp -n "$(stat -c %s "$LAYOUT/work/root.img")" "$LAYOUT/p4.img" "$LAYOUT/work/root.img"
+check "layout: slot b is empty" bash -c "! tr -d '\000' < '$LAYOUT/p3.img' | head -c 1 | grep -q . && ! tr -d '\000' < '$LAYOUT/p5.img' | head -c 1 | grep -q ."
+check "layout: data is ext4, label data" bash -c "[ \"\$(e2label '$LAYOUT/p6.img')\" = data ]"
+check "layout: the image has its .sha256" bash -c "cd '$LAYOUT/deploy' && sha256sum --check --status bcentral-box-1.1.0.img.xz.sha256"
+bundle_check() {
+	# The bundle through the installer's own rules: the manifest validates, each part has the
+	# manifest's size and hash, and decompresses to the image that lies in slot a.
+	env PYTHONDONTWRITEBYTECODE=1 python3 - "$LAYOUT/deploy/bcentral-box-1.1.0.update.tar" "$LAYOUT/deploy/bcentral-box-1.1.0.update.json" "$LAYOUT/p2.img" "$LAYOUT/p4.img" << 'BUNDLE_PY'
+import hashlib, json, lzma, sys, tarfile
+sys.path.insert(0, "box/agent")
+import box_update
+bundle, manifest_file, boot_slot, root_slot = sys.argv[1:5]
+with tarfile.open(bundle, "r:") as tar:
+    assert tar.getnames() == ["manifest.json", "boot.img.xz", "root.img.xz"], tar.getnames()
+    manifest = box_update.validate_manifest(json.load(tar.extractfile("manifest.json")))
+    assert manifest == json.load(open(manifest_file)), "the manifest beside the bundle is the one inside it"
+    assert (manifest["version"], manifest["schemaVersion"], manifest["minFromVersion"]) == ("1.1.0", 5, None), manifest
+    for name, slot in (("boot", boot_slot), ("root", root_slot)):
+        part = manifest["parts"][name]
+        packed = tar.extractfile(part["file"]).read()
+        assert len(packed) == part["size"] and hashlib.sha256(packed).hexdigest() == part["sha256"], name
+        raw = lzma.decompress(packed)
+        assert len(raw) == part["rawSize"] and hashlib.sha256(raw).hexdigest() == part["rawSha256"], name
+        assert open(slot, "rb").read(len(raw)) == raw, f"slot a's {name} is the bundle's {name}"
+        if name == "boot":
+            assert b"root=PARTLABEL=root-a" in raw
+print("ok")
+BUNDLE_PY
+}
+check "bundle: manifest.json, boot.img.xz, root.img.xz; sizes and hashes hold; the parts are slot a's" bundle_check
+check "bundle: its .sha256" bash -c "cd '$LAYOUT/deploy' && sha256sum --check --status bcentral-box-1.1.0.update.tar.sha256"
+pigen_image PARTLABEL=root-a
+check "bundle: minFromVersion from the build" bash -c "$(declare -f postrun); LAYOUT='$LAYOUT' REPO='$REPO'; postrun 2.0.0 BOX_MIN_FROM_VERSION=1.1.0 > /dev/null 2>&1 && [ \"\$(jq -r '.minFromVersion' '$LAYOUT/deploy/bcentral-box-2.0.0.update.json')\" = 1.1.0 ]"
+pigen_image PARTLABEL=root-a
+check "bundle: a version a box cannot compare gets an image and no bundle" bash -c "$(declare -f postrun); LAYOUT='$LAYOUT' REPO='$REPO'; postrun 0.5.0+local > /dev/null 2>&1 && [ -f '$LAYOUT/deploy/bcentral-box-0.5.0+local.img.xz' ] && ! ls '$LAYOUT/deploy' | grep -q 'update'"
+pigen_image PARTUUID=0a1b2c3d-02
+check "postrun: an image whose root is not named by the slot's label is refused" bash -c "$(declare -f postrun); LAYOUT='$LAYOUT' REPO='$REPO'; ! postrun 1.1.0 > '$LAYOUT/out.txt' 2>&1 && grep -q 'does not say root=PARTLABEL=root-a' '$LAYOUT/out.txt'"
+pigen_image PARTLABEL=root-a
+check "postrun: a root filesystem larger than the slot is refused" bash -c "$(declare -f postrun); LAYOUT='$LAYOUT' REPO='$REPO'; ! postrun 1.1.0 BOX_ROOT_SLOT_MIB=8 > '$LAYOUT/out.txt' 2>&1 && grep -q 'does not fit the 8 MiB root slot' '$LAYOUT/out.txt'"
+grep_check "postrun: the root slot is 6 GiB (more than twice the 2.7 GiB root)" '^ROOT_SLOT_MIB=\$\{BOX_ROOT_SLOT_MIB:-6144\}$' box/pi-gen/postrun.sh
+grep_check "postrun: each slot has its own 512 MiB boot partition" '^BOOT_SLOT_MIB=\$\{BOX_BOOT_SLOT_MIB:-512\}$' box/pi-gen/postrun.sh
+grep_check "verify-image: six partitions by label" '^want=\(autoboot boot-a boot-b root-a root-b data\)$' box/verify-image.sh
+grep_check "verify-image: the root slot is at least twice the root filesystem" 'the root slot is at least twice the root filesystem' box/verify-image.sh
+grep_check "verify-image: cosign is the pinned binary" 'cosign is the pinned binary' box/verify-image.sh
+grep_check "contract: BoxStatus.update" '^        update:$' contract/sync-api.openapi.yaml
+grep_check "contract: GET /box/updates" '^  /box/updates:$' contract/sync-api.openapi.yaml
+grep_check "contract: POST /box/updates/install" '^  /box/updates/install:$' contract/sync-api.openapi.yaml
+grep_check "agent golden: the update block" '"update": \{' box/agent/golden/status-full.json
 
 echo "supported adapters (docs/box-hardware.md: AWUS036ACS 0bda:0811, AWUS036ACHM 0e8d:7610)"
 grep_check "hardware: AWUS036ACS, RTL8811AU, USB id 0bda:0811" 'AWUS036ACS.*0bda:0811|0bda:0811.*AWUS036ACS' docs/box-hardware.md
