@@ -6,6 +6,13 @@ reading, checking and one commit. Needs `git`, `gh` (logged in) and Docker, in a
 
 **Do the rehearsal (below) once before the first release.** The workflow has never run on GitHub.
 
+**Before the first release: protect the tags.** Every box offers its admin whatever this workflow
+signs, and the workflow signs whatever a `v*` tag holds (`docs/security.md`, "On the box"). On
+GitHub: the repository's Settings → Rules → Rulesets → New tag ruleset, target `v*`, restrict
+creations, updates and deletions, with the maintainer as the only bypass actor. Check it once
+from another account or with a token that is not the maintainer's: `git push origin v9.9.9-test`
+must be refused.
+
 ## The steps
 
 1. **Green `main`.** Push `main` and wait for its four workflows; the release does not run the app's
@@ -43,6 +50,12 @@ reading, checking and one commit. Needs `git`, `gh` (logged in) and Docker, in a
    grep BCENTRAL_HUB_IMAGE_DIGEST verify-image.txt
    ```
 
+   The release also carries the box's update — `bcentral-box-<version>.update.tar`, its
+   `.sigstore.json`, its `.sha256` and `bcentral-box-<version>.update.json` — which is what a
+   running box installs from its portal (`box/build.md`, "Two slots and updates"). Verify it the
+   same way as the image, with the bundle's two file names; a box does exactly this before it
+   writes anything. A release without those files is not offered by any box.
+
    The last line shows the digest the box carries, and it must be the one in the notes. Then the hub
    image as `deploy/README.md` says ("Verifying the signature") and the box image as `box/build.md`
    says ("Write the image to the NVMe"). If the hub image cannot be read without a login, the
@@ -65,7 +78,8 @@ reading, checking and one commit. Needs `git`, `gh` (logged in) and Docker, in a
 ## The rehearsal: `v0.0.0-test`
 
 The same workflow on a tag that is thrown away. Two things are public while it lasts, the GitHub
-pre-release and the image on GHCR. One stays for good: the two signatures in Sigstore's log, which
+pre-release and the image on GHCR. One stays for good: the three signatures (the hub image, the
+box image, the box's update) in Sigstore's log, which
 name the repository, the workflow and the tag. Pushing the tag also publishes every commit it
 contains.
 

@@ -1,0 +1,18 @@
+# The end of an update's trial boot (P5-11, box/bin/box-update-commit): on a boot from the slot
+# autoboot.txt does not name, wait up to five minutes for the hub's /healthz, the agent's first
+# status and — with a companion plugged in — the radio, then make the slot the default; otherwise
+# reboot, and the bootloader returns to the old slot. On every other boot it exits at once. Ordered
+# after the hub and the agent but not bound to them: a hub that fails to start must still be
+# waited for and given up on here.
+[Unit]
+Description=BCentral box: commit or give up an update's trial boot
+After=box-data.service box-hub.service box-agent.service
+RequiresMountsFor=/data
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/bcentral/box-update-commit
+TimeoutStartSec=420
+
+[Install]
+WantedBy=multi-user.target

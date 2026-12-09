@@ -9,12 +9,15 @@
 #   … --keep                 keep the build container (and its work tree) after the run
 #   … --keep --continue      run again in that work tree: finished stages are not rebuilt
 #   … --apt-proxy URL        an apt cache for repeated builds
+#   … --min-from-version V   the update bundle's minFromVersion: the oldest version a box may
+#                            run to install this one (default: none)
 #
 # Steps: clone pi-gen (the arm64 branch — Raspberry Pi OS trixie, 64-bit — pinned) into box/build/,
 # copy the hub image for arm64 by digest into a docker-archive (skopeo, via its container when not
 # installed), lay the stage out (box/ + the archive + image.env), write the config, build the
 # pi-gen image, run the build privileged, copy deploy/ out, print size and time. box/build.md has
-# the rest.
+# the rest. Beside the image the build leaves bcentral-box-<version>.update.tar, the bundle a box
+# updates itself from (P5-11; box/pi-gen/postrun.sh makes both from the same two filesystems).
 set -euo pipefail
 
 BOX="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -42,9 +45,10 @@ HUB_ARCHIVE=""
 KEEP=0
 CONTINUE=0
 APT_PROXY_ARG=""
+MIN_FROM_VERSION=""
 
 usage() {
-	sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+	sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 while [ $# -gt 0 ]; do
@@ -53,6 +57,7 @@ while [ $# -gt 0 ]; do
 	--hub-image) HUB_IMAGE=$2; shift 2 ;;
 	--hub-archive) HUB_ARCHIVE=$2; shift 2 ;;
 	--apt-proxy) APT_PROXY_ARG=$2; shift 2 ;;
+	--min-from-version) MIN_FROM_VERSION=$2; shift 2 ;;
 	--keep) KEEP=1; shift ;;
 	--continue) CONTINUE=1; shift ;;
 	-h | --help) usage; exit 0 ;;
@@ -73,6 +78,10 @@ if [ -z "$HUB_ARCHIVE" ] && [[ ! "$HUB_IMAGE" =~ :[^:@/]+(@sha256:[0-9a-f]{64})?
 fi
 if [[ ! "$VERSION" =~ ^[0-9A-Za-z.+-]+$ ]]; then
 	echo "build.sh: the version may hold letters, digits, dots, plus and minus only" >&2
+	exit 2
+fi
+if [[ ! "$MIN_FROM_VERSION" =~ ^[0-9A-Za-z.-]*$ ]]; then
+	echo "build.sh: --min-from-version is a version (x.y.z)" >&2
 	exit 2
 fi
 
@@ -160,6 +169,18 @@ if [[ ! "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]; then
 fi
 log "hub image id $image_id, digest $digest"
 
+# The store schema the hub of this checkout knows: the highest migration number (P5-11). It goes
+# into the image and into the update bundle's manifest, where a box compares it with the schema of
+# its own data before it offers the version. A release is built from the tag's checkout, so the
+# hub image and these files are the same commit; a build that pairs another hub image with this
+# checkout carries this checkout's number.
+schema_version=$(find "$REPO/hub/BCentral.Hub.Core/Store/Migrations" -maxdepth 1 -name '[0-9][0-9][0-9][0-9]_*.sql' -printf '%f\n' 2> /dev/null | sort | tail -1 | cut -c1-4 | sed 's/^0*//')
+if [[ ! "$schema_version" =~ ^[1-9][0-9]*$ ]]; then
+	echo "build.sh: could not read the store schema version from hub/BCentral.Hub.Core/Store/Migrations" >&2
+	exit 1
+fi
+log "store schema version $schema_version"
+
 # ---- the stage's files -------------------------------------------------------------------------
 mkdir -p "$STAGE/files/box"
 # box/ without the build tree and the pi-gen copies (provision.sh reads its siblings).
@@ -171,6 +192,7 @@ cat > "$STAGE/files/box/image.env" <<- EOF
 	BCENTRAL_HUB_IMAGE=$HUB_IMAGE
 	BCENTRAL_HUB_IMAGE_DIGEST=$digest
 	BCENTRAL_HUB_IMAGE_ID=$image_id
+	BCENTRAL_HUB_SCHEMA_VERSION=$schema_version
 	BOX_BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 	BOX_GIT_SHA=$(git -C "$REPO" rev-parse HEAD 2> /dev/null || echo unknown)
 EOF
@@ -183,6 +205,10 @@ chmod +x "$STAGE"/files/box/bin/* "$STAGE/files/box/networkmanager/dispatcher.d/
 	echo "# appended by box/build.sh"
 	echo "FIRST_USER_PASS='$(head -c 24 /dev/urandom | base64 | tr -d '/+=')'"
 	echo "export BOX_VERSION='$VERSION'"
+	# What box/pi-gen/postrun.sh writes into the update bundle's manifest.
+	echo "export BOX_HUB_DIGEST='$digest'"
+	echo "export BOX_SCHEMA_VERSION='$schema_version'"
+	echo "export BOX_MIN_FROM_VERSION='$MIN_FROM_VERSION'"
 	echo "IMG_DATE='$(date -u +%Y-%m-%d)'"
 	if [ -n "$APT_PROXY_ARG" ]; then
 		echo "APT_PROXY='$APT_PROXY_ARG'"

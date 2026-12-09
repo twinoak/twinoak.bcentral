@@ -245,6 +245,37 @@ The numbers are `docs/open-questions.md` §3.
 - [ ] [P4-08] Firefox on the setup wifi. Record: version, and whether it accepts the probe body
       `success` without a newline.
 
+## 15. Updating the box (P5-11)
+
+Needs a Pi 5 flashed from a release image and two more releases on GitHub (`docs/release.md`;
+test tags will do: `v0.0.1-test`, `v0.0.2-test`), and the tag ruleset in place. Done before
+section 14, which ends the box.
+
+- [ ] [P5-11] The release workflow on a test tag. Record: the run URL, and that the release
+      carries `….update.tar`, `….update.tar.sigstore.json`, `….update.tar.sha256` and
+      `….update.json`; `cosign verify-blob` on the bundle as `docs/release.md` step 4 says.
+- [ ] [P5-11] First boot of the flashed NVMe: `sudo box-slot status`, `lsblk -o NAME,PARTLABEL,SIZE`,
+      `cat /proc/cmdline`. Record: six partitions, slot a, `data` grown to the disk — the Pi 5
+      bootloader read `autoboot.txt` from a GPT disk on NVMe.
+- [ ] [P5-11] Settings → Box → Updates as an admin. Record: the running version and slot, the
+      list, and that a staff device sees no Updates card.
+- [ ] [P5-11] Install the newer release. Record: the progress lines, the minutes the box was
+      away, `box-slot status` afterwards (slot b, default b), and that the journal, the
+      certificate, the devices and the pairing are all still there.
+- [ ] [P5-11] With an operation open, press Install. Record: the sentence is asked for, and a
+      wrong one starts nothing.
+- [ ] [P5-11] Install again and pull the power during "writing". Record: the box comes back on
+      the old slot, and the page says the update failed.
+- [ ] [P5-11] Install a release built to fail its health check (a test tag whose hub exits at
+      once). Record: the box returns to the old slot by itself within about ten minutes, and the
+      page says "… did not come up; still on …".
+- [ ] [P5-11] Install the older release back. Record: it is offered as *older*, it installs, the
+      data is intact; and a release whose `schemaVersion` is below the data's is *cannot be
+      installed* with the reason.
+- [ ] [P5-11] A root too broken to reach `box-update-commit` (for instance a trial whose
+      `multi-user.target` never comes). Record: whether the watchdog resets it, or it needs the
+      power button.
+
 ## 14. Last of all: the lost box
 
 - [ ] [P4-11] On the workstation, with `lego` installed: `deploy/box-remove.sh test`.

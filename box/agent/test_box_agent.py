@@ -18,6 +18,7 @@ import box_agent_config as config
 import box_agent_parse as parse
 import box_agent_render as render
 import box_presence as presence
+import box_update as update
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GOLDEN = os.path.join(HERE, "golden")
@@ -882,12 +883,16 @@ class Status(unittest.TestCase):
         system.files[f"{agent.NM_DIR}/box-uplink-wifi.nmconnection"] = render.nm_wifi("Hjemmenet", "sommerhus2026", "wlan-up")
         system.files[agent.UPLINK_NFT] = render.uplink_nft("wlan-up")
         box.reconcile(NOW - 1800)
+        # An update is being downloaded (P5-11); the list was fetched twenty minutes ago.
+        paths = update.Paths()
+        system.files[paths.progress] = json.dumps({"state": "downloading", "tag": "v0.6.0", "progress": {"doneBytes": 104857600, "totalBytes": 734003200}, "message": None, "at": parse.iso(NOW - 4)})
+        system.files[paths.releases] = json.dumps({"repository": update.DEFAULT_REPOSITORY, "etag": None, "checkedAt": parse.iso(NOW - 1200), "checkError": None, "releases": [], "manifests": {}})
         doc = box.status(NOW)
         text = json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
         self.assertEqual(json.loads(golden("status-full.json", text)), doc)
         self.assertEqual("operational", doc["mode"])
         self.assertEqual({"open": True, "until": parse.iso(NOW - 100 + 600)}, doc["presence"])
-        for name in ("interfaces", "ap", "uplink", "power", "time", "disk", "system", "radio", "cert", "lastApply"):
+        for name in ("interfaces", "ap", "uplink", "power", "time", "disk", "system", "radio", "cert", "update", "lastApply"):
             self.assertIn(name, doc, name)
         for name in ("ap", "uplink", "power", "time", "disk", "system", "radio", "cert"):
             self.assertEqual(parse.iso(NOW), doc[name]["at"], name)
@@ -909,6 +914,8 @@ class Status(unittest.TestCase):
         self.assertEqual(86400, doc["system"]["uptimeSeconds"])
         self.assertTrue(doc["system"]["overlayRoot"])
         self.assertTrue(doc["radio"]["devicePresent"])
+        self.assertEqual({"state": "downloading", "tag": "v0.6.0", "progress": {"doneBytes": 104857600, "totalBytes": 734003200}, "message": None,
+                          "checkedAt": parse.iso(NOW - 1200), "at": parse.iso(NOW)}, doc["update"])
         self.assertEqual(89, doc["cert"]["daysLeft"])
         self.assertEqual("ok", doc["cert"]["lastRenewalResult"])
         self.assertEqual("desec", doc["cert"]["provider"])
@@ -944,7 +951,8 @@ class Status(unittest.TestCase):
         self.assertEqual({"mode": "setup", "at": parse.iso(NOW), "presence": {"open": False, "until": None},
                           "uplink": {"kind": "none", "up": False, "interface": None, "ip": None, "ssid": None, "signal": None, "gateway": None, "dns": [], "since": None,
                                      "reconcileCount": 0, "reconciledAt": None, "reconcileReason": None, "at": parse.iso(NOW)},
-                          "radio": {"devicePresent": False, "at": parse.iso(NOW)}, "led": "setup"}, doc)
+                          "radio": {"devicePresent": False, "at": parse.iso(NOW)},
+                          "update": {"state": "idle", "tag": None, "progress": None, "message": None, "checkedAt": None, "at": parse.iso(NOW)}, "led": "setup"}, doc)
 
     def test_in_setup_mode_the_scan_runs_only_while_a_client_is_on_the_ap(self):
         # P5-05: a box left in setup mode with nobody on its wifi does not scan (P4-18 scanned

@@ -83,8 +83,8 @@ jobs:
           box/build.sh --version "$VERSION" --hub-image "$HUB_IMAGE"
           ls -la box/build/out
       # What a box flashed from this file boots into: trixie, kernel 6.18 with rtw88_8821au and
-      # mt76x0u, the three partitions, the command line, the packages (P4-19's acceptance), and the
-      # hub digest. `shell: bash` is what turns pipefail on: without it tee's exit code is the
+      # mt76x0u, the six partitions of the A/B layout with autoboot.txt (P5-11), the command line,
+      # the packages (P4-19's acceptance), the pinned cosign, and the hub digest. `shell: bash` is what turns pipefail on: without it tee's exit code is the
       # step's, and a failed check is a green step.
       - name: Verify the image
         shell: bash
@@ -96,6 +96,9 @@ jobs:
           path: |
             box/build/out/bcentral-box-*.img.xz
             box/build/out/bcentral-box-*.img.xz.sha256
+            box/build/out/bcentral-box-*.update.tar
+            box/build/out/bcentral-box-*.update.tar.sha256
+            box/build/out/bcentral-box-*.update.json
             box/build/out/bcentral-box-*.info
             box/build/out/build-docker.log
             box/build/out/verify-image.txt

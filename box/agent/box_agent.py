@@ -51,6 +51,7 @@ except ImportError:  # not Linux: the tests run the agent against a fake system
 import box_agent_config as config
 import box_agent_parse as parse
 import box_agent_render as render
+import box_update as update
 
 # --- where things are (the hub's /data is the host's /data/hub) ---------------------------------
 DATA = "/data"
@@ -315,6 +316,9 @@ class Agent:
         self.reconcile_reason = None
         self.reconcile_said = None
         self.swap_said = None
+        # Updates from the repository's releases (P5-11, box_update.py): the list, the hub's
+        # requests, the trial's outcome. The download and the write are box-update.service's.
+        self.updates = update.Updates(system, log=self.log)
 
     # --- files ---------------------------------------------------------------------------------
 
@@ -660,6 +664,7 @@ class Agent:
             ("system", lambda: self.system_block(now)),
             ("radio", lambda: {"devicePresent": self.system.exists(MESHCORE_DEVICE), "at": parse.iso(now)}),
             ("cert", lambda: self.cert_block(now, cfg)),
+            ("update", lambda: self.updates.block(now)),
         )
         for name, read in blocks:
             try:
@@ -1003,6 +1008,10 @@ class Agent:
             self.log("no configuration applied yet (setup mode until the wizard applies one)")
         self.cert_mtime = self.system.mtime(CERT_FULLCHAIN)
         self.uplink_was_up = self.uplink_up()
+        try:
+            self.updates.start()
+        except Exception as error:  # an update's leftovers never keep the agent from starting
+            self.log(f"updates: not settled: {error}")
         self.write_status(self.system.now())
 
     def tick(self, now: float) -> None:
@@ -1047,6 +1056,8 @@ class Agent:
         if now - self.reconciled_at >= RECONCILE_SECONDS:
             self.reconcile(now)
         self.feed_gnss(now)
+        if self.updates.tick(now):
+            self.write_status(now)
         if now - self.last_status_at >= STATUS_SECONDS:
             self.write_status(now)
         if self.shutdown is not None and not self.powered_off:

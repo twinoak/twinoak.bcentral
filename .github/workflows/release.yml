@@ -4,11 +4,16 @@
 #   sign-hub  cosign signs the image's digest, keyless, and verifies it the way a reader would
 #   box       the Box workflow: box/check.sh, then pi-gen with that digest baked in, then
 #             box/verify-image.sh on the result
-#   release   cosign signs the .img.xz, and the GitHub release gets the files and the digest
+#   release   cosign signs the .img.xz and the update bundle, and the GitHub release gets the
+#             files and the digest
 #
 # A job that fails stops the ones after it, so a GitHub release exists only when everything passed.
-# Both signatures are made in this file, so both carry one identity:
-# https://github.com/<owner>/<repo>/.github/workflows/release.yml@refs/tags/<tag>. Only the two
+# Every signature is made in this file, so all carry one identity:
+# https://github.com/<owner>/<repo>/.github/workflows/release.yml@refs/tags/<tag>. A box accepts
+# an update only under that identity for the tag its admin picked (P5-11; box/agent/box_update.py
+# builds the same string, and box/check.sh compares the file name and the issuer), so this file's
+# name, the tag trigger and the ISSUER below are part of every box's trust: renaming the workflow
+# is a change every box in the field must be updated for first. Only the two
 # signing jobs may ask for an OIDC token, and neither checks out or runs the repository's code.
 #
 # Every action is pinned to a commit, the tag it was taken from in the comment beside it (P4-20);
@@ -92,6 +97,16 @@ jobs:
           sha256sum -c "$image.sha256"
           cosign sign-blob --yes --bundle "$image.sigstore.json" "$image"
           cosign verify-blob --bundle "$image.sigstore.json" --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" "$image"
+      # The bundle a box installs from the portal (P5-11): signed like the image, and verified here
+      # with exactly the flags the box gives its own cosign — the identity, the issuer, and GitHub's
+      # own claims for the repository and the tag.
+      - name: Sign the update bundle
+        working-directory: out
+        run: |
+          bundle="bcentral-box-$VERSION.update.tar"
+          sha256sum -c "$bundle.sha256"
+          cosign sign-blob --yes --bundle "$bundle.sigstore.json" "$bundle"
+          cosign verify-blob --bundle "$bundle.sigstore.json" --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" --certificate-github-workflow-repository "$GITHUB_REPOSITORY" --certificate-github-workflow-ref "$GITHUB_REF" "$bundle"
       - name: GitHub release
         working-directory: out
         env:
@@ -100,8 +115,10 @@ jobs:
         run: |
           tag="$GITHUB_REF_NAME"
           image="bcentral-box-$VERSION.img.xz"
+          bundle="bcentral-box-$VERSION.update.tar"
           {
             echo "The box image for the Raspberry Pi 5 is \`$image\`; verify it and write it as \`box/build.md\` says."
+            echo "A box that runs an A/B image installs \`$bundle\` itself, from its portal (Settings → Box → Updates)."
             echo "The hub image, for \`deploy/env.example\` and the internet hub's \`.env\`:"
             echo
             echo '```'
@@ -118,4 +135,9 @@ jobs:
             case "$tag" in *-*) kind=--prerelease ;; *) kind=--prerelease=false ;; esac
             gh release create "$tag" --verify-tag "$kind" --title "$tag" --notes-file notes.md
           fi
+          # The signature bundle goes up before the update bundle: a box lists a release only when
+          # both are there, and the manifest file last.
           gh release upload "$tag" --clobber "$image" "$image.sha256" "$image.sigstore.json" verify-image.txt "bcentral-box-$VERSION.info"
+          gh release upload "$tag" --clobber "$bundle.sigstore.json" "$bundle.sha256"
+          gh release upload "$tag" --clobber "$bundle"
+          gh release upload "$tag" --clobber "bcentral-box-$VERSION.update.json"

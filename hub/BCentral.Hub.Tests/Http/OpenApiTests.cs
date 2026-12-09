@@ -30,8 +30,10 @@ public sealed class OpenApiTests : IClassFixture<HubFixture>
         // 38 operations (P4-01) plus POST /sync/passwords (P4-11; POST /sync/association since
         // P5-02), GET /box/verify-journal (P4-16), GET /box/presence and
         // POST /box/certificate/renew (P4-18), GET /openapi.json (P5-02), and
-        // POST /box/verify-journal beside the GET, which now answers the last report (P5-10).
-        Assert.Equal(44, contract.Index().Count);
+        // POST /box/verify-journal beside the GET, which now answers the last report (P5-10), and
+        // the three /box/updates routes (P5-11).
+        Assert.Equal(47, contract.Index().Count);
+        Assert.Contains("POST /box/updates/install", contract.Index().Select(pair => pair.Key));
         Assert.Contains("POST /box/verify-journal", contract.Index().Select(pair => pair.Key));
         Assert.Contains("GET /openapi.json", contract.Index().Select(pair => pair.Key));
         Assert.Contains("POST /sync/association", contract.Index().Select(pair => pair.Key));

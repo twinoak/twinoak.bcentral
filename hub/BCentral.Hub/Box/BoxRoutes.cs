@@ -65,12 +65,13 @@ public static class BoxRoutes
             .Operation("getJournalVerification", [(200, "JournalVerification"), (401, "Error"), (403, "Error"), (404, "Error"), (501, "Error")]);
         app.MapPost("/box/verify-journal", VerifyJournal)
             .Operation("verifyJournal", [(200, "JournalVerification"), (401, "Error"), (403, "Error"), (501, "Error")]);
+        BoxUpdateRoutes.Map(app);
     }
 
     // The box belongs to its home association: a session of another tenant (a store that holds two
     // associations) is answered 404 on every box route, as anything cross-tenant is (P4-17; the
     // box.json, the flags and the journal it verifies are the home association's).
-    private static IResult? NotHome(Session session, HomeAssociation home)
+    internal static IResult? NotHome(Session session, HomeAssociation home)
     {
         return session.AssociationId == home.AssociationId ? null : Errors.NotFound();
     }

@@ -6,7 +6,8 @@ incidents and register entries, the invitation caps, `POST /sync/association`, p
 the box's own id and the association check since 2026-12-07 (P5-02); previous keys that
 expire (`key_rotated`), invitations that name a device (`forDeviceId`, `code_not_for_device`),
 the verifier's `signedByRevoked` and the cached `GET /box/verify-journal` since 2026-12-08
-(P5-10). The words behind
+(P5-10); the box's own updates (`/box/updates*`, `BoxStatus.update`, `updates.repository`)
+since 2026-12-09 (P5-11). The words behind
 `sync-api.openapi.yaml`: how a journal gets
 from every device to every other device, who may write what, and what a client does when
 the hub is away. The shapes and status codes are in the OpenAPI file; the journal's shapes
@@ -505,6 +506,25 @@ Rules that follow from the table:
   is up. Pairing itself already logs the box in on the internet hub once and exchanges the
   association data (`POST /sync/association`), so the same passwords log in on both from that
   moment. The two hubs must be of one association (409 `association_mismatch` otherwise).
+- **Updates (P5-11).** A box updates itself from the releases its repository publishes on
+  GitHub (`BoxConfig.updates.repository`, default `twinoak/twinoak.bcentral`). The agent reads
+  the list at most once an hour while the uplink is up, and when `POST /box/updates/check` asks;
+  `GET /box/updates` is that list as the box judges it — `installed`, `newer`, `older`, or
+  `cannot_install` with a reason (`schema_older`: the release knows an older store schema than
+  the data on the box; `min_from_version`; `manifest_invalid`) — with the running version and
+  slot, the last outcome and `operationOpen`. `POST /box/updates/install {tag}` hands the tag
+  to the agent, which answers within the apply window (202 when it has started; its own refusal
+  is the route's 409). While any operation of the association is open the body must carry
+  `confirmOpenOperation`, the sentence `Indsatsen er åben — opdatér alligevel` exactly, else
+  409 `operation_open`. The agent downloads the bundle, verifies its keyless signature against
+  the repository's release workflow on that tag, writes the slot the box is not running from,
+  backs the store up and reboots on trial; `BoxStatus.update` (`state`, `tag`, `progress`)
+  follows it over the `box` event: `downloading`, `verifying`, `writing`, `rebooting`, then
+  `trial` until the new slot has proved healthy, and `idle` or `failed`. A box never installs
+  unasked; only the check is automatic. All three routes are the admin's, on the box's home
+  association, and 501 on a hub that is not a box. A hub never opens a store with a migration
+  it does not know: it exits with one line and changes nothing, which is what ends the trial of
+  an older version on newer data.
 - Lost box: on the internet hub, `bcentral box revoke <short>` or `DELETE /admin/devices/{id}`
   of the box's hub device — the row with the box's own `hubId`, the one its entries carry —
   revokes it like any device — its sessions die, nothing it signs is accepted from that moment, the
@@ -564,15 +584,15 @@ YAML; `message` is English for logs; `details` carries the facts (`bytes` and `m
 | 400 | the body does not validate (`invalid_body`, `invalid_field`) — a control character in a text field, or a `pointIds` id that is not a point of the message's incident (`pointer` `/pointIds`), included — or the text is too long |
 | 401 | no session, expired session, revoked device; login failures (`password_required`, `bad_signature`, `bad_nonce`, `stale_time`, `bad_password`) |
 | 403 | the role may not (`admin_role_required`, `hub_role_required`), the CSRF header is missing, the device is not enrolled or is revoked at login, the presence window is closed, a wrong code, a pairing code minted for another box name (`name_mismatch`), a re-enrolment with an invitation not minted for that device (`code_not_for_device`) |
-| 404 | no such id **in this tenant**; `GET /box/config` and `POST /box/apply` on a fresh box with nothing saved; `GET /box/presence` anywhere but a box in setup mode; `GET /box/verify-journal` before the first run since the hub started |
-| 409 | the state does not allow it (`transmitting`, `delivered_is_final`, `wrong_status`, `already_queued`, `not_queued`, `recipient_has_no_radio`, `contact_not_loadable`, `incident_closed`, `already_paired`, `association_mismatch`, `not_initiator`, `sync_running`, `apply_running`, `renewal_running`) |
+| 404 | no such id **in this tenant**; `GET /box/config` and `POST /box/apply` on a fresh box with nothing saved; `GET /box/presence` anywhere but a box in setup mode; `GET /box/verify-journal` before the first run since the hub started; `GET /box/updates` before the box has read its releases, and an install of a tag the list does not have |
+| 409 | the state does not allow it (`transmitting`, `delivered_is_final`, `wrong_status`, `already_queued`, `not_queued`, `recipient_has_no_radio`, `contact_not_loadable`, `incident_closed`, `already_paired`, `association_mismatch`, `not_initiator`, `sync_running`, `apply_running`, `renewal_running`, `update_running`, `operation_open`, `cannot_install`) |
 | 410 | a code that was used or has expired |
 | 413 | the body is too large: 1 MiB on `/sync/entries`, 16 KiB elsewhere |
 | 429 | a rate limit, with `Retry-After`: `rate_limited` (per device, per IP), `locked_out` (failed logins), `invitations_paused` (ten wrong guesses, or the cap on open codes: three per device, ten per association) |
 | 501 | a box route on a hub that is not a box (`not_a_box`) |
 | 502 | the peer did not answer or answered nonsense (`peer_unreachable`) |
-| 503 | the route is not served in setup mode (`setup_mode`); no radio on this hub (`no_radio_here`, with the url of the hub that has one — relaying is phase 5); the store is unavailable |
-| 504 | the box agent gave no result within 30 s (`agent_timeout`: an apply, or a renewal request it did not take) |
+| 503 | the route is not served in setup mode (`setup_mode`); no radio on this hub (`no_radio_here`, with the url of the hub that has one — relaying is phase 5); the box has no uplink for its releases (`no_uplink`); the store is unavailable |
+| 504 | the box agent gave no result within 30 s (`agent_timeout`: an apply, or a renewal or update request it did not take) |
 
 The 160-byte rule is the hub's: the text with the drill prefix is counted as UTF-8 at
 `/radio/send` and `/radio/send-all`, and refused with the count. A client may count too, for

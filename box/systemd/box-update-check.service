@@ -1,0 +1,15 @@
+# The list of releases the box could install (P5-11, box/agent/box_update.py): one unauthenticated
+# GET of the repository's releases on GitHub's public API (If-None-Match, so a repeat costs
+# nothing) and, per new release, its small manifest file. Nothing else is downloaded. Started by
+# the agent at most once an hour while the uplink is up, and when the portal asks for a refresh;
+# never enabled, never on a timer of its own.
+[Unit]
+Description=BCentral box: look for releases on GitHub
+After=box-data.service box-uplink.service network-online.target
+Wants=network-online.target
+RequiresMountsFor=/data
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/bcentral/agent/box-update check
+TimeoutStartSec=5min

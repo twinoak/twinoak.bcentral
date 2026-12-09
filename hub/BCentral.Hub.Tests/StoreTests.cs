@@ -30,6 +30,47 @@ public sealed class StoreTests : IDisposable
         Assert.Equal("wal", command.ExecuteScalar());
     }
 
+    // P5-11: an older hub never opens a newer store, and never changes it. The newer store is
+    // this one with a migration from the future recorded, closed so that the file is all of it.
+    [Fact]
+    public void A_store_a_newer_hub_wrote_is_refused_with_a_clear_error_and_not_one_byte_changed()
+    {
+        var path = temp.Store.Path;
+        var future = Migrator.SchemaVersion() + 1;
+        using (var connection = new SqliteConnection($"Data Source={path}"))
+        {
+            connection.Open();
+            using var record = connection.CreateCommand();
+            record.CommandText = "INSERT INTO schema_migrations (version, name, applied_at) VALUES (@version, '0006_from_the_future', '2027-01-01T00:00:00Z')";
+            record.Parameters.AddWithValue("@version", future);
+            record.ExecuteNonQuery();
+            using var checkpoint = connection.CreateCommand();
+            checkpoint.CommandText = "PRAGMA wal_checkpoint(TRUNCATE)";
+            checkpoint.ExecuteNonQuery();
+        }
+        SqliteConnection.ClearAllPools();
+        var before = File.ReadAllBytes(path);
+
+        var refused = Assert.Throws<StoreTooNewException>(() => SqliteStore.Open(path, Fixtures.Validator));
+        Assert.Equal(future, refused.StoreVersion);
+        Assert.Equal(Migrator.SchemaVersion(), refused.KnownVersion);
+        Assert.Contains($"schema version {future} (0006_from_the_future)", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("nothing was changed", refused.Message, StringComparison.Ordinal);
+
+        // The command line: the message on stderr, exit 1, nothing on stdout.
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        Assert.Equal(1, Cli.Run(["identity", "--data", temp.Directory, "--contract", Fixtures.ContractDirectory], stdout, stderr, new StringReader("")));
+        Assert.Equal("", stdout.ToString());
+        Assert.Contains("written by a newer version of BCentral", stderr.ToString(), StringComparison.Ordinal);
+        Assert.Equal(1, Cli.Run(["backup", "--data", temp.Directory, "--contract", Fixtures.ContractDirectory], new StringWriter(), new StringWriter(), new StringReader("")));
+        Assert.False(Directory.Exists(Path.Combine(temp.Directory, "backups")));
+
+        SqliteConnection.ClearAllPools();
+        Assert.Equal(before, File.ReadAllBytes(path));
+        Assert.False(File.Exists(path + "-wal") && new FileInfo(path + "-wal").Length > 0);
+    }
+
     [Fact]
     public void The_hub_mints_its_deviceId_once_and_keeps_it()
     {

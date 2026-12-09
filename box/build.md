@@ -1,6 +1,8 @@
 # Building, flashing and maintaining the box image
 
-The image is `bcentral-box-<version>.img.xz` plus its `.sha256`: Raspberry Pi OS Lite (Debian 13
+The image is `bcentral-box-<version>.img.xz` plus its `.sha256`, and beside it the update bundle
+`bcentral-box-<version>.update.tar` that a running box installs by itself ("Two slots and updates"
+below): Raspberry Pi OS Lite (Debian 13
 "trixie", arm64, kernel 6.18 — since P4-19; P4-08 built on bookworm/6.12) with the box's stage on
 top (`box/pi-gen/`), built by pi-gen inside Docker. The *Box* workflow builds it on every `v*` tag
 (called by the *Release* workflow, which signs it: `docs/release.md`) and on a manual dispatch, then
@@ -9,8 +11,8 @@ say, and how to get into a running box for maintenance.
 
 ## Build locally
 
-Needs: Docker (Linux, or Docker Desktop on Windows or macOS), `git`, GNU `tar`, about 12 GB of
-free disk and an hour. Nothing else: pi-gen runs in its own privileged container with trixie's
+Needs: Docker (Linux, or Docker Desktop on Windows or macOS), `git`, GNU `tar`, about 30 GB of
+free disk (the raw disk image is 14.2 GiB, sparse, before it is compressed) and an hour. Nothing else: pi-gen runs in its own privileged container with trixie's
 static `qemu-user` inside it, so the host needs no qemu or binfmt setup, and nothing is mounted
 from the host (Docker Desktop on Windows has no problem with it). The hub image is copied from the
 registry with skopeo — installed, or run from its container when it is not.
@@ -53,8 +55,16 @@ What the script does, in order (`box/build.sh` is short; read it):
    way pi-gen does it on trixie: the host's binfmt entry when it works in an empty chroot, else
    the container's own `qemu-aarch64` registered with the F flag. Inside, the stage runs
    `box/provision.sh --image` in the chroot — the same script a human runs on a live Pi OS Lite.
-5. `postrun.sh` appends the 1 GiB `data` partition (ext4, label `data`) to the raw image, compresses
-   it with xz and writes the `.sha256`. Output: `box/build/out/`.
+5. `postrun.sh` takes pi-gen's two filesystems out of its image and lays the box's disk out
+   around them ("Two slots and updates"): slot A populated, slot B empty, the 1 GiB `data`
+   partition (ext4, label `data`) last. It compresses the disk with xz and writes the `.sha256`;
+   and from the same two filesystems it makes the update bundle, its `.sha256` and a copy of its
+   manifest (`bcentral-box-<version>.update.json`, which a box reads to judge a release without
+   downloading it). The bundle is made only when the version is a release version
+   (`1.2.3` or `1.2.3-rc.1`) and the hub's schema version is known. Output: `box/build/out/`.
+
+`--min-from-version <version>` writes `minFromVersion` into the manifest: a box running anything
+older is told to install the versions in between first. Leave it out unless a release needs it.
 
 What the trixie base changes under the box, and what `provision.sh` does about it (P4-19):
 
@@ -109,8 +119,13 @@ always gives it).
 Decompresses to a temporary file, attaches it read-only (`losetup --partscan`), mounts the root
 and the boot partition read-only and checks: `/etc/os-release` says trixie; every `/lib/modules`
 entry — what `uname -r` will say — is a 6.18 kernel, one `rpi-2712` (Pi 5) and one `rpi-v8`;
-`rtw88_8821au` and `mt76x0u` are built for them and their firmware files are there; three
-partitions with the third labelled `data`; the command line carries the overlay root and the
+`rtw88_8821au` and `mt76x0u` are built for them and their firmware files are there; a GPT
+with the six partitions `autoboot`, `boot-a`,
+`boot-b`, `root-a`, `root-b`, `data` at their sizes, the root slot at least twice the root
+filesystem, slot B empty, `autoboot.txt` as `box-slot autoboot a` prints it, `cmdline.txt` and
+`fstab` naming `PARTLABEL=root-a` and `PARTLABEL=boot-a`, the cosign binary at its pinned
+SHA-256, `box-update-commit` enabled and the two update units not, and the hub's schema version
+in `image.env`; the command line carries the overlay root and the
 regulatory domain and no `resize`; `config.txt` includes `bcentral.txt`; the box's packages are
 installed with their versions printed and cloud-init, Raspberry Pi Connect, netplan,
 dphys-swapfile, `raspberrypi-net-mods` and `rpi-usb-gadget` are not; the box's units are enabled
@@ -158,6 +173,77 @@ the `data` partition, pins the machine id, loads the hub image and starts everyt
 slowly (setup mode) and `BCentral-setup` is on the air. The passphrase and the portal address
 (`http://192.168.4.1`) are on the kit label.
 
+## Two slots and updates
+
+The disk (P5-11; `box/pi-gen/postrun.sh` makes it, `box/bin/box-slot` reads it). GPT, and the
+names are the partition labels, which is how everything on the box finds a partition:
+
+| # | Label | Size | What |
+| --- | --- | --- | --- |
+| 1 | `autoboot` | 64 MiB, FAT | `autoboot.txt`, read by the bootloader before anything else: `tryboot_a_b=1`, the default slot's boot partition under `[all]`, the other's under `[tryboot]` |
+| 2 | `boot-a` | 512 MiB, FAT | slot A's firmware, kernel, initramfs, `config.txt` and `cmdline.txt` (`root=PARTLABEL=root-a`) |
+| 3 | `boot-b` | 512 MiB, FAT | slot B's; empty on a new box |
+| 4 | `root-a` | 6 GiB, ext4 | slot A's read-only root |
+| 5 | `root-b` | 6 GiB, ext4 | slot B's; empty on a new box |
+| 6 | `data` | 1 GiB in the image, grown to the disk at first boot | `/data`: the journal, the certificate, the devices, the configuration. An update never writes here |
+
+Each slot has its own boot partition: a kernel and its modules move together, and the
+bootloader's A/B switch is a switch of boot partition. Today's root filesystem is 2.6–2.7 GiB,
+so a 6 GiB slot holds more than twice that. **The sizes are fixed for a disk's life** — a
+release whose root no longer fits needs a re-flash. `postrun.sh` refuses to build when a
+filesystem does not fit its slot and says so when the root passes half of it;
+`verify-image.sh` fails an image whose root slot is under twice its root filesystem
+(`BOX_ROOT_SLOT_MIB` and its neighbours at the top of `postrun.sh` move the sizes, for every box
+flashed from then on).
+
+**The bundle.** `bcentral-box-<version>.update.tar` holds `manifest.json`, `boot.img.xz` and
+`root.img.xz` — one slot's two filesystems as built, no personal data, no machine id. The
+manifest names `version`, `imageVersion`, `hubDigest`, `schemaVersion` (the hub's highest
+store migration, which `build.sh` reads from the hub's sources), `minFromVersion` and, per
+part, the file, its size and SHA-256 and the raw size and SHA-256. The *Release* workflow signs
+the bundle keyless (`cosign sign-blob`, the workflow's own OIDC identity) and attaches
+`….update.tar`, `….update.tar.sigstore.json`, `….update.tar.sha256` and `….update.json` to the
+release. A release without the bundle and its signature is not offered by any box.
+
+**On the box.** The agent (`box/agent/box_update.py`) asks GitHub's public API for the
+repository's releases — unauthenticated, at most once an hour, only while the uplink is up, with
+`If-None-Match` — and reads each release's small `….update.json`. The portal (Settings → Box →
+Updates) lists them. **Install** starts `box-update.service`, which, refusing at the first
+failure: checks free space on `/data`; downloads the bundle and its signature to
+`/data/update/` (resumed with `Range`); verifies the signature with `/usr/lib/bcentral/cosign`
+against `https://github.com/<repository>/.github/workflows/release.yml@refs/tags/<tag>`;
+checks each part's SHA-256; writes the other slot's boot and root partitions and reads them back;
+rewrites that slot's `cmdline.txt` and `fstab` for its own labels and this box's machine id;
+backs the hub's store up (`bcentral backup`, to `/data/backups/`); and reboots with
+`systemctl reboot --reboot-argument="0 tryboot"`. The firewall needs nothing new: the box's own
+outbound HTTPS is open already, and that is all an update uses.
+
+**Trial and commit.** The trial flag holds for one boot. On it, `box-update-commit.service`
+waits up to five minutes for the hub's `/healthz`, the agent's first `status.json` and — with a
+companion plugged in — the radio; then `box-slot commit` rewrites `autoboot.txt` so the new slot
+is the default. If they do not come, it reboots, and the bootloader is back on the old slot; so
+it is after a crash, the watchdog or a pulled plug. The old slot's agent finds the unfinished
+trial and reports it in the portal ("… did not come up; still on …"). The previous version stays
+in the other slot until the next update, and an older release can be installed the same way
+when its `schemaVersion` is not below the data's.
+
+**cosign** is pinned in three places that `box/check.sh` holds together: `COSIGN_VERSION` and
+the two SHA-256 in `box/provision.sh` (the binary the image carries), `cosign-release` in
+`.github/workflows/release.yml` (the one that signs), and the image in `box/check/Dockerfile`
+(the one the agent's verifier tests run against). Moving the pin is one deliberate change to all
+three.
+
+By hand, on a box: `sudo box-slot status`; `sudo systemctl start box-update-check` and
+`journalctl -u box-update-check -u box-update -u box-update-commit`; the state is in
+`/data/update/` (`releases.json`, `progress.json`, `state.json` during a trial, `last.json`).
+A box provisioned on a live Pi OS (`provision.sh` without `--image`) has one root and no
+`autoboot` partition: it lists releases and refuses to install them.
+
+**Not confirmed on hardware (P5-11):** that the Pi 5 bootloader takes `autoboot.txt` and
+`tryboot_a_b` from a GPT disk on NVMe exactly as it does from the SD card the documentation
+describes, and that `box-firstboot` grows GPT partition 6. Both are lines of
+`docs/manual-acceptance.md`, section 15.
+
 ## The Pi 5 EEPROM
 
 Two bootloader settings matter. Check them from a booted box (`box-eeprom check` prints the
@@ -191,9 +277,11 @@ sudo reboot
   workstation, remove the `overlayroot=…` word from the first line of `cmdline.txt` on the boot
   partition. `box-overlay status` says which state is current and which is next.
 - **Verify the command line** after a build or a change: `cat /proc/cmdline` on the box must carry
-  `root=PARTUUID=…-02`, `overlayroot=tmpfs:recurse=0`, `cfg80211.ieee80211_regdom=DK` and
-  `systemd.machine_id=…` (added by `box-firstboot`), and no `resize`; `findmnt /` must show
-  `overlay`, `findmnt /data` the third partition.
+  `root=PARTLABEL=root-a` (or `root-b` after an update), `overlayroot=tmpfs:recurse=0`,
+  `cfg80211.ieee80211_regdom=DK` and `systemd.machine_id=…` (added by `box-firstboot`), and no
+  `resize`; `findmnt /` must show `overlay`, `findmnt /data` the sixth partition.
+  `sudo box-slot status` says which slot runs, which is the default and whether this boot is a
+  trial.
 - **The wifi adapters**: `lsusb` shows `0bda:0811` (AWUS036ACS) or `0e8d:7610` (AWUS036ACHM) per
   adapter, `dmesg | grep -E 'rtw88|mt76'` the driver that bound, and `status.json`'s
   `interfaces[].driver` the same per interface (`docs/box-hardware.md`).
@@ -220,7 +308,7 @@ sudo reboot
   agent's to write.
 - **Re-provision**: the sources are on the box under `/usr/lib/bcentral/src`;
   `sudo box-overlay disable`, reboot, `sudo /usr/lib/bcentral/src/provision.sh`, re-enable, reboot
-  — or flash a new image, which is the intended path.
+  — or install a release from the portal (above), or flash a new image.
 
 ## Run the checks
 

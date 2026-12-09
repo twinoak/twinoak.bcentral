@@ -1603,6 +1603,139 @@ paths:
         "501":
           $ref: "#/components/responses/NotABox"
 
+  /box/updates:
+    get:
+      tags: [box]
+      operationId: getBoxUpdates
+      summary: The releases this box could install
+      description: |
+        Settings → Box → Updates (P5-11). The list is the **agent's**: once an hour while the
+        uplink is up it asks GitHub's public API for the releases of the configured repository
+        (`BoxConfig.updates.repository`; unauthenticated, with the last answer's ETag), keeps
+        the ones that carry both an update bundle and its signature bundle, and judges each
+        against the box — `installed`, `newer`, `older` or `cannot_install` with the reason.
+        The hub serves that file and adds one fact of its own, `operationOpen`. Nothing is
+        fetched by this request, and nothing is ever installed without
+        `POST /box/updates/install`. Admin role, the caller's home association. 404
+        `not_found` until the agent has published a list (a box that has just booted); 501
+        `not_a_box` on the internet hub, which is updated by its operator (docs/release.md).
+      responses:
+        "200":
+          description: The running version and slot, the releases, the last update's outcome.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BoxUpdates"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "501":
+          $ref: "#/components/responses/NotABox"
+
+  /box/updates/check:
+    post:
+      tags: [box]
+      operationId: checkBoxUpdates
+      summary: Look for releases now
+      description: |
+        The Updates card's "look now": the hub hands the agent a request to fetch the release
+        list at once instead of at the next full hour, and answers 202. The outcome arrives as
+        the `box` event's `update.checkedAt` (then `GET /box/updates` has the new list, or
+        its `checkError`). Admin role. 503 `no_uplink` while the box has no uplink, 409
+        `update_running` while an update is being installed.
+      parameters:
+        - $ref: "#/components/parameters/csrfHeader"
+      responses:
+        "202":
+          description: The agent has been asked.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "`update_running`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "501":
+          $ref: "#/components/responses/NotABox"
+        "503":
+          description: "`no_uplink`: the box has no uplink; or `setup_mode`, `store_unavailable`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /box/updates/install:
+    post:
+      tags: [box]
+      operationId: installBoxUpdate
+      summary: Install a release
+      description: |
+        Install one release of the list — a newer one, or an older one by choice (a rollback).
+        The hub checks what it can see and hands the request to the agent, which judges it
+        again and answers within 30 s; **202** means the agent has started the update. From
+        there it is the agent's work, as root, each step refusing on its first failure: room
+        on `/data`; the download over HTTPS (resumed where a dropped connection left it);
+        the signature — cosign, keyless, the repository's own release workflow on exactly this
+        tag, with the transparency-log entry; the manifest's SHA-256 of each part; the write to
+        the slot the box is **not** running from, read back and compared; a backup of the
+        hub's store; a reboot into the new slot **on trial**. The box is away for a few
+        minutes. A trial that comes up healthy within five minutes is made permanent; one that
+        does not is rebooted back, and the old version reports it. Progress and the outcome are
+        `BoxStatus.update` (the `box` event) and `BoxUpdates.last`.
+
+        Admin role, the caller's home association. Refusals, in the order they are checked:
+        404 `not_found` (no list yet, or the tag is not in it); 409 `update_running`; 409
+        `cannot_install` (the release is the running version, or the list says it cannot be
+        installed — the `message` carries the reason; also the agent's own refusal); 503
+        `no_uplink`; 409 `operation_open` while an operation is open in the caller's
+        association and `confirmOpenOperation` is not the typed confirmation; 504
+        `agent_timeout`.
+      parameters:
+        - $ref: "#/components/parameters/csrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BoxUpdateInstallRequest"
+      responses:
+        "202":
+          description: The agent has started the update.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: "`update_running`, `cannot_install`, `operation_open`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "501":
+          $ref: "#/components/responses/NotABox"
+        "503":
+          description: "`no_uplink`: the box has no uplink; or `setup_mode`, `store_unavailable`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "504":
+          description: "`agent_timeout`: the agent did not answer within 30 s."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
   /box/verify-journal:
     get:
       tags: [box]
@@ -3012,6 +3145,16 @@ components:
               pattern: "^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/]+={0,3}( [^\\x00-\\x1F\\x7F ]{1,64})?$"
           required: [enabled]
           additionalProperties: false
+        updates:
+          type: object
+          description: |
+            Where the box looks for its updates (P5-11). Optional; without it the repository
+            is the default. The value is part of the box's trust: an update is accepted only
+            when it was signed by **this** repository's release workflow.
+          properties:
+            repository:
+              $ref: "#/components/schemas/UpdateRepository"
+          additionalProperties: false
       required: [association, wifi, uplink, certificate, timezone]
       additionalProperties: false
 
@@ -3380,6 +3523,8 @@ components:
               format: date-time
           required: [imageVersion, hubVersion]
           additionalProperties: false
+        update:
+          $ref: "#/components/schemas/BoxUpdateStatus"
         peers:
           type: array
           items:
@@ -3464,6 +3609,198 @@ components:
         needsReboot:
           type: boolean
       required: [at, items, needsReboot]
+      additionalProperties: false
+
+    # ---- updates (P5-11) ---------------------------------------------------------------------
+    UpdateRepository:
+      type: string
+      maxLength: 140
+      pattern: "^[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9._-]{1,100}(?![\\s\\S])"
+      default: twinoak/twinoak.bcentral
+      description: |
+        A GitHub repository, `<owner>/<name>`: the one whose releases the box lists, and whose
+        release workflow must have signed an update
+        (`https://github.com/<owner>/<name>/.github/workflows/release.yml@refs/tags/<tag>`, issuer
+        `https://token.actions.githubusercontent.com`).
+
+    UpdateTag:
+      type: string
+      maxLength: 64
+      pattern: "^v(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})(-[0-9A-Za-z]+(\\.[0-9A-Za-z]+){0,7})?(?![\\s\\S])"
+      description: |
+        A release tag: `v` and a version `x.y.z` or `x.y.z-pre` (`v1.1.0`, `v1.2.0-rc.1`).
+        Versions compare by semantic-versioning precedence.
+
+    BoxUpdateStatus:
+      type: object
+      description: |
+        The `update` block of `BoxStatus`, as the agent writes it (P5-11): what the box is
+        doing about an update right now. `idle`: nothing. `downloading`, `verifying`, `writing`:
+        the steps of an install, with `progress` in bytes where there is one. `rebooting`: the
+        new slot is written and the box is about to boot it on trial. `trial`: the box runs
+        the new slot and has not made it permanent yet. `failed`: the last update did not
+        happen; `message` says why, and the box runs what it ran before.
+      properties:
+        state:
+          type: string
+          enum: [idle, downloading, verifying, writing, rebooting, trial, failed]
+        tag:
+          type: ["string", "null"]
+          description: The release the state is about; null when there has been none.
+        progress:
+          type: ["object", "null"]
+          properties:
+            doneBytes:
+              type: integer
+              minimum: 0
+            totalBytes:
+              type: integer
+              minimum: 0
+          required: [doneBytes, totalBytes]
+          additionalProperties: false
+        message:
+          type: ["string", "null"]
+          description: The reason of `failed`, in the agent's words; null otherwise.
+        checkedAt:
+          type: ["string", "null"]
+          format: date-time
+          description: When the release list was last read from GitHub; a change means `GET /box/updates` has news.
+        at:
+          type: string
+          format: date-time
+      required: [state, tag, progress]
+      additionalProperties: false
+
+    BoxRelease:
+      type: object
+      description: One release of the repository that carries an update bundle and its signature, judged against this box.
+      properties:
+        tag:
+          $ref: "#/components/schemas/UpdateTag"
+        version:
+          type: string
+          description: The tag without its `v`.
+        name:
+          type: string
+          maxLength: 200
+        publishedAt:
+          type: ["string", "null"]
+          format: date-time
+        prerelease:
+          type: boolean
+          description: A test release; the portal lists these only behind "show test releases".
+        notes:
+          type: string
+          maxLength: 4000
+          description: The release notes as plain text (never rendered as markup).
+        sizeBytes:
+          type: integer
+          minimum: 1
+          description: The size of the update bundle to download.
+        schemaVersion:
+          type: ["integer", "null"]
+          description: The store schema the release's hub knows, from its manifest; null when the release publishes no manifest file.
+        state:
+          type: string
+          enum: [installed, newer, older, cannot_install]
+          description: |
+            `installed`: the running version. `newer` / `older`: installable, an update or a
+            rollback. `cannot_install`: see `reasonCode`.
+        reasonCode:
+          type: ["string", "null"]
+          enum: [schema_older, min_from_version, manifest_invalid, null]
+          description: |
+            Why it cannot be installed. `schema_older`: its hub knows an older store schema than
+            the data on this box holds, and would refuse the journal. `min_from_version`: the
+            box must run a newer version first. `manifest_invalid`: its manifest could not be read.
+        reason:
+          type: ["string", "null"]
+          description: The same in the agent's words (English), with the numbers.
+      required: [tag, version, name, publishedAt, prerelease, notes, sizeBytes, state, reasonCode, reason]
+      additionalProperties: false
+
+    BoxUpdateOutcome:
+      type: object
+      description: How the last update ended; kept until the next one ends.
+      properties:
+        tag:
+          type: ["string", "null"]
+        version:
+          type: string
+          description: The version the box ran when this was written.
+        fromVersion:
+          type: ["string", "null"]
+        slot:
+          type: ["string", "null"]
+        result:
+          type: string
+          enum: [installed, failed]
+        message:
+          type: ["string", "null"]
+          description: "On `failed`: why — for a trial that did not come up, `v1.1.0 did not come up; still on v1.0.0`."
+        at:
+          type: string
+          format: date-time
+      required: [tag, result, message, at]
+      additionalProperties: false
+
+    BoxUpdates:
+      type: object
+      description: What `GET /box/updates` answers (P5-11).
+      properties:
+        running:
+          type: object
+          properties:
+            version:
+              type: string
+              description: The box image's version (`BoxStatus.system.imageVersion`).
+            slot:
+              type: ["string", "null"]
+              enum: [a, b, null]
+              description: The root slot the box runs from; null on an image without two slots, which cannot update itself.
+          required: [version, slot]
+          additionalProperties: false
+        repository:
+          type: string
+          description: The repository the list was read from.
+        checkedAt:
+          type: ["string", "null"]
+          format: date-time
+          description: When the list was last read from GitHub; null before the first time.
+        checkError:
+          type: ["string", "null"]
+          description: Why the last look failed (GitHub out of reach, its rate limit); the list is then the one before it.
+        dataSchemaVersion:
+          type: ["integer", "null"]
+          description: The store schema of the data on this box; null before a store exists.
+        operationOpen:
+          type: boolean
+          description: Whether an operation is open in the caller's association right now (the hub's own fact); an install then needs the typed confirmation.
+        releases:
+          type: array
+          maxItems: 30
+          description: Newest version first.
+          items:
+            $ref: "#/components/schemas/BoxRelease"
+        last:
+          oneOf:
+            - $ref: "#/components/schemas/BoxUpdateOutcome"
+            - type: "null"
+      required: [running, repository, checkedAt, checkError, operationOpen, releases, last]
+      additionalProperties: false
+
+    BoxUpdateInstallRequest:
+      type: object
+      properties:
+        tag:
+          $ref: "#/components/schemas/UpdateTag"
+        confirmOpenOperation:
+          type: string
+          const: "Indsatsen er åben — opdatér alligevel"
+          description: |
+            Typed by the admin, exactly, when an operation is open: the box will be away for
+            minutes, and the radio and the staff wifi with it. Not needed otherwise.
+      required: [tag]
       additionalProperties: false
 
     FactoryResetRequest:

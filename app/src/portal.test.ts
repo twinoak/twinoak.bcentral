@@ -245,6 +245,15 @@ describe("the box portal's screens (P4-10)", () => {
       "box.cert.renewNow",
       "box.error.renewal_running",
       "box.error.name_mismatch",
+      // P5-11: the box's updates.
+      "box.error.update_running",
+      "box.error.operation_open",
+      "box.error.cannot_install",
+      "box.error.no_uplink",
+      "box.updates.title",
+      "box.updates.confirm.operationOpen",
+      "box.updates.state.trial",
+      "box.updates.reason.schema_older",
     ]) {
       expect(en[key], key).toBeDefined();
       expect(da[key], key).toBeDefined();

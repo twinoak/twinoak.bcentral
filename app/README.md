@@ -148,6 +148,19 @@ stays exactly as it is, so nothing changes in the middle of an incident. The jou
 in the browser on the laptop and survives updates, restarts and being offline; export it (the
 incident in the top bar → **Export journal**) after every incident anyway.
 
+**Updating the box.** The box updates itself too, and also only when someone asks. An admin opens
+**Settings → Box → Updates**: the page says which version the box runs and lists the versions that
+have been published, newest first (test versions only when **Show test releases** is ticked). Press
+**Install** on one and confirm. The box needs its internet connection for this: it downloads the
+version, checks that it really comes from BCentral's own release, and restarts into it. **The box,
+its radio and the staff wifi are away for some minutes**; every laptop and iPad keeps journaling on
+its own copy and reconnects by itself. Nothing is lost: the journal, the devices, the certificate
+and the settings stay where they are. If the new version does not start properly the box goes back
+to the one it had, by itself, and the page says so. Do it between operations — while an operation
+is open the page asks you to type *Indsatsen er åben — opdatér alligevel* first, so that nobody
+restarts the box in the middle of a night by a slip of the finger. A version marked *cannot be
+installed* says why; usually it is older than the data the box now holds.
+
 **The box keeps the journal.** Every device at the table shows the same journal: what you
 record is sent to the box at once and what the others record arrives live. The browser holds a
 local copy in its own storage so journaling works without the box; the storage chip in the top

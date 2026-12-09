@@ -1,0 +1,116 @@
+#!/bin/bash
+# box-update-commit: the end of an update's trial boot (P5-11). On a boot that is not a trial it
+# does nothing. On a trial boot — the running slot is not the one autoboot.txt names — it waits, up
+# to five minutes, for the box to be healthy:
+#   - the hub answers /healthz (the store opens, so its migrations ran);
+#   - the agent has written status.json since this boot;
+#   - when a companion is plugged in (/dev/meshcore), the hub has read it since this boot
+#     (companion-clock.json, which the hub writes on connect and removes on disconnect).
+# Healthy: the running slot becomes the default (box-slot commit) and the outcome is recorded.
+# Not healthy in time: the reason is left in the trial's state file and the box reboots — a plain
+# reboot, so the bootloader returns to the slot autoboot.txt still names. The old slot's agent
+# reads the state file and reports the failed trial; it does the same when this script never got
+# to run (a crash, the watchdog, a pulled plug).
+#
+# Paths and times can be pointed elsewhere for box/check.sh: BOX_SLOT, BOX_UPDATE_DIR,
+# BOX_COMMIT_HEALTH_URL, BOX_COMMIT_STATUS, BOX_COMMIT_COMPANION_CLOCK, BOX_COMMIT_RADIO_DEVICE,
+# BOX_COMMIT_WAIT_SECONDS, BOX_COMMIT_POLL_SECONDS, BOX_COMMIT_BOOT_EPOCH, BOX_COMMIT_REBOOT.
+set -euo pipefail
+
+SLOT=${BOX_SLOT:-/usr/lib/bcentral/box-slot}
+UPDATE_DIR=${BOX_UPDATE_DIR:-/data/update}
+STATE="$UPDATE_DIR/state.json"
+LAST="$UPDATE_DIR/last.json"
+HEALTH_URL=${BOX_COMMIT_HEALTH_URL:-http://127.0.0.1:8080/healthz}
+STATUS=${BOX_COMMIT_STATUS:-/data/hub/status.json}
+COMPANION_CLOCK=${BOX_COMMIT_COMPANION_CLOCK:-/data/hub/companion-clock.json}
+RADIO_DEVICE=${BOX_COMMIT_RADIO_DEVICE:-/dev/meshcore}
+WAIT_SECONDS=${BOX_COMMIT_WAIT_SECONDS:-300}
+POLL_SECONDS=${BOX_COMMIT_POLL_SECONDS:-5}
+REBOOT=${BOX_COMMIT_REBOOT:-systemctl reboot}
+IMAGE_ENV=${BOX_IMAGE_ENV:-/etc/bcentral/image.env}
+
+log() { echo "box-update-commit: $*"; }
+
+if ! "$SLOT" trial > /dev/null 2>&1; then
+	log "not a trial boot; nothing to do"
+	exit 0
+fi
+
+slot=$("$SLOT" current)
+log "trial boot of slot $slot (tryboot flag $("$SLOT" tryboot-flag)); waiting up to $WAIT_SECONDS s for the box to be healthy"
+
+if [ -n "${BOX_COMMIT_BOOT_EPOCH:-}" ]; then
+	boot_epoch=$BOX_COMMIT_BOOT_EPOCH
+else
+	boot_epoch=$(($(date +%s) - $(cut -d. -f1 /proc/uptime)))
+fi
+
+written_since_boot() {
+	local mtime
+	mtime=$(stat -c %Y "$1" 2> /dev/null) || return 1
+	[ "$mtime" -ge "$boot_epoch" ]
+}
+
+# What is still missing, in words; empty when the box is healthy.
+missing() {
+	local out=""
+	if ! curl -fsS --max-time 5 "$HEALTH_URL" 2> /dev/null | grep -q '"ok":true'; then
+		out="the hub does not answer /healthz"
+	fi
+	if ! written_since_boot "$STATUS"; then
+		out="${out:+$out; }the agent has written no status since the boot"
+	fi
+	if [ -e "$RADIO_DEVICE" ] && ! written_since_boot "$COMPANION_CLOCK"; then
+		out="${out:+$out; }the radio is plugged in and the hub has not connected to it"
+	fi
+	printf '%s' "$out"
+}
+
+version=""
+if [ -r "$IMAGE_ENV" ]; then
+	version=$(sed -n 's/^BOX_IMAGE_VERSION=//p' "$IMAGE_ENV" | head -1)
+fi
+tag=""
+from_version=""
+if [ -r "$STATE" ]; then
+	tag=$(jq -r '.tag // ""' "$STATE" 2> /dev/null || true)
+	from_version=$(jq -r '.fromVersion // ""' "$STATE" 2> /dev/null || true)
+fi
+
+write_json() {
+	# write_json <file> <jq program> [jq arguments…]: whole file, then renamed into place.
+	local file=$1
+	shift
+	mkdir -p "$(dirname "$file")"
+	jq -n -c "$@" > "$file.tmp"
+	mv -f "$file.tmp" "$file"
+}
+
+deadline=$(($(date +%s) + WAIT_SECONDS))
+why=$(missing)
+while [ -n "$why" ] && [ "$(date +%s)" -lt "$deadline" ]; do
+	sleep "$POLL_SECONDS"
+	why=$(missing)
+done
+
+now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+if [ -z "$why" ]; then
+	"$SLOT" commit
+	# The $ words are jq's own variables.
+	# shellcheck disable=SC2016
+	write_json "$LAST" --arg tag "$tag" --arg version "$version" --arg from "$from_version" --arg slot "$slot" --arg at "$now" \
+		'{tag: $tag, version: $version, fromVersion: $from, slot: $slot, result: "installed", message: null, at: $at}'
+	rm -f "$STATE"
+	log "healthy: slot $slot (${tag:-$version}) is the default now"
+	exit 0
+fi
+
+log "not healthy after $WAIT_SECONDS s: $why; rebooting back to the slot autoboot.txt names"
+if [ -r "$STATE" ]; then
+	jq -c --arg why "$why" --arg at "$now" '. + {failure: $why, failedAt: $at}' "$STATE" > "$STATE.tmp" && mv -f "$STATE.tmp" "$STATE"
+fi
+sync
+# A plain reboot: the tryboot flag was for this boot only.
+$REBOOT
+exit 1

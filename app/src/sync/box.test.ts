@@ -121,6 +121,79 @@ describe("the box portal", () => {
     expect((running as BoxActionError).status).toBe(409);
   });
 
+  it("reads the box's releases, asks for a check and installs one, with the typed sentence while an operation is open (P5-11)", async () => {
+    const rig = await boxRig({ mode: "operational" });
+    const { auth, portal, box } = rig;
+    await auth.start();
+    await auth.enrolWithAdminPassword(ADMIN_PASSWORD, "Admin laptop");
+    // Nothing published yet: null, not an error.
+    expect(await portal.updates()).toBeNull();
+    const release = (version: string, state: string, reason: string | null = null) => ({
+      tag: `v${version}`,
+      version,
+      prerelease: false,
+      state,
+      reasonCode: reason === null ? null : "schema_older",
+      reason,
+    });
+    box.boxUpdates = {
+      running: { version: "1.4.0", slot: "a" },
+      repository: "twinoak/twinoak.bcentral",
+      checkedAt: "2026-12-05T10:00:00Z",
+      checkError: null,
+      releases: [
+        release("1.5.0", "newer"),
+        release("1.4.0", "installed"),
+        release("1.2.0", "cannot_install", "An older version does not open newer data."),
+      ],
+      last: null,
+    };
+    const list = await portal.updates();
+    expect(list?.operationOpen).toBe(false);
+    expect(list?.releases.map((item) => item.tag)).toEqual(["v1.5.0", "v1.4.0", "v1.2.0"]);
+
+    // No uplink: the refusal keeps its code (a 503 the hub itself answered, not a hub away).
+    box.boxStatus = {
+      mode: "operational",
+      at: "2026-12-05T10:00:00Z",
+      presence: { open: false, until: null },
+      uplink: { kind: "wifi", up: false },
+    };
+    const offline = await portal.checkUpdates().catch((error: unknown) => error);
+    expect((offline as BoxActionError).code).toBe("no_uplink");
+    expect((offline as BoxActionError).status).toBe(503);
+    box.boxStatus = { ...box.boxStatus, uplink: { kind: "wifi", up: true } };
+    await portal.checkUpdates();
+    expect(box.updateChecks).toBe(1);
+
+    const same = await portal.installUpdate("v1.4.0", null).catch((error: unknown) => error);
+    expect((same as BoxActionError).code).toBe("cannot_install");
+    const tooOld = await portal.installUpdate("v1.2.0", null).catch((error: unknown) => error);
+    expect((tooOld as BoxActionError).message).toContain("does not open newer data");
+    const unknown = await portal.installUpdate("v9.9.9", null).catch((error: unknown) => error);
+    expect((unknown as BoxActionError).status).toBe(404);
+
+    await portal.installUpdate("v1.5.0", null);
+    expect(box.updateInstalls).toEqual([{ tag: "v1.5.0", confirmed: false }]);
+
+    box.operationOpen = true;
+    expect((await portal.updates())?.operationOpen).toBe(true);
+    const open = await portal.installUpdate("v1.5.0", null).catch((error: unknown) => error);
+    expect((open as BoxActionError).code).toBe("operation_open");
+    const wrong = await portal.installUpdate("v1.5.0", "ja").catch((error: unknown) => error);
+    expect((wrong as BoxActionError).code).toBe("operation_open");
+    await portal.installUpdate("v1.5.0", "Indsatsen er åben — opdatér alligevel");
+    expect(box.updateInstalls).toHaveLength(2);
+    expect(box.updateInstalls[1]?.confirmed).toBe(true);
+
+    box.boxStatus = {
+      ...box.boxStatus,
+      update: { state: "writing", tag: "v1.5.0", progress: null },
+    };
+    const running = await portal.installUpdate("v1.5.0", null).catch((error: unknown) => error);
+    expect((running as BoxActionError).code).toBe("update_running");
+  });
+
   it("lists and revokes devices, changes a password, reboots, and factory-resets only with the button", async () => {
     const rig = await boxRig({ mode: "operational" });
     const { auth, portal, box } = rig;

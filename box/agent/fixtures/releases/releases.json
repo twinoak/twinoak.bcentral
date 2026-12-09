@@ -1,0 +1,225 @@
+[
+  {
+    "url": "https://api.github.com/repos/twinoak/twinoak.bcentral/releases/301",
+    "html_url": "https://github.com/twinoak/twinoak.bcentral/releases/tag/untagged-5f1c",
+    "id": 301,
+    "tag_name": "v1.2.0",
+    "name": "1.2.0 (kladde)",
+    "draft": true,
+    "prerelease": false,
+    "created_at": "2026-03-01T09:00:00Z",
+    "published_at": null,
+    "assets": [
+      {
+        "name": "bcentral-box-1.2.0.update.tar",
+        "state": "uploaded",
+        "size": 801112064,
+        "updated_at": "2026-03-01T09:20:00Z",
+        "browser_download_url": "https://github.com/twinoak/twinoak.bcentral/releases/download/v1.2.0/bcentral-box-1.2.0.update.tar"
+      },
+      {
+        "name": "bcentral-box-1.2.0.update.tar.sigstore.json",
+        "state": "uploaded",
+        "size": 10214,
+        "updated_at": "2026-03-01T09:21:00Z",
+        "browser_download_url": "https://github.com/twinoak/twinoak.bcentral/releases/download/v1.2.0/bcentral-box-1.2.0.update.tar.sigstore.json"
+      }
+    ],
+    "body": "Ikke udgivet endnu."
+  },
+  {
+    "url": "https://api.github.com/repos/twinoak/twinoak.bcentral/releases/300",
+    "html_url": "https://github.com/twinoak/twinoak.bcentral/releases/tag/v1.2.0-rc.1",
+    "id": 300,
+    "tag_name": "v1.2.0-rc.1",
+    "name": "1.2.0 release candidate 1",
+    "draft": false,
+    "prerelease": true,
+    "created_at": "2026-02-20T08:00:00Z",
+    "published_at": "2026-02-20T08:41:10Z",
+    "assets": [
+      {
+        "name": "bcentral-box-1.2.0-rc.1.img.xz",
+        "state": "uploaded",
+        "size": 792723456,
+        "updated_at": "2026-02-20T08:39:00Z",
+        "browser_download_url": "https://github.com/twinoak/twinoak.bcentral/releases/download/v1.2.0-rc.1/bcentral-box-1.2.0-rc.1.img.xz"
+      },
+      {
+        "name": "bcentral-box-1.2.0-rc.1.update.tar",
+        "state": "uploaded",
+        "size": 790626304,
+        "updated_at": "2026-02-20T08:40:00Z",
+        "browser_download_url": "https://github.com/twinoak/twinoak.bcentral/releases/download/v1.2.0-rc.1/bcentral-box-1.2.0-rc.1.update.tar"
+      },
+      {
+        "name": "bcentral-box-1.2.0-rc.1.update.tar.sigstore.json",
+        "state": "uploaded",
+        "size": 10198,
+        "updated_at": "2026-02-20T08:40:30Z",
+        "browser_download_url": "https://github.com/twinoak/twinoak.bcentral/releases/download/v1.2.0-rc.1/bcentral-box-1.2.0-rc.1.update.tar.sigstore.json"
+      },
+      {
+        "name": "bcentral-box-1.2.0-rc.1.update.json",
+        "state": "uploaded",
+        "size": 612,
+        "updated_at": "2026-02-20T08:40:40Z",
+        "browser_download_url": "https://github.com/twinoak/twinoak.bcentral/releases/download/v1.2.0-rc.1/bcentral-box-1.2.0-rc.1.update.json"
+      }
+    ],
+    "body": "Til afprøvning.\r\n\r\n- Nyt kort over posterne\u0007"
+  },
+  {
+    "url": "https://api.github.com/repos/twinoak/twinoak.bcentral/releases/290",
+    "html_url": "https://github.com/twinoak/twinoak.bcentral/releases/tag/v1.1.0",
+    "id": 290,
+    "tag_name": "v1.1.0",
+    "name": "1.1.0",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-02-01T10:00:00Z",
+    "published_at": "2026-02-01T10:33:02Z",
+    "assets": [
+      {
+        "name": "bcentral-box-1.1.0.update.tar",
+        "state": "uploaded",
+        "size": 780140544,
+        "updated_at": "2026-02-01T10:30:00Z",
+        "browser_download_url": "https://github.com/twinoak/twinoak.bcentral/releases/download/v1.1.0/bcentral-box-1.1.0.update.tar"
+      },
+      {
+        "name": "bcentral-box-1.1.0.update.tar.sigstore.json",
+        "state": "uploaded",
+        "size": 10187,
+        "updated_at": "2026-02-01T10:31:00Z",
+        "browser_download_url": "https://github.com/twinoak/twinoak.bcentral/releases/download/v1.1.0/bcentral-box-1.1.0.update.tar.sigstore.json"
+      },
+      {
+        "name": "bcentral-box-1.1.0.update.json",
+        "state": "uploaded",
+        "size": 604,
+        "updated_at": "2026-02-01T10:31:30Z",
+        "browser_download_url": "https://github.com/twinoak/twinoak.bcentral/releases/download/v1.1.0/bcentral-box-1.1.0.update.json"
+      }
+    ],
+    "body": "Signerede journalposter og opdatering fra portalen."
+  },
+  {
+    "url": "https://api.github.com/repos/twinoak/twinoak.bcentral/releases/285",
+    "html_url": "https://github.com/twinoak/twinoak.bcentral/releases/tag/v1.0.2",
+    "id": 285,
+    "tag_name": "v1.0.2",
+    "name": "1.0.2",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-01-20T10:00:00Z",
+    "published_at": "2026-01-20T10:30:00Z",
+    "assets": [
+      {
+        "name": "bcentral-box-1.0.2.update.tar",
+        "state": "uploaded",
+        "size": 770703360,
+        "updated_at": "2026-01-20T10:28:00Z",
+        "browser_download_url": "https://github.com/twinoak/twinoak.bcentral/releases/download/v1.0.2/bcentral-box-1.0.2.update.tar"
+      }
+    ],
+    "body": "The signature never arrived: a bundle without one is not a release a box installs."
+  },
+  {
+    "url": "https://api.github.com/repos/twinoak/twinoak.bcentral/releases/282",
+    "html_url": "https://github.com/twinoak/twinoak.bcentral/releases/tag/v1.0.1",
+    "id": 282,
+    "tag_name": "v1.0.1",
+    "name": "1.0.1",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-01-10T10:00:00Z",
+    "published_at": "2026-01-10T10:30:00Z",
+    "assets": [
+      {
+        "name": "bcentral-box-1.0.1.img.xz",
+        "state": "uploaded",
+        "size": 760217600,
+        "updated_at": "2026-01-10T10:28:00Z",
+        "browser_download_url": "https://github.com/twinoak/twinoak.bcentral/releases/download/v1.0.1/bcentral-box-1.0.1.img.xz"
+      },
+      {
+        "name": "bcentral-box-1.0.1.img.xz.sigstore.json",
+        "state": "uploaded",
+        "size": 10190,
+        "updated_at": "2026-01-10T10:29:00Z",
+        "browser_download_url": "https://github.com/twinoak/twinoak.bcentral/releases/download/v1.0.1/bcentral-box-1.0.1.img.xz.sigstore.json"
+      }
+    ],
+    "body": "An image only: released before boxes could update themselves."
+  },
+  {
+    "url": "https://api.github.com/repos/twinoak/twinoak.bcentral/releases/280",
+    "html_url": "https://github.com/twinoak/twinoak.bcentral/releases/tag/v1.0.0",
+    "id": 280,
+    "tag_name": "v1.0.0",
+    "name": null,
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-01-02T10:00:00Z",
+    "published_at": "2026-01-02T10:30:00Z",
+    "assets": [
+      {
+        "name": "bcentral-box-1.0.0.update.tar",
+        "state": "uploaded",
+        "size": 750780416,
+        "updated_at": "2026-01-02T10:28:00Z",
+        "browser_download_url": "https://github.com/twinoak/twinoak.bcentral/releases/download/v1.0.0/bcentral-box-1.0.0.update.tar"
+      },
+      {
+        "name": "bcentral-box-1.0.0.update.tar.sigstore.json",
+        "state": "uploaded",
+        "size": 10179,
+        "updated_at": "2026-01-02T10:29:00Z",
+        "browser_download_url": "https://github.com/twinoak/twinoak.bcentral/releases/download/v1.0.0/bcentral-box-1.0.0.update.tar.sigstore.json"
+      }
+    ],
+    "body": null
+  },
+  {
+    "url": "https://api.github.com/repos/twinoak/twinoak.bcentral/releases/270",
+    "html_url": "https://github.com/twinoak/twinoak.bcentral/releases/tag/v0.9.0",
+    "id": 270,
+    "tag_name": "v0.9.0",
+    "name": "0.9.0",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-12-01T10:00:00Z",
+    "published_at": "2025-12-01T10:30:00Z",
+    "assets": [
+      {
+        "name": "bcentral-box-0.9.0.update.tar",
+        "state": "uploaded",
+        "size": 700000000,
+        "updated_at": "2025-12-01T10:28:00Z",
+        "browser_download_url": "https://github.com/someone-else/twinoak.bcentral/releases/download/v0.9.0/bcentral-box-0.9.0.update.tar"
+      },
+      {
+        "name": "bcentral-box-0.9.0.update.tar.sigstore.json",
+        "state": "uploaded",
+        "size": 10100,
+        "updated_at": "2025-12-01T10:29:00Z",
+        "browser_download_url": "https://github.com/twinoak/twinoak.bcentral/releases/download/v0.9.0/bcentral-box-0.9.0.update.tar.sigstore.json"
+      }
+    ],
+    "body": "A bundle whose download address is another repository's: not listed."
+  },
+  {
+    "url": "https://api.github.com/repos/twinoak/twinoak.bcentral/releases/260",
+    "html_url": "https://github.com/twinoak/twinoak.bcentral/releases/tag/nightly",
+    "id": 260,
+    "tag_name": "nightly",
+    "name": "nightly",
+    "draft": false,
+    "prerelease": true,
+    "created_at": "2025-11-20T10:00:00Z",
+    "published_at": "2025-11-20T10:30:00Z",
+    "assets": [],
+    "body": "A tag that is no version."
+  }
+]

@@ -29,6 +29,14 @@ public sealed class BoxFiles
     public string CertRenewResult => Path.Combine(Directory, "cert-renew-result.json");
     // The hub's latest reading of the companion's clock (P4-15), for the agent to feed to chrony.
     public string CompanionClock => Path.Combine(Directory, "companion-clock.json");
+    // Updates (P5-11). The agent publishes the releases the box could install (the contract's
+    // BoxUpdates, but for `operationOpen`); the hub writes an install request ({requestId, tag})
+    // and reads the agent's answer ({requestId, accepted, code, reason}); a check request is a
+    // flag the agent takes without answering.
+    public string Updates => Path.Combine(Directory, "updates.json");
+    public string UpdateInstallFlag => Path.Combine(Directory, "update-install.flag");
+    public string UpdateInstallResult => Path.Combine(Directory, "update-install-result.json");
+    public string UpdateCheckFlag => Path.Combine(Directory, "update-check.flag");
 
     // The file as a JSON object, or null when it is missing or not an object (the agent's file
     // may be mid-rename only in theory; a torn read is treated as absent and read again later).
