@@ -1431,6 +1431,7 @@
   "board.lost": "Connection lost",
   "board.lostBand": "The connection to the box was lost — trying again",
   "board.offlineBand": "Not connected to the box — the board shows the journal as it last synced",
+  "board.stillRefused": "The board cannot switch to the internet hub: the browser still refuses it after the board loaded itself again. Reload the page on the projector's PC.",
   "board.clockLocal": "This PC's clock, not the box's",
   "board.points.closed": "closed {time}",
   "board.undelivered.progress": "{delivered}/{total} delivered",

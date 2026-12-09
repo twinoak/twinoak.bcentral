@@ -111,7 +111,7 @@
   <div class="swatches">
     {#each COLOUR_TOKENS as token (token)}
       <div class="swatch">
-        <span class="swatch-colour" style="background: var({token})"></span>
+        <span class="swatch-colour" style:background="var({token})"></span>
         <code>{token}</code>
         <span class="swatch-value">{values[token] ?? ""}</span>
       </div>
@@ -136,8 +136,10 @@
             <td><code>{pair.fg}</code></td>
             <td><code>{pair.bg}</code></td>
             <td>
-              <span class="pair-sample" style="color: var({pair.fg}); background: var({pair.bg})"
-                >Aa 0123</span
+              <span
+                class="pair-sample"
+                style:color="var({pair.fg})"
+                style:background="var({pair.bg})">Aa 0123</span
               >
             </td>
             <td class="num">{ratio(pair.fg, pair.bg)}</td>
@@ -159,7 +161,7 @@
       <div class="type-row">
         <code>{token} = {values[token] ?? ""}</code>
         {#each WEIGHTS as weight (weight)}
-          <span style="font-size: var({token}); font-weight: {weight}">
+          <span style:font-size="var({token})" style:font-weight={String(weight)}>
             {t("handover.intro")}
           </span>
         {/each}
@@ -180,13 +182,13 @@
     {#each SPACES as token (token)}
       <div class="space-row">
         <code>{token} = {values[token] ?? ""}</code>
-        <span class="space-bar" style="width: var({token})"></span>
+        <span class="space-bar" style:width="var({token})"></span>
       </div>
     {/each}
   </div>
   <div class="samples">
     {#each RADII as token (token)}
-      <div class="radius-sample" style="border-radius: var({token})">
+      <div class="radius-sample" style:border-radius="var({token})">
         <code>{token} = {values[token] ?? ""}</code>
       </div>
     {/each}

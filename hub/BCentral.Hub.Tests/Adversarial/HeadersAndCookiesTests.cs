@@ -152,6 +152,28 @@ public sealed class HeadersAndCookiesTests
         rig.AssertNoSecretLogged();
     }
 
+    // The setup portal (P5-23): a box in setup mode is plain HTTP on http://192.168.4.1, and it
+    // serves the wizard under the very policy an operational hub serves — no hub named in
+    // connect-src, because a box that is not set up has no peer. On the page, on what the gate
+    // lets through, on what it answers 503 or 404 to.
+    [Fact]
+    public async Task A_box_in_setup_mode_serves_the_same_policy_with_no_hub_named()
+    {
+        using var setup = new HubFixture(BCentral.Hub.Http.HubOptions.RoleBox, BCentral.Hub.Http.HubOptions.ModeSetup, name: "gvf", extra: new Dictionary<string, string> { ["BCENTRAL_PUBLIC_URL"] = "http://192.168.4.1" });
+        var wizard = setup.NewClient();
+        var expected = BCentral.Hub.Http.SecurityHeaders.Csp([]);
+        Assert.Contains("connect-src 'self';", expected, StringComparison.Ordinal);
+        Assert.DoesNotContain("https://", expected, StringComparison.Ordinal);
+        foreach (var path in new[] { "/", "/healthz", "/box/presence", "/auth/me", "/sync/summary", "/sw.js", "/assets/index-abc123.js" })
+        {
+            var response = await wizard.Send(HttpMethod.Get, "http://192.168.4.1" + path);
+            Assert.Equal(expected, response.Headers.GetValues("Content-Security-Policy").Single());
+            Assert.Equal("nosniff", response.Headers.GetValues("X-Content-Type-Options").Single());
+            Assert.Equal("no-referrer", response.Headers.GetValues("Referrer-Policy").Single());
+            Assert.False(response.Headers.Contains("Strict-Transport-Security"), path);
+        }
+    }
+
     [Fact]
     public async Task The_CSP_contains_neither_unsafe_inline_nor_unsafe_eval()
     {

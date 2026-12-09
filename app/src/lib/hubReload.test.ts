@@ -130,6 +130,30 @@ describe("the reload a new hub needs (P5-16)", () => {
     expect(calm.state.order).toEqual([]);
   });
 
+  it("stuck: the board's reload is spent and the browser still refuses the hub (P5-23)", async () => {
+    // Nothing refused, and a hub refused that the board has not reloaded for yet: not stuck.
+    const calm = rig({ origins: [NET], reloadedFor: [NET] });
+    expect(calm.reload.stuck()).toBe(false);
+    const { state, reload } = rig({ origins: [NET] });
+    reload.refused(NET);
+    expect(reload.stuck()).toBe(false);
+    // The board reloads; on the page after it the browser refuses the same hub again.
+    expect(await reload.reloadWhenFresh()).toBe(true);
+    const after = rig({ origins: [NET], reloadedFor: state.reloadedFor });
+    expect(after.reload.stuck()).toBe(false);
+    after.reload.refused(NET);
+    expect(after.reload.stuck()).toBe(true);
+    expect(await after.reload.reloadWhenFresh()).toBe(false);
+    // A second hub the board has not reloaded for: one more reload is due, so not stuck.
+    after.state.origins = [NET, OTHER];
+    after.reload.refused(OTHER);
+    expect(after.reload.stuck()).toBe(false);
+    // A hub that left the list is no longer waited for.
+    const gone = rig({ origins: [], reloadedFor: [NET] });
+    gone.reload.refused(NET);
+    expect(gone.reload.stuck()).toBe(false);
+  });
+
   it("two presses are one reload", async () => {
     const { state, reload } = rig({ origins: [NET] });
     reload.refused(NET);

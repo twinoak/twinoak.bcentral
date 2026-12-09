@@ -211,6 +211,6 @@ fixture folders. Never bypass the hook; if a real credential lands anyway, rotat
 | `docs/` | architecture, hardware, security, threat model, decisions, open questions, manual acceptance |
 | `hardware/` | the box's enclosures (printed, Peli 1400): parts lists with prices, STL/STEP/DXF, the CadQuery source — CERN-OHL-P-2.0 |
 | `deploy/` | the internet hub's deployment, and the admin scripts for adding and removing boxes |
-| `e2e/` | the end-to-end harness: a box hub, an internet hub, the fake companion, three laptops and the projector run the phase-4 walkthrough, the two-hub failover included (`npm run e2e` at the root) |
+| `e2e/` | the end-to-end harness: a box hub, an internet hub, the fake companion, three laptops and the projector run the phase-4 walkthrough, the two-hub failover included (`npm run e2e` at the root), every page under the hub's real Content-Security-Policy; one smoke spec also runs in WebKit and Firefox (`npx playwright install webkit firefox` once) |
 | `spec/` | roadmap and phase plans |
 | `tasks/` | task files per phase, runbook, reports |

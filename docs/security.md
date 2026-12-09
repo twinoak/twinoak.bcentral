@@ -104,6 +104,43 @@ on every state-changing call (CSRF); session lifetime 30 days, sliding; sessions
 revocable per device; SSE carries the same cookie. The app serves no third-party script and
 runs under a strict CSP.
 
+### The page's Content-Security-Policy
+
+The app holds the device's signing key, so the page it runs in may load and reach nothing but
+its own hub — and, for failover, the hubs its hub is paired with. Every response of a hub
+carries the header, built in one place (`hub/BCentral.Hub/Http/Middleware.cs`, `SecurityHeaders`):
+
+| Served by | `Content-Security-Policy` |
+| --- | --- |
+| a hub in operation — a box on `https://<name>.box.bcentral.dk`, the internet hub | `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self' <the https origin of each paired hub>; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'` |
+| a box in setup mode — the setup portal on `http://192.168.4.1`, plain HTTP | the same header with `connect-src 'self'` alone: a box that is not set up has no peer to name. No HSTS (it would be wrong over HTTP) |
+
+The front does not touch it: `box/caddy/Caddyfile.setup`, `box/caddy/Caddyfile.operational` and
+`deploy/Caddyfile` proxy everything to the hub and add or remove no header. The one thing a box
+answers without the hub is the captive-portal probes (`box/caddy/captive.caddy`): five fixed
+bodies of a few words for the probe hosts of the operating systems, no script, no link, and no
+policy — they are not the portal.
+
+There is no `unsafe-inline`, no `unsafe-eval`, no `data:` and no `blob:` in it, for scripts or
+for styles, and what that asks of the app is held by tests rather than by the header giving way:
+the contract's validators are compiled when the app is built, not in the browser (P5-16); no
+component carries a `style` attribute — a class, or a property set through the element's style
+object, which the policy allows (`app/src/policy.test.ts`, P5-23); the QR codes on the cards are
+an SVG path, not an image.
+
+A page keeps the policy it was loaded with: one loaded before its box was paired is refused the
+internet hub by its own browser until it is loaded again, which the app says and — on the
+board — does (P5-16, `app/src/lib/hubReload.svelte.ts`; a board still refused after its one
+reload says so in a line, P5-23).
+
+What holds it (P5-23): the adversarial hub tests read the header on every route, in operation
+and in setup mode (`HeadersAndCookiesTests`); and no context of the end-to-end harness sets the
+policy aside — every one records what its browser refuses, and a refusal a step did not name
+fails the run with the directive, the blocked address and the source line (`e2e/support.ts`; a
+check beside the lint refuses the bypass option by name). Every screen of the app is opened
+under the header there, the setup wizard with its takeover step included, and one smoke spec
+runs in WebKit — the engine of the iPads' Safari — and in Firefox.
+
 **Signed entries** (P4-16, since 2026-12-06). The same key signs every journal entry the device
 creates (the `signature` field in the contract, over the RFC 8785 canonical form of the entry
 without it), offline or online alike. The hub verifies on ingest — on a push and on a peer's

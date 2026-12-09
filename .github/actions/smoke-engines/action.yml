@@ -1,0 +1,40 @@
+# Playwright's WebKit and Firefox for the smoke spec of e2e/ (P5-23, docs/open-questions.md 4.36):
+# the one spec that starts the app in the engine the iPads' Safari uses, and in Firefox. Only
+# e2e.yml uses it; every other spec, and app.yml, run on Chromium (.github/actions/chromium).
+#
+# The two downloads are cached under the version playwright-core names, in their own folders of
+# Playwright's cache, so this cache and Chromium's do not hold each other's browsers. The system
+# packages (WebKit's are many) are installed only when an engine does not start without them;
+# they come from the runner's apt mirror and are not cached.
+#
+# Run it after `npm ci` in the directory whose playwright-core drives the browsers.
+
+name: Smoke engines
+description: Playwright's WebKit and Firefox for the smoke spec, cached, with their system packages when they need them
+inputs:
+  working-directory:
+    description: The npm project whose playwright-core is used
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - id: version
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: echo "version=$(node -p 'require("playwright-core/package.json").version')" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: |
+          ~/.cache/ms-playwright/webkit-*
+          ~/.cache/ms-playwright/firefox-*
+        key: smoke-engines-${{ runner.os }}-${{ runner.arch }}-${{ steps.version.outputs.version }}
+    - shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: |
+        npx playwright-core install webkit firefox
+        starts='const { webkit, firefox } = require("playwright-core"); (async () => { for (const engine of [webkit, firefox]) { const browser = await engine.launch(); await browser.close(); } })().catch((error) => { console.error(error.message); process.exit(1); })'
+        if ! node -e "$starts"; then
+          npx playwright-core install-deps webkit firefox
+          node -e "$starts"
+        fi

@@ -1431,6 +1431,7 @@
   "board.lost": "Forbindelsen er afbrudt",
   "board.lostBand": "Forbindelsen til boksen er afbrudt — prøver igen",
   "board.offlineBand": "Ingen forbindelse til boksen — tavlen viser journalen, som den sidst blev synkroniseret",
+  "board.stillRefused": "Tavlen kan ikke skifte til internet-hubben: browseren afviser den stadig, efter at tavlen har genindlæst sig selv. Genindlæs siden på projektorens pc.",
   "board.clockLocal": "Pc'ens ur, ikke boksens",
   "board.points.closed": "lukket {time}",
   "board.undelivered.progress": "{delivered}/{total} leveret",

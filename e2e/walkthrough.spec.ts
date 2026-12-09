@@ -11,9 +11,16 @@
 // box agent by writing the uplink flag into the box's status.json, and a note typed at the
 // table reaches C within 90 s of the uplink coming up — and one typed at home reaches the table.
 // D (P5-07) is the projector: a fourth context on #/board that nobody touches after it was let in,
-// asserted along the story (its chips, the assignments, the band while the box is away). Step 12c
-// is the two-hub failover: the box stops, B moves to the internet hub, and what B writes there is
-// on the box once it is back.
+// asserted along the story (its chips, the assignments, the band while the box is away). It is
+// let in before the pairing (P5-23), so step 1a sees the board load itself again for the internet
+// hub. Step 12c is the two-hub failover: the box stops, B moves to the internet hub, and what B
+// writes there is on the box once it is back — and on the wall, once the staff password is typed
+// there, straight from the internet hub.
+//
+// Every context runs under the hubs' Content-Security-Policy and records what its browser
+// refuses (P5-23, support.ts): the pages loaded before the pairing are refused the other hub
+// until they are loaded again — declared where it happens, by directive and origin — and any
+// other refusal fails the step it happened in.
 //
 // The stack is e2e/docker-compose.e2e.yml, brought up by e2e/run.mjs (`npm run e2e`); this file
 // can also be run against a stack that is already up with `npm run e2e:test`. The helpers every
@@ -34,13 +41,18 @@ import {
   contextOptions,
   createIncident,
   da,
+  describeRefusal,
   deviceIdOf,
+  endPolicyWatch,
   enrolAdmin,
   enrolWithCode,
   expectBoard,
   expectPeerLine,
   expectRadio,
+  expectRefusal,
   expectSyncLive,
+  expectedRefusals,
+  failOnRefusals,
   fake,
   hubVerify,
   incidentNames,
@@ -53,7 +65,9 @@ import {
   sendMeshCore,
   setUplink,
   slot,
+  takeRefusals,
   timelineRow,
+  watchPolicy,
 } from "./support";
 
 // The fake companion's three contacts: 0x10 + n repeated 32 times (FakeCompanion Program.cs).
@@ -96,22 +110,40 @@ const pageErrors: string[] = [];
 const consoleErrorsB: string[] = [];
 // Timings worth reading in the report: how long each promised event took.
 const timings: string[] = [];
+// Ends B's expected refusal (declared at the pairing in step 1a, ended at B's reload in 12c).
+let endRefusedB: () => void = () => undefined;
+
+// The page asks for the internet hub's identity document, as the failover's first request
+// would: "answered 200", or "refused: TypeError" when the browser stopped the request.
+function reach(page: Page): Promise<string> {
+  return page.evaluate(async (url) => {
+    try {
+      const response = await fetch(`${url}/.well-known/bcentral-hub.json`);
+      return `answered ${response.status}`;
+    } catch (error) {
+      return `refused: ${error instanceof Error ? error.name : String(error)}`;
+    }
+  }, INTERNET_URL);
+}
 
 test.beforeAll(async ({ browser }, testInfo) => {
   const options = contextOptions(testInfo);
+  // Every browser enforces the page's Content-Security-Policy, as a real one does (P5-16,
+  // P5-23), and what it refuses is recorded (support.ts, `watchPolicy`): a refusal no step said
+  // it expects fails the step it happened in. A, B and the projector are loaded before the
+  // pairing, so their pages may not talk to the internet hub until they are loaded again —
+  // steps 1a and 12c say so, by directive and origin.
   contextA = await browser.newContext(options);
-  // B's browser enforces the page's Content-Security-Policy, as a real browser does (P5-16): its
-  // page is loaded before the pairing, so until it is loaded again it may not talk to the
-  // internet hub — step 12c shows the refusal, the notice and the failover after the reload.
-  contextB = await browser.newContext({ ...options, bypassCSP: false });
+  contextB = await browser.newContext(options);
   contextC = await browser.newContext({ ...options, baseURL: INTERNET_URL });
   contextD = await browser.newContext({ ...options, viewport: { width: 1920, height: 1080 } });
-  for (const [context, operator] of [
-    [contextA, "Anne"],
-    [contextB, "Bo"],
-    [contextC, "Carl"],
-    [contextD, "Tavlen"],
+  for (const [context, name, operator] of [
+    [contextA, "A", "Anne"],
+    [contextB, "B", "Bo"],
+    [contextC, "C", "Carl"],
+    [contextD, "D", "Tavlen"],
   ] as const) {
+    await watchPolicy(context, name);
     await prepareContext(context, operator);
   }
   a = await contextA.newPage();
@@ -122,8 +154,8 @@ test.beforeAll(async ({ browser }, testInfo) => {
   b.on("pageerror", (error) => pageErrors.push(`B: ${error.message}`));
   c.on("pageerror", (error) => pageErrors.push(`C: ${error.message}`));
   d.on("pageerror", (error) => pageErrors.push(`D: ${error.message}`));
-  // What B's browser says it refused (P5-16): its policy is enforced, and a failed step reads
-  // better with the browser's own words beside the screens.
+  // What B's browser says went wrong (P5-16): a failed step reads better with the browser's
+  // own words beside the screens.
   b.on("console", (message) => {
     if (message.type() === "error") {
       consoleErrorsB.push(message.text());
@@ -132,7 +164,8 @@ test.beforeAll(async ({ browser }, testInfo) => {
 });
 
 test.afterEach(async ({}, testInfo) => {
-  if (testInfo.status === testInfo.expectedStatus) {
+  const unexpected = takeRefusals();
+  if (testInfo.status === testInfo.expectedStatus && unexpected.length === 0) {
     return;
   }
   for (const [name, page] of [
@@ -153,12 +186,14 @@ test.afterEach(async ({}, testInfo) => {
     console.log(`B console: ${line}`);
   }
   await testInfo.attach("compose logs", { body: composeLogs(), contentType: "text/plain" });
+  failOnRefusals(unexpected);
 });
 
 test.afterAll(async () => {
   for (const line of timings) {
     console.log(`timing: ${line}`);
   }
+  endPolicyWatch();
   await contextA?.close();
   await contextB?.close();
   await contextC?.close();
@@ -175,11 +210,29 @@ test("1. two contexts log in: A as the first device, B with A's invitation code"
   await expectRadio(b, "connected");
 });
 
+// The projector is switched on with the rest of the table, before anyone pairs the box (P5-23):
+// its page is loaded with a policy that names no other hub, which is what step 1a's reload is
+// about. Nothing is on the wall yet but the chips.
+test("1'. the projector's browser is let in with a code, before the pairing, and shows the board, live", async () => {
+  await enrolWithCode(d, await mintInvitation(a), "E2E tavlen");
+  await d.goto("/#/board");
+  await expectBoard(d, "live");
+  await expect(d.locator("[data-board-incident]")).toHaveText(da["board.noIncident"]!);
+  await expectRadio(d, "connected");
+  await expect(d.locator("[data-board-refused]")).toHaveCount(0);
+});
+
 // The association id travels with the pairing (P5-15): the two hubs of the stack start as two
 // associations, and the box — paired before it is taken into use, as the portal says — takes the
 // internet hub's id. A and B were let in under the box's first id and stay in. From here the
 // table knows two hubs; the uplink flag says down until step 11, so nothing crosses yet.
-test("1a. the box, still without a journal, is paired in the portal and takes the internet hub's association id; A and B stay logged in", async () => {
+//
+// The pages at the table were loaded before the pairing, and a page keeps the policy it was
+// loaded with (P5-16): each browser refuses its page the internet hub — the one refusal this
+// walkthrough expects, `connect-src` for the internet hub's origin — until the page is loaded
+// again. The wall loads itself again, once; A presses Reload on the notice; B leaves the notice
+// standing until step 12c.
+test("1a. the box, still without a journal, is paired in the portal and takes the internet hub's association id; A and B stay logged in; the board reloads itself once", async () => {
   // C's browser opens the internet hub (nobody is let in there yet): its identity is public.
   await c.goto("/#/journal");
   await expect(c.locator("[data-enrol-card]")).toBeVisible();
@@ -188,9 +241,15 @@ test("1a. the box, still without a journal, is paired in the portal and takes th
   expect((await me(b)).associationId).toBe(BOX_ASSOCIATION);
   const deviceA = await deviceIdOf(a);
   const deviceB = await deviceIdOf(b);
+  const why = "the page was loaded before the pairing: its policy does not name the internet hub";
+  const refusedA = expectRefusal("A", "connect-src", INTERNET_URL, why);
+  endRefusedB = expectRefusal("B", "connect-src", INTERNET_URL, why);
+  const refusedD = expectRefusal("D", "connect-src", INTERNET_URL, why);
+  const boardLoaded = d.waitForEvent("load", { timeout: 60_000 });
   // The code from the internet hub's CLI, typed by the box's admin (A) under Settings → Box;
   // the card says before Pair that the box will join the internet hub's association.
   const code = pairingCode();
+  const paired = Date.now();
   await pairInPortal(a, INTERNET_URL, code, "willJoin");
   // The agent says the uplink is down: no round runs.
   setUplink(false);
@@ -198,8 +257,38 @@ test("1a. the box, still without a journal, is paired in the portal and takes th
   expect(await associationOf(a)).toBe(INTERNET_ASSOCIATION);
   expect(await associationOf(c)).toBe(INTERNET_ASSOCIATION);
   await expect(a.locator('[data-pair-advice="willJoin"]')).toHaveCount(0);
-  // Nobody was logged out: the same devices, the same sessions, under the id the box took.
+
+  // The wall (P5-16, P5-23): the box's `peer` event gave it the new hub, its browser refused
+  // the page that hub, and the board fetched the document afresh and loaded itself again —
+  // once, with nobody near it. The page it is now may reach the internet hub, and says nothing.
+  await boardLoaded;
+  await expectBoard(d, "live", 60_000);
+  await expect
+    .poll(() => expectedRefusals("D").length, { timeout: 30_000 })
+    .toBeGreaterThanOrEqual(1);
+  const refusalD = expectedRefusals("D")[0]!;
+  expect(refusalD.directive).toBe("connect-src");
+  expect(refusalD.blocked).toContain(new URL(INTERNET_URL).host);
+  expect(await d.evaluate(() => localStorage.getItem("bcentral.reloadedFor"))).toContain(
+    INTERNET_URL,
+  );
+  refusedD();
+  expect(await reach(d)).toBe("answered 200");
+  await expect(d.locator("[data-board-refused]")).toHaveCount(0);
+  timings.push(
+    `step 1a: the board was refused the internet hub (${describeRefusal(refusalD)}) and had loaded itself again ${Date.now() - paired} ms after Pair was pressed`,
+  );
+
+  // A, the admin who paired, is told to load the page again and does.
   await a.goto("/#/journal");
+  await expect(a.locator("[data-reload-notice]")).toContainText(da["sync.reloadForHub"]!);
+  await a.locator("[data-reload-notice] button").click();
+  await expect(a.locator("[data-reload-notice]")).toHaveCount(0, { timeout: 30_000 });
+  await expectSyncLive(a, 60_000);
+  refusedA();
+  expect(await reach(a)).toBe("answered 200");
+
+  // Nobody was logged out: the same devices, the same sessions, under the id the box took.
   for (const [page, deviceId] of [
     [a, deviceA],
     [b, deviceB],
@@ -237,9 +326,7 @@ test("1b. A opens the incident and binds the fake's three radios; B sees both", 
   }
 });
 
-test("1c. the projector's browser is let in with a code and shows the board, live", async () => {
-  await enrolWithCode(d, await mintInvitation(a), "E2E tavlen");
-  await d.goto("/#/board");
+test("1c. the board, untouched since it loaded itself again, shows the incident, live", async () => {
   await expectBoard(d, "live");
   await expect(d.locator("[data-board-incident]")).toHaveText(INCIDENT);
   await expectRadio(d, "connected");
@@ -552,8 +639,21 @@ test("10. the box is paired with the internet hub (step 1a); while the uplink is
   // The agent has said the uplink is down since the pairing: no round has run.
   setUplink(false);
   // C, at home, is the first device of the internet hub; it holds no incident of the table's.
+  // Its page has been open since before the pairing (step 1a), so its policy does not name the
+  // box, which the internet hub now lists: C is told to load the page again, and does.
+  const refusedC = expectRefusal(
+    "C",
+    "connect-src",
+    new URL(a.url()).origin,
+    "the page was loaded before the pairing: its policy does not name the box",
+  );
   await enrolAdmin(c, "E2E C (hjemme)");
   await expectSyncLive(c);
+  await expect(c.locator("[data-reload-notice]")).toContainText(da["sync.reloadForHub"]!);
+  await c.locator("[data-reload-notice] button").click();
+  await expect(c.locator("[data-reload-notice]")).toHaveCount(0, { timeout: 30_000 });
+  await expectSyncLive(c);
+  refusedC();
   expect(await incidentNames(c)).toEqual([]);
   // A types the note the internet hub must get once the uplink is up; B, at the table, sees it.
   await pickIncident(a, INCIDENT);
@@ -784,46 +884,33 @@ test("12c. the box stops: B goes on via the internet hub; the box is back with B
   await expect(chip(b, "sync")).toContainText(da["sync.reloadForHub"]!);
   await b.keyboard.press("Escape");
   // Before the reload the browser refuses the page the internet hub: the request the failover
-  // would make never leaves, and the browser reports which directive stopped it.
-  type Watched = { cspRefused?: string[] };
-  const watch = () =>
-    b.evaluate(() => {
-      const refused: string[] = [];
-      (globalThis as Watched).cspRefused = refused;
-      document.addEventListener("securitypolicyviolation", (event) => {
-        refused.push(`${event.effectiveDirective} ${event.blockedURI}`);
-      });
-    });
-  const refusals = () => b.evaluate(() => (globalThis as Watched).cspRefused ?? []);
-  const reach = () =>
-    b.evaluate(async (url) => {
-      try {
-        const response = await fetch(`${url}/.well-known/bcentral-hub.json`);
-        return `answered ${response.status}`;
-      } catch (error) {
-        return `refused: ${error instanceof Error ? error.name : String(error)}`;
-      }
-    }, INTERNET_URL);
-  await watch();
-  const before = await reach();
+  // would make never leaves, and the browser reports which directive stopped it. This is the
+  // refusal the walkthrough expects of B (declared at the pairing, step 1a): `connect-src`, the
+  // internet hub's origin, and nothing else.
+  const seenBefore = expectedRefusals("B").filter((refusal) => refusal.via === "event").length;
+  const before = await reach(b);
   expect(before).toBe("refused: TypeError");
-  await expect.poll(refusals).toHaveLength(1);
-  const refusal = (await refusals())[0]!;
-  expect(refusal).toContain("connect-src");
-  expect(refusal).toContain(new URL(INTERNET_URL).host);
+  await expect
+    .poll(() => expectedRefusals("B").filter((refusal) => refusal.via === "event").length)
+    .toBeGreaterThan(seenBefore);
+  const refusal = expectedRefusals("B")
+    .filter((entry) => entry.via === "event")
+    .at(-1)!;
+  expect(refusal.directive).toBe("connect-src");
+  expect(refusal.blocked).toContain(new URL(INTERNET_URL).host);
   timings.push(
-    `step 12c: before the reload B's own CSP refuses the internet hub (${refusal}; fetch ${before})`,
+    `step 12c: before the reload B's own CSP refuses the internet hub (${refusal.directive} ${refusal.blocked}; fetch ${before})`,
   );
   // The Reload button of the notice: the document comes from the box afresh, with the header
-  // that names the internet hub; the notice is gone and the same request is answered.
+  // that names the internet hub; the notice is gone and the same request is answered. From
+  // here B expects no refusal either: one would fail the step.
   await b.locator("[data-reload-notice] button").click();
   await expect(b.locator("[data-reload-notice]")).toHaveCount(0, { timeout: 30_000 });
   await expectSyncLive(b);
   await expect(b.locator(".compose-card")).toBeVisible();
-  await watch();
-  const after = await reach();
+  endRefusedB();
+  const after = await reach(b);
   expect(after).toBe("answered 200");
-  expect(await refusals()).toEqual([]);
   timings.push(`step 12c: after the reload the internet hub answers B's page (${after})`);
   compose("stop", "hub");
   const stopped = Date.now();
@@ -841,16 +928,25 @@ test("12c. the box stops: B goes on via the internet hub; the box is back with B
   await addNote(b, NOTE_FAILOVER);
   await expect(timelineRow(b, NOTE_FAILOVER)).toBeVisible();
   // C, at home on the internet hub, has it at once. A is asked for the password too and nobody
-  // types it; so is the wall, which was let in after the pairing and knows both hubs — it has
-  // no card to show (the board is the whole screen) and says it is not logged in.
+  // types it; so is the wall, which says it is not logged in.
   await expect(timelineRow(c, NOTE_FAILOVER)).toBeVisible();
   await expect(a.locator("[data-login-card]")).toBeVisible();
   await expect(timelineRow(a, NOTE_FAILOVER)).toHaveCount(0);
   await expectBoard(d, "loggedOut", 90_000);
+  // The wall's page may reach the internet hub since it loaded itself again in step 1a (P5-23):
+  // it got as far as being asked for the staff password, and with it the board shows the
+  // internet hub's journal — B's note, which the box has never seen.
+  await expect(d.locator("[data-login-card]")).toBeVisible();
+  await d.locator("#login-password").fill(STAFF_PASSWORD);
+  await d.locator("#login-password").press("Enter");
+  await expect(d.locator("[data-login-card]")).toHaveCount(0);
+  await expectBoard(d, "live", 60_000);
+  await expect(d.locator("[data-board-latest] > li", { hasText: NOTE_FAILOVER })).toBeVisible();
+  const boardViaInternet = Date.now() - stopped;
 
   compose("start", "hub");
   const started = Date.now();
-  // Everyone returns to the box by the 30 s probe, A and the wall with no password typed …
+  // Everyone returns to the box by the 30 s probe, A and the wall with no password typed there …
   for (const page of [a, b]) {
     await expect(chip(page, "sync")).toContainText(da["sync.via.box"]!, { timeout: 90_000 });
     await expectSyncLive(page);
@@ -858,14 +954,15 @@ test("12c. the box stops: B goes on via the internet hub; the box is back with B
   }
   await expectBoard(d, "live", 90_000);
   const returned = Date.now() - started;
-  // … and B's note is in the box's journal: on A and on the wall, which only ever read the box.
+  // … and B's note is in the box's journal: on A, which only ever read the box, and still on
+  // the wall.
   await a.goto("/#/journal");
   await expect(timelineRow(a, NOTE_FAILOVER)).toBeVisible({ timeout: 90_000 });
   await expect(d.locator("[data-board-latest] > li", { hasText: NOTE_FAILOVER })).toBeVisible({
     timeout: 90_000,
   });
   timings.push(
-    `step 12c: after the reload B fails over: live via the internet hub ${moved} ms after the box stopped; all back on the box ${returned} ms after its start, B's note on A after ${Date.now() - started} ms`,
+    `step 12c: after the reload B fails over: live via the internet hub ${moved} ms after the box stopped; the board showed the internet hub's journal after ${boardViaInternet} ms; all back on the box ${returned} ms after its start, B's note on A after ${Date.now() - started} ms`,
   );
 });
 

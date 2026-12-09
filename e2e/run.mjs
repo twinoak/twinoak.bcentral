@@ -7,6 +7,12 @@
 // The browser: Playwright's Chromium when it is installed (`npx playwright install chromium`;
 // CI does `--with-deps`), else Edge, else Chrome — all Chromium, which is what the app targets.
 // E2E_BROWSER_CHANNEL forces one (`msedge`, `chrome`, or an empty string for Playwright's own).
+// The smoke spec (P5-23) also runs in Playwright's WebKit and Firefox (`npx playwright install
+// webkit firefox`; CI: .github/actions/smoke-engines): both must start, or the run ends before the
+// stack is built — a run without them would pass with the iPads' engine untested. E2E_ENGINES
+// narrows the list by hand (`E2E_ENGINES=webkit`, or empty for Chromium alone).
+// What follows `--` goes to Playwright (`npm run e2e -- smoke.spec.ts --project=webkit`: one spec
+// in one engine, on a fresh stack).
 // E2E_KEEP=1 leaves the stack running afterwards, for a look at the hubs by hand; `npm run
 // e2e:down` (`node e2e/run.mjs down`) takes it down. E2E_PREBUILT=1 skips the image build: CI has
 // built and loaded the two images from its layer cache (.github/workflows/e2e.yml).
@@ -16,7 +22,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { chromium } from "@playwright/test";
+import { chromium, firefox, webkit } from "@playwright/test";
 import { writeHashes } from "./hashes.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -195,9 +201,38 @@ function keepLogs() {
   console.log(`e2e: container logs in ${path.join(dir, "compose.log")}`);
 }
 
+// The engines beside Chromium that run the smoke spec (playwright.config.ts reads the same
+// variable): each must launch.
+async function checkEngines() {
+  const names = (process.env.E2E_ENGINES ?? "webkit,firefox")
+    .split(",")
+    .map((name) => name.trim())
+    .filter((name) => name !== "");
+  const known = { webkit, firefox };
+  for (const name of names) {
+    const type = known[name];
+    if (type === undefined) {
+      throw new Error(`E2E_ENGINES names ${name}; the smoke spec knows webkit and firefox`);
+    }
+    try {
+      const browser = await type.launch({ headless: true });
+      await browser.close();
+    } catch (error) {
+      throw new Error(
+        `${name} does not start; run \`npx playwright install ${names.join(" ")}\` (${error?.message ?? "unknown"})`,
+      );
+    }
+  }
+  return names;
+}
+
 async function main() {
   const channel = await pickChannel();
   console.log(`e2e: browser ${channel === "" ? "Playwright's Chromium" : `channel ${channel}`}`);
+  const engines = await checkEngines();
+  console.log(
+    `e2e: the smoke spec also runs in ${engines.length === 0 ? "no other engine" : engines.join(" and ")}`,
+  );
 
   // A clean start: no volume from an earlier run (the hub would hold its journal and devices).
   down();
@@ -226,7 +261,7 @@ async function main() {
       [`https://localhost:${hubPort}/healthz`, "the box"],
       ["https://localhost:8443/healthz", "the internet hub"],
       [`http://localhost:${setupPort}/healthz`, "the box in setup mode"],
-      [`http://localhost:${shortPort}/healthz`, "the hub with short-lived codes"],
+      [`https://localhost:${shortPort}/healthz`, "the hub with short-lived codes"],
     ]) {
       if (!(await waitForHub(url, name))) {
         console.error(`e2e: ${name} did not answer /healthz within 120 s`);
@@ -238,13 +273,14 @@ async function main() {
     const cli = require.resolve("@playwright/test/cli");
     const test = spawnSync(
       process.execPath,
-      [cli, "test", "--config", path.join(here, "playwright.config.ts")],
+      [cli, "test", "--config", path.join(here, "playwright.config.ts"), ...process.argv.slice(2)],
       {
         cwd: root,
         stdio: "inherit",
         env: {
           ...process.env,
           E2E_BROWSER_CHANNEL: channel,
+          E2E_ENGINES: engines.join(","),
           E2E_HUB_PORT: hubPort,
           E2E_SETUP_PORT: setupPort,
           E2E_SHORT_PORT: shortPort,

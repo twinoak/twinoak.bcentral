@@ -16,7 +16,8 @@
 // header it had when it was cached, and that copy is what a reload is served. So before the
 // page is reloaded the document is fetched from the hub and put in the cache's place
 // (`refreshDocument`). The board reloads only when that worked, and once per refused hub: a
-// hub that is away, or a policy that still refuses after the reload, means waiting, not a loop.
+// hub that is away, or a policy that still refuses after the reload, means waiting, not a loop
+// — and a board still refused after its reload says so in one line (`stuck`, P5-23).
 //
 // A factory over injected storage and browser calls, so the tests run without a browser;
 // sync/index.ts builds the app's.
@@ -49,6 +50,9 @@ export interface HubReload {
   // The board's own: the page is loaded again only when the document was refreshed and the
   // board has not already reloaded itself for the same hubs. True when the reload was asked.
   reloadWhenFresh(): Promise<boolean>;
+  // The board's one reload is spent and the browser still refuses a hub of the list (P5-23):
+  // the board says so in one line instead of waiting silently.
+  stuck(): boolean;
 }
 
 export function createHubReload(deps: HubReloadDeps): HubReload {
@@ -113,6 +117,14 @@ export function createHubReload(deps: HubReloadDeps): HubReload {
       } finally {
         working = false;
       }
+    },
+    stuck: () => {
+      const refused = closed();
+      if (refused.length === 0) {
+        return false;
+      }
+      const reloadedFor = deps.readReloadedFor();
+      return refused.every((origin) => reloadedFor.includes(origin));
     },
   };
 }

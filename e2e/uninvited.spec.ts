@@ -17,12 +17,16 @@ import {
   contextOptions,
   da,
   deviceIdOf,
+  endPolicyWatch,
   enrolAdmin,
   enrolWithCode,
   expectSyncLive,
+  failOnRefusals,
   mintInvitation,
   prepareContext,
+  takeRefusals,
   typeCode,
+  watchPolicy,
 } from "./support";
 
 // The `short` hub's code lifetime in the stack (docker-compose.e2e.yml).
@@ -72,13 +76,16 @@ test.beforeAll(async ({ browser }, testInfo) => {
   victimContext = await browser.newContext(options);
   homeContext = await browser.newContext({ ...options, baseURL: SHORT_URL });
   lateContext = await browser.newContext({ ...options, baseURL: SHORT_URL });
-  for (const [context, operator] of [
-    [hostContext, "Vært"],
-    [strangerContext, "Fremmed"],
-    [victimContext, "Mistet"],
-    [homeContext, "Hjemme"],
-    [lateContext, "Forsinket"],
+  // Each browser enforces the hub's Content-Security-Policy, and a refusal fails the step
+  // (P5-23, support.ts).
+  for (const [context, name, operator] of [
+    [hostContext, "host", "Vært"],
+    [strangerContext, "stranger", "Fremmed"],
+    [victimContext, "victim", "Mistet"],
+    [homeContext, "home", "Hjemme"],
+    [lateContext, "late", "Forsinket"],
   ] as const) {
+    await watchPolicy(context, name);
     await prepareContext(context, operator);
   }
   host = await hostContext.newPage();
@@ -98,7 +105,8 @@ test.beforeAll(async ({ browser }, testInfo) => {
 });
 
 test.afterEach(async ({}, testInfo) => {
-  if (testInfo.status === testInfo.expectedStatus) {
+  const unexpected = takeRefusals();
+  if (testInfo.status === testInfo.expectedStatus && unexpected.length === 0) {
     return;
   }
   for (const [name, page] of [
@@ -113,12 +121,14 @@ test.afterEach(async ({}, testInfo) => {
     await testInfo.attach(`screen ${name}`, { path: file, contentType: "image/png" });
   }
   await testInfo.attach("compose logs", { body: composeLogs(), contentType: "text/plain" });
+  failOnRefusals(unexpected);
 });
 
 test.afterAll(async () => {
   for (const line of timings) {
     console.log(`timing: ${line}`);
   }
+  endPolicyWatch();
   await hostContext?.close();
   await strangerContext?.close();
   await victimContext?.close();

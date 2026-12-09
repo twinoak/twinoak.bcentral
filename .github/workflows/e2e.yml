@@ -1,6 +1,7 @@
 # The end-to-end harness (P4-07): on every push to main and every pull request, build the hub and
 # the fake companion images in the job (amd64) from the layer cache of the runs before it (P5-07),
-# bring the stack up and run the specs of e2e/ in headless browser contexts. Playwright's report,
+# bring the stack up and run the specs of e2e/ in headless browser contexts — every one under the
+# hub's Content-Security-Policy, and one smoke spec in WebKit and Firefox too (P5-23). Playwright's report,
 # traces, screenshots and the containers' logs are kept as an artefact when a step fails.
 #
 # Every action is pinned to a commit, the tag it was taken from in the comment beside it (P4-20);
@@ -35,6 +36,10 @@ jobs:
           cache-dependency-path: package-lock.json
       - run: npm ci
       - uses: ./.github/actions/chromium
+        with:
+          working-directory: .
+      # WebKit and Firefox, for smoke.spec.ts alone (P5-23): every other spec stays on Chromium.
+      - uses: ./.github/actions/smoke-engines
         with:
           working-directory: .
       # The two images under the names docker-compose.e2e.yml gives them, each with a cache scope of
