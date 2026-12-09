@@ -1,0 +1,28 @@
+﻿# P5-14 attempt 1 - exit 0 - 11 min - model claude-opus-5-5 - session 4201617c-8535-48cb-b1cd-0c811a5d13e1 - turns 117 - cost USD 5.9312212 - models used: claude-opus-5-5
+
+P5-14 is finished and committed as `5f3e748` on `task/P5-14-ledger-docs-and-the-manual-list`. All three verify commands passed, the tree is clean, and nothing of this run is left running. Only documents changed (no code), and the diff touches only the paths the acceptance allows, plus the report.
+
+**What changed:**
+- **`docs/decisions.md`**: 61 new rows, covering every decision in the 14 reports that had no row yet, dated by the report's commit date. This includes the two rows P5-07 asked for (the e2e names on one site; what a task branch runs in CI). The old `POST /sync/passwords` row keeps its text and gains "(renamed `POST /sync/association` by P5-02)".
+- **`docs/security.md`**:
+  - **Internet hub**: the hub publishes no port at all; only Caddy's 80 and 443 are published.
+  - **On the box**: what answers on the AP network is now listed against the firewall's rules line by line: Caddy, dnsmasq (DNS and DHCP) and chrony (NTP), plus ping and SSH only when the portal turns it on.
+  - The route is now `/sync/association`.
+- **`box/build.md`**: netplan is "installed and inert", not "not installed".
+- **`contract/sync-protocol.md`, "Time"**: says the journal's clock comes from the `Date` header (for the `ntp` stamping) and the board's clock from the heartbeat.
+- **`docs/open-questions.md` ┬º3**: every row 3.1ÔÇô3.27 now ends with how it ended: 19 built, 5 kept, 3 still open (3.5, 3.16, 3.19). ┬º4 is untouched.
+- **`docs/manual-acceptance.md`**: 28 new lines (106 ÔåÆ 134), including the new backups-and-takeover section and the P5-05, P5-04, P5-11 and P5-13 checks. A script confirms all 106 old lines are still there word for word. Sections are renumbered so the lost box is last (17); section 4 is untouched.
+- **`tasks/RUNBOOK.md`**, **`tasks/CONVENTIONS.md`**, **`README.md`**, **`docs/design.md`**: the firmware-checkout rule, `npm run e2e` for tasks that change the contract, and the Devices line with its "Read from the hub when it answers" state.
+
+**Verify:**
+- `box/check.sh`: all passed, including the loop mount.
+- `dotnet test`: 419 passed.
+- `npm run test`: 801 passed.
+
+**Follow-ups found but not fixed (not in this task's scope):**
+- `docs/security.md` still says only `/auth/*` and `/healthz` answer without a login. That is out of date: `/openapi.json`, `/box/presence` and the two takeover routes do too. No report flagged it.
+- `docs/drill-checklist.md` has no lines for 3.16 (who holds the internet hub's backup key) or 3.19 (the yearly deSEC token), which is why both stay "open".
+
+Both are in the report, `tasks/phase-5/reports/P5-14.md`, with the per-report table the acceptance asks for.
+
+## stderr
