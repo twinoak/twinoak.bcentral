@@ -60,6 +60,10 @@ export function progressPercent(update: BoxUpdateStatus | null | undefined): num
 // What is not shaped like a code is not looked up at all. A sentence of the app's that names
 // something the caller has no value for (the version in the middle of an update, say) is not
 // shown with a hole in it: the box's sentence is, which has the values in it.
+// Since P5-21 every code of the contract has a sentence of the app's (a test walks the enum).
+// Where the facts of the one failure matter (what the download said, how much space is free),
+// the sentence ends in `({detail})`: the box's own sentence, in English. Without one the
+// parentheses are left out.
 export function updateReasonText(
   code: string | null | undefined,
   sentence: string | null | undefined,
@@ -69,7 +73,11 @@ export function updateReasonText(
   if (code === null || code === undefined || !/^[a-z][a-z0-9_]{0,40}$/.test(code)) {
     return fallback;
   }
-  const text = tOr(`box.updates.reason.${code}`, fallback, params);
+  const withDetail: Params = fallback === "" ? { ...params } : { ...params, detail: fallback };
+  const text = tOr(`box.updates.reason.${code}`, fallback, withDetail).replace(
+    / \(\{detail\}\)/,
+    "",
+  );
   return fallback !== "" && /\{\w+\}/.test(text) ? fallback : text;
 }
 

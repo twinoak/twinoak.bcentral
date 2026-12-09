@@ -14,6 +14,7 @@
   import { t, language } from "../i18n/index.svelte.ts";
   import {
     CERT_PROVIDERS,
+    DISPLAY_LANGUAGES,
     DISPLAY_MODELS,
     DISPLAY_ROTATIONS,
     UPS_LOSS_GPIO,
@@ -933,7 +934,8 @@
         {@render applyActions("system")}
       </form>
 
-      <!-- Display (P5-13, P5-20): the panel fitted, the QR switch and which way up it sits. -->
+      <!-- Display (P5-13, P5-20, P5-21): the panel fitted, the QR switch, which way up it sits
+           and the language of its screens. -->
       <form
         class="card section"
         onsubmit={(event) => {
@@ -980,6 +982,27 @@
               {/each}
             </div>
             <span class="field-help">{t("box.card.displayRotationHelp")}</span>
+          </div>
+          <!-- The language of the screens (P5-21): each named in its own language. -->
+          <div class="field" role="radiogroup" aria-labelledby="box-display-language-label">
+            <span class="field-label" id="box-display-language-label"
+              >{t("box.card.displayLanguageLabel")}</span
+            >
+            <div class="options">
+              {#each DISPLAY_LANGUAGES as displayLanguage (displayLanguage)}
+                <label class="check">
+                  <input
+                    type="radio"
+                    name="box-display-language"
+                    value={displayLanguage}
+                    bind:group={drafts.displayLanguage}
+                    data-display-language={displayLanguage}
+                  />
+                  {t(`language.${displayLanguage}`)}
+                </label>
+              {/each}
+            </div>
+            <span class="field-help">{t("box.card.displayLanguageHelp")}</span>
           </div>
         {/if}
         {@render applyActions("display")}

@@ -191,8 +191,9 @@ export function syncChip(sync: SyncInput): ChipModel {
     numbers.push(peerLine(sync.peer));
   }
   numbers.push(
+    // `n` is the entries received: the one number a word agrees with (P5-21, plural forms).
     text("sync.numbers", {
-      pulled: sync.stats.pulled,
+      n: sync.stats.pulled,
       pushed: sync.stats.pushed,
       pending: sync.stats.pendingPush,
     }),

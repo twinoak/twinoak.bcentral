@@ -597,6 +597,8 @@ check "agent: chronyc is run through that one command only" bash -c "[ \"\$(grep
 check "agent: the LED's word is watched on every tick, before the interval" bash -c "sed -n '/^    def tick/,/^    def /p' box/agent/box_agent.py | grep -n 'self\.watch_led(now)\|>= STATUS_SECONDS' | cut -d: -f2- | tr -s ' ' | tr '\n' '|' | grep -q '^ self\.watch_led(now)| if now - self\.last_status_at >= STATUS_SECONDS:|\$'"
 check "agent: the word unknown is no fix" bash -c "! grep -nE 'gnssFix.*\"unknown\"|\"unknown\".*gnssFix' box/agent/box_agent_parse.py box/agent/box_agent.py | grep -v '^[^:]*:[0-9]*:\s*#' | grep -q ."
 grep_check "agent: the display's rotations" '^DISPLAY_ROTATIONS = \(0, 180\)$' box/agent/box_agent_config.py
+grep_check "agent: the display's languages" '^DISPLAY_LANGUAGES = \("da", "en"\)$' box/agent/box_agent_config.py
+check "contract: BoxConfig.display.language is da or en, default da" bash -c "grep -A3 '^            language:\$' contract/sync-api.openapi.yaml | tr -d '\r' | tr '\n' '|' | grep -q '^            language:|              type: string|              enum: \[da, en\]|              default: da|\$'"
 check "contract: BoxConfig.display.rotation is 0 or 180, default 0" bash -c "grep -A3 '^            rotation:\$' contract/sync-api.openapi.yaml | tr -d '\r' | tr '\n' '|' | grep -q '^            rotation:|              type: integer|              enum: \[0, 180\]|              default: 0|\$'"
 check "drivers: both turn the finished picture just before the RAM is packed" bash -c "grep -q 'turned(image.convert(\"1\"), self.rotation)' box/agent/box_epd_waveshare_5in.py && grep -q 'turned(image.convert(\"1\"), self.rotation)' box/agent/box_epd_waveshare_2in9_v2.py"
 agent_modules() {
@@ -1185,7 +1187,9 @@ absent_check "display: no vouching, enrolment or invite code is ever read" 'vouc
 absent_check "display: the service reads no code either" 'vouch|enrol|invite|staffPassword|adminPassword' box/agent/box_display.py
 grep_check "display: the GPIO chip is found by its label" '^GPIO_CHIP_LABEL = "pinctrl-rp1"$' box/agent/box_epd.py
 absent_check "display: no chip number or path is assumed" 'gpiochip[0-9]' box/agent/box_epd.py
-check "display: a golden picture of every screen on both displays (18)" bash -c '[ "$(find box/agent/display-golden -name "*.pbm" | wc -l | tr -d " ")" = 18 ]'
+check "display: a golden picture of every screen on both displays in both languages, and the Danish letters (36)" bash -c '[ "$(find box/agent/display-golden -name "*.pbm" | wc -l | tr -d " ")" = 36 ]'
+check "display: the Danish and the English golden sets are both there" bash -c '[ "$(find box/agent/display-golden -name "*-da-*.pbm" | wc -l | tr -d " ")" = 20 ] && [ "$(find box/agent/display-golden -name "*-en-*.pbm" | wc -l | tr -d " ")" = 16 ]'
+grep_check "display: Danish without a word in the configuration" '^DEFAULT_LANGUAGE = "da"$' box/agent/box_display_screens.py
 grep_check "agent: the power-loss pin's chip is found by its label" '^GPIO_CHIP_LABEL = "pinctrl-rp1"$' box/agent/box_agent.py
 grep_check "agent: the pin is read with gpioget, as an argument list" '\["gpioget", "--numeric", "-c", self\.gpio_chip, str\(pin\)\]' box/agent/box_agent.py
 grep_check "agent: the configuration's pin (or its null) over the image's default" 'if isinstance\(power, dict\) and "lossGpio" in power:$' box/agent/box_agent.py

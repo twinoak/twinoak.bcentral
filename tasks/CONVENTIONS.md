@@ -15,7 +15,8 @@ Short, because they are read before every task.
 - Entries are immutable once stored. There is no update path for an entry. Status is derived.
 - Comments and identifiers in English. User-facing strings only through `t("key")` with
   `en.json` as the reference and `da.json` complete for every key (a missing Danish key is a
-  failing test).
+  failing test). A count is `{n}`, and its key has the forms `<key>.one` and `<key>.other`
+  (P5-21); no task id in a string the user reads.
 - Names: the words from the contract — `incident`, `registerEntry`, `journalEntry`,
   `seqNo`, `dedupeKey`, `clockTrust`. Not synonyms.
 - Dependencies: only what the stack decision lists plus what a task file names. Adding one
@@ -63,6 +64,9 @@ for two things), settled.
 | last synced | senest synkroniseret | seneste synk |
 | free (disk, memory) | ledig | fri |
 | internet hub | internet-hub, internet-hubben | internethub |
+| kit card / admin card (P5-12, P5-21) | kassens kort / administratorkortet | mærkat, kort til kassen, kassekort |
+| by hand (set, given) | manuelt; "i hånden" only for writing with a pen | |
+| the image (the box's system) | image, imaget | billedet |
 
 ## Tests
 

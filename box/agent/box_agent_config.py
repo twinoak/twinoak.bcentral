@@ -38,6 +38,8 @@ DISPLAY_SCREENS = ("operational", "setup", "presence", "powered_off", "error")
 # BoxConfig.display.rotation (P5-18): the picture as drawn, or turned half a turn for a panel that
 # sits the other way up in its enclosure. The contract's two numbers, 0 the default.
 DISPLAY_ROTATIONS = (0, 180)
+# BoxConfig.display.language (P5-21): the words on the screens, Danish without the field.
+DISPLAY_LANGUAGES = ("da", "en")
 # BoxConfig.power.lossGpio (P5-13): a GPIO of the 40-pin header, the contract's 0 to 27 — and, the
 # agent's own rule, none of the pins the box itself uses (hardware/enclosure/BOM.md): I2C for the
 # fuel gauge (2, 3), SPI0 for the display (7 to 11), the panel LED (13), the display's RST, PWR,
@@ -210,9 +212,10 @@ def validate(config) -> dict:
     if "display" in config:
         # The e-paper panel (P5-13): which of the supported displays is fitted — absent or `none`,
         # the box has none — whether a press of the button shows the staff wifi as a QR code, and
-        # which way up the panel sits (P5-18): 0, or 180 for the picture turned half a turn.
+        # which way up the panel sits (P5-18): 0, or 180 for the picture turned half a turn; and
+        # the language of the screens' words (P5-21).
         display = config["display"]
-        _require_object(display, "/display", ("model", "showWifiQr", "rotation"), ())
+        _require_object(display, "/display", ("model", "showWifiQr", "rotation", "language"), ())
         if "model" in display and display["model"] not in DISPLAY_MODELS:
             raise _fail("/display/model", "must be one of " + ", ".join(DISPLAY_MODELS))
         if "showWifiQr" in display and not isinstance(display["showWifiQr"], bool):
@@ -222,6 +225,8 @@ def validate(config) -> dict:
             # A whole number, not true (which Python counts as 1) and not 180.0.
             if isinstance(rotation, bool) or not isinstance(rotation, int) or rotation not in DISPLAY_ROTATIONS:
                 raise _fail("/display/rotation", "must be " + " or ".join(str(r) for r in DISPLAY_ROTATIONS))
+        if "language" in display and display["language"] not in DISPLAY_LANGUAGES:
+            raise _fail("/display/language", "must be " + " or ".join(DISPLAY_LANGUAGES))
     if "power" in config:
         # The UPS's power-loss signal (P5-13): the GPIO it holds high while its input has power,
         # or null for a UPS without one (mains or battery is then told from the charge's trend).

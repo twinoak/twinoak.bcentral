@@ -9,6 +9,7 @@
 import type {
   BoxConfig,
   CertificateProvider,
+  DisplayLanguage,
   DisplayModel,
   DisplayRotation,
   UplinkKind,
@@ -50,6 +51,17 @@ export const DISPLAY_MODELS: readonly DisplayModel[] = [
 ];
 // BoxConfig.display.rotation (P5-18): as drawn, or half a turn.
 export const DISPLAY_ROTATIONS: readonly DisplayRotation[] = [0, 180];
+// BoxConfig.display.language (P5-21, docs/open-questions.md 4.23): the words on the screens.
+// Without it the box draws Danish, the association's language.
+export const DISPLAY_LANGUAGES: readonly DisplayLanguage[] = ["da", "en"];
+export const DEFAULT_DISPLAY_LANGUAGE: DisplayLanguage = "da";
+
+// The wizard's choice: the language of the browser that runs it — a tag starting with `da`
+// gives Danish, anything else English. The first of the browser's languages is the one.
+export function displayLanguageFor(browserLanguages: readonly string[]): DisplayLanguage {
+  const first = browserLanguages[0];
+  return first !== undefined && first.toLowerCase().startsWith("da") ? "da" : "en";
+}
 
 // The UPS (P5-13, P5-20): the one choice Settings → Box → Power offers. The Geekworm X1202 and
 // the DFRobot FIT0992 hold GPIO 6 high while their input has power; "other or none" is no pin
@@ -225,6 +237,9 @@ export interface ConfigDrafts {
   displayShowWifiQr: boolean;
   // Which way up the panel sits (P5-18), chosen on Settings → Box → Display since P5-20.
   displayRotation: DisplayRotation;
+  // The words on the screens (P5-21): set by the wizard from the browser's language, changed
+  // on Settings → Box → Display.
+  displayLanguage: DisplayLanguage;
   // The blocks no field binds to (the update repository, P5-11; the backup key's public half
   // and the retention, P5-12; the UPS's power-loss pin, P5-13 — set through `withUps` by the
   // Power card since P5-20), carried from the read to the save so that an Apply of any card
@@ -232,7 +247,10 @@ export interface ConfigDrafts {
   kept: Pick<BoxConfig, "updates" | "backups" | "power">;
 }
 
-export function emptyDrafts(timezone = DEFAULT_TIMEZONE): ConfigDrafts {
+export function emptyDrafts(
+  timezone = DEFAULT_TIMEZONE,
+  displayLanguage: DisplayLanguage = DEFAULT_DISPLAY_LANGUAGE,
+): ConfigDrafts {
   return {
     associationName: "",
     boxName: "",
@@ -253,6 +271,7 @@ export function emptyDrafts(timezone = DEFAULT_TIMEZONE): ConfigDrafts {
     displayModel: "none",
     displayShowWifiQr: true,
     displayRotation: 0,
+    displayLanguage,
     kept: {},
   };
 }
@@ -279,6 +298,7 @@ export function draftsFrom(config: BoxConfig): ConfigDrafts {
     displayModel: config.display?.model ?? "none",
     displayShowWifiQr: config.display?.showWifiQr ?? true,
     displayRotation: config.display?.rotation === 180 ? 180 : 0,
+    displayLanguage: config.display?.language === "en" ? "en" : DEFAULT_DISPLAY_LANGUAGE,
     kept: {
       ...(config.updates === undefined ? {} : { updates: config.updates }),
       ...(config.backups === undefined ? {} : { backups: config.backups }),
@@ -440,14 +460,15 @@ export function toBoxConfig(drafts: ConfigDrafts): BoxConfig {
   if (drafts.sshEnabled && drafts.sshKey !== "") {
     config.ssh = { enabled: true, authorizedKey: drafts.sshKey };
   }
-  // The display block only when it says something: a box without a display, with the code at
-  // its default and the panel the right way up, saves the configuration it saved before P5-13.
-  // The rotation is named only when it is not the default (P5-18).
-  if (drafts.displayModel !== "none" || !drafts.displayShowWifiQr || drafts.displayRotation !== 0) {
-    config.display = { model: drafts.displayModel, showWifiQr: drafts.displayShowWifiQr };
-    if (drafts.displayRotation !== 0) {
-      config.display.rotation = drafts.displayRotation;
-    }
+  // The display block always (P5-21): it names the language the screens speak, which the wizard
+  // chose from the browser. The rotation is named only when it is not the default (P5-18).
+  config.display = {
+    model: drafts.displayModel,
+    showWifiQr: drafts.displayShowWifiQr,
+    language: drafts.displayLanguage,
+  };
+  if (drafts.displayRotation !== 0) {
+    config.display.rotation = drafts.displayRotation;
   }
   return config;
 }

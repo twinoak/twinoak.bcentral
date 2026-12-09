@@ -31,7 +31,13 @@ export interface BoxConfig {
   // The e-paper panel (P5-13): which display is fitted (absent or `none`: no display) and
   // whether a press of the button shows the staff wifi as a QR code (default true).
   // `rotation` (P5-18): 180 for a panel mounted the other way up; absent or 0: as drawn.
-  display?: { model?: DisplayModel; showWifiQr?: boolean; rotation?: DisplayRotation };
+  // `language` (P5-21): the words on the screens; absent: Danish.
+  display?: {
+    model?: DisplayModel;
+    showWifiQr?: boolean;
+    rotation?: DisplayRotation;
+    language?: DisplayLanguage;
+  };
   // The UPS's power-loss pin (P5-13): a header GPIO, or null for a UPS without the signal.
   power?: { lossGpio?: number | null };
 }
@@ -39,6 +45,8 @@ export interface BoxConfig {
 export type DisplayModel = "none" | "waveshare-5in" | "waveshare-2in9-v2";
 // BoxConfig.display.rotation (P5-18): the picture as drawn, or turned half a turn.
 export type DisplayRotation = 0 | 180;
+// BoxConfig.display.language (P5-21, docs/open-questions.md 4.23).
+export type DisplayLanguage = "da" | "en";
 
 // What the display's service last reported (P5-13).
 export interface DisplayBlock {
