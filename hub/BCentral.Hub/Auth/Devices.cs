@@ -13,6 +13,24 @@ public static class Devices
         public const string Pairing = "pairing";
         public const string Setup = "setup";
         public const string Admin = "admin";
+        // P5-12: the hub device of a spare box that took over from a backup; the row's
+        // enrolledBy.deviceId is the hub it succeeds.
+        public const string Takeover = "takeover";
+    }
+
+    // The hubs that were taken over (P5-12): every device a live `takeover` row names as its
+    // predecessor. Such a hub is revoked, and what it signed before still travels between hubs.
+    public static HashSet<string> Succeeded(IEnumerable<JsonObject> devices)
+    {
+        var succeeded = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var device in devices)
+        {
+            if (!IsRevoked(device) && device["enrolledBy"] is JsonObject by && Fields.String(by, "kind") == EnrolledBy.Takeover && Fields.String(by, "deviceId") is { } predecessor)
+            {
+                succeeded.Add(predecessor);
+            }
+        }
+        return succeeded;
     }
 
     public static JsonObject New(string deviceId, string associationId, string name, string role, JsonObject publicKey, DateTimeOffset now, string enrolledByKind, string? voucherDeviceId, string hubId)

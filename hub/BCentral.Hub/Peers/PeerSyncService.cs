@@ -207,7 +207,24 @@ public sealed class PeerSyncService : BackgroundService
             SetSyncing(peerId, true);
             var loginDeviceId = store.GetMeta(Peering.LoginDeviceKey(peerId));
             PeerRound.Result result;
-            if (loginDeviceId is null)
+            string? announceError = null;
+            if (loginDeviceId is not null && Takeover.Pending(store, peerId))
+            {
+                // A spare box that took over (P5-12): the peer learns of the successor before
+                // the first round, from the box it succeeds — that key's last use.
+                using var announcer = clients.CreateClient(PeerRoutes.HttpClientName);
+                announcer.Timeout = Limits.PeerRequestTimeout;
+                announceError = await Succession.Announce(store, home.AssociationId, peer, hub, announcer, clock, logger, token);
+                lock (gate)
+                {
+                    sessions.Remove(peerId);
+                }
+            }
+            if (announceError is not null)
+            {
+                result = new PeerRound.Result(0, 0, announceError);
+            }
+            else if (loginDeviceId is null)
             {
                 logger.LogWarning("peer {Peer}: no login device is kept for it; pair again", name);
                 result = new PeerRound.Result(0, 0, ErrorCodes.PeerUnreachable);

@@ -168,6 +168,10 @@ export interface ConfigDrafts {
   timezone: string;
   sshEnabled: boolean;
   sshKey: string;
+  // The blocks no form edits (the update repository, P5-11; the backup key's public half and
+  // the retention, P5-12), carried from the read to the save so that an Apply of any card
+  // does not drop them: PUT /box/config replaces the whole configuration.
+  kept: Pick<BoxConfig, "updates" | "backups">;
 }
 
 export function emptyDrafts(timezone = DEFAULT_TIMEZONE): ConfigDrafts {
@@ -188,6 +192,7 @@ export function emptyDrafts(timezone = DEFAULT_TIMEZONE): ConfigDrafts {
     timezone,
     sshEnabled: false,
     sshKey: "",
+    kept: {},
   };
 }
 
@@ -210,6 +215,10 @@ export function draftsFrom(config: BoxConfig): ConfigDrafts {
     timezone: config.timezone,
     sshEnabled: config.ssh?.enabled ?? false,
     sshKey: config.ssh?.authorizedKey ?? "",
+    kept: {
+      ...(config.updates === undefined ? {} : { updates: config.updates }),
+      ...(config.backups === undefined ? {} : { backups: config.backups }),
+    },
   };
 }
 
@@ -343,6 +352,7 @@ export function toBoxConfig(drafts: ConfigDrafts): BoxConfig {
     certificate: { provider: drafts.certProvider },
     timezone: drafts.timezone,
     ssh: { enabled: drafts.sshEnabled },
+    ...drafts.kept,
   };
   if (drafts.uplinkKind === "wifi") {
     config.uplink.wifi = { ssid: drafts.uplinkSsid, passphrase: drafts.uplinkPassphrase };

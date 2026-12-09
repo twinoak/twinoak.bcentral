@@ -409,6 +409,7 @@ public sealed class PeerRound
                 events.Publish(associationId, EventNames.Entry, entry);
             }
             pulled += result.AcceptedEntries.Count;
+            NoteOldBox(deviceId, result.AcceptedEntries);
             foreach (var rejection in result.Rejected)
             {
                 logger.LogWarning("peer {Peer}: entry {Id} of device {Device} refused: {Reason}", peerName, rejection.Id, deviceId, rejection.Reason);
@@ -421,6 +422,30 @@ public sealed class PeerRound
             }
         }
         return null;
+    }
+
+    // After a takeover (P5-12): an entry of the box this one took over from, written after the
+    // takeover, means that box is still running somewhere — the portal warns (BoxStatus.takeover).
+    private void NoteOldBox(string deviceId, IReadOnlyList<JsonObject> accepted)
+    {
+        if (accepted.Count == 0 || store.GetMeta(Box.Takeover.MetaPreviousHubId) != deviceId)
+        {
+            return;
+        }
+        var takenOverAt = store.GetMeta(Box.Takeover.MetaAt);
+        if (takenOverAt is null || !Timestamps.TryParse(takenOverAt, out var at))
+        {
+            return;
+        }
+        foreach (var entry in accepted)
+        {
+            if (Timestamps.TryParse(Fields.String(entry, "timestamp") ?? "", out var written) && written > at)
+            {
+                store.PutMeta(Box.Takeover.MetaOldBoxSeenAt, Timestamps.Wire(clock.GetUtcNow()));
+                logger.LogWarning("peer {Peer}: the box this one took over from ({Device}) wrote an entry after the takeover; it is still running and must be factory-reset", peerName, deviceId);
+                return;
+            }
+        }
     }
 
     // --- push ------------------------------------------------------------------------------

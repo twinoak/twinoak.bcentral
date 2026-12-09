@@ -43,6 +43,9 @@ const PUBLIC_ROUTES = new Set([
   "GET /healthz",
   "GET /version",
   "GET /box/presence",
+  // P5-12: a spare box's takeover has no session; outside setup mode both are 404.
+  "GET /box/backups/takeover",
+  "POST /box/backups/takeover",
 ]);
 
 test.describe.configure({ mode: "serial" });

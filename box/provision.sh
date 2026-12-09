@@ -231,6 +231,8 @@ files() {
 	install_file "$SRC/agent/box-agent" "$LIB/agent/box-agent" 755
 	# The two commands of an update (P5-11): box-update-check.service and box-update.service.
 	install_file "$SRC/agent/box-update" "$LIB/agent/box-update" 755
+	# One run of the backup to the USB stick (P5-12): box-backup.service.
+	install_file "$SRC/agent/box-backup" "$LIB/agent/box-backup" 755
 	# Admin commands on the PATH.
 	for f in box-ssh box-overlay box-eeprom box-factory-reset box-apt box-slot; do
 		ln -sfn "$LIB/$f" "/usr/local/sbin/$f"
@@ -412,6 +414,10 @@ services() {
 	# started by the agent — the first once an hour, the second on the admin's request — and never
 	# enabled.
 	systemctl enable box-update-commit.service > /dev/null 2>&1 || systemctl enable box-update-commit.service
+	# Backups to the USB stick (P5-12): the timer looks five minutes after boot and every hour;
+	# box-backup.service itself is started by it, by the agent ("Back up now") and by box-update
+	# (before an update), never enabled.
+	systemctl enable box-backup.timer > /dev/null 2>&1 || systemctl enable box-backup.timer
 	# rpi-resize is trixie's first-boot root growth (raspberrypi-sys-mods; the `resize` command-line
 	# word, removed above, is its trigger): the box grows its data partition instead.
 	for u in ssh rpi-resize regenerate_ssh_host_keys avahi-daemon bluetooth hciuart \

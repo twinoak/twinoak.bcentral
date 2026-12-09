@@ -169,7 +169,9 @@ describe("the print pages (P2-05)", () => {
     ]) {
       expect(script).toContain(`shot(${name}`);
     }
-    expect(script).toContain('pdf("label")');
+    // P5-12: the two cards in place of the kit label, as a screenshot and an A6 PDF.
+    expect(script).toContain('shot("cards")');
+    expect(script).toContain('pdf("cards")');
     expect(script).toContain("page.route(");
     expect(script).toContain("[1280, 720]");
     expect(script).toContain("[1440, 900]");

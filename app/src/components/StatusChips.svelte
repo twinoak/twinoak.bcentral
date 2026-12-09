@@ -27,7 +27,7 @@
     type Text,
   } from "../lib/statusChips.ts";
   import { updater } from "../lib/updates.svelte.ts";
-  import { certChip, uplinkChip } from "../lib/boxStatus.ts";
+  import { backupWarning, certChip, uplinkChip } from "../lib/boxStatus.ts";
   import { boxPortal, hubRadio, onBox, sync } from "../sync/index.ts";
   import Icon from "./Icon.svelte";
   import Popover from "./Popover.svelte";
@@ -114,6 +114,7 @@
         onBox: onBox(),
         uplink: boxStatus === null ? null : uplinkChip(boxStatus.uplink),
         cert: boxStatus === null ? null : certChip(boxStatus.cert),
+        backup: backupWarning(boxStatus, nowMs),
       },
       clock: { trust: clockTrust(), timeText: clockNow },
       storage: { persisted: persistence.persisted() },

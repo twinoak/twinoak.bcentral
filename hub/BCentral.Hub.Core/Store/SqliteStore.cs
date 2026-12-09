@@ -437,6 +437,66 @@ public sealed partial class SqliteStore
         return target;
     }
 
+    // The same consistent copy to an exact path (P5-12, the stick backup's `store.sqlite`), and
+    // `PRAGMA integrity_check` over the copy before anyone encrypts it: a copy that does not
+    // check is deleted and the call throws, so a damaged store is never carried to the stick as
+    // a good backup.
+    public void BackupTo(string target)
+    {
+        target = System.IO.Path.GetFullPath(target);
+        if (File.Exists(target))
+        {
+            throw new IOException($"{target} already exists");
+        }
+        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(target)!);
+        using (var source = Connect())
+        using (var destination = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = target, Pooling = false }.ToString()))
+        {
+            destination.Open();
+            source.BackupDatabase(destination);
+        }
+        var verdict = IntegrityCheck(target);
+        if (verdict != IntegrityOk)
+        {
+            File.Delete(target);
+            throw new IOException($"the copy of the store did not pass integrity_check: {verdict}");
+        }
+    }
+
+    public const string IntegrityOk = "ok";
+
+    // `PRAGMA integrity_check` of a store file, read-only: "ok", or SQLite's first complaint. A
+    // file that is no database at all is a complaint too, not an exception.
+    public static string IntegrityCheck(string path)
+    {
+        try
+        {
+            using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "PRAGMA integrity_check";
+            return Convert.ToString(command.ExecuteScalar(), CultureInfo.InvariantCulture) ?? "no answer";
+        }
+        catch (SqliteException error)
+        {
+            return error.Message;
+        }
+    }
+
+    // A takeover (P5-12): the hub's own identity is replaced in one transaction — a new deviceId,
+    // its numbering from 0, a new signing key. This instance still holds the old identity; the
+    // caller opens the store again.
+    public void ReplaceIdentity(string deviceId, byte[] pkcs8PrivateKey)
+    {
+        Ulids.Require(deviceId, "deviceId");
+        using var connection = Connect();
+        using var transaction = connection.BeginTransaction();
+        MetaPut(connection, transaction, MetaHubDeviceId, deviceId);
+        MetaPut(connection, transaction, MetaHubDeviceSeq, "0");
+        MetaPut(connection, transaction, MetaHubSigningKey, Convert.ToBase64String(pkcs8PrivateKey));
+        transaction.Commit();
+    }
+
     // --- plumbing ---------------------------------------------------------------------------
 
     private SqliteConnection Connect()

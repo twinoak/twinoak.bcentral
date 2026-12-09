@@ -55,7 +55,9 @@ reason for the 6.18 kernel requirement above.
   the plugs swaps the roles, deterministically, whichever of the two models is in the port.
 - Ports: the two wifi adapters in the **USB 3 ports** (blue), each on a 0.2 m extension (two
   ALFA dongles do not fit the stacked ports side by side), the T096 in a **USB 2 port**
-  (black), the backup stick's panel socket in the other black port (P5-12). The known USB 3 interference in the 2.4 GHz band comes from SuperSpeed signalling,
+  (black), the backup stick's panel socket in the other black port (P5-12): **a USB 2 stick, or
+  a USB 3 stick in that USB 2 port — never a stick in a blue port**; one FAT32 or exFAT
+  partition, so a Windows or macOS laptop reads it. The known USB 3 interference in the 2.4 GHz band comes from SuperSpeed signalling,
   which only happens when a USB 3 device is active — both adapters are USB 2.0 devices, so
   nothing in this box signals SuperSpeed. The rule that follows: **never plug a USB 3 device
   (stick, SSD) into the box while it is operating.** The udev port paths for `wlan-ap` /

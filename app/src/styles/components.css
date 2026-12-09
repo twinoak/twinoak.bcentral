@@ -1397,40 +1397,41 @@ button.chip:hover {
     display: none;
   }
 
-  /* The kit label keeps its A6 frame on paper: a thin black edge to cut along. */
-  .doc-label {
+  /* A printed card keeps its A6 frame on paper: a thin black edge to cut along. */
+  .doc-a6 {
     width: 105mm;
     min-height: 148mm;
     padding: 8mm;
     border: 1px solid var(--ink);
   }
 
-  .label-blank {
+  .doc-blank {
     border-bottom-color: var(--ink);
   }
 }
 
 /* --- The box portal (P4-10) ------------------------------------------------------------------- */
 
-/* The kit label: an A6 card (105 × 148 mm) on screen and on paper, the secrets in monospace
-   large enough to type from, a blank line where a value is to be written by hand. */
-.doc-label {
+/* A printed card (the kit card, the admin card; P5-12): A6 (105 × 148 mm) on screen and on
+   paper, the secrets in monospace large enough to type from, a blank line where a value is to
+   be written by hand. */
+.doc-a6 {
   width: 105mm;
   min-height: 148mm;
   max-width: 100%;
   padding: 8mm;
 }
 
-.doc-label h1 {
+.doc-a6 h1 {
   font-size: var(--fs-20);
 }
 
-.doc-label code {
+.doc-a6 code {
   font-size: var(--fs-16);
   overflow-wrap: anywhere;
 }
 
-.label-blank {
+.doc-blank {
   display: inline-block;
   width: 100%;
   min-height: 1.25rem;

@@ -1,6 +1,6 @@
 // The setup wizard's state machine (P4-10, P4-18; contract/sync-protocol.md "Box lifecycle"):
 // five numbered steps on a box in setup mode — welcome (the button, watched live over the public
-// `GET /box/presence` before anyone logs in, then the kit label's setup password), association
+// `GET /box/presence` before anyone logs in, then the admin card's setup passphrase), association
 // (name and box name), staff wifi (SSID and a generated passphrase), uplink (none / wifi /
 // Ethernet / tethering / LTE), passwords (two generated, the pairing code and the certificate) —
 // then the apply: the configuration is saved (PUT /box/config), applied (POST /box/apply, the
@@ -9,7 +9,13 @@
 // operational mode; once the box has switched the polling stops for good (P5-03: nothing answers
 // here any more) and the screen sends the operator to the new address. The wizard enrols no device (the contract's first-device rule: a browser on
 // http://192.168.4.1 has no key store; the first browser on https://<name> comes in with the
-// admin password). Every rule a field obeys is lib/boxConfig.ts's (the contract's patterns);
+// admin password). The passwords step also makes the association's backup key (P5-12,
+// lib/backupKey.ts): its public half goes into the configuration, its private half onto the
+// admin card and nowhere else. And the first screen has a second way out: a spare box takes
+// over from a backup stick — the copies on the stick are listed, one is picked, the backup key
+// is typed, encrypted in this browser to a one-time key of the box and posted; the box checks
+// every file before it changes anything, then restores and restarts as the box the copy is of.
+// Every rule a field obeys is lib/boxConfig.ts's (the contract's patterns);
 // every refusal keeps the hub's code so the screen says one sentence.
 //
 // A factory over the auth and the box portal, with a clock and a random source, so the test
@@ -22,7 +28,15 @@ import {
   translateBoxError,
   type BoxPortal,
 } from "../sync/box.svelte.ts";
-import type { ApplyResult, BoxStatus, Peer, Presence, WifiScanEntry } from "../sync/boxTypes.ts";
+import type {
+  ApplyResult,
+  BackupCopy,
+  BoxStatus,
+  Peer,
+  Presence,
+  TakeoverOffer,
+  WifiScanEntry,
+} from "../sync/boxTypes.ts";
 import {
   boxUrl,
   checkAssociation,
@@ -44,10 +58,54 @@ import {
 } from "./boxConfig.ts";
 import { certState, type CertState } from "./boxStatus.ts";
 import { browserRandom, generateSecret, type Random } from "./generate.ts";
-import { setKitLabel, type KitLabel } from "./kitLabel.svelte.ts";
+import {
+  cleanBackupKey,
+  encryptBackupKey,
+  generateBackupKey,
+  type BackupKey,
+} from "./backupKey.ts";
+import { cardDate, setCards, type Cards } from "./cards.svelte.ts";
 
+// "takeover" is the other way out of the first screen (P5-12): a spare box that takes over from
+// a backup stick instead of being set up as a new box.
 export type WizardStep =
-  "welcome" | "association" | "wifi" | "uplink" | "passwords" | "apply" | "done";
+  "welcome" | "association" | "wifi" | "uplink" | "passwords" | "apply" | "done" | "takeover";
+
+//   loading    the box is asked what the stick holds (GET /box/backups/takeover)
+//   choosing   the copies are listed; one is picked and the backup key typed
+//   sending    the key is encrypted here and posted; the box checks every file before it answers
+//   running    accepted: the box restores and restarts as the box the copy is of
+//   done       the box has left setup mode (or the setup wifi)
+//   failed     the restore failed after it was accepted; `message()` is the agent's word
+export type TakeoverPhase = "loading" | "choosing" | "sending" | "running" | "done" | "failed";
+
+export interface WizardTakeover {
+  phase(): TakeoverPhase;
+  offer(): TakeoverOffer | null;
+  // The copy picked, or null.
+  copy(): BackupCopy | null;
+  // A refusal: the box names the file and says nothing was written.
+  error(): BoxActionError | null;
+  message(): string | null;
+  // The address the box answers at once it has taken over (the copy's box name).
+  boxUrl(): string;
+  open(): Promise<void>;
+  reload(): Promise<void>;
+  choose(copy: BackupCopy): void;
+  // False when `keyText` is no backup key, or the box refused.
+  submit(keyText: string): Promise<boolean>;
+  cancel(): void;
+}
+
+// The backup key's two operations, so a test can make them deterministic.
+export interface BackupKeys {
+  generate(): Promise<BackupKey>;
+  encrypt(identity: string, recipient: string): Promise<string>;
+}
+
+// Polls without an answer after which a box that was restoring is taken to have left the setup
+// wifi (it restarts its access point under the staff wifi's name).
+export const TAKEOVER_AWAY_POLLS = 20;
 
 // The five numbered steps, in order.
 export const WIZARD_STEPS: readonly WizardStep[] = [
@@ -73,6 +131,7 @@ export interface WizardDeps {
   // The browser's time zone, when it is one the contract accepts (lib/boxConfig.ts).
   timezone: string;
   random?: Random;
+  backupKeys?: BackupKeys;
   // How long the pairing waits for the uplink to come up after the apply (ms), and how often
   // the presence and the status are read (setup mode has no stream).
   uplinkWaitMs?: number;
@@ -119,9 +178,13 @@ export interface Wizard {
   certState(): CertState;
   uplinkUp(): boolean;
   modeSwitched(): boolean;
-  // The address to open after the switch, and the label with everything generated.
+  // The address to open after the switch, and the two cards with everything generated.
   boxUrl(): string;
-  label(): KitLabel;
+  cards(): Cards;
+  // The backup key made for this box (P5-12): its public half goes into the configuration, its
+  // private half onto the admin card. Null until the passwords step has made it.
+  backupKey(): BackupKey | null;
+  readonly takeover: WizardTakeover;
   start(): Promise<void>;
   stop(): void;
   login(setupPassword: string): Promise<boolean>;
@@ -138,6 +201,10 @@ export const UPLINK_WAIT_MS = 90_000;
 export function createWizard(deps: WizardDeps): Wizard {
   const random = deps.random ?? browserRandom;
   const uplinkWaitMs = deps.uplinkWaitMs ?? UPLINK_WAIT_MS;
+  const backupKeys: BackupKeys = deps.backupKeys ?? {
+    generate: generateBackupKey,
+    encrypt: encryptBackupKey,
+  };
   let step: WizardStep = $state("welcome");
   const drafts: ConfigDrafts = $state(emptyDrafts(deps.timezone));
   const pairing: PairingDrafts = $state({ url: "", code: "" });
@@ -155,8 +222,26 @@ export function createWizard(deps: WizardDeps): Wizard {
   // The box has left setup mode: nothing is polled any more.
   let switched = $state(false);
   let stopPolling: (() => void) | null = null;
+  let backupKey: BackupKey | null = $state.raw(null);
+  let takeoverPhase: TakeoverPhase = $state("loading");
+  let takeoverOffer: TakeoverOffer | null = $state.raw(null);
+  let takeoverCopy: BackupCopy | null = $state.raw(null);
+  let takeoverError: BoxActionError | null = $state.raw(null);
+  let takeoverMessage: string | null = $state(null);
+  let takeoverAway = 0;
 
   const status = () => deps.box.status();
+
+  // One key per wizard: made when the passwords are, so the admin card that is printed there
+  // already carries it.
+  let makingKey: Promise<BackupKey> | null = null;
+  function ensureBackupKey(): Promise<BackupKey> {
+    makingKey ??= backupKeys.generate().then((key) => {
+      backupKey = key;
+      return key;
+    });
+    return makingKey;
+  }
 
   function fail(failure: unknown): BoxActionError {
     const translated = translateBoxError(failure);
@@ -278,6 +363,10 @@ export function createWizard(deps: WizardDeps): Wizard {
       if (pairing.url === "") {
         pairing.url = internetHubUrl(domain);
       }
+      void ensureBackupKey().catch(() => {
+        // Said at Apply, where the key is needed.
+        makingKey = null;
+      });
     }
     step = next;
     error = null;
@@ -306,17 +395,87 @@ export function createWizard(deps: WizardDeps): Wizard {
     }
   }
 
-  function label(): KitLabel {
+  function cards(): Cards {
     return {
       associationName: drafts.associationName,
       boxName: drafts.boxName,
       boxUrl: boxUrl(drafts.boxName, domain),
       ssid: drafts.ssid,
       passphrase: drafts.passphrase === "" ? null : drafts.passphrase,
-      setupPassword: setupPassword === "" ? null : setupPassword,
       staffPassword: drafts.staffPassword === "" ? null : drafts.staffPassword,
+      setupPassword: setupPassword === "" ? null : setupPassword,
       adminPassword: drafts.adminPassword === "" ? null : drafts.adminPassword,
+      backupKey: backupKey?.identity ?? null,
+      printedOn: cardDate(deps.now()),
     };
+  }
+
+  // --- the takeover (P5-12) -------------------------------------------------------------------
+
+  async function loadOffer(): Promise<void> {
+    takeoverPhase = "loading";
+    takeoverError = null;
+    try {
+      takeoverOffer = await deps.box.takeoverOffer();
+    } catch (failure) {
+      takeoverOffer = null;
+      takeoverError = translateBoxError(failure);
+    }
+    // The newest copy is the one to take unless the operator knows better.
+    takeoverCopy = takeoverOffer?.copies[0] ?? null;
+    takeoverPhase = "choosing";
+  }
+
+  async function openTakeover(): Promise<void> {
+    step = "takeover";
+    error = null;
+    takeoverMessage = null;
+    await loadOffer();
+  }
+
+  async function submitTakeover(keyText: string): Promise<boolean> {
+    const identity = cleanBackupKey(keyText);
+    if (takeoverOffer === null || takeoverCopy === null || takeoverPhase !== "choosing") {
+      return false;
+    }
+    if (identity === null) {
+      takeoverError = new BoxActionError("backup_key_invalid", "not a backup key");
+      return false;
+    }
+    takeoverPhase = "sending";
+    takeoverError = null;
+    try {
+      // Encrypted here, to the key the box made for this one takeover: the setup wifi is plain HTTP.
+      const encrypted = await backupKeys.encrypt(identity, takeoverOffer.recipient);
+      await deps.box.takeOver(takeoverCopy.id, takeoverCopy.boxName, encrypted);
+      takeoverAway = 0;
+      takeoverPhase = "running";
+      return true;
+    } catch (failure) {
+      takeoverError = translateBoxError(failure);
+      takeoverPhase = "choosing";
+      return false;
+    }
+  }
+
+  // While the box restores: its status says `failed` with the reason when it does; a box that
+  // has left setup mode, or the setup wifi, has taken over.
+  async function watchTakeover(): Promise<void> {
+    const current = await deps.box.refreshStatus();
+    const progress = current?.backup?.takeover ?? null;
+    if (progress?.state === "failed") {
+      takeoverMessage = progress.message;
+      takeoverPhase = "failed";
+      return;
+    }
+    takeoverAway = current === null ? takeoverAway + 1 : 0;
+    const left = current === null ? await deps.box.leftSetup() : current.mode === "operational";
+    if (left === true || takeoverAway >= TAKEOVER_AWAY_POLLS) {
+      takeoverMessage = progress?.message ?? null;
+      takeoverPhase = "done";
+      switched = true;
+      stop();
+    }
   }
 
   // The pairing waits for the uplink the apply brought up: the poll below pairs on the first
@@ -363,6 +522,12 @@ export function createWizard(deps: WizardDeps): Wizard {
       presence = await deps.box.presence();
       return;
     }
+    if (step === "takeover") {
+      if (takeoverPhase === "running") {
+        await watchTakeover();
+      }
+      return;
+    }
     const current = await deps.box.refreshStatus();
     if (applyPhase === "watching") {
       if (await hasSwitched(current)) {
@@ -402,8 +567,10 @@ export function createWizard(deps: WizardDeps): Wizard {
     applyResult = null;
     try {
       applyPhase = "saving";
-      await deps.box.putConfig(toBoxConfig(drafts));
-      setKitLabel(label());
+      // The box gets the backup key's public half and nothing else of it.
+      const key = await ensureBackupKey();
+      await deps.box.putConfig({ ...toBoxConfig(drafts), backups: { recipient: key.recipient } });
+      setCards(cards());
       applyPhase = "applying";
       applyResult = await deps.box.apply();
       if (drafts.uplinkKind !== "none" && pairing.code !== "") {
@@ -459,7 +626,35 @@ export function createWizard(deps: WizardDeps): Wizard {
     uplinkUp: () => status()?.uplink?.up === true,
     modeSwitched: () => switched,
     boxUrl: () => boxUrl(drafts.boxName, domain),
-    label,
+    cards,
+    backupKey: () => backupKey,
+    takeover: {
+      phase: () => takeoverPhase,
+      offer: () => takeoverOffer,
+      copy: () => takeoverCopy,
+      error: () => takeoverError,
+      message: () => takeoverMessage,
+      boxUrl: () => (takeoverCopy === null ? "" : boxUrl(takeoverCopy.boxName, domain)),
+      open: openTakeover,
+      reload: loadOffer,
+      choose: (copy) => {
+        if (takeoverPhase === "choosing") {
+          takeoverCopy = copy;
+          takeoverError = null;
+        }
+      },
+      submit: submitTakeover,
+      cancel: () => {
+        if (
+          takeoverPhase === "choosing" ||
+          takeoverPhase === "loading" ||
+          takeoverPhase === "failed"
+        ) {
+          step = "welcome";
+          takeoverError = null;
+        }
+      },
+    },
     start,
     stop,
     login,

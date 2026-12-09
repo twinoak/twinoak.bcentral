@@ -145,7 +145,7 @@ test("F2. on the operational box a fresh browser enrols as the first device with
   expect(elsewhere).toEqual({ status: 404, code: "not_found" });
 
   // "Enrol this device with the admin password" under the code boxes: the device name, the admin
-  // password from the kit label, Enrol — the card goes, the device is in.
+  // password from the admin card, Enrol — the card goes, the device is in.
   const started = Date.now();
   await first.locator("[data-enrol-admin] button").click();
   await first.locator("#enrol-device-name").fill("E2E første enhed");

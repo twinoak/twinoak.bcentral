@@ -1,6 +1,6 @@
 #!/bin/bash
 # box-data: the data partition's layout, run every boot before anything writes to /data. Makes the
-# directories with their owners, /data/box.env with the kit label's setup passphrase (once), the
+# directories with their owners, /data/box.env with the setup passphrase of the admin card (once), the
 # mode file the hub and Caddy read (once), and the status.json link. Idempotent.
 set -euo pipefail
 
@@ -9,7 +9,7 @@ IMAGE_ENV=/etc/bcentral/image.env
 # The hub image's user (hub/Dockerfile) owns the hub's only writable mount.
 HUB_UID=10001
 # The fixed, documented setup passphrase: the setup wifi's WPA2 key and the setup login's
-# password, printed on the kit label. It gets nobody past the wizard's first screen without the
+# password, printed on the admin card. It gets nobody past the wizard's first screen without the
 # presence button (docs/security.md; contract/sync-protocol.md, "Box lifecycle").
 SETUP_PASSPHRASE=bcentral-setup
 

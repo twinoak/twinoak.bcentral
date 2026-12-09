@@ -17,6 +17,7 @@ import box_agent as agent
 import box_agent_config as config
 import box_agent_parse as parse
 import box_agent_render as render
+import box_backup as backup
 import box_presence as presence
 import box_update as update
 
@@ -887,12 +888,25 @@ class Status(unittest.TestCase):
         paths = update.Paths()
         system.files[paths.progress] = json.dumps({"state": "downloading", "tag": "v0.6.0", "progress": {"doneBytes": 104857600, "totalBytes": 734003200}, "message": None, "at": parse.iso(NOW - 4)})
         system.files[paths.releases] = json.dumps({"repository": update.DEFAULT_REPOSITORY, "etag": None, "checkedAt": parse.iso(NOW - 1200), "checkError": None, "releases": [], "manifests": {}})
+        # The backup stick is in its port; the last look, ten minutes ago, found nothing to copy (P5-12).
+        stick = backup.Paths()
+        copy = {"id": "20251206T034640Z-activity", "at": parse.iso(NOW - 7200), "reason": "activity", "boxName": "gvf", "sizeBytes": 481280,
+                "entries": 412, "incidents": 3, "register": 27, "hubVersion": "1.4.0", "schemaVersion": 5}
+        system.files[stick.known] = json.dumps({"uuid": "4A1B-9C3D", "label": "BACKUP", "boxName": "gvf", "adoptedAt": parse.iso(NOW - 864000)})
+        system.files[stick.state] = json.dumps({
+            "stickUuid": "4A1B-9C3D", "freeBytes": 31000000000, "copies": [copy], "newestGoodAt": copy["at"], "newestMarker": "a" * 64, "lastCheckAt": parse.iso(NOW - 600),
+            "last": {"at": parse.iso(NOW - 600), "result": "nothing", "reason": None, "copy": None, "sizeBytes": None, "message": "nothing: the journal is as the newest copy has it"}})
+        system.respond(backup.LSBLK, json.dumps({"blockdevices": [
+            {"name": "nvme0n1", "path": "/dev/nvme0n1", "type": "disk", "tran": "nvme", "fstype": None, "label": None, "uuid": None, "size": 256060514304},
+            {"name": "sda", "path": "/dev/sda", "type": "disk", "tran": "usb", "fstype": None, "label": None, "uuid": None, "size": 31914983424, "children": [
+                {"name": "sda1", "path": "/dev/sda1", "type": "part", "tran": None, "fstype": "vfat", "label": "BACKUP", "uuid": "4A1B-9C3D", "size": 31913934848}]}]}))
         doc = box.status(NOW)
         text = json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
         self.assertEqual(json.loads(golden("status-full.json", text)), doc)
+        self.assertNotIn("mount", [c[0] for c in system.commands], "the status never mounts the box's own stick")
         self.assertEqual("operational", doc["mode"])
         self.assertEqual({"open": True, "until": parse.iso(NOW - 100 + 600)}, doc["presence"])
-        for name in ("interfaces", "ap", "uplink", "power", "time", "disk", "system", "radio", "cert", "update", "lastApply"):
+        for name in ("interfaces", "ap", "uplink", "power", "time", "disk", "system", "radio", "cert", "update", "backup", "lastApply"):
             self.assertIn(name, doc, name)
         for name in ("ap", "uplink", "power", "time", "disk", "system", "radio", "cert"):
             self.assertEqual(parse.iso(NOW), doc[name]["at"], name)
@@ -952,7 +966,9 @@ class Status(unittest.TestCase):
                           "uplink": {"kind": "none", "up": False, "interface": None, "ip": None, "ssid": None, "signal": None, "gateway": None, "dns": [], "since": None,
                                      "reconcileCount": 0, "reconciledAt": None, "reconcileReason": None, "at": parse.iso(NOW)},
                           "radio": {"devicePresent": False, "at": parse.iso(NOW)},
-                          "update": {"state": "idle", "tag": None, "progress": None, "message": None, "checkedAt": None, "at": parse.iso(NOW)}, "led": "setup"}, doc)
+                          "update": {"state": "idle", "tag": None, "progress": None, "message": None, "checkedAt": None, "at": parse.iso(NOW)},
+                          "backup": {"stick": {"present": False, "known": False, "label": None, "freeBytes": None}, "last": None, "newestGoodAt": None, "nextCheckAt": None,
+                                     "copies": 0, "running": False, "at": parse.iso(NOW)}, "led": "setup"}, doc)
 
     def test_in_setup_mode_the_scan_runs_only_while_a_client_is_on_the_ap(self):
         # P5-05: a box left in setup mode with nobody on its wifi does not scan (P4-18 scanned

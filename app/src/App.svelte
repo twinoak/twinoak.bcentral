@@ -10,7 +10,7 @@
   import HandoverPage from "./pages/HandoverPage.svelte";
   import JournalPage from "./pages/JournalPage.svelte";
   import PortalPage from "./pages/PortalPage.svelte";
-  import PrintLabelPage from "./pages/PrintLabelPage.svelte";
+  import PrintCardsPage from "./pages/PrintCardsPage.svelte";
   import PrintPage from "./pages/PrintPage.svelte";
   import PrintRegisterPage from "./pages/PrintRegisterPage.svelte";
   import QueuePage from "./pages/QueuePage.svelte";
@@ -30,21 +30,21 @@
   // Until an operator name is set, every route shows the journal, where the setup card asks
   // for it (P2-03) — except settings, which can set it too, and the style guide (P2-01),
   // which is for the reviewer and records nothing. A box in setup mode (P4-06, P4-10) shows the
-  // setup wizard and nothing else — the kit label it prints excepted; the box's own pages
+  // setup wizard and nothing else — the two cards it prints excepted; the box's own pages
   // (P4-10) need no operator name: they are the admin's, not the journal's, and neither does
   // the board (P4-13), which writes nothing and is shown without the shell.
   const authPhase = $derived(auth.phase());
   const shown = $derived(
     authPhase === "setup"
-      ? route() === "label"
-        ? "label"
+      ? route() === "cards"
+        ? "cards"
         : "portal"
       : hasOperatorName() ||
           route() === "styleguide" ||
           route() === "settings" ||
           route() === "box" ||
           route() === "boxStatus" ||
-          route() === "label" ||
+          route() === "cards" ||
           route() === "board"
         ? route()
         : "journal",
@@ -166,8 +166,8 @@
       <BoxPage />
     {:else if shown === "boxStatus"}
       <BoxStatusPage />
-    {:else if shown === "label"}
-      <PrintLabelPage />
+    {:else if shown === "cards"}
+      <PrintCardsPage />
     {:else if shown === "settings"}
       <SettingsPage />
     {:else if shown === "handover"}

@@ -15,7 +15,7 @@ set -euo pipefail
 
 BOX="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$BOX/.." && pwd)"
-TOOLS=(shellcheck hostapd dnsmasq nft caddy chronyd systemd-analyze python3 docker openssl jq nmcli cosign mcopy mkfs.vfat sfdisk mke2fs xz)
+TOOLS=(shellcheck hostapd dnsmasq nft caddy chronyd systemd-analyze python3 docker openssl jq nmcli cosign mcopy mkfs.vfat sfdisk mke2fs xz age age-keygen losetup)
 IMAGE=bcentral-box-check
 
 mode=auto
@@ -49,8 +49,9 @@ if [ "$mode" = docker ] || { [ "$mode" = auto ] && ! have_tools; }; then
 		src=$(cygpath -w "$REPO")
 	fi
 	docker build -q -t "$IMAGE" "$BOX/check" > /dev/null
-	# nft -c opens a netlink socket even for a dry run, hence NET_ADMIN; the tree is read-only.
-	MSYS_NO_PATHCONV=1 exec docker run --rm --cap-add NET_ADMIN -v "$src:/repo:ro" "$IMAGE" box/check.sh --native
+	# nft -c opens a netlink socket even for a dry run, and the backup's test attaches a FAT image
+	# to a loop device and mounts it (P5-12): hence --privileged. The tree is read-only.
+	MSYS_NO_PATHCONV=1 exec docker run --rm --privileged -v "$src:/repo:ro" "$IMAGE" box/check.sh --native
 fi
 
 cd "$REPO"
@@ -316,7 +317,7 @@ systemd_verify() {
 		install -m 755 "$f" "$root/usr/lib/bcentral/$(basename "$f")"
 	done
 	install -m 644 box/agent/*.py "$root/usr/lib/bcentral/agent/"
-	install -m 755 box/agent/box-agent box/agent/box-update "$root/usr/lib/bcentral/agent/"
+	install -m 755 box/agent/box-agent box/agent/box-update box/agent/box-backup "$root/usr/lib/bcentral/agent/"
 	install -m 755 /dev/null "$root/usr/bin/python3"
 	systemd-analyze verify --root="$root" --recursive-errors=no --man=no "$root"/etc/systemd/system/box-*.service "$root"/etc/systemd/system/box-*.timer
 }
@@ -351,7 +352,7 @@ echo "python (agent, presence)"
 check "python3 syntax (ast.parse; the tree may be read-only)" python3 -c 'import ast, sys
 for f in sys.argv[1:]:
     with open(f, encoding="utf-8") as h:
-        ast.parse(h.read(), f)' box/agent/box-agent box/agent/box_agent.py box/agent/box_agent_config.py box/agent/box_agent_parse.py box/agent/box_agent_render.py box/agent/box_presence.py box/agent/test_box_agent.py box/agent/box-update box/agent/box_update.py box/agent/test_box_update.py
+        ast.parse(h.read(), f)' box/agent/box-agent box/agent/box_agent.py box/agent/box_agent_config.py box/agent/box_agent_parse.py box/agent/box_agent_render.py box/agent/box_presence.py box/agent/test_box_agent.py box/agent/box-update box/agent/box_update.py box/agent/test_box_update.py box/agent/box-backup box/agent/box_backup.py box/agent/test_box_backup.py
 check "python3 -m unittest (the contract's patterns, hostile inputs, goldens, parsers, apply, status, the loop; P5-11: the release list, the decision table, the verifier, the install)" env PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s box/agent -p 'test_*.py' -q
 check "agent: no shell=True, no os.system, no string-built command" bash -c "! grep -nE 'shell=True|os\.system|os\.popen|subprocess\.(call|check_output|Popen)\(\"' box/agent/*.py"
 check "agent: the full status golden is JSON" python3 -m json.tool box/agent/golden/status-full.json
@@ -939,6 +940,49 @@ for off in scanning push alerts reporting; do
 	check "check-repo-settings.sh: $off off is exit 1" bash -c "! env PATH='$TMP/bin:$PATH' FAKE_GH_OFF=$off deploy/check-repo-settings.sh twinoak/twinoak.bcentral > /dev/null"
 done
 check "check-repo-settings.sh: a name that is not owner/repo is refused" bash -c "! env PATH='$TMP/bin:$PATH' deploy/check-repo-settings.sh 'not a repo' > /dev/null 2>&1"
+
+echo "backups to a USB stick (P5-12: the stick, age, the schedule, the takeover)"
+grep_check "box-backup.timer: five minutes after boot" '^OnBootSec=5min$' box/systemd/box-backup.timer
+grep_check "box-backup.timer: every hour" '^OnUnitActiveSec=1h$' box/systemd/box-backup.timer
+grep_check "box-backup.service: runs box-backup run" '^ExecStart=/usr/lib/bcentral/agent/box-backup run$' box/systemd/box-backup.service
+grep_check "provision: box-backup.timer enabled" 'systemctl enable box-backup\.timer' box/provision.sh
+absent_check "provision: box-backup.service is never enabled (the timer and the agent start it)" 'enable box-backup\.service' box/provision.sh
+grep_check "provision: the backup command installed executable" 'install_file "\$SRC/agent/box-backup" "\$LIB/agent/box-backup" 755' box/provision.sh
+grep_check "provision: age preinstalled" '^age$' box/packages.txt
+grep_check "agent: the stick is mounted nodev,nosuid,noexec" '^MOUNT_OPTIONS = \("nodev", "nosuid", "noexec"\)$' box/agent/box_backup.py
+grep_check "agent: the stick is mounted under /run, for the run only" 'self\.mount = mount or run \+ "/stick"' box/agent/box_backup.py
+grep_check "agent: FAT32 and exFAT, nothing else" '^FILESYSTEMS = \("vfat", "exfat"\)$' box/agent/box_backup.py
+absent_check "agent: the box never formats, partitions or wipes a stick" 'mkfs|sfdisk|parted|wipefs|blkdiscard' box/agent/box_backup.py
+grep_check "agent: every file is encrypted to the recipient before it reaches the stick" '\["age", "--encrypt", "--recipient", recipient, "--output", target, ' box/agent/box_backup.py
+absent_check "agent: age is never given a passphrase or an identity of the backup key to keep" '"--passphrase"|"-p"' box/agent/box_backup.py
+grep_check "agent: a weekly copy after seven days" '^WEEK_SECONDS = 7 \* 86400$' box/agent/box_backup.py
+grep_check "agent: a before-update copy is kept 90 days" '^BEFORE_UPDATE_DAYS = 90$' box/agent/box_backup.py
+grep_check "agent: a takeover's one-time key lives ten minutes" '^OFFER_SECONDS = 600$' box/agent/box_backup.py
+grep_check "update: a before-update copy to the stick before the reboot" '\[paths\.backup_tool, "run", "--reason", "before-update"\]' box/agent/box_update.py
+grep_check "agent golden: the backup block" '^  "backup": \{$' box/agent/golden/status-full.json
+grep_check "contract: BoxStatus.backup" '^          \$ref: "#/components/schemas/BackupStatus"$' contract/sync-api.openapi.yaml
+grep_check "contract: the takeover routes ask for no session" '^  /box/backups/takeover:$' contract/sync-api.openapi.yaml
+grep_check "docs: the restore, step by step" '^# ' docs/restore.md
+stick_loop_test() {
+	# The one test that needs a real filesystem: a FAT image attached to a loop device and mounted
+	# by the code under test, with its own options; the copy is made with the real age.
+	local out image="$TMP/stick.img"
+	truncate -s 64M "$image"
+	mkfs.vfat -n BACKUP "$image" > /dev/null
+	out=$(cd box/agent && env PYTHONDONTWRITEBYTECODE=1 BOX_STICK_IMAGE="$image" python3 -m unittest -v test_box_backup.LoopMounted 2>&1) || {
+		printf '%s\n' "$out"
+		return 1
+	}
+	if printf '%s\n' "$out" | grep -q 'skipped'; then
+		printf '%s\n' "$out"
+		return 1
+	fi
+}
+if [ "$(id -u)" = 0 ]; then
+	check "backup: a copy onto a loop-mounted FAT image, mounted nodev,nosuid,noexec, read back (real mount, real age)" stick_loop_test
+else
+	printf '  note the loop-mounted FAT image needs root: box/check.sh --docker runs it\n'
+fi
 
 if [ "$failed" -ne 0 ]; then
 	echo "check: FAILED"

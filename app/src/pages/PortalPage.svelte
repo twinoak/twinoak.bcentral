@@ -1,5 +1,5 @@
 <script module lang="ts">
-  // One wizard for the session (P4-10): it survives the trip to the label page and back, and a
+  // One wizard for the session (P4-10): it survives the trip to the cards page and back, and a
   // reload starts over (the box keeps what was saved; the secrets are shown once).
   import { browserTimezone } from "../lib/boxConfig.ts";
   import { createWizard, type Wizard } from "../lib/wizard.svelte.ts";
@@ -30,11 +30,13 @@
   // what to do when it does not arrive. The machine is lib/wizard.svelte.ts; this file lays it
   // out.
   import { onMount } from "svelte";
-  import { t } from "../i18n/index.svelte.ts";
+  import { language, t } from "../i18n/index.svelte.ts";
   import { CERT_PROVIDERS, UPLINK_KINDS } from "../lib/boxConfig.ts";
   import { WIZARD_STEPS } from "../lib/wizard.svelte.ts";
   import { hashFor } from "../lib/router.svelte.ts";
-  import { setKitLabel } from "../lib/kitLabel.svelte.ts";
+  import { megabytes } from "../lib/boxUpdates.ts";
+  import { setCards } from "../lib/cards.svelte.ts";
+  import type { BackupCopy } from "../sync/boxTypes.ts";
   import { boxErrorText } from "../sync/index.ts";
   import ApplyProgress from "../components/ApplyProgress.svelte";
   import Icon from "../components/Icon.svelte";
@@ -81,11 +83,34 @@
     }
   }
 
-  // The label page shows what the wizard has so far (the passphrase at step 3, the passwords
-  // at step 5); printing it is the operator's choice at either.
-  function printLabel() {
-    setKitLabel(wizard.label());
-    location.hash = hashFor("label");
+  // The cards page shows what the wizard has so far (the passphrase at step 3; the passwords
+  // and the backup key at step 5); printing is the operator's choice at either.
+  function printCards() {
+    setCards(wizard.cards());
+    location.hash = hashFor("cards");
+  }
+
+  // The takeover (P5-12): the copies on the stick, the one picked, the backup key as typed.
+  const takeover = wizard.takeover;
+  let backupKeyText = $state("");
+  const takeoverPhase = $derived(takeover.phase());
+  const offer = $derived(takeover.offer());
+  const chosen = $derived(takeover.copy());
+  const takeoverError = $derived(takeover.error());
+
+  function copyTime(copy: BackupCopy): string {
+    return new Date(copy.at).toLocaleString(language(), {
+      dateStyle: "medium",
+      timeStyle: "short",
+    });
+  }
+
+  async function takeOver(event: SubmitEvent) {
+    event.preventDefault();
+    if (await takeover.submit(backupKeyText)) {
+      // The key is not kept on the page a moment longer than it is needed.
+      backupKeyText = "";
+    }
   }
 
   function pickNetwork(ssid: string) {
@@ -131,7 +156,7 @@
 
     {#if step === "welcome"}
       <!-- 1. What this box is; the button, watched live before anyone logs in (the public
-           presence window, P4-18); the kit label's setup password once it was pressed. -->
+           presence window, P4-18); the admin card's setup passphrase once it was pressed. -->
       <form onsubmit={login} class="step">
         <p class="msg">{t("box.wizard.welcome.intro")}</p>
         <p class="msg">{t("box.wizard.welcome.what")}</p>
@@ -186,8 +211,24 @@
         {/if}
         <div class="form-actions actions">
           {#if wizard.loggedIn()}
-            <button type="button" class="btn btn-primary" onclick={() => wizard.next()}>
-              {t("box.wizard.next")}
+            <!-- The two ways on from the first screen: a new box, or a spare that takes over
+                 from a backup stick (P5-12). -->
+            <button
+              type="button"
+              class="btn"
+              onclick={() => void takeover.open()}
+              data-wizard-takeover
+            >
+              <Icon name="storage" />{t("box.wizard.welcome.takeOver")}
+            </button>
+            <span class="toolbar-end"></span>
+            <button
+              type="button"
+              class="btn btn-primary"
+              onclick={() => wizard.next()}
+              data-wizard-new
+            >
+              {t("box.wizard.welcome.newBox")}
             </button>
           {:else}
             <button
@@ -199,6 +240,143 @@
             </button>
           {/if}
         </div>
+      </form>
+    {:else if step === "takeover"}
+      <!-- A spare box takes over from a backup stick (P5-12, docs/restore.md): the copies on
+           the stick, the backup key from the admin card, and the box's own word on every check
+           before it changes anything. -->
+      <form onsubmit={takeOver} class="step" data-takeover={takeoverPhase}>
+        <h3>{t("box.takeover.title")}</h3>
+        <p class="msg">{t("box.takeover.intro")}</p>
+        {#if takeoverPhase === "loading"}
+          <p class="msg" role="status"><Icon name="update" />{t("box.takeover.loading")}</p>
+        {:else if takeoverPhase === "running"}
+          <p class="msg msg-ok" role="status" data-takeover-running>
+            <Icon name="update" />{t("box.takeover.running", {
+              name: chosen?.boxName ?? "",
+              url: takeover.boxUrl(),
+            })}
+          </p>
+          <p class="msg">
+            {t("box.takeover.missing", { time: chosen === null ? "" : copyTime(chosen) })}
+          </p>
+        {:else if takeoverPhase === "done"}
+          <p class="msg msg-ok" role="status" data-takeover-done>
+            <Icon name="check" />{t("box.takeover.done", { url: takeover.boxUrl() })}
+          </p>
+          <p class="msg">
+            {t("box.takeover.missing", { time: chosen === null ? "" : copyTime(chosen) })}
+          </p>
+          <p class="msg msg-warn"><Icon name="warning" />{t("box.takeover.oldBox")}</p>
+        {:else if takeoverPhase === "failed"}
+          <p class="msg msg-danger" role="alert" data-takeover-failed>
+            <Icon name="warning" />{t("box.takeover.failed", { error: takeover.message() ?? "" })}
+          </p>
+          <div class="form-actions actions">
+            <button type="button" class="btn" onclick={() => takeover.cancel()}>
+              {t("box.wizard.back")}
+            </button>
+          </div>
+        {:else}
+          {#if offer === null}
+            <!-- 403: the ten minutes after the press are over. -->
+            <p class="msg msg-warn" role="status" data-takeover-offer="none">
+              <Icon name="warning" />{t("box.takeover.noOffer")}
+            </p>
+          {:else if offer.stick === null}
+            <p class="msg msg-warn" role="status" data-takeover-offer="no-stick">
+              <Icon name="warning" />{t("box.takeover.noStick")}
+            </p>
+          {:else if offer.stick.state === "unusable"}
+            <p class="msg msg-warn" role="status" data-takeover-offer="unusable">
+              <Icon name="warning" />{t(
+                `box.backups.unusable.${offer.stick.reason ?? "unreadable"}`,
+              )}
+            </p>
+          {:else if offer.copies.length === 0}
+            <p class="msg msg-warn" role="status" data-takeover-offer="empty">
+              <Icon name="warning" />{t("box.takeover.noCopies")}
+            </p>
+          {:else}
+            <div class="field" role="radiogroup" aria-labelledby="takeover-copies-label">
+              <span class="field-label" id="takeover-copies-label">{t("box.takeover.copies")}</span>
+              <div class="copies">
+                {#each offer.copies as copy (copy.boxName + copy.id)}
+                  <label class="check">
+                    <input
+                      type="radio"
+                      name="takeover-copy"
+                      checked={chosen?.id === copy.id && chosen.boxName === copy.boxName}
+                      disabled={takeoverPhase === "sending"}
+                      onchange={() => takeover.choose(copy)}
+                      data-takeover-copy={copy.id}
+                    />
+                    {t("box.takeover.copy", {
+                      time: copyTime(copy),
+                      name: copy.boxName,
+                      entries: copy.entries,
+                      size: megabytes(copy.sizeBytes) ?? 0,
+                    })}
+                  </label>
+                {/each}
+              </div>
+              <span class="field-help">{t("box.takeover.copiesHelp")}</span>
+            </div>
+            <div class="field field-mono">
+              <label for="takeover-key">{t("box.takeover.key")}</label>
+              <textarea
+                id="takeover-key"
+                rows="3"
+                autocomplete="off"
+                autocapitalize="characters"
+                spellcheck="false"
+                bind:value={backupKeyText}
+                disabled={takeoverPhase === "sending"}
+                aria-describedby="takeover-key-help"
+                data-takeover-key
+              ></textarea>
+              <span class="field-help" id="takeover-key-help">{t("box.takeover.keyHelp")}</span>
+            </div>
+          {/if}
+          {#if takeoverError !== null}
+            <!-- The box names the file that failed; nothing was written. -->
+            <p class="msg msg-danger" role="alert" data-takeover-error={takeoverError.code}>
+              <Icon name="warning" />{boxErrorText(takeoverError)}
+            </p>
+          {/if}
+          {#if takeoverPhase === "sending"}
+            <p class="msg" role="status"><Icon name="update" />{t("box.takeover.checking")}</p>
+          {/if}
+          <div class="form-actions actions">
+            <button
+              type="button"
+              class="btn"
+              disabled={takeoverPhase === "sending"}
+              onclick={() => takeover.cancel()}
+            >
+              {t("box.wizard.back")}
+            </button>
+            <button
+              type="button"
+              class="btn"
+              disabled={takeoverPhase === "sending"}
+              onclick={() => void takeover.reload()}
+            >
+              <Icon name="retry" />{t("box.takeover.readAgain")}
+            </button>
+            <span class="toolbar-end"></span>
+            <button
+              type="submit"
+              class="btn btn-primary"
+              disabled={takeoverPhase === "sending" ||
+                chosen === null ||
+                backupKeyText.trim() === ""}
+              data-takeover-submit
+            >
+              {t("box.takeover.submit")}
+            </button>
+          </div>
+        {/if}
       </form>
     {:else if step === "association"}
       <!-- 2. The association and the box name. -->
@@ -422,11 +600,28 @@
           >
             {t(showSecrets ? "box.wizard.hideSecrets" : "box.wizard.showSecrets")}
           </button>
-          <button type="button" class="btn" onclick={printLabel}
-            ><Icon name="print" />{t("box.wizard.printLabel")}</button
+          <button type="button" class="btn" onclick={printCards}
+            ><Icon name="print" />{t("box.wizard.printCards")}</button
           >
         </div>
         <p class="msg msg-warn"><Icon name="warning" />{t("box.wizard.shownOnce")}</p>
+
+        <!-- The backup key (P5-12): made here, its public half goes to the box, its private
+             half onto the admin card and nowhere else. -->
+        <h3>{t("box.wizard.backupKey.title")}</h3>
+        <p class="msg">{t("box.wizard.backupKey.intro")}</p>
+        <div class="field field-mono">
+          <label for="backup-key">{t("box.wizard.backupKey.key")}</label>
+          <input
+            id="backup-key"
+            type={showSecrets ? "text" : "password"}
+            class="secret"
+            readonly
+            value={wizard.backupKey()?.identity ?? ""}
+            data-secret="backupKey"
+          />
+          <span class="field-help">{t("box.wizard.backupKey.help")}</span>
+        </div>
 
         <h3>{t("box.wizard.pairing.title")}</h3>
         <p class="msg">{t("box.wizard.pairing.intro")}</p>
@@ -606,8 +801,8 @@
             <li>{t("box.wizard.done.firstDevice.vouch")}</li>
           </ol>
           <div class="form-actions actions">
-            <button type="button" class="btn" onclick={printLabel}
-              ><Icon name="print" />{t("box.wizard.printLabel")}</button
+            <button type="button" class="btn" onclick={printCards}
+              ><Icon name="print" />{t("box.wizard.printCards")}</button
             >
           </div>
         {/if}
@@ -625,8 +820,8 @@
   <div class="form-actions actions">
     <button type="button" class="btn" onclick={() => wizard.back()}>{t("box.wizard.back")}</button>
     {#if withPrint}
-      <button type="button" class="btn" onclick={printLabel}
-        ><Icon name="print" />{t("box.wizard.printLabel")}</button
+      <button type="button" class="btn" onclick={printCards}
+        ><Icon name="print" />{t("box.wizard.printCards")}</button
       >
     {/if}
     <span class="toolbar-end"></span>
@@ -672,6 +867,12 @@
 
   .step h3 {
     margin: var(--s-3) 0 0;
+  }
+
+  .copies {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-1);
   }
 
   .fields {

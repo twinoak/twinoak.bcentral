@@ -171,7 +171,7 @@ docker run --rm -v "$PWD:/in:ro" -w /in ghcr.io/sigstore/cosign/cosign:v3.1.5@sh
 Then fit the NVMe, power the Pi with no SD card, and wait about two minutes: the first boot grows
 the `data` partition, pins the machine id, loads the hub image and starts everything; the LED blinks
 slowly (setup mode) and `BCentral-setup` is on the air. The passphrase and the portal address
-(`http://192.168.4.1`) are on the kit label.
+(`http://192.168.4.1`) are on the admin card.
 
 ## Two slots and updates
 

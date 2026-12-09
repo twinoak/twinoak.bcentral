@@ -113,7 +113,7 @@ export interface Auth {
   // device"): the same enrolment with the admin password instead of a code; audited as
   // enrolled by admin. True when enrolled and logged in.
   enrolWithAdminPassword(adminPassword: string, deviceName: string): Promise<boolean>;
-  // The wizard's login on a box in setup mode (the kit label's setup password, accepted while
+  // The wizard's login on a box in setup mode (the admin card's setup passphrase, accepted while
   // the presence window is open): sets the setup cookie. Throws the hub's refusal. The wizard
   // enrols no device (P4-18): the first device comes in with enrolWithAdminPassword on the
   // box's HTTPS address.

@@ -1,24 +1,40 @@
 // The box status as the staff read it (P4-10; contract BoxStatus, the agent's blocks of
-// P4-09): one pure rule over the status object — eight blocks (network, power, time, storage,
-// system, radio, certificate, peers), each with its time of measurement and its rows as
+// P4-09): one pure rule over the status object — nine blocks (network, power, time, storage,
+// backup, system, radio, certificate, peers), each with its time of measurement and its rows as
 // display strings with their unit; a block whose source the agent did not report reads "not
-// fitted", never an error. Also the two chips the bar gets on a box (uplink, certificate), the
+// fitted", never an error. Also the chips the bar gets on a box (uplink, certificate, backup), the
 // certificate's state after the wizard, and the 24-hour power sparkline's path. Texts go
 // through t() so the status page and its "copy as text" say the same words.
 
 import { t, language } from "../i18n/index.svelte.ts";
-import type { BoxStatus, CertBlock, Peer, PowerSample, UplinkBlock } from "../sync/boxTypes.ts";
+import type {
+  BackupOutcome,
+  BoxStatus,
+  CertBlock,
+  Peer,
+  PowerSample,
+  UplinkBlock,
+} from "../sync/boxTypes.ts";
 import { formatBytes } from "./persistence.svelte.ts";
 import type { ChipTint } from "./statusChips.ts";
 
 export type BlockId =
-  "network" | "power" | "time" | "storage" | "system" | "radio" | "certificate" | "peers";
+  | "network"
+  | "power"
+  | "time"
+  | "storage"
+  | "backup"
+  | "system"
+  | "radio"
+  | "certificate"
+  | "peers";
 
 export const BLOCK_IDS: readonly BlockId[] = [
   "network",
   "power",
   "time",
   "storage",
+  "backup",
   "system",
   "radio",
   "certificate",
@@ -328,6 +344,82 @@ function systemBlock(status: BoxStatus): StatusBlock {
   return block("system", system.at, rows);
 }
 
+// Backups to the USB stick (P5-12): the stick, the last run, the newest good copy, and — on a
+// box that took over from a copy — what it took over and whether the old box has been seen.
+function backupBlock(status: BoxStatus): StatusBlock {
+  const backup = status.backup;
+  if (backup === undefined) {
+    return notFitted("backup");
+  }
+  const locale = language();
+  const last = backup.last;
+  const rows: StatusRow[] = [
+    {
+      key: "backupStick",
+      value: t(
+        backup.stick.present
+          ? backup.stick.known
+            ? "box.backups.stick.adopted"
+            : "box.backups.stick.notAdopted"
+          : backup.stick.known
+            ? "box.backups.stick.absent"
+            : "box.backups.stick.none",
+      ),
+    },
+    { key: "backupLabel", value: text(backup.stick.label) },
+    {
+      key: "backupFree",
+      value:
+        backup.stick.freeBytes === null
+          ? t("box.status.none")
+          : formatBytes(backup.stick.freeBytes, locale),
+    },
+    { key: "backupCopies", value: String(backup.copies) },
+    { key: "backupNewestGood", value: formatDateTime(backup.newestGoodAt) },
+    { key: "backupLastAt", value: formatDateTime(last?.at ?? null) },
+    {
+      key: "backupLastResult",
+      value: last === null ? t("box.status.none") : backupResultText(last),
+    },
+    {
+      key: "backupLastSize",
+      value:
+        last === null || last.sizeBytes === null
+          ? t("box.status.none")
+          : formatBytes(last.sizeBytes, locale),
+    },
+    { key: "backupNextCheck", value: formatDateTime(backup.nextCheckAt) },
+  ];
+  const takeover = status.takeover;
+  if (takeover !== undefined) {
+    rows.push(
+      { key: "takeoverAt", value: formatDateTime(takeover.at) },
+      { key: "takeoverBackupAt", value: formatDateTime(takeover.backupAt) },
+      { key: "takeoverPrevious", value: takeover.previousHubId },
+      { key: "takeoverAnnounced", value: yesNo(takeover.announced) },
+      { key: "takeoverOldBoxSeen", value: formatDateTime(takeover.oldBoxSeenAt) },
+    );
+  }
+  return block("backup", backup.at ?? status.at, rows);
+}
+
+// How a run ended, with its reason when it made a copy: "Copy written (weekly)".
+export function backupResultText(outcome: BackupOutcome): string {
+  const result = t(`box.backups.result.${outcome.result}`);
+  const parts = [
+    outcome.reason === null
+      ? result
+      : t("box.backups.resultWithReason", {
+          result,
+          reason: t(`box.backups.reason.${outcome.reason}`),
+        }),
+  ];
+  if (outcome.message !== null && outcome.message !== "") {
+    parts.push(outcome.message);
+  }
+  return parts.join(" · ");
+}
+
 function radioBlock(status: BoxStatus): StatusBlock {
   const radio = status.radio;
   if (radio === undefined) {
@@ -422,7 +514,7 @@ export function peerOutcomeText(peer: Peer): string {
   return t("box.peers.failed", { error: peer.lastAttempt.error ?? "" });
 }
 
-// The eight blocks, in the page's order, from the status; every block "not fitted" from null.
+// The nine blocks, in the page's order, from the status; every block "not fitted" from null.
 export function statusBlocks(status: BoxStatus | null): StatusBlock[] {
   if (status === null) {
     return BLOCK_IDS.map(notFitted);
@@ -432,6 +524,7 @@ export function statusBlocks(status: BoxStatus | null): StatusBlock[] {
     powerBlock(status),
     timeBlock(status),
     storageBlock(status),
+    backupBlock(status),
     systemBlock(status),
     radioBlock(status),
     certificateBlock(status),
@@ -507,6 +600,37 @@ export function certChip(cert: CertBlock | undefined): {
     return { state: "warn", daysLeft: cert.daysLeft };
   }
   return { state: "fine", daysLeft: cert.daysLeft };
+}
+
+// The backup chip's rule (P5-12), on an operational box; null while there is nothing to say.
+//   oldBox       this box took over from a copy and the box it replaced has been seen since
+//   stickAbsent  the box has a stick for its backups and it is not in the port
+//   stale        the newest good copy is older than 8 days (a weekly copy is overdue), or the
+//                box has a stick, has tried, and holds no good copy at all
+// A box that was never given a stick says nothing: the card under Settings → Box does.
+export const BACKUP_STALE_DAYS = 8;
+
+export type BackupWarning = "oldBox" | "stickAbsent" | "stale";
+
+export function backupWarning(status: BoxStatus | null, nowMs: number): BackupWarning | null {
+  if (status === null) {
+    return null;
+  }
+  if (status.takeover !== undefined && status.takeover.oldBoxSeenAt !== null) {
+    return "oldBox";
+  }
+  const backup = status.backup;
+  if (backup === undefined || !backup.stick.known) {
+    return null;
+  }
+  if (!backup.stick.present) {
+    return "stickAbsent";
+  }
+  if (backup.newestGoodAt === null) {
+    return backup.last !== null && backup.last.result !== "ok" && !backup.running ? "stale" : null;
+  }
+  const age = nowMs - Date.parse(backup.newestGoodAt);
+  return age > BACKUP_STALE_DAYS * 86_400_000 ? "stale" : null;
 }
 
 // --- after the wizard --------------------------------------------------------------------------

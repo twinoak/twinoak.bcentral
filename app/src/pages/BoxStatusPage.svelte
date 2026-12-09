@@ -1,6 +1,7 @@
 <script lang="ts">
   // The box status page, "Boksens tilstand" (P4-10, `#/box/status`): everything the agent
-  // knows, in eight cards — network, power, time, storage, system, radio, certificate, peers
+  // knows, in nine cards — network, power, time, storage, backup (P5-12), system, radio,
+  // certificate, peers
   // — live over the `box` event, each value with its unit and each card with its time of
   // measurement; a block the agent did not report says "not fitted", never an error. Copy on
   // every card puts the block as text on the clipboard for a support message; Download status

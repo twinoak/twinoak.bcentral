@@ -42,7 +42,7 @@ EXPECTED_CODENAME=trixie
 EXPECTED_KERNEL='6\.18\.'
 # `uname -r` on a Pi 5 and on the Pi 4 line: Raspberry Pi's two arm64 kernel packages.
 EXPECTED_FLAVOURS=(rpi-2712 rpi-v8)
-PRESENT=(docker-ce docker-ce-cli containerd.io docker-compose-plugin hostapd dnsmasq nftables iptables caddy chrony network-manager modemmanager lego overlayroot firmware-realtek firmware-mediatek iw wireless-regdb raspi-config raspi-firmware rpi-eeprom python3 openssl nvme-cli)
+PRESENT=(docker-ce docker-ce-cli containerd.io docker-compose-plugin hostapd dnsmasq nftables iptables caddy chrony network-manager modemmanager lego overlayroot firmware-realtek firmware-mediatek iw wireless-regdb raspi-config raspi-firmware rpi-eeprom python3 openssl nvme-cli age)
 ABSENT=(cloud-init rpi-cloud-init-mods rpi-connect-lite rpi-connect dphys-swapfile raspberrypi-net-mods rpi-usb-gadget)
 # The pins, read from the script that applies them (one place to move a pin).
 pin() {
@@ -226,7 +226,8 @@ if dpkg --compare-versions "${compose_v:-0}" ge "$COMPOSE_MIN"; then pass "docke
 echo "the box's files and units"
 for f in /etc/bcentral/image.env /var/lib/bcentral/hub-image.tar /etc/nftables.conf /etc/dnsmasq.conf /etc/bcentral/hostapd/hostapd-setup.conf /etc/rpi/swap.conf.d/bcentral.conf /etc/udev/rules.d/70-bcentral-wifi.rules /usr/lib/bcentral/agent/box-agent \
 	/usr/lib/bcentral/agent/box-update /usr/lib/bcentral/agent/box_update.py /usr/lib/bcentral/box-slot /usr/lib/bcentral/box-update-commit /usr/lib/bcentral/cosign \
-	/etc/systemd/system/box-update.service /etc/systemd/system/box-update-check.service; do
+	/etc/systemd/system/box-update.service /etc/systemd/system/box-update-check.service \
+	/usr/lib/bcentral/agent/box-backup /usr/lib/bcentral/agent/box_backup.py /etc/systemd/system/box-backup.service /etc/systemd/system/box-backup.timer /usr/bin/age /usr/bin/age-keygen; do
 	if [ -e "$MNT$f" ]; then pass "$f"; else fail "$f missing"; fi
 done
 grep_check "image.env: the version" '^BOX_IMAGE_VERSION=' "$MNT/etc/bcentral/image.env"
@@ -246,6 +247,8 @@ for u in "${ENABLED[@]}"; do
 done
 if compgen -G "$MNT/etc/systemd/system/*.wants/rpi-resize.service" > /dev/null; then fail "rpi-resize.service enabled (the box must not grow its root)"; else pass "rpi-resize.service not enabled"; fi
 if compgen -G "$MNT/etc/systemd/system/*.wants/box-cert.timer" > /dev/null; then pass "box-cert.timer enabled"; else fail "box-cert.timer not enabled"; fi
+if compgen -G "$MNT/etc/systemd/system/*.wants/box-backup.timer" > /dev/null; then pass "box-backup.timer enabled"; else fail "box-backup.timer not enabled"; fi
+if compgen -G "$MNT/etc/systemd/system/*.wants/box-backup.service" > /dev/null; then fail "box-backup.service is enabled (the timer and the agent start it)"; else pass "box-backup.service not enabled (the timer and the agent start it)"; fi
 for u in hostapd sshswitch userconfig; do
 	if [ -L "$MNT/etc/systemd/system/$u.service" ] && [ "$(readlink "$MNT/etc/systemd/system/$u.service")" = /dev/null ]; then pass "$u.service masked"; else fail "$u.service not masked"; fi
 done

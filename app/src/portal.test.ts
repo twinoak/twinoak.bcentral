@@ -1,5 +1,5 @@
 // The box portal's screens on the design language (P4-10): the wizard, Settings → Box, the box
-// status page, the label page and their components lay out and nothing else, every control is on
+// status page, the cards page and their components lay out and nothing else, every control is on
 // the components, the wizard's five steps are one card with the step chips and the machine in
 // lib/wizard.svelte.ts, the status page draws its blocks from lib/boxStatus.ts and its sparkline
 // in the sheet's class, the label is a `.doc` in the A6 class with a blank per unknown secret, the
@@ -17,10 +17,11 @@ const FILES = [
   "pages/PortalPage.svelte",
   "pages/BoxPage.svelte",
   "pages/BoxStatusPage.svelte",
-  "pages/PrintLabelPage.svelte",
+  "pages/PrintCardsPage.svelte",
   "components/DevicesCard.svelte",
   "components/ApplyProgress.svelte",
-  "components/KitLabel.svelte",
+  "components/PrintedCard.svelte",
+  "components/BackupsCard.svelte",
 ];
 
 function read(file: string): string {
@@ -84,7 +85,14 @@ describe("the box portal's screens (P4-10)", () => {
     expect(page).toContain("data-first-device");
     expect(page).not.toContain("data-enrol-skipped");
     expect(page).toContain("data-done-cert={certState}");
-    expect(page).toContain("setKitLabel(wizard.label())");
+    expect(page).toContain("setCards(wizard.cards())");
+    // P5-12: the backup key beside the passwords, and the second way out of the first screen.
+    expect(page).toContain('data-secret="backupKey"');
+    expect(page).toContain("onclick={() => void takeover.open()}");
+    expect(page).toContain('{:else if step === "takeover"}');
+    expect(page).toContain("await takeover.submit(backupKeyText)");
+    expect(page).toContain('backupKeyText = "";');
+    expect(page).toContain("data-takeover-error={takeoverError.code}");
     expect(page).toContain("data-wifi-scan");
     // The welcome step: the password field opens with the button (the public presence poll).
     expect(page).toContain("disabled={!wizard.canLogin()}");
@@ -99,7 +107,17 @@ describe("the box portal's screens (P4-10)", () => {
     );
     expect(machine).toContain("presence = await deps.box.presence()");
     expect(machine).not.toMatch(/enrolAsSetup|enrolSkipped|canEnrol|deviceName/);
-    expect(machine).toContain("deps.box.putConfig(toBoxConfig(drafts))");
+    expect(machine).toContain(
+      "deps.box.putConfig({ ...toBoxConfig(drafts), backups: { recipient: key.recipient } })",
+    );
+    // The key crosses the setup wifi encrypted to the box's one-time recipient, never as typed.
+    expect(machine).toContain(
+      "const encrypted = await backupKeys.encrypt(identity, takeoverOffer.recipient);",
+    );
+    expect(machine).toContain(
+      "deps.box.takeOver(takeoverCopy.id, takeoverCopy.boxName, encrypted)",
+    );
+    expect(machine).not.toMatch(/takeOver\([^)]*identity/);
     expect(machine).toContain("deps.box.apply()");
     expect(machine).toContain("deps.box.pair(pairing.url, pairing.code)");
     expect(machine).not.toMatch(/new Promise|Promise\.all/);
@@ -109,7 +127,7 @@ describe("the box portal's screens (P4-10)", () => {
     expect(progress).toContain("t(`box.apply.result.${item.result}`)");
   });
 
-  it("the status page draws the eight blocks from lib/boxStatus.ts with Copy, Download and Test internet, the sparkline in the sheet", () => {
+  it("the status page draws the nine blocks from lib/boxStatus.ts with Copy, Download and Test internet, the sparkline in the sheet", () => {
     const page = read("pages/BoxStatusPage.svelte");
     expect(page).toContain("statusBlocks(status)");
     expect(page).toContain("{#each blocks as block (block.id)}");
@@ -128,9 +146,9 @@ describe("the box portal's screens (P4-10)", () => {
     expect(css).toMatch(
       /^\.sparkline path \{[\s\S]*?stroke: currentColor;[\s\S]*?stroke-width: 2;/m,
     );
-    expect(css).toMatch(/^\.doc-label \{\s*width: 105mm;\s*min-height: 148mm;/m);
+    expect(css).toMatch(/^\.doc-a6 \{\s*width: 105mm;\s*min-height: 148mm;/m);
     expect(css.slice(css.lastIndexOf("@media print"))).toMatch(
-      /\.doc-label \{[\s\S]*?border: 1px solid var\(--ink\)/,
+      /\.doc-a6 \{[\s\S]*?border: 1px solid var\(--ink\)/,
     );
   });
 
@@ -172,19 +190,57 @@ describe("the box portal's screens (P4-10)", () => {
     expect(devices).toContain("boxPortal.listRevision()");
   });
 
-  it("the label is a .doc in the A6 class with a blank per unknown secret, printed from the wizard and from Settings → Box", () => {
-    const label = read("components/KitLabel.svelte");
-    expect(label).toContain('<article class="doc doc-label" data-kit-label>');
-    expect(label).toContain("{#each lines as line (line.key)}");
-    expect(label).toContain('<span class="label-blank" data-label-blank={line.key}');
-    expect(label).toContain("<code data-label-value={line.key}>{line.value}</code>");
-    expect(label).toContain('t("box.label.onlineWithin", { days: ONLINE_WITHIN_DAYS })');
-    const page = read("pages/PrintLabelPage.svelte");
+  it("the backups card shows the stick, the copies and the last run, and offers the three actions and a new key; no takeover on a running box (P5-12)", () => {
+    const card = read("components/BackupsCard.svelte");
+    expect(card).toContain("boxPortal.backups()");
+    expect(card).toContain("boxPortal.backUpNow()");
+    expect(card).toContain("boxPortal.setBackupStick(action)");
+    for (const hook of [
+      "data-backup-now",
+      "data-backup-use",
+      "data-backup-forget",
+      "data-backup-new-key",
+      "data-backup-stick={stick.state}",
+      "data-backup-copy={copy.id}",
+      "data-backup-last={list.last.result}",
+    ]) {
+      expect(card).toContain(hook);
+    }
+    // The box never writes to a stick it was not told to use: Use only for a new stick.
+    expect(card).toContain('{#if stick !== null && stick.state === "new"}');
+    expect(card).not.toContain("takeOver");
+    expect(card).not.toContain("takeoverOffer");
+    const page = read("pages/BoxPage.svelte");
+    expect(page).toContain("<BackupsCard");
+    // The new key's public half is saved over the configuration the box has; the private half
+    // stays on the page for the admin card.
+    expect(page).toContain("await boxPortal.putConfig({ ...config, backups });");
+    expect(page).toContain("backupKey: madeBackupKey,");
+    // An Apply of any card keeps the blocks no form edits.
+    expect(read("lib/boxConfig.ts")).toContain("...drafts.kept,");
+  });
+
+  it("each of the two cards is a .doc in the A6 class with a blank per unknown secret, printed from the wizard and from Settings → Box", () => {
+    const card = read("components/PrintedCard.svelte");
+    expect(card).toContain('<article class="doc doc-a6" data-printed-card={kind}>');
+    expect(card).toContain("{#each lines as line (line.key)}");
+    expect(card).toContain('<span class="doc-blank" data-card-blank={line.key}');
+    expect(card).toContain("<code data-card-value={line.key}>{line.value}</code>");
+    expect(card).toContain("{#each CARD_RULES[kind] as rule, index (rule)}");
+    expect(card).toContain("t(`box.cards.${kind}.${rule}`, { days: ONLINE_WITHIN_DAYS })");
+    // Dated, and the backup key as a QR code on the admin card only.
+    expect(card).toContain('t("box.cards.printedOn", { date: card.printedOn })');
+    // The admin card's QR code is the backup key, the kit card's the staff wifi.
+    expect(card).toContain('kind === "admin" ? card.backupKey : wifiQrText(card)');
+    const page = read("pages/PrintCardsPage.svelte");
     expect(page).toContain('class="toolbar controls no-print"');
     expect(page).toContain("window.print()");
-    expect(page).toContain("<KitLabel {label} />");
-    expect(read("App.svelte")).toContain('route() === "label"');
-    expect(read("App.svelte")).toContain("<PrintLabelPage />");
+    expect(page).toContain('<PrintedCard kind="kit" {card} />');
+    expect(page).toContain('<PrintedCard kind="admin" {card} />');
+    // Each card on its own sheet: one goes into the kit, the other does not.
+    expect(page).toContain("break-after: page;");
+    expect(read("App.svelte")).toContain('route() === "cards"');
+    expect(read("App.svelte")).toContain("<PrintCardsPage />");
     expect(read("App.svelte")).toContain("<BoxPage />");
     expect(read("App.svelte")).toContain("<BoxStatusPage />");
   });
@@ -226,7 +282,7 @@ describe("the box portal's screens (P4-10)", () => {
     expect(da["box.status.notFitted"]).toBe("ikke monteret");
     expect(da["box.wizard.apply"]).toBe("Anvend");
     expect(en["box.status.notFitted"]).toBe("not fitted");
-    expect(en["box.label.onlineWithin"]).toContain("{days} days");
+    expect(en["box.cards.kit.onlineWithin"]).toContain("{days} days");
     expect(en["portal.pending"]).toBeUndefined();
     // P4-18: the wizard enrols nobody, the button is watched live, the certificate renews now.
     expect(en["box.wizard.done.enrolSkipped"]).toBeUndefined();

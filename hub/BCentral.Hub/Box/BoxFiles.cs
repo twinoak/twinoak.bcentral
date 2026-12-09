@@ -37,6 +37,19 @@ public sealed class BoxFiles
     public string UpdateInstallFlag => Path.Combine(Directory, "update-install.flag");
     public string UpdateInstallResult => Path.Combine(Directory, "update-install-result.json");
     public string UpdateCheckFlag => Path.Combine(Directory, "update-check.flag");
+    // Backups to the USB stick (P5-12). The agent publishes the stick and its copies (the
+    // contract's BoxBackups); "back up now" is a flag the agent takes without answering; a stick
+    // request ({requestId, action}) and a takeover ({requestId, copy, encryptedKey}) are answered
+    // ({requestId, accepted, code, reason}); the takeover offer — the copies on the stick and the
+    // agent's one-time recipient — is asked for with a request id and answered with it.
+    public string Backups => Path.Combine(Directory, "backups.json");
+    public string BackupNowFlag => Path.Combine(Directory, "backup-now.flag");
+    public string BackupStickFlag => Path.Combine(Directory, "backup-stick.flag");
+    public string BackupStickResult => Path.Combine(Directory, "backup-stick-result.json");
+    public string TakeoverOfferFlag => Path.Combine(Directory, "takeover-offer.flag");
+    public string TakeoverOffer => Path.Combine(Directory, "takeover-offer.json");
+    public string TakeoverFlag => Path.Combine(Directory, "takeover.flag");
+    public string TakeoverResult => Path.Combine(Directory, "takeover-result.json");
 
     // The file as a JSON object, or null when it is missing or not an object (the agent's file
     // may be mid-rename only in theory; a torn read is treated as absent and read again later).

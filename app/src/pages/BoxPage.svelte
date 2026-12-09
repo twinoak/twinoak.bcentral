@@ -42,8 +42,9 @@
     resetAllowed,
   } from "../lib/boxGuards.svelte.ts";
   import { certChip, formatAt, peerOutcomeText } from "../lib/boxStatus.ts";
+  import { generateBackupKey } from "../lib/backupKey.ts";
   import { generateSecret } from "../lib/generate.ts";
-  import { setKitLabel } from "../lib/kitLabel.svelte.ts";
+  import { cardDate, setCards } from "../lib/cards.svelte.ts";
   import { hashFor } from "../lib/router.svelte.ts";
   import { showToast } from "../lib/toast.svelte.ts";
   import type { ApplyPhase } from "../lib/wizard.svelte.ts";
@@ -51,6 +52,7 @@
   import type { ApplyResult, HubVersion, Peer } from "../sync/boxTypes.ts";
   import { boxErrorText, boxPortal, isAdmin, onBox, sync } from "../sync/index.ts";
   import ApplyProgress from "../components/ApplyProgress.svelte";
+  import BackupsCard from "../components/BackupsCard.svelte";
   import BoxUpdatesCard from "../components/BoxUpdatesCard.svelte";
   import DevicesCard from "../components/DevicesCard.svelte";
   import Icon from "../components/Icon.svelte";
@@ -223,18 +225,57 @@
     }
   }
 
-  function printLabel() {
-    setKitLabel({
+  // The cards as far as this page knows them: the passwords and the backup key were shown
+  // once, in the wizard (or when a new backup key was made), and are blanks here.
+  function printCards() {
+    setCards({
       associationName: drafts.associationName,
       boxName: drafts.boxName,
       boxUrl: boxUrl(drafts.boxName, domain),
       ssid: drafts.ssid,
       passphrase: drafts.passphrase === "" ? null : drafts.passphrase,
-      setupPassword: null,
       staffPassword: null,
+      setupPassword: null,
       adminPassword: null,
+      backupKey: madeBackupKey,
+      printedOn: cardDate(Date.now()),
     });
-    location.hash = hashFor("label");
+    location.hash = hashFor("cards");
+  }
+
+  // A new backup key (P5-12), for a box set up before the key existed or one whose admin card
+  // is lost: made in this browser, its public half saved and applied — the configuration as
+  // the box has it, not as the cards on this page are typed — and its private half kept on
+  // this page only, for the admin card, until the page is left. Copies written before it stay
+  // readable with the old card alone.
+  let madeBackupKey: string | null = $state(null);
+  let keyBusy = $state(false);
+  let keyError: string | null = $state(null);
+
+  async function newBackupKey() {
+    if (keyBusy || busy) {
+      return;
+    }
+    keyBusy = true;
+    keyError = null;
+    try {
+      const config = await boxPortal.getConfig();
+      if (config === null) {
+        keyError = t("box.backups.noConfig");
+        return;
+      }
+      const key = await generateBackupKey();
+      const backups = { ...config.backups, recipient: key.recipient };
+      await boxPortal.putConfig({ ...config, backups });
+      await boxPortal.apply();
+      drafts.kept = { ...drafts.kept, backups };
+      madeBackupKey = key.identity;
+      showToast(t("box.backups.keySaved"));
+    } catch (failure) {
+      keyError = boxErrorText(failure);
+    } finally {
+      keyBusy = false;
+    }
   }
 
   async function pair() {
@@ -385,13 +426,13 @@
         >
         <a
           class="btn"
-          href={hashFor("label")}
+          href={hashFor("cards")}
           onclick={(event) => {
             event.preventDefault();
-            printLabel();
+            printCards();
           }}
         >
-          <Icon name="print" />{t("box.wizard.printLabel")}
+          <Icon name="print" />{t("box.wizard.printCards")}
         </a>
       </div>
       <dl class="dl">
@@ -902,6 +943,15 @@
 
     <!-- The box's own updates (P5-11) -->
     <BoxUpdatesCard />
+
+    <!-- Backups to the USB stick (P5-12) -->
+    <BackupsCard
+      madeKey={madeBackupKey}
+      {keyBusy}
+      {keyError}
+      onnewkey={() => void newBackupKey()}
+      onprint={printCards}
+    />
 
     <!-- Reboot and factory reset -->
     <section class="card section" aria-labelledby="box-power-heading" data-box-actions>

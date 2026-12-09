@@ -20,13 +20,16 @@ import type { DisconnectReason, RadioConnection } from "../sync/radioTypes.ts";
 import type { HubRole } from "../sync/hubs.ts";
 import type { SyncPhase, SyncStats } from "../sync/syncClient.svelte.ts";
 import type { ClockTrust } from "../store/types.ts";
-import type { CertChipState, UplinkChip } from "./boxStatus.ts";
+import type { BackupWarning, CertChipState, UplinkChip } from "./boxStatus.ts";
 import type { IconName } from "./icons.ts";
 
 // The box's two chips (P4-10) sit after the radio: uplink (ok / warn / off) and the
 // certificate warning, which folds into the clock-like pattern — hidden while fine, warn
 // under 14 days, danger expired or absent.
-export type ChipId = "sync" | "radio" | "uplink" | "cert" | "clock" | "storage" | "update";
+// The backup chip (P5-12) is hidden while fine too: warn when the box's stick is not in the port
+// or its newest good copy is older than 8 days, danger when a box that was replaced is back.
+export type ChipId =
+  "sync" | "radio" | "uplink" | "cert" | "backup" | "clock" | "storage" | "update";
 export type ChipTint = "neutral" | "ok" | "warn" | "danger";
 
 export interface Text {
@@ -118,6 +121,8 @@ export interface BoxInput {
   uplink: UplinkChip | null;
   // The certificate's state; null before the status has been read once.
   cert: { state: CertChipState; daysLeft: number | null } | null;
+  // What the backups have to say (lib/boxStatus.ts backupWarning); null or absent: nothing.
+  backup?: BackupWarning | null;
 }
 
 export interface ChipInputs {
@@ -466,6 +471,23 @@ export function certChipModel(box: BoxInput): ChipModel {
   };
 }
 
+// The backup chip (P5-12), on a box: hidden while there is nothing to say; the action opens the
+// box status page, whose backup block has the numbers.
+export function backupChipModel(box: BoxInput): ChipModel {
+  const warning = box.onBox ? (box.backup ?? null) : null;
+  return {
+    id: "backup",
+    visible: warning !== null,
+    tint: warning === "oldBox" ? "danger" : warning === null ? "neutral" : "warn",
+    icon: "warning",
+    label: text(warning === null ? "box.backups.title" : `chip.backup.${warning}`),
+    detail: null,
+    title: text("box.backups.title"),
+    sentences: warning === null ? [] : [text(`popover.backup.${warning}`)],
+    action: OPEN_BOX_STATUS,
+  };
+}
+
 // The clock chip: a warning until the clock is trusted; grey with a check once the operator has
 // confirmed it; green once it has been taken from the hub (P4-15: the box's chrony has a
 // synchronised source), with nothing for the operator to do.
@@ -541,6 +563,7 @@ export function statusChips(inputs: ChipInputs): ChipModel[] {
     radioChip(inputs.radio),
     uplinkChipModel(inputs.box),
     certChipModel(inputs.box),
+    backupChipModel(inputs.box),
     clockChip(inputs.clock),
     storageChip(inputs.storage),
     updateChip(inputs.update),

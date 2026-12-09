@@ -90,6 +90,7 @@ public static class PeerRoutes
             .Operation("removePeer", [(204, null), (401, "Error"), (403, "Error"), (404, "Error")]);
         app.MapPost("/peers/{peerId}/sync-now", SyncNow)
             .Operation("syncPeerNow", [(202, "Peer"), (401, "Error"), (403, "Error"), (404, "Error"), (409, "Error")]);
+        Succession.Map(app);
     }
 
     private static IResult List(HttpContext context, SqliteStore store)

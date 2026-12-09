@@ -918,7 +918,7 @@ async function captureSize(browser, base, data, width, height) {
 // Playwright's request routing: first a box in setup mode — the wizard's five steps as the
 // operator walks them (the setup password, the association, the generated passphrase, the
 // uplink picked from the agent's scan, the passwords), the apply and the done screen with the
-// certificate issued, and the kit label — then an operational box as an admin device:
+// certificate issued, and the two cards (P5-12) — then an operational box as an admin device:
 // Settings → Box and the box status page with the agent's full golden status.json
 // (box/agent/golden, every block populated), the uplink chip in the bar.
 
@@ -1251,7 +1251,7 @@ async function captureBox(browser, base, width, height) {
   await shot("wizard-welcome");
   await page.getByRole("button", { name: da["box.wizard.welcome.login"] }).click();
   await page.locator('[data-presence="open"]').waitFor();
-  await page.getByRole("button", { name: da["box.wizard.next"] }).click();
+  await page.locator("[data-wizard-new]").click();
 
   // 2. Association.
   await page.locator('[data-wizard-step="association"]').waitFor();
@@ -1283,13 +1283,13 @@ async function captureBox(browser, base, width, height) {
     await shot("wizard-passwords-full", { fullPage: true });
   }
 
-  // The kit label from the passwords step, then back.
-  await page.getByRole("button", { name: da["box.wizard.printLabel"] }).first().click();
-  await page.locator("[data-kit-label]").waitFor();
-  await shot("label");
+  // The two cards from the passwords step, then back.
+  await page.getByRole("button", { name: da["box.wizard.printCards"] }).first().click();
+  await page.locator('[data-printed-card="admin"]').waitFor();
+  await shot("cards");
   if (width === 1280) {
     await page.emulateMedia({ media: "print" });
-    await pdf("label");
+    await pdf("cards");
     await page.emulateMedia({ media: "screen" });
   }
   await page.goBack();

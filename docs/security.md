@@ -35,16 +35,17 @@ box itself as a device on a network.
 ## Two passwords, two roles
 
 - **Staff password**: use the system — journal, radio, points. One per association, generated
-  (not chosen), shown once, printed on the kit label, changeable from the portal (which logs
+  (not chosen), shown once, printed on the **kit card** (P5-12: the card that stays in the kit), changeable from the portal (which logs
   everyone out).
 - **Admin password**: the portal — box configuration, revocation, password changes, peers,
-  factory reset. Held by the people who run the box, not by every operator. Also generated.
+  factory reset. Held by the people who run the box, not by every operator. Also generated,
+  and printed on the **admin card**, which is kept in a sealed envelope and never in the kit.
   Letting a new person in needs no admin: any staff device can vouch with a code. The admin
   password is also how the **first** device comes in — the setup wizard runs on
   `http://192.168.4.1`, where a browser has no key store (`SubtleCrypto` needs a secure
   context), so the wizard enrols nobody; the first browser to open `https://<name>` uses
   "Enrol this device" with the admin password — and the way back in when every enrolled
-  device is gone, so the chain can always be restarted from the kit label.
+  device is gone, so the chain can always be restarted from the admin card.
 
 Both passwords work on every hub of the association because their hashes, never the passwords,
 travel between the hubs: the box pushes them with `POST /sync/passwords` (hub role only, the
@@ -150,6 +151,40 @@ operation is open. A new version runs on trial and is kept only when the hub, th
 store is backed up right before the reboot, and a hub refuses a store newer than it knows
 without changing it.
 
+**Backups to a USB stick (P5-12).** The box keeps copies of its data on a stick in its black
+USB port: the store, the signed journal export, and everything else a spare box needs to take
+over — `box.json`, `box.env` (the wifi passphrases, the DNS token), the certificate with its
+private key, the lego account, the SSH keys; the hub's signing key is in the store. That is
+every secret the box has, so every file but the manifest is encrypted with `age` to the
+association's **backup key**. The key pair is made in the admin's browser (the setup wizard, or
+Settings → Box → Backups); the box gets the public half and can write copies it cannot read;
+the private half is shown once and printed on the **admin card**, as text and as a QR code. The
+admin card is kept in a sealed envelope by the people who run the box and never in the kit: the
+kit holds the stick, and the card opens it. The **kit card** carries nothing that reaches the
+portal or a backup. The box writes only to a stick an admin told it to use, mounts it
+`nodev,nosuid,noexec` for the length of one run, and reads every copy back before marking it
+done.
+
+A **takeover** — a spare box becoming the association's box from a copy — is offered only in
+setup mode and only with the presence button: it replaces the journal, so it is a reset, not a
+menu item. The proof is presence plus the backup key. The agent checks everything before it
+writes anything (every hash, every decryption, the store's integrity, the hub's own word that
+it can open the store) and restores only the paths on its list. The spare then **rotates the
+hub's identity**: a new `hubId` and key, the old one revoked on the spare at once and on the
+internet hub at the first round, proved once with the old key (`contract/sync-protocol.md`,
+"Succession"). The dead box cannot come back as itself where the internet hub is concerned; at
+the table it would still be a second box with the same wifi and certificate until it is
+factory-reset, which the kit card says.
+
+The setup wifi is plain HTTP behind a passphrase that is printed and documented, so the backup
+key does not cross it in the clear: the browser encrypts it with `age` (typage, which needs no
+`SubtleCrypto`) to a one-time recipient the agent mints for that takeover; the agent decrypts
+it, uses it and forgets both, and the hub in between sees and logs ciphertext only. **The
+remaining risk**: an *active* attacker on the setup wifi during the minutes of a takeover, who
+also holds the box (the button), can show the browser a recipient of their own and read the
+key. Whoever is in that position has the stick too. If a takeover happened where that is
+thinkable, make a new backup key afterwards and print the admin card again.
+
 ## On the internet hub
 
 Caddy with automatic TLS (HTTP-01 for its own name) and HSTS; the hub behind it on localhost
@@ -172,7 +207,9 @@ register update (`updatedAt`, last wins) while the journal lines that mention it
 the id; operations are closed, not deleted, and the retention of closed operations and of the
 audit rows is the association's written rule, not a default in the code. An export contains
 all of it, signed but not encrypted — it is handled like the paper journal it replaces, and
-the staff guide says so; the internet hub's backups are encrypted.
+the staff guide says so; the internet hub's backups are encrypted, and so are the box's
+copies on its USB stick (P5-12, "On the box"): a lost stick holds nothing readable but the
+manifests — the box's name, the times of the copies and how many entries each holds.
 
 ## The laptop taken home
 

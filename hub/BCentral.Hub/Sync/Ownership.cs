@@ -29,6 +29,9 @@ public sealed class Ownership : IDisposable
     private readonly DateTimeOffset? previousKeysJudgedAt;
     private readonly Dictionary<string, JsonObject> devices;
     private readonly Dictionary<string, DeviceKeyRing> rings = new(StringComparer.Ordinal);
+    // The hubs a spare box took over from (P5-12): revoked, and their entries still accepted
+    // from a hub session — see Judge.
+    private readonly HashSet<string> succeeded;
 
     // `now` is this hub's clock: what a previous key's validUntil is held against when the
     // session is a client's.
@@ -38,6 +41,7 @@ public sealed class Ownership : IDisposable
         this.requireSignatures = requireSignatures;
         previousKeysJudgedAt = session.IsHub ? null : now;
         this.devices = devices.ToDictionary(d => Fields.RequireString(d.Device, "deviceId"), d => d.Device, StringComparer.Ordinal);
+        succeeded = Devices.Succeeded(this.devices.Values);
     }
 
     public string? Judge(JsonObject entry)
@@ -56,7 +60,13 @@ public sealed class Ownership : IDisposable
         {
             return RejectReasons.NotYourDevice;
         }
-        if (Devices.IsRevoked(device))
+        // A hub that was taken over (P5-12) is revoked so that it can never log in or write
+        // again — but what it signed while it was the box is the journal: the copy the spare was
+        // restored from may hold entries the internet hub never got, and the internet hub may
+        // hold entries written after the copy. Those travel in a hub's round (never from a
+        // client, and never from the dead box itself: its login is refused), signature checked
+        // above.
+        if (Devices.IsRevoked(device) && !(session.IsHub && succeeded.Contains(deviceId)))
         {
             return RejectReasons.DeviceRevoked;
         }

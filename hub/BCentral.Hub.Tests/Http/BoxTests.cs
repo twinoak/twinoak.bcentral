@@ -44,7 +44,7 @@ public sealed class BoxTests
         }));
     }
 
-    // The wizard's session on a box in setup mode: the button, then the kit label's password.
+    // The wizard's session on a box in setup mode: the button, then the admin card's setup password.
     private static async Task<HubClient> SetupSession(HubFixture box)
     {
         WritePresence(box, open: true);
