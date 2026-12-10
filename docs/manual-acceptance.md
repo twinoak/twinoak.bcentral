@@ -273,6 +273,10 @@ The phone is paired with a second MeshCore radio. Use an operation that is **not
 - [ ] [P4-06] Take an enrolled laptop off the box's wifi and onto the internet.
       Record: seconds until it says "via internet hub", and that it asked only for the staff password.
 - [ ] [P4-06] Write a note at home. Record: seconds until it is on the box.
+- [ ] [P5-27] Two tablets, no operation open: take one off the box's wifi, create an operation of
+      the same name on each, bring the second back. Record: seconds until both show the line
+      "2 indsatser er åbne" with both times, which one the board shows (the one created first),
+      and that the line is gone on both when one is closed.
 
 ## 10. The projector
 

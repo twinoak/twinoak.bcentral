@@ -17,6 +17,7 @@ import {
   openPoints,
 } from "../store/journalView.ts";
 import { isHandoverNote } from "../store/handover.ts";
+import { compareOpenOperations, type OpenOperation } from "../store/incidents.ts";
 import type { Incident, JournalEntry } from "../store/types.ts";
 import type { SyncPhase } from "../sync/syncClient.svelte.ts";
 
@@ -48,15 +49,13 @@ export function boardSizeFrom(hash: string, search: string): BoardSize {
 
 // Which incident the board shows: the open operation, whatever this browser has selected
 // (P5-03: nobody switches incidents on a wall). One incident is open per hub at a time
-// (journal.schema.json); should two be open while hubs catch up, the newest; none when none is.
-export function pickBoardIncident(
-  incidents: readonly Incident[],
-  openIds: ReadonlySet<string>,
-): Incident | null {
-  const open = incidents
-    .filter((incident) => openIds.has(incident.id))
-    .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
-  return open[0] ?? null;
+// (journal.schema.json); should a merged journal hold more, the one that has been open the
+// longest, equal times by the lower id (P5-27, store/incidents.ts — the rule the switcher and
+// the hub's inbox pick by too, so the wall, the table and the radio's records stay with one
+// operation when a second arrives); none when none is. `open` is every open operation with the
+// time it has been open since, in any order.
+export function pickBoardIncident(open: readonly OpenOperation[]): Incident | null {
+  return [...open].sort(compareOpenOperations)[0]?.incident ?? null;
 }
 
 // --- the points -----------------------------------------------------------------------------

@@ -8,6 +8,11 @@
 // The hub is `short` (docker-compose.e2e.yml): an association of its own, so the story neither
 // meets nor leaves anything in the walkthrough's journal; the engines write into one operation,
 // opened by whichever spec gets there first and left open (support.ts, `openSharedIncident`).
+// One shared operation, and it stays that way (P5-27): one operation is open at a time, so three
+// engines on one hub cannot each have their own — an engine that made its own beside another's
+// would make a second open operation, every screen would say so in a warning line, and the board
+// would show the one open the longest, not this engine's. That story is told on purpose in
+// open-operations.spec.ts, which runs before this one and leaves no operation open.
 // Over HTTPS, because WebKit keeps the session cookie from nothing else. Its vouching codes
 // live 20 s; the story needs one, typed at once.
 //

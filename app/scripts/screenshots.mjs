@@ -24,7 +24,8 @@
 // list of what the hub refused and the notice that the page must be reloaded to reach the
 // internet hub, both against the mocked box hub, and (P4-13) the board at
 // 1920 × 1080 at both of its sizes against the mocked box hub, so the stream is live, the radio
-// connected and the clock the box's. No hub serves the preview, so
+// connected and the clock the box's, and (P5-27) the switcher and the board at 1280 × 720 while
+// the journal holds two open operations of one name. No hub serves the preview, so
 // every other capture shows the app as an enrolled device with the box away: "Not connected to the
 // box" in the bar, the MeshCore tab disabled with its reason, records working on the cache. The files
 // go to docs/screens/ (P5-07; tasks/phase-2/reports/screens/ before) and are
@@ -253,6 +254,18 @@ function seedEnvelope() {
     { prefix: "ØVELSE " },
   );
   inbound(drill.id, idBefore, "Lise", drillAt("10:12:00"), "Er ved nr 2, alt roligt");
+  // The drill was closed that morning (P5-27): one operation is open at a time, and a seed with
+  // the drill still open would be a journal with two open operations — every screen would say
+  // so, and the board would show the drill, open the longest.
+  add({
+    id: idBefore(),
+    incidentId: drill.id,
+    timestamp: drillAt("10:30:00"),
+    type: "status_change",
+    refersTo: drill.id,
+    newStatus: "closed",
+    text: "Øvelsen er slut",
+  });
 
   // The walkthrough's own entries, re-numbered after the drill's; the incident's closing left
   // out (the closing of its point stays: the point is closed).
@@ -413,6 +426,18 @@ function seedEnvelope() {
     pointIds: [openPoint.id],
   });
 
+  // A second open operation of the same name (P5-27): made at 19:20 on a tablet that was away
+  // from the box, and merged in when it came back. Seeded after every other capture, so only
+  // the two captures that are about it show two open operations.
+  const secondOpen = {
+    ...real,
+    id: "01JB8ZK3QX9V2M4N6P8R0T4001",
+    createdAt: at("19:20:00"),
+    updatedAt: at("19:20:00"),
+    createdOnDevice: "01JB8ZK3QX9V2M4N6P8R0T4000",
+    createdBy: "Anne",
+  };
+
   return {
     envelope: {
       format: "bcentral-journal",
@@ -422,6 +447,15 @@ function seedEnvelope() {
       incidents: [drill, real],
       register,
       entries,
+    },
+    secondOpen: {
+      format: "bcentral-journal",
+      version: 1,
+      deviceId: device,
+      exportedAt: NOW,
+      incidents: [secondOpen],
+      register: [],
+      entries: [],
     },
     realId: real.id,
     drillId: drill.id,
@@ -512,16 +546,22 @@ async function run() {
     }
   }
 
-  const { envelope, realId, drillId, phoneCallId } = seedEnvelope();
+  const { envelope, secondOpen, realId, drillId, phoneCallId } = seedEnvelope();
   const browser = await launch();
   console.log(`browser ${browser.version()}`);
 
   try {
     for (const [width, height] of SIZES) {
-      await captureSize(browser, base, { envelope, realId, drillId, phoneCallId }, width, height);
+      await captureSize(
+        browser,
+        base,
+        { envelope, secondOpen, realId, drillId, phoneCallId },
+        width,
+        height,
+      );
       await captureBox(browser, base, width, height, { envelope, realId });
     }
-    await captureBoard(browser, base, { envelope, realId });
+    await captureBoard(browser, base, { envelope, secondOpen, realId });
   } finally {
     await browser.close();
     await server.close();
@@ -910,6 +950,24 @@ async function captureSize(browser, base, data, width, height) {
   await shot("journal-largest");
   await reloadWith({ patch: { fontSize: "normal", highContrast: true } }, ".rows-box .rows > li");
   await shot("journal-contrast");
+
+  // More than one open operation (P5-27): a second one of the same name, made on a tablet that
+  // was apart, is in the journal. The journal page says so in one line, and the switcher lists
+  // both under "Åben" — the one open the longest first, each with its time — with the same
+  // line and, under it, the sentence naming the open operation where Create was.
+  await reloadWith({ patch: { highContrast: false } }, ".rows-box .rows > li");
+  await page.evaluate((envelope) => window.__bcentral.seed(envelope), data.secondOpen);
+  await page.reload();
+  await page.locator(".rows-box .rows > li").first().waitFor();
+  await confirmClock();
+  await page.locator("main [data-several-open]").waitFor();
+  await page.locator("[data-incident-state] button.chip").click();
+  await page.locator("[data-incident-state] .popover [data-several-open]").waitFor();
+  await page.locator('#incident-select [data-incident-group="open"] option').nth(1).waitFor({
+    state: "attached",
+  });
+  await page.locator("[data-incident-state] .popover [data-one-open]").waitFor();
+  await shot("switcher-two-open");
 
   await context.close();
 }
@@ -1820,9 +1878,9 @@ async function captureBoard(browser, base, data) {
   page.on("pageerror", (error) => pageErrors.push(`${size}: ${error.message}`));
   await page.clock.setFixedTime(new Date(NOW));
   await mockBoxHub(page, origin, operational);
-  const shot = async (name) => {
+  const shot = async (name, at = size) => {
     await page.evaluate(() => document.fonts.ready);
-    const file = join(outDir, `${name}-${size}.png`);
+    const file = join(outDir, `${name}-${at}.png`);
     await page.screenshot({ path: file, animations: "disabled", caret: "hide" });
     written.push(file);
     console.log(file);
@@ -1847,6 +1905,21 @@ async function captureBoard(browser, base, data) {
   await page.goto(`${base}?seed${BOARD_XL}`);
   await page.locator('[data-board][data-size="xl"]').waitFor();
   await shot("board-xl");
+
+  // More than one open operation (P5-27), on a 1280 × 720 projector: the board shows the one
+  // open the longest and names them all in one line, cut to the width.
+  await page.evaluate((envelope) => window.__bcentral.seed(envelope), data.secondOpen);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  // A change of the hash alone keeps the page, and the seed hook is no sync: load it afresh.
+  await page.goto(`${base}?seed${BOARD}`);
+  await page.reload();
+  await page.locator('[data-board][data-size="l"]').waitFor();
+  await page.locator('[data-board][data-freshness="live"]').waitFor();
+  await page.locator('[data-board-clock="hub"]').waitFor();
+  await page.locator(`[data-board-incident="${data.realId}"]`).waitFor();
+  await page.locator("[data-board] [data-several-open]").waitFor();
+  await page.locator("[data-board-latest] > li").first().waitFor();
+  await shot("board-two-open", "1280x720");
   await context.close();
 }
 

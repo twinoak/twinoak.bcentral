@@ -1,0 +1,437 @@
+{
+  "description": "P5-27 (docs/open-questions.md 4.39): which operation is \"the\" open one when a journal holds more than one. Each case is a journal, the open operations in the order of the rule with the time each has been open since, and the one to pick (null when none is open). The rule is sync-protocol.md's, \"More than one open operation\": an open operation has been open since its latest `reopened` status change, or since its own createdAt when it was never closed; the open operation is the one open the longest, equal times (as instants) decided by the lower id. The hub (Derive/OpenOperations.cs) and the app (store/incidents.ts) both read this file. Unsigned, like examples/walkthrough.json.",
+  "cases": [
+    {
+      "name": "none open",
+      "why": "The only operation was closed: nothing is open, and there is no open operation.",
+      "journal": {
+        "format": "bcentral-journal",
+        "version": 1,
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T6001",
+        "exportedAt": "2026-10-28T21:00:00Z",
+        "incidents": [
+          {
+            "id": "01JB8ZK3QX9V2M4N6P8R0T6A0A",
+            "name": "Strømsvigt",
+            "createdAt": "2026-10-28T18:00:00Z",
+            "clockTrust": "ntp",
+            "createdOnDevice": "01JB8ZK3QX9V2M4N6P8R0T6001",
+            "updatedAt": "2026-10-28T18:00:00Z",
+            "createdBy": "Thomas"
+          }
+        ],
+        "register": [],
+        "entries": [
+          {
+            "id": "01JB8ZK3QX9V2M4N6P8R0T7001",
+            "incidentId": "01JB8ZK3QX9V2M4N6P8R0T6A0A",
+            "deviceId": "01JB8ZK3QX9V2M4N6P8R0T6001",
+            "deviceSeq": 1,
+            "timestamp": "2026-10-28T19:00:00Z",
+            "clockTrust": "ntp",
+            "operator": "Thomas",
+            "type": "status_change",
+            "refersTo": "01JB8ZK3QX9V2M4N6P8R0T6A0A",
+            "newStatus": "closed"
+          }
+        ]
+      },
+      "open": [],
+      "pick": null
+    },
+    {
+      "name": "one open",
+      "why": "One operation was never closed, the other was: the first is the open one, since its creation.",
+      "journal": {
+        "format": "bcentral-journal",
+        "version": 1,
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T6001",
+        "exportedAt": "2026-10-28T21:00:00Z",
+        "incidents": [
+          {
+            "id": "01JB8ZK3QX9V2M4N6P8R0T6A0A",
+            "name": "Strømsvigt",
+            "createdAt": "2026-10-28T18:00:00Z",
+            "clockTrust": "ntp",
+            "createdOnDevice": "01JB8ZK3QX9V2M4N6P8R0T6001",
+            "updatedAt": "2026-10-28T18:00:00Z",
+            "createdBy": "Thomas"
+          },
+          {
+            "id": "01JB8ZK3QX9V2M4N6P8R0T6A0B",
+            "name": "Øvelse i september",
+            "createdAt": "2026-09-12T09:00:00Z",
+            "clockTrust": "ntp",
+            "createdOnDevice": "01JB8ZK3QX9V2M4N6P8R0T6001",
+            "updatedAt": "2026-09-12T09:00:00Z",
+            "createdBy": "Thomas"
+          }
+        ],
+        "register": [],
+        "entries": [
+          {
+            "id": "01JB8ZK3QX9V2M4N6P8R0T7001",
+            "incidentId": "01JB8ZK3QX9V2M4N6P8R0T6A0B",
+            "deviceId": "01JB8ZK3QX9V2M4N6P8R0T6001",
+            "deviceSeq": 1,
+            "timestamp": "2026-09-12T12:00:00Z",
+            "clockTrust": "ntp",
+            "operator": "Thomas",
+            "type": "status_change",
+            "refersTo": "01JB8ZK3QX9V2M4N6P8R0T6A0B",
+            "newStatus": "closed"
+          }
+        ]
+      },
+      "open": [
+        {
+          "id": "01JB8ZK3QX9V2M4N6P8R0T6A0A",
+          "openSince": "2026-10-28T18:00:00Z"
+        }
+      ],
+      "pick": "01JB8ZK3QX9V2M4N6P8R0T6A0A"
+    },
+    {
+      "name": "two never closed",
+      "why": "Two devices each made an operation of the same name. The one created first has been open the longest, although its id is the higher one: the time decides before the id, and it is not the newest.",
+      "journal": {
+        "format": "bcentral-journal",
+        "version": 1,
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T6001",
+        "exportedAt": "2026-10-28T21:00:00Z",
+        "incidents": [
+          {
+            "id": "01JB8ZK3QX9V2M4N6P8R0T6A0B",
+            "name": "Strømsvigt",
+            "createdAt": "2026-10-28T18:00:00Z",
+            "clockTrust": "ntp",
+            "createdOnDevice": "01JB8ZK3QX9V2M4N6P8R0T6001",
+            "updatedAt": "2026-10-28T18:00:00Z",
+            "createdBy": "Thomas"
+          },
+          {
+            "id": "01JB8ZK3QX9V2M4N6P8R0T6A0A",
+            "name": "Strømsvigt",
+            "createdAt": "2026-10-28T18:05:00Z",
+            "clockTrust": "ntp",
+            "createdOnDevice": "01JB8ZK3QX9V2M4N6P8R0T6002",
+            "updatedAt": "2026-10-28T18:05:00Z",
+            "createdBy": "Anne"
+          }
+        ],
+        "register": [],
+        "entries": []
+      },
+      "open": [
+        {
+          "id": "01JB8ZK3QX9V2M4N6P8R0T6A0B",
+          "openSince": "2026-10-28T18:00:00Z"
+        },
+        {
+          "id": "01JB8ZK3QX9V2M4N6P8R0T6A0A",
+          "openSince": "2026-10-28T18:05:00Z"
+        }
+      ],
+      "pick": "01JB8ZK3QX9V2M4N6P8R0T6A0B"
+    },
+    {
+      "name": "one reopened after the other was created",
+      "why": "A was created first, closed, and reopened at 18:30 on a device that had not heard of B, created at 18:20. A has been open since its reopening, so B has been open the longest.",
+      "journal": {
+        "format": "bcentral-journal",
+        "version": 1,
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T6001",
+        "exportedAt": "2026-10-28T21:00:00Z",
+        "incidents": [
+          {
+            "id": "01JB8ZK3QX9V2M4N6P8R0T6A0A",
+            "name": "Strømsvigt",
+            "createdAt": "2026-10-28T18:00:00Z",
+            "clockTrust": "ntp",
+            "createdOnDevice": "01JB8ZK3QX9V2M4N6P8R0T6001",
+            "updatedAt": "2026-10-28T18:00:00Z",
+            "createdBy": "Thomas"
+          },
+          {
+            "id": "01JB8ZK3QX9V2M4N6P8R0T6A0B",
+            "name": "Træ over vejen",
+            "createdAt": "2026-10-28T18:20:00Z",
+            "clockTrust": "ntp",
+            "createdOnDevice": "01JB8ZK3QX9V2M4N6P8R0T6002",
+            "updatedAt": "2026-10-28T18:20:00Z",
+            "createdBy": "Anne"
+          }
+        ],
+        "register": [],
+        "entries": [
+          {
+            "id": "01JB8ZK3QX9V2M4N6P8R0T7001",
+            "incidentId": "01JB8ZK3QX9V2M4N6P8R0T6A0A",
+            "deviceId": "01JB8ZK3QX9V2M4N6P8R0T6001",
+            "deviceSeq": 1,
+            "timestamp": "2026-10-28T18:10:00Z",
+            "clockTrust": "ntp",
+            "operator": "Thomas",
+            "type": "status_change",
+            "refersTo": "01JB8ZK3QX9V2M4N6P8R0T6A0A",
+            "newStatus": "closed"
+          },
+          {
+            "id": "01JB8ZK3QX9V2M4N6P8R0T7002",
+            "incidentId": "01JB8ZK3QX9V2M4N6P8R0T6A0A",
+            "deviceId": "01JB8ZK3QX9V2M4N6P8R0T6001",
+            "deviceSeq": 2,
+            "timestamp": "2026-10-28T18:30:00Z",
+            "clockTrust": "ntp",
+            "operator": "Thomas",
+            "type": "status_change",
+            "refersTo": "01JB8ZK3QX9V2M4N6P8R0T6A0A",
+            "newStatus": "reopened"
+          }
+        ]
+      },
+      "open": [
+        {
+          "id": "01JB8ZK3QX9V2M4N6P8R0T6A0B",
+          "openSince": "2026-10-28T18:20:00Z"
+        },
+        {
+          "id": "01JB8ZK3QX9V2M4N6P8R0T6A0A",
+          "openSince": "2026-10-28T18:30:00Z"
+        }
+      ],
+      "pick": "01JB8ZK3QX9V2M4N6P8R0T6A0B"
+    },
+    {
+      "name": "equal times",
+      "why": "Both have been open since the same instant, one spelled with an offset: times are compared as instants, and the lower id decides. C was reopened at that same instant and comes after both by its id.",
+      "journal": {
+        "format": "bcentral-journal",
+        "version": 1,
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T6001",
+        "exportedAt": "2026-10-28T21:00:00Z",
+        "incidents": [
+          {
+            "id": "01JB8ZK3QX9V2M4N6P8R0T6A0B",
+            "name": "Strømsvigt",
+            "createdAt": "2026-10-28T18:00:00Z",
+            "clockTrust": "ntp",
+            "createdOnDevice": "01JB8ZK3QX9V2M4N6P8R0T6001",
+            "updatedAt": "2026-10-28T18:00:00Z",
+            "createdBy": "Thomas"
+          },
+          {
+            "id": "01JB8ZK3QX9V2M4N6P8R0T6A0A",
+            "name": "Strømsvigt",
+            "createdAt": "2026-10-28T20:00:00+02:00",
+            "clockTrust": "ntp",
+            "createdOnDevice": "01JB8ZK3QX9V2M4N6P8R0T6002",
+            "updatedAt": "2026-10-28T20:00:00+02:00",
+            "createdBy": "Anne"
+          },
+          {
+            "id": "01JB8ZK3QX9V2M4N6P8R0T6A0C",
+            "name": "Strømsvigt",
+            "createdAt": "2026-10-28T17:00:00Z",
+            "clockTrust": "ntp",
+            "createdOnDevice": "01JB8ZK3QX9V2M4N6P8R0T6001",
+            "updatedAt": "2026-10-28T17:00:00Z",
+            "createdBy": "Thomas"
+          }
+        ],
+        "register": [],
+        "entries": [
+          {
+            "id": "01JB8ZK3QX9V2M4N6P8R0T7001",
+            "incidentId": "01JB8ZK3QX9V2M4N6P8R0T6A0C",
+            "deviceId": "01JB8ZK3QX9V2M4N6P8R0T6001",
+            "deviceSeq": 1,
+            "timestamp": "2026-10-28T17:30:00Z",
+            "clockTrust": "ntp",
+            "operator": "Thomas",
+            "type": "status_change",
+            "refersTo": "01JB8ZK3QX9V2M4N6P8R0T6A0C",
+            "newStatus": "closed"
+          },
+          {
+            "id": "01JB8ZK3QX9V2M4N6P8R0T7002",
+            "incidentId": "01JB8ZK3QX9V2M4N6P8R0T6A0C",
+            "deviceId": "01JB8ZK3QX9V2M4N6P8R0T6001",
+            "deviceSeq": 2,
+            "timestamp": "2026-10-28T18:00:00Z",
+            "clockTrust": "ntp",
+            "operator": "Thomas",
+            "type": "status_change",
+            "refersTo": "01JB8ZK3QX9V2M4N6P8R0T6A0C",
+            "newStatus": "reopened"
+          }
+        ]
+      },
+      "open": [
+        {
+          "id": "01JB8ZK3QX9V2M4N6P8R0T6A0A",
+          "openSince": "2026-10-28T18:00:00Z"
+        },
+        {
+          "id": "01JB8ZK3QX9V2M4N6P8R0T6A0B",
+          "openSince": "2026-10-28T18:00:00Z"
+        },
+        {
+          "id": "01JB8ZK3QX9V2M4N6P8R0T6A0C",
+          "openSince": "2026-10-28T18:00:00Z"
+        }
+      ],
+      "pick": "01JB8ZK3QX9V2M4N6P8R0T6A0A"
+    },
+    {
+      "name": "three open",
+      "why": "A was reopened at 19:00; B was never closed (18:00); C was closed and reopened twice, and its latest reopening (18:55) counts; D is closed. B, then C, then A.",
+      "journal": {
+        "format": "bcentral-journal",
+        "version": 1,
+        "deviceId": "01JB8ZK3QX9V2M4N6P8R0T6001",
+        "exportedAt": "2026-10-28T21:00:00Z",
+        "incidents": [
+          {
+            "id": "01JB8ZK3QX9V2M4N6P8R0T6A0A",
+            "name": "Strømsvigt",
+            "createdAt": "2026-10-28T17:00:00Z",
+            "clockTrust": "ntp",
+            "createdOnDevice": "01JB8ZK3QX9V2M4N6P8R0T6001",
+            "updatedAt": "2026-10-28T17:00:00Z",
+            "createdBy": "Thomas"
+          },
+          {
+            "id": "01JB8ZK3QX9V2M4N6P8R0T6A0B",
+            "name": "Træ over vejen",
+            "createdAt": "2026-10-28T18:00:00Z",
+            "clockTrust": "ntp",
+            "createdOnDevice": "01JB8ZK3QX9V2M4N6P8R0T6002",
+            "updatedAt": "2026-10-28T18:00:00Z",
+            "createdBy": "Anne"
+          },
+          {
+            "id": "01JB8ZK3QX9V2M4N6P8R0T6A0C",
+            "name": "Vand i kælderen",
+            "createdAt": "2026-10-28T18:30:00Z",
+            "clockTrust": "ntp",
+            "createdOnDevice": "01JB8ZK3QX9V2M4N6P8R0T6001",
+            "updatedAt": "2026-10-28T18:30:00Z",
+            "createdBy": "Thomas"
+          },
+          {
+            "id": "01JB8ZK3QX9V2M4N6P8R0T6A0D",
+            "name": "Øvelse i september",
+            "createdAt": "2026-09-12T09:00:00Z",
+            "clockTrust": "ntp",
+            "createdOnDevice": "01JB8ZK3QX9V2M4N6P8R0T6001",
+            "updatedAt": "2026-09-12T09:00:00Z",
+            "createdBy": "Thomas"
+          }
+        ],
+        "register": [],
+        "entries": [
+          {
+            "id": "01JB8ZK3QX9V2M4N6P8R0T7001",
+            "incidentId": "01JB8ZK3QX9V2M4N6P8R0T6A0A",
+            "deviceId": "01JB8ZK3QX9V2M4N6P8R0T6001",
+            "deviceSeq": 1,
+            "timestamp": "2026-10-28T17:30:00Z",
+            "clockTrust": "ntp",
+            "operator": "Thomas",
+            "type": "status_change",
+            "refersTo": "01JB8ZK3QX9V2M4N6P8R0T6A0A",
+            "newStatus": "closed"
+          },
+          {
+            "id": "01JB8ZK3QX9V2M4N6P8R0T7002",
+            "incidentId": "01JB8ZK3QX9V2M4N6P8R0T6A0C",
+            "deviceId": "01JB8ZK3QX9V2M4N6P8R0T6001",
+            "deviceSeq": 2,
+            "timestamp": "2026-10-28T18:40:00Z",
+            "clockTrust": "ntp",
+            "operator": "Thomas",
+            "type": "status_change",
+            "refersTo": "01JB8ZK3QX9V2M4N6P8R0T6A0C",
+            "newStatus": "closed"
+          },
+          {
+            "id": "01JB8ZK3QX9V2M4N6P8R0T7003",
+            "incidentId": "01JB8ZK3QX9V2M4N6P8R0T6A0C",
+            "deviceId": "01JB8ZK3QX9V2M4N6P8R0T6001",
+            "deviceSeq": 3,
+            "timestamp": "2026-10-28T18:45:00Z",
+            "clockTrust": "ntp",
+            "operator": "Thomas",
+            "type": "status_change",
+            "refersTo": "01JB8ZK3QX9V2M4N6P8R0T6A0C",
+            "newStatus": "reopened"
+          },
+          {
+            "id": "01JB8ZK3QX9V2M4N6P8R0T7004",
+            "incidentId": "01JB8ZK3QX9V2M4N6P8R0T6A0C",
+            "deviceId": "01JB8ZK3QX9V2M4N6P8R0T6002",
+            "deviceSeq": 1,
+            "timestamp": "2026-10-28T18:50:00Z",
+            "clockTrust": "ntp",
+            "operator": "Anne",
+            "type": "status_change",
+            "refersTo": "01JB8ZK3QX9V2M4N6P8R0T6A0C",
+            "newStatus": "closed"
+          },
+          {
+            "id": "01JB8ZK3QX9V2M4N6P8R0T7005",
+            "incidentId": "01JB8ZK3QX9V2M4N6P8R0T6A0C",
+            "deviceId": "01JB8ZK3QX9V2M4N6P8R0T6002",
+            "deviceSeq": 2,
+            "timestamp": "2026-10-28T18:55:00Z",
+            "clockTrust": "ntp",
+            "operator": "Anne",
+            "type": "status_change",
+            "refersTo": "01JB8ZK3QX9V2M4N6P8R0T6A0C",
+            "newStatus": "reopened"
+          },
+          {
+            "id": "01JB8ZK3QX9V2M4N6P8R0T7006",
+            "incidentId": "01JB8ZK3QX9V2M4N6P8R0T6A0A",
+            "deviceId": "01JB8ZK3QX9V2M4N6P8R0T6001",
+            "deviceSeq": 4,
+            "timestamp": "2026-10-28T19:00:00Z",
+            "clockTrust": "ntp",
+            "operator": "Thomas",
+            "type": "status_change",
+            "refersTo": "01JB8ZK3QX9V2M4N6P8R0T6A0A",
+            "newStatus": "reopened"
+          },
+          {
+            "id": "01JB8ZK3QX9V2M4N6P8R0T7007",
+            "incidentId": "01JB8ZK3QX9V2M4N6P8R0T6A0D",
+            "deviceId": "01JB8ZK3QX9V2M4N6P8R0T6001",
+            "deviceSeq": 5,
+            "timestamp": "2026-09-12T12:00:00Z",
+            "clockTrust": "ntp",
+            "operator": "Thomas",
+            "type": "status_change",
+            "refersTo": "01JB8ZK3QX9V2M4N6P8R0T6A0D",
+            "newStatus": "closed"
+          }
+        ]
+      },
+      "open": [
+        {
+          "id": "01JB8ZK3QX9V2M4N6P8R0T6A0B",
+          "openSince": "2026-10-28T18:00:00Z"
+        },
+        {
+          "id": "01JB8ZK3QX9V2M4N6P8R0T6A0C",
+          "openSince": "2026-10-28T18:55:00Z"
+        },
+        {
+          "id": "01JB8ZK3QX9V2M4N6P8R0T6A0A",
+          "openSince": "2026-10-28T19:00:00Z"
+        }
+      ],
+      "pick": "01JB8ZK3QX9V2M4N6P8R0T6A0B"
+    }
+  ]
+}

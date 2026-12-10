@@ -409,6 +409,17 @@ from the text above, and why; the reports under `tasks/phase-2/reports/` have th
   (the rule tags it). The switcher lists the open operation and then the closed ones under
   "Closed — reading only", and while one is open the create form and Reopen give way to one
   sentence naming it.
+- More than one open operation (P5-27, 2026-12-10): the switcher's group "Open" lists every open
+  operation, the open one by the rule first (the one open the longest), and "Closed — reading
+  only" holds closed ones only. While more than one is open, one warning line — a plain
+  `.msg msg-warn`, no new visual — names each with the time it has been open since (to the
+  second; the date in front when it is not today) and says to close the one that should not be
+  open; the options carry the same time ("Strømsvigt · open since 19:02:11"), so two of one name
+  can be told apart and each selected and closed. The line stands at the top of the switcher, at
+  the top of the journal page whichever operation is shown, and on the board under the band —
+  there one line, cut with an ellipsis, so the columns keep their height. Create and Reopen stay
+  refused while any is open; the sentence names the open operation by the rule, with its time
+  while more than one is open.
 - The portal's first ten minutes (P4-18, 2026-12-07): the wizard's welcome step has three states —
   waiting for the box, press the button, the button was pressed — read live from the box before
   any login, and the setup password's field is disabled until the third, with its help line

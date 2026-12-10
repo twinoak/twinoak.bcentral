@@ -74,7 +74,8 @@ describe("the board (P4-13)", () => {
     expect(page).toContain("operatorOnDuty(entries, current)");
     expect(page).toContain("sync.revision();");
     // The open operation, not this browser's selection (P5-03).
-    expect(page).toContain("pickBoardIncident(incidents, openIds)");
+    expect(page).toContain("const current = $derived(pickBoardIncident(open));");
+    expect(page).toContain("const list = await listOpenOperations();");
     expect(page).not.toContain("currentIncidentId");
     expect(page).toContain("hubRadio.revision();");
     expect(page).toContain("radioChip({");

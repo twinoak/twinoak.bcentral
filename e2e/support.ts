@@ -606,10 +606,13 @@ export async function createIncident(page: Page, name: string, drill: boolean): 
 
 // The one operation of a hub several specs share (`short`: screens.spec.ts, and smoke.spec.ts in
 // every engine): opened by the first to get there, picked by the rest, and left open — one is
-// open at a time, and a browser enrolled after an operation was closed does not offer a new one
-// (P5-23's report, follow-ups). Whether it exists is asked of the hub, not read off the page
-// (the page's list trails the sync): a spec's first browser calls this, its other browsers
-// pick the operation with `pickIncident`, which waits for the sync to bring it.
+// open at a time, so the engines cannot each have their own (P5-27), and closing it at the end of
+// a spec would need the close to reach the hub before the spec's browsers go: the app pushes
+// 300 ms after a write, and a close that has not left its browser is known to nobody else, so
+// the next browser rightly reads the operation as open (P5-23's first follow-up, P5-27's
+// report). Whether it exists is asked of the hub, not read off the page (the page's list trails
+// the sync): a spec's first browser calls this, its other browsers pick the operation with
+// `pickIncident`, which waits for the sync to bring it.
 export const SHORT_OPERATION = "Skærme og røgprøve";
 
 export async function openSharedIncident(page: Page): Promise<void> {

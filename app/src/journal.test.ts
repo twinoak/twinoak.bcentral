@@ -473,7 +473,7 @@ describe("the journal screen", () => {
     expect(switcher).toContain('t("journal.incident.group.closed")');
     expect(switcher).toContain("data-one-open={openOne.id}");
     expect(switcher).toContain("data-one-open={blockedBy.id}");
-    expect(switcher).toContain("listOpenIncidents()");
+    expect(switcher).toContain("listOpenOperations()");
     // The chips' ✕ and the chip line in the sheet; the hover rule changes colour only.
     const css = read("styles/components.css");
     expect(css).toMatch(/^\.row-chips \{[\s\S]*?grid-column: 1 \/ -1;/m);

@@ -89,7 +89,7 @@
 
     "incident": {
       "type": "object",
-      "description": "The operation (da: indsats) — one journal. One incident is open per hub at a time (decided 2026-12-05); several things going on at once are points inside it, with radios assigned to them.",
+      "description": "The operation (da: indsats) — one journal. One incident is open per hub at a time (decided 2026-12-05); several things going on at once are points inside it, with radios assigned to them. The rule is each client's own, so a journal merged from clients that were apart may hold more than one open incident: none is refused, and the open one is then the one that has been open the longest (sync-protocol.md, 'More than one open operation').",
       "properties": {
         "id": { "$ref": "#/$defs/ulid" },
         "name": { "$ref": "#/$defs/singleLine", "type": "string", "minLength": 1, "description": "No control characters (P5-17)" },

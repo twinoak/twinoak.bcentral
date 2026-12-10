@@ -39,13 +39,14 @@
     entriesForIncident,
     lastHeardByCounterparty,
     listIncidents,
+    listOpenOperations,
     listRegister,
     openPoint,
     releaseContact,
     reopenPoint,
   } from "../store/index.ts";
   import { assignmentsByPoint } from "../store/assignments.ts";
-  import { incidentStateOf, isDrill } from "../store/incidents.ts";
+  import { incidentStateOf, isDrill, type OpenOperation } from "../store/incidents.ts";
   import {
     buildTimeline,
     entriesById,
@@ -65,9 +66,12 @@
   import UndeliveredPanel from "../components/UndeliveredPanel.svelte";
   import PointsPanel from "../components/PointsPanel.svelte";
   import SetupCard from "../components/SetupCard.svelte";
+  import SeveralOpenNotice from "../components/SeveralOpenNotice.svelte";
   import Timeline from "../components/Timeline.svelte";
 
   let incidents: Incident[] = $state([]);
+  // Every open operation in the rule's order (P5-27): more than one gets a warning line.
+  let openOperations = $state.raw<OpenOperation[]>([]);
   let register: RegisterEntry[] = $state([]);
   let entries: JournalEntry[] = $state([]);
   // The incident whose entries `entries` holds, or null before the first read (P5-01): until
@@ -154,6 +158,7 @@
   async function reload(id: string | null) {
     try {
       incidents = await listIncidents();
+      openOperations = await listOpenOperations();
       register = await listRegister();
       heard = await lastHeardByCounterparty();
       if (id === null) {
@@ -330,6 +335,9 @@
 {#if loadError}
   <p class="msg msg-danger" role="alert"><Icon name="warning" />{loadError}</p>
 {/if}
+
+<!-- More than one open operation (P5-27): one line, whichever of them this browser is in. -->
+<SeveralOpenNotice open={openOperations} />
 
 {#if current === null}
   <!-- No incident: the setup card on first run, then one sentence and the switcher. -->
