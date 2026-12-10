@@ -1,0 +1,23 @@
+﻿# P5-28 attempt 1 - exit 0 - 27 min - model claude-opus-5-5 - session 02653dad-a565-4d71-9485-a579da5cd9a5 - turns 250 - cost USD 11.942259000000004 - models used: claude-opus-5-5
+
+P5-28 is done and committed as `afe8653` on `task/P5-28-leftovers-of-the-third-round`. It is not merged or pushed, the tree is clean, and none of my containers or processes are still running. Every verify command passed, run in the foreground on the final tree: app check, lint and 925 tests; hub format, build and 459 tests; contract lint; `box/check.sh`; and the e2e suite, 52 passed in 4.9 min. I also ran the Pebble test the way the Hub workflow does, and it passed.
+
+The report is `tasks/phase-5/reports/P5-28.md`. It covers:
+
+- **Refused objects with no readable id:** the hub's refusal now names the list and the position the object had in the push (a contract change, recorded in the report). The client files that object once, under its own id, and does not send it again by itself. A test of three rounds gives one row and one push.
+- **Refused list:** each row now names the hub that refused it. Rows saved before this change show no hub. "Try again" now works on refused incidents and register entries too (4.40).
+- **Takeover sentence:** the old box's name is shown only when it differs from this box's own name. A test covers both cases.
+- **`queue.compose.partial`:** removed from both catalogs. The key scan found three more unused keys, listed in the report and not removed: `journal.incident.state.open`, `register.unknownLabel`, `portal.setupMode`.
+- **Pebble:** the digests that were pinned as `latest` turned out to be exactly release 2.10.3 of both images. Both are now pinned as `2.10.3@sha256:ÔÇª` with the same digests, and `box/check.sh` now refuses `:latest` in that file.
+- **Walkthrough step 1c:** the time is spent waiting for the board's hub clock, 15.1 s out of 15.1 s. The hub sends a heartbeat only after 15 s in which nothing else went out on the stream. Step 1b's writes restart that count, so the board waits the full 15 s. The timer is the hub's, not the app's, so per the task it is left as it is. The report gives the cause and proposes a fix as a follow-up: a heartbeat when a stream opens. That fix changes the contract.
+- **Wizard stick step with no agent:** the line now says it is asking the box and counts up to 30 s, like the pairing wait. If the box never answers, it tells the operator to wait, press "Read the stick again", and otherwise restart the box. A test covers this.
+- **Manual list:** 153 lines before, 161 after, none ticked. The new lines are P5-23's five Safari-on-iPad points and three from P5-24: `provision.sh` on a live box, the old-box watch on a real adapter, and a copy without `apBssid`.
+- **Ledgers:** 4.40 is marked ended, the P5-26 and P5-27 follow-ups are ticked, and the README says the fourth round has run.
+
+Open questions for you, also in the report:
+- **Stick wait limit:** should the 30 s limit come from the hub, not a constant in the client?
+- **Restart instruction:** should the "take the power out" advice point to the power button instead?
+
+Screenshots were not regenerated because they are not in this task's verify list. The new popover row and the two new wizard stick lines therefore have no capture yet.
+
+## stderr
