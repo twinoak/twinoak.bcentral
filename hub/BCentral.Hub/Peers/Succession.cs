@@ -21,7 +21,7 @@ public static class Succession
     public static void Map(WebApplication app)
     {
         app.MapPost("/peers/succession", Succeed)
-            .Operation("succeedHub", [(201, "EnrollResponse"), (400, "Error"), (401, "Error"), (403, "Error"), (409, "Error")], body: "SuccessionRequest");
+            .Operation("succeedHub", [(201, "EnrollResponse"), (400, "Error"), (401, "Error"), (403, "Error"), (409, "Error"), (503, "Error")], body: "SuccessionRequest");
     }
 
     private static async Task<IResult> Succeed(HttpContext context, SqliteStore store, PeerDirectory peers, EventBus events, Audit audit, HubIdentityInfo hub, TimeProvider clock, ILogger<PeerSyncService> logger)

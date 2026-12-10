@@ -111,8 +111,10 @@ internal static class Cli
                     return 2;
             }
         }
-        catch (Exception error) when (error is ArgumentException or IOException or FileNotFoundException or InvalidOperationException)
+        catch (Exception error) when (error is ArgumentException or IOException or FileNotFoundException or InvalidOperationException or StoreBusyException)
         {
+            // A store that stayed busy (P5-26) is one line and exit 1 too: nothing of the write
+            // that was refused is stored, and the command is run again.
             stderr.WriteLine(error.Message);
             return 1;
         }

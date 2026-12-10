@@ -301,6 +301,8 @@ paths:
                 $ref: "#/components/schemas/Error"
         "429":
           $ref: "#/components/responses/TooManyRequests"
+        "503":
+          $ref: "#/components/responses/Unavailable"
 
   /auth/login:
     post:
@@ -365,6 +367,8 @@ paths:
                 $ref: "#/components/schemas/Error"
         "429":
           $ref: "#/components/responses/TooManyRequests"
+        "503":
+          $ref: "#/components/responses/Unavailable"
 
   /auth/logout:
     post:
@@ -380,6 +384,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/Unavailable"
 
   /auth/me:
     get:
@@ -405,6 +411,8 @@ paths:
               examples:
                 staffOnBox:
                   $ref: "#/components/examples/meStaffOnBox"
+        "503":
+          $ref: "#/components/responses/Unavailable"
 
   /auth/invitations:
     post:
@@ -462,6 +470,8 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
 
   # ---- admin ----------------------------------------------------------------------------------
+        "503":
+          $ref: "#/components/responses/Unavailable"
   /admin/devices:
     get:
       tags: [admin]
@@ -485,6 +495,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/Unavailable"
 
   /admin/devices/{deviceId}:
     parameters:
@@ -514,6 +526,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/Unavailable"
 
   /admin/password:
     post:
@@ -542,6 +556,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/Unavailable"
 
   /admin/audit:
     get:
@@ -571,6 +587,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
 
   # ---- sync -----------------------------------------------------------------------------------
+        "503":
+          $ref: "#/components/responses/Unavailable"
   /sync/summary:
     get:
       tags: [sync]
@@ -594,6 +612,8 @@ paths:
                   $ref: "#/components/examples/syncSummary"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "503":
+          $ref: "#/components/responses/Unavailable"
 
   /sync/since:
     get:
@@ -632,6 +652,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/Unavailable"
 
   /sync/incidents:
     get:
@@ -657,6 +679,8 @@ paths:
                 $ref: "#/components/schemas/IncidentsPage"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "503":
+          $ref: "#/components/responses/Unavailable"
 
   /sync/register:
     get:
@@ -680,6 +704,8 @@ paths:
                 $ref: "#/components/schemas/RegisterPage"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "503":
+          $ref: "#/components/responses/Unavailable"
 
   /sync/devices:
     get:
@@ -705,6 +731,8 @@ paths:
                 $ref: "#/components/schemas/DevicesPage"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "503":
+          $ref: "#/components/responses/Unavailable"
     post:
       tags: [sync]
       operationId: pushDevices
@@ -737,6 +765,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "413":
           $ref: "#/components/responses/TooLarge"
+        "503":
+          $ref: "#/components/responses/Unavailable"
 
   /sync/entries:
     post:
@@ -826,6 +856,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "413":
           $ref: "#/components/responses/TooLarge"
+        "503":
+          $ref: "#/components/responses/Unavailable"
 
   /sync/association:
     post:
@@ -878,6 +910,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
 
   # ---- events ---------------------------------------------------------------------------------
+        "503":
+          $ref: "#/components/responses/Unavailable"
   /events:
     get:
       tags: [events]
@@ -929,6 +963,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
 
   # ---- radio ----------------------------------------------------------------------------------
+        "503":
+          $ref: "#/components/responses/Unavailable"
   /radio/state:
     get:
       tags: [radio]
@@ -1218,6 +1254,8 @@ paths:
                   $ref: "#/components/schemas/Peer"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "503":
+          $ref: "#/components/responses/Unavailable"
 
   /peers/pair:
     post:
@@ -1311,6 +1349,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "503":
+          $ref: "#/components/responses/Unavailable"
 
   /peers/pair/preview:
     post:
@@ -1354,6 +1394,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "503":
+          $ref: "#/components/responses/Unavailable"
 
   /peers/{peerId}:
     parameters:
@@ -1381,6 +1423,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/Unavailable"
 
   /peers/{peerId}/sync-now:
     parameters:
@@ -1416,6 +1460,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/Unavailable"
 
   /peers/succession:
     post:
@@ -1464,6 +1510,8 @@ paths:
           $ref: "#/components/responses/Conflict"
 
   # ---- box ------------------------------------------------------------------------------------
+        "503":
+          $ref: "#/components/responses/Unavailable"
   /box/status:
     get:
       tags: [box]
@@ -1489,6 +1537,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "501":
           $ref: "#/components/responses/NotABox"
+        "503":
+          $ref: "#/components/responses/Unavailable"
 
   /box/presence:
     get:
@@ -1541,6 +1591,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "501":
           $ref: "#/components/responses/NotABox"
+        "503":
+          $ref: "#/components/responses/Unavailable"
     put:
       tags: [box]
       operationId: putBoxConfig
@@ -1583,6 +1635,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "501":
           $ref: "#/components/responses/NotABox"
+        "503":
+          $ref: "#/components/responses/Unavailable"
 
   /box/apply:
     post:
@@ -1621,6 +1675,8 @@ paths:
                 $ref: "#/components/schemas/Error"
         "501":
           $ref: "#/components/responses/NotABox"
+        "503":
+          $ref: "#/components/responses/Unavailable"
         "504":
           description: "`agent_timeout`: the agent gave no result within 30 s."
           content:
@@ -1693,6 +1749,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "501":
           $ref: "#/components/responses/NotABox"
+        "503":
+          $ref: "#/components/responses/Unavailable"
 
   /box/factory-reset:
     post:
@@ -1727,6 +1785,8 @@ paths:
                 $ref: "#/components/schemas/Error"
         "501":
           $ref: "#/components/responses/NotABox"
+        "503":
+          $ref: "#/components/responses/Unavailable"
 
   /box/updates:
     get:
@@ -1759,6 +1819,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "501":
           $ref: "#/components/responses/NotABox"
+        "503":
+          $ref: "#/components/responses/Unavailable"
 
   /box/updates/check:
     post:
@@ -1789,7 +1851,7 @@ paths:
         "501":
           $ref: "#/components/responses/NotABox"
         "503":
-          description: "`no_uplink`: the box has no uplink; or `setup_mode`, `store_unavailable`."
+          description: "`no_uplink`: the box has no uplink; or `setup_mode`, `store_unavailable` (with `Retry-After`, see the `Unavailable` response)."
           content:
             application/json:
               schema:
@@ -1854,7 +1916,7 @@ paths:
         "501":
           $ref: "#/components/responses/NotABox"
         "503":
-          description: "`no_uplink`: the box has no uplink; or `setup_mode`, `store_unavailable`."
+          description: "`no_uplink`: the box has no uplink; or `setup_mode`, `store_unavailable` (with `Retry-After`, see the `Unavailable` response)."
           content:
             application/json:
               schema:
@@ -1896,6 +1958,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "501":
           $ref: "#/components/responses/NotABox"
+        "503":
+          $ref: "#/components/responses/Unavailable"
 
   /box/backups/now:
     post:
@@ -1928,6 +1992,8 @@ paths:
                 $ref: "#/components/schemas/Error"
         "501":
           $ref: "#/components/responses/NotABox"
+        "503":
+          $ref: "#/components/responses/Unavailable"
 
   /box/backups/stick:
     post:
@@ -1972,6 +2038,8 @@ paths:
                 $ref: "#/components/schemas/Error"
         "501":
           $ref: "#/components/responses/NotABox"
+        "503":
+          $ref: "#/components/responses/Unavailable"
         "504":
           description: "`agent_timeout`: the agent did not answer within 30 s."
           content:
@@ -2106,6 +2174,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "501":
           $ref: "#/components/responses/NotABox"
+        "503":
+          $ref: "#/components/responses/Unavailable"
     post:
       tags: [box]
       operationId: verifyJournal
@@ -2136,6 +2206,8 @@ paths:
           $ref: "#/components/responses/NotABox"
 
 # ===============================================================================================
+        "503":
+          $ref: "#/components/responses/Unavailable"
 components:
   securitySchemes:
     sessionCookie:
@@ -2262,13 +2334,30 @@ components:
             paused:
               $ref: "#/components/examples/invitationsPaused"
     Unavailable:
-      description: "`setup_mode` (the route is not served in setup mode) or `store_unavailable`."
+      description: >-
+        `setup_mode` (the route is not served in setup mode) or `store_unavailable`: the write
+        waited for its turn behind the hub's other writers for the store's wait (10 s), or
+        another process held the store that long. The write that was refused stored nothing (a
+        push refused at its import stored nothing at all; a request of several writes keeps the
+        ones before the refused one, and sending it again completes it — a push answers `known`
+        for what it holds). The answer carries `Retry-After` (the same 10 s, also
+        `details.retryAfterSeconds`). Every route that writes lists this response — and every
+        route that takes a session writes, since the session's expiry slides.
+      headers:
+        Retry-After:
+          $ref: "#/components/headers/RetryAfter"
       content:
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
     NoRadioHere:
-      description: "`no_radio_here`: this hub has no radio; `details.radioHubUrl` is the hub that has one (relaying is phase 5)."
+      description: >-
+        `no_radio_here`: this hub has no radio; `details.radioHubUrl` is the hub that has one
+        (relaying is phase 5). Or `store_unavailable` with `Retry-After`, as on every route that
+        writes (the `Unavailable` response).
+      headers:
+        Retry-After:
+          $ref: "#/components/headers/RetryAfter"
       content:
         application/json:
           schema:

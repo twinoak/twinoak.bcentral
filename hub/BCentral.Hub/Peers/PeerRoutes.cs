@@ -83,15 +83,15 @@ public static class PeerRoutes
     public static void Map(WebApplication app)
     {
         app.MapGet("/peers", List)
-            .Operation("listPeers", [(200, "Peer[]"), (401, "Error")]);
+            .Operation("listPeers", [(200, "Peer[]"), (401, "Error"), (503, "Error")]);
         app.MapPost("/peers/pair", Pair)
-            .Operation("pairPeer", [(201, "Peer"), (400, "Error"), (401, "Error"), (403, "Error"), (409, "Error"), (410, "Error"), (502, "Error")], body: "PairRequest");
+            .Operation("pairPeer", [(201, "Peer"), (400, "Error"), (401, "Error"), (403, "Error"), (409, "Error"), (410, "Error"), (502, "Error"), (503, "Error")], body: "PairRequest");
         app.MapPost("/peers/pair/preview", Preview)
-            .Operation("previewPairing", [(200, "PairPreview"), (400, "Error"), (401, "Error"), (403, "Error"), (502, "Error")], body: "PairPreviewRequest");
+            .Operation("previewPairing", [(200, "PairPreview"), (400, "Error"), (401, "Error"), (403, "Error"), (502, "Error"), (503, "Error")], body: "PairPreviewRequest");
         app.MapDelete("/peers/{peerId}", Remove)
-            .Operation("removePeer", [(204, null), (401, "Error"), (403, "Error"), (404, "Error")]);
+            .Operation("removePeer", [(204, null), (401, "Error"), (403, "Error"), (404, "Error"), (503, "Error")]);
         app.MapPost("/peers/{peerId}/sync-now", SyncNow)
-            .Operation("syncPeerNow", [(202, "Peer"), (401, "Error"), (403, "Error"), (404, "Error"), (409, "Error")]);
+            .Operation("syncPeerNow", [(202, "Peer"), (401, "Error"), (403, "Error"), (404, "Error"), (409, "Error"), (503, "Error")]);
         Succession.Map(app);
     }
 

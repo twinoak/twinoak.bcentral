@@ -64,6 +64,10 @@ public static class Limits
     public const int PeerBatch = 1000;
     public static readonly TimeSpan PeerRequestTimeout = TimeSpan.FromSeconds(10);
 
+    // 503 store_unavailable (P5-26): Retry-After is the store's own wait — by then every writer
+    // that stood ahead of the refused one has had its turn or its own refusal.
+    public const int StoreRetryAfterSeconds = Core.Store.SqliteStore.BusyTimeoutSeconds;
+
     // CORS preflight cache.
     public static readonly TimeSpan PreflightMaxAge = TimeSpan.FromHours(1);
 

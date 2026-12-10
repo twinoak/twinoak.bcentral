@@ -43,6 +43,32 @@ public static class SecurityHeaders
     }
 }
 
+// A write that did not get its turn at the store (P5-26, StoreBusyException) is 503
+// store_unavailable with Retry-After, whichever route it was in and however deep — the session's
+// slide, the push's import, an audit row, an event. Never a 500: the refused write stored
+// nothing, and the client sends the request again. What the request had put on the response (a
+// cookie, a status) is taken off first. An answer that has begun (the event stream) cannot be
+// changed; the exception goes on and the connection closes.
+public static class StoreBusy
+{
+    public static void Use(WebApplication app)
+    {
+        app.Use(async (context, next) =>
+        {
+            try
+            {
+                await next(context);
+            }
+            catch (Core.Store.StoreBusyException busy) when (!context.Response.HasStarted)
+            {
+                app.Logger.LogWarning("{Method} {Path}: {Reason}; answered 503 store_unavailable", context.Request.Method, context.Request.Path.Value, busy.Message);
+                context.Response.Clear();
+                await Errors.StoreUnavailable().ExecuteAsync(context);
+            }
+        });
+    }
+}
+
 // Before any route: the CSRF header on every state-changing request, the body limits, and the
 // per-IP request rate. Runs before routing so static files and 404s are covered too.
 public static class RequestGuard

@@ -16,15 +16,15 @@ public static class AuthRoutes
         app.MapGet("/auth/challenge", Challenge)
             .Operation("getChallenge", [(200, "Challenge"), (429, "Error")]);
         app.MapPost("/auth/enroll", Enroll)
-            .Operation("enroll", [(201, "EnrollResponse"), (400, "Error"), (403, "Error"), (409, "Error"), (410, "Error"), (429, "Error")], body: "EnrollRequest");
+            .Operation("enroll", [(201, "EnrollResponse"), (400, "Error"), (403, "Error"), (409, "Error"), (410, "Error"), (429, "Error"), (503, "Error")], body: "EnrollRequest");
         app.MapPost("/auth/login", Login)
-            .Operation("login", [(200, "Me"), (400, "Error"), (401, "Error"), (403, "Error"), (429, "Error")], body: "oneOf:LoginRequest|SetupLoginRequest");
+            .Operation("login", [(200, "Me"), (400, "Error"), (401, "Error"), (403, "Error"), (429, "Error"), (503, "Error")], body: "oneOf:LoginRequest|SetupLoginRequest");
         app.MapPost("/auth/logout", Logout)
-            .Operation("logout", [(204, null), (401, "Error"), (403, "Error")]);
+            .Operation("logout", [(204, null), (401, "Error"), (403, "Error"), (503, "Error")]);
         app.MapGet("/auth/me", Me)
-            .Operation("getMe", [(200, "Me")]);
+            .Operation("getMe", [(200, "Me"), (503, "Error")]);
         app.MapPost("/auth/invitations", CreateInvitation)
-            .Operation("createInvitation", [(201, "Invitation"), (400, "Error"), (401, "Error"), (403, "Error"), (404, "Error"), (429, "Error")], body: "InvitationRequest");
+            .Operation("createInvitation", [(201, "Invitation"), (400, "Error"), (401, "Error"), (403, "Error"), (404, "Error"), (429, "Error"), (503, "Error")], body: "InvitationRequest");
     }
 
     private static IResult Challenge(HttpContext context, Nonces nonces, TimeProvider clock)

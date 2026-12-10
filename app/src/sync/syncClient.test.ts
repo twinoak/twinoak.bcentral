@@ -1261,4 +1261,67 @@ describe("the sync client", () => {
       }
     });
   });
+
+  describe("a hub whose store stayed busy (P5-26)", () => {
+    const pushes = () => rig.box.requestsTo("/sync/entries");
+    const offered = (index: number) =>
+      (pushes()[index]!.body as Envelope).entries.map((entry) => entry.text);
+
+    it("a push answered 503 store_unavailable leaves its entries waiting: the next round sends the same ones, and none lands on the refused list", async () => {
+      const incident = await rig.store.createIncident({ name: "Strømsvigt", createdBy: "Thomas" });
+      rig.sync.start();
+      await rig.settle();
+      expect(pushes()).toHaveLength(1);
+      expect(rig.sync.phase()).toBe("live");
+
+      // Two notes are written, and the hub's store is busy when they are pushed.
+      rig.box.storeBusyPushes = 1;
+      const first = await rig.store.appendEntry({
+        incidentId: incident.id,
+        operator: "Thomas",
+        type: "note",
+        text: "første",
+      });
+      rig.sync.localWrite();
+      await rig.store.appendEntry({
+        incidentId: incident.id,
+        operator: "Thomas",
+        type: "note",
+        text: "anden",
+      });
+      rig.sync.localWrite();
+      await vi.advanceTimersByTimeAsync(300);
+      await rig.settle();
+
+      // The round failed at the push: nothing was taken, nothing was refused, both wait.
+      expect(pushes()).toHaveLength(2);
+      expect(offered(1)).toEqual(["første", "anden"]);
+      expect(rig.box.entries.size).toBe(0);
+      expect(rig.sync.rejections()).toEqual([]);
+      expect(await loadRefused(rig.store)).toEqual([]);
+      expect(rig.sync.stats()).toMatchObject({ pendingPush: 2, rejected: 0 });
+      expect(rig.notices.filter((n) => n.kind === "rejected")).toEqual([]);
+      // A failed round of a client that was live: what it shows is stale until the next one.
+      expect(rig.sync.phase()).toBe("stale");
+      expect(rig.sync.attempt()).toBe(1);
+      expect(rig.sync.nextAttemptAt()).toBe(Date.now() + 1000);
+
+      // The next round, by the client's own rule (1 s after the first failure), sends them.
+      await vi.advanceTimersByTimeAsync(1000);
+      await rig.settle();
+      expect(pushes()).toHaveLength(3);
+      expect(offered(2)).toEqual(["første", "anden"]);
+      expect(rig.sync.phase()).toBe("live");
+      expect(rig.sync.activeHub()?.origin).toBe(BOX);
+      expect([...rig.box.entries.values()].map((entry) => entry.text)).toEqual(["første", "anden"]);
+      expect(rig.box.entries.get(first.id)?.signature).toBeDefined();
+      expect(rig.sync.stats()).toMatchObject({ pendingPush: 0, rejected: 0 });
+      expect(rig.sync.rejections()).toEqual([]);
+      expect(await rig.store.getMeta(META_REFUSED)).toBeUndefined();
+      // And nothing is sent a third time.
+      await rig.sync.syncNow();
+      await rig.settle();
+      expect(pushes()).toHaveLength(3);
+    });
+  });
 });

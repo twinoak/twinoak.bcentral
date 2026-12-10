@@ -132,8 +132,11 @@ public sealed class PeerSyncService : BackgroundService
             {
                 await Tick(stoppingToken);
             }
-            catch (Exception error) when (error is IOException or JsonException or InvalidOperationException or ArgumentException or SqliteException)
+            catch (Exception error) when (error is IOException or JsonException or InvalidOperationException or ArgumentException or SqliteException or StoreBusyException)
             {
+                // A store that stayed busy (P5-26) ends this round where it stood: what it had
+                // written is written, its watermarks say how far it came, the row's `syncing` is
+                // cleared by RunRound, and the next tick starts a round again.
                 logger.LogWarning("peer sync: {Error}", error.Message);
             }
             try

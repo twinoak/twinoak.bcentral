@@ -30,7 +30,7 @@ public static class BoxUpdateRoutes
     public static void Map(WebApplication app)
     {
         app.MapGet("/box/updates", Updates)
-            .Operation("getBoxUpdates", [(200, "BoxUpdates"), (401, "Error"), (403, "Error"), (404, "Error"), (501, "Error")]);
+            .Operation("getBoxUpdates", [(200, "BoxUpdates"), (401, "Error"), (403, "Error"), (404, "Error"), (501, "Error"), (503, "Error")]);
         app.MapPost("/box/updates/check", Check)
             .Operation("checkBoxUpdates", [(202, null), (401, "Error"), (403, "Error"), (409, "Error"), (501, "Error"), (503, "Error")]);
         app.MapPost("/box/updates/install", Install)

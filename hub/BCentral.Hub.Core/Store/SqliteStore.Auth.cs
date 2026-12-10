@@ -28,36 +28,39 @@ public sealed partial class SqliteStore
     // stored one is a misconfiguration, not a migration.
     public string HomeAssociationId(string? configured)
     {
-        using var connection = Connect();
-        var stored = MetaGet(connection, null, MetaHubAssociationId);
-        if (stored is not null)
+        using (var connection = Connect())
         {
-            // A box that took its internet hub's id at pairing (P5-15) may still be started with
-            // the id it was first given: BCENTRAL_ASSOCIATION_ID chooses an id before the first
-            // start and nothing after it, so an id this store left is not a misconfiguration.
-            if (configured is not null && configured != stored && !FormerIds(connection, null).Contains(configured, StringComparer.Ordinal))
+            var stored = MetaGet(connection, null, MetaHubAssociationId);
+            if (stored is not null)
             {
-                throw new InvalidOperationException($"BCENTRAL_ASSOCIATION_ID is {configured} but this store belongs to association {stored}");
+                // A box that took its internet hub's id at pairing (P5-15) may still be started with
+                // the id it was first given: BCENTRAL_ASSOCIATION_ID chooses an id before the first
+                // start and nothing after it, so an id this store left is not a misconfiguration.
+                if (configured is not null && configured != stored && !FormerIds(connection, null).Contains(configured, StringComparer.Ordinal))
+                {
+                    throw new InvalidOperationException($"BCENTRAL_ASSOCIATION_ID is {configured} but this store belongs to association {stored}");
+                }
+                return stored;
             }
-            return stored;
         }
         var id = configured is null ? Ulids.New() : Ulids.Require(configured, "BCENTRAL_ASSOCIATION_ID");
-        // Minted once (P5-17): read again under BEGIN IMMEDIATE, so two processes at the first
-        // start agree on one id.
-        using var transaction = connection.BeginTransaction(System.Data.IsolationLevel.Serializable, deferred: false);
-        var raced = MetaGet(connection, transaction, MetaHubAssociationId);
-        if (raced is not null)
+        // Minted once (P5-17): read again inside the write transaction, so two processes at the
+        // first start agree on one id.
+        var held = Transact(writer =>
         {
-            transaction.Commit();
-            if (configured is not null && configured != raced)
+            var raced = MetaGet(writer.Connection, writer.Transaction, MetaHubAssociationId);
+            if (raced is not null)
             {
-                throw new InvalidOperationException($"BCENTRAL_ASSOCIATION_ID is {configured} but this store belongs to association {raced}");
+                return raced;
             }
-            return raced;
+            MetaPut(writer.Connection, writer.Transaction, MetaHubAssociationId, id);
+            return id;
+        });
+        if (configured is not null && configured != held)
+        {
+            throw new InvalidOperationException($"BCENTRAL_ASSOCIATION_ID is {configured} but this store belongs to association {held}");
         }
-        MetaPut(connection, transaction, MetaHubAssociationId, id);
-        transaction.Commit();
-        return id;
+        return held;
     }
 
     // --- the association id travels with the pairing (P5-15) --------------------------------
@@ -193,11 +196,17 @@ public sealed partial class SqliteStore
     // (the store is the hub's) and signs the hub's own entries (P4-16, Writer.AppendHubEntry).
     public HubKey HubKey()
     {
-        using var connection = Connect();
-        return HubKey(connection, null);
+        using (var connection = Connect())
+        {
+            if (MetaGet(connection, null, MetaHubSigningKey) is { } stored)
+            {
+                return new HubKey(Convert.FromBase64String(stored));
+            }
+        }
+        return Transact(writer => HubKey(writer.Connection, writer.Transaction));
     }
 
-    private static HubKey HubKey(SqliteConnection connection, SqliteTransaction? transaction)
+    private static HubKey HubKey(SqliteConnection connection, SqliteTransaction transaction)
     {
         var stored = MetaGet(connection, transaction, MetaHubSigningKey);
         if (stored is not null)
@@ -218,8 +227,7 @@ public sealed partial class SqliteStore
     // such association (a hub that never started), and nothing was set.
     public bool SetRequireSignatures(string associationId, bool required, DateTimeOffset now)
     {
-        using var connection = Connect();
-        return Execute(connection, null, Sql.AssociationSetRequireSignatures, p =>
+        return Write(Sql.AssociationSetRequireSignatures, p =>
         {
             Tenant(p, associationId);
             p.AddWithValue("@require_signatures", required ? 1 : 0);
@@ -236,16 +244,14 @@ public sealed partial class SqliteStore
 
     public void PutMeta(string key, string value)
     {
-        using var connection = Connect();
-        MetaPut(connection, null, key, value);
+        Transact(writer => MetaPut(writer.Connection, writer.Transaction, key, value));
     }
 
     // Every key that starts with `prefix` goes; returns how many rows went.
     public int DeleteMetaUnder(string prefix)
     {
         ArgumentException.ThrowIfNullOrEmpty(prefix);
-        using var connection = Connect();
-        return Execute(connection, null, Sql.MetaDeletePrefix, p => p.AddWithValue("@prefix", prefix));
+        return Write(Sql.MetaDeletePrefix, p => p.AddWithValue("@prefix", prefix));
     }
 
     // --- associations -----------------------------------------------------------------------
@@ -254,8 +260,7 @@ public sealed partial class SqliteStore
     // start never overwrites what POST /admin/password stored.
     public void EnsureAssociation(string associationId, string? staffPasswordHash, string? adminPasswordHash, DateTimeOffset now)
     {
-        using var connection = Connect();
-        Execute(connection, null, Sql.AssociationInsertIfMissing, p =>
+        Write(Sql.AssociationInsertIfMissing, p =>
         {
             Tenant(p, associationId);
             p.AddWithValue("@staff_password_hash", Nullable(staffPasswordHash));
@@ -284,32 +289,33 @@ public sealed partial class SqliteStore
     // on here too (a peer can turn it on, never off, without being the newer version).
     public bool ReplaceAssociationDataIfNewer(string associationId, string staffPasswordHash, string adminPasswordHash, bool requireSignatures, string updatedAt)
     {
-        using var connection = Connect();
-        var replaced = Execute(connection, null, Sql.AssociationReplaceIfNewer, p =>
+        return Transact(writer =>
         {
-            Tenant(p, associationId);
-            p.AddWithValue("@staff_password_hash", staffPasswordHash);
-            p.AddWithValue("@admin_password_hash", adminPasswordHash);
-            p.AddWithValue("@require_signatures", requireSignatures ? 1 : 0);
-            p.AddWithValue("@updated_at", updatedAt);
-        }) > 0;
-        if (!replaced && requireSignatures)
-        {
-            Execute(connection, null, Sql.AssociationRequireSignaturesOn, p =>
+            var replaced = Execute(writer.Connection, writer.Transaction, Sql.AssociationReplaceIfNewer, p =>
             {
                 Tenant(p, associationId);
+                p.AddWithValue("@staff_password_hash", staffPasswordHash);
+                p.AddWithValue("@admin_password_hash", adminPasswordHash);
+                p.AddWithValue("@require_signatures", requireSignatures ? 1 : 0);
                 p.AddWithValue("@updated_at", updatedAt);
-            });
-        }
-        return replaced;
+            }) > 0;
+            if (!replaced && requireSignatures)
+            {
+                Execute(writer.Connection, writer.Transaction, Sql.AssociationRequireSignaturesOn, p =>
+                {
+                    Tenant(p, associationId);
+                    p.AddWithValue("@updated_at", updatedAt);
+                });
+            }
+            return replaced;
+        });
     }
 
     // The peer's version taken by a hub that holds no hash for a role (it has no version of its
     // own); false when both hashes are held, and then nothing changed.
     public bool ReplaceAssociationData(string associationId, string staffPasswordHash, string adminPasswordHash, bool requireSignatures, string updatedAt)
     {
-        using var connection = Connect();
-        return Execute(connection, null, Sql.AssociationReplaceIfIncomplete, p =>
+        return Write(Sql.AssociationReplaceIfIncomplete, p =>
         {
             Tenant(p, associationId);
             p.AddWithValue("@staff_password_hash", staffPasswordHash);
@@ -328,8 +334,7 @@ public sealed partial class SqliteStore
             "admin" => Sql.AssociationSetAdminHash,
             _ => throw new ArgumentException("role must be staff or admin", nameof(role)),
         };
-        using var connection = Connect();
-        Execute(connection, null, sql, p =>
+        Write(sql, p =>
         {
             Tenant(p, associationId);
             p.AddWithValue("@hash", hash);
@@ -403,8 +408,7 @@ public sealed partial class SqliteStore
 
     public void TouchDevice(string associationId, string deviceId, DateTimeOffset now)
     {
-        using var connection = Connect();
-        Execute(connection, null, Sql.DeviceTouch, p =>
+        Write(Sql.DeviceTouch, p =>
         {
             Tenant(p, associationId);
             p.AddWithValue("@device_id", deviceId);
@@ -422,8 +426,7 @@ public sealed partial class SqliteStore
     // `id` is the hash of the cookie's token (the HTTP layer hashes; a copied store logs nobody in).
     public void CreateSession(string associationId, string id, string deviceId, DateTimeOffset now, DateTimeOffset expiresAt, JsonObject session)
     {
-        using var connection = Connect();
-        Execute(connection, null, Sql.SessionInsert, p =>
+        Write(Sql.SessionInsert, p =>
         {
             Tenant(p, associationId);
             p.AddWithValue("@id", id);
@@ -451,8 +454,7 @@ public sealed partial class SqliteStore
 
     public void SlideSession(string associationId, string id, DateTimeOffset expiresAt)
     {
-        using var connection = Connect();
-        Execute(connection, null, Sql.SessionSlide, p =>
+        Write(Sql.SessionSlide, p =>
         {
             Tenant(p, associationId);
             p.AddWithValue("@id", id);
@@ -462,8 +464,7 @@ public sealed partial class SqliteStore
 
     public void DeleteSession(string associationId, string id)
     {
-        using var connection = Connect();
-        Execute(connection, null, Sql.SessionDelete, p =>
+        Write(Sql.SessionDelete, p =>
         {
             Tenant(p, associationId);
             p.AddWithValue("@id", id);
@@ -472,8 +473,7 @@ public sealed partial class SqliteStore
 
     public int DeleteSessionsForDevice(string associationId, string deviceId)
     {
-        using var connection = Connect();
-        return Execute(connection, null, Sql.SessionsDeleteForDevice, p =>
+        return Write(Sql.SessionsDeleteForDevice, p =>
         {
             Tenant(p, associationId);
             p.AddWithValue("@device_id", deviceId);
@@ -482,8 +482,7 @@ public sealed partial class SqliteStore
 
     public int DeleteSessionsForRole(string associationId, string role)
     {
-        using var connection = Connect();
-        return Execute(connection, null, Sql.SessionsDeleteForRole, p =>
+        return Write(Sql.SessionsDeleteForRole, p =>
         {
             Tenant(p, associationId);
             p.AddWithValue("@role", role);
@@ -492,8 +491,7 @@ public sealed partial class SqliteStore
 
     public int DeleteExpiredSessions(string associationId, DateTimeOffset now)
     {
-        using var connection = Connect();
-        return Execute(connection, null, Sql.SessionsDeleteExpired, p =>
+        return Write(Sql.SessionsDeleteExpired, p =>
         {
             Tenant(p, associationId);
             p.AddWithValue("@now", Timestamps.Sortable(now));
@@ -552,8 +550,7 @@ public sealed partial class SqliteStore
     public string CreateInvitation(string associationId, string code, string role, string? name, string? voucherDeviceId, DateTimeOffset now, DateTimeOffset expiresAt, string? forDeviceId = null)
     {
         var id = Ulids.New();
-        using var connection = Connect();
-        Execute(connection, null, Sql.InvitationInsert, p =>
+        Write(Sql.InvitationInsert, p =>
         {
             Tenant(p, associationId);
             p.AddWithValue("@id", id);
@@ -598,8 +595,7 @@ public sealed partial class SqliteStore
 
     public void MarkInvitationUsed(string associationId, string id, DateTimeOffset now)
     {
-        using var connection = Connect();
-        Execute(connection, null, Sql.InvitationMarkUsed, p =>
+        Write(Sql.InvitationMarkUsed, p =>
         {
             Tenant(p, associationId);
             p.AddWithValue("@id", id);
@@ -611,22 +607,19 @@ public sealed partial class SqliteStore
     // wrong guesses dies (Sql.HubWideStatements).
     public void CountWrongGuess(int allowed)
     {
-        using var connection = Connect();
-        Execute(connection, null, Sql.InvitationsCountWrongGuessAnyTenant, p => p.AddWithValue("@allowed", allowed));
+        Write(Sql.InvitationsCountWrongGuessAnyTenant, p => p.AddWithValue("@allowed", allowed));
     }
 
     public int KillOpenInvitations(string associationId)
     {
-        using var connection = Connect();
-        return Execute(connection, null, Sql.InvitationsKillOpen, p => Tenant(p, associationId));
+        return Write(Sql.InvitationsKillOpen, p => Tenant(p, associationId));
     }
 
     // --- peers ------------------------------------------------------------------------------
 
     public void UpsertPeer(string associationId, JsonObject peer)
     {
-        using var connection = Connect();
-        Execute(connection, null, Sql.PeerUpsert, p =>
+        Write(Sql.PeerUpsert, p =>
         {
             Tenant(p, associationId);
             p.AddWithValue("@id", Fields.RequireString(peer, "id"));
@@ -662,8 +655,7 @@ public sealed partial class SqliteStore
 
     public int DeletePeer(string associationId, string id)
     {
-        using var connection = Connect();
-        return Execute(connection, null, Sql.PeerDelete, p =>
+        return Write(Sql.PeerDelete, p =>
         {
             Tenant(p, associationId);
             p.AddWithValue("@id", id);

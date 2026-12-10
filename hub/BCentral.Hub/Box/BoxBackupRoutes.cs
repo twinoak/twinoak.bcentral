@@ -25,11 +25,11 @@ public static class BoxBackupRoutes
     public static void Map(WebApplication app)
     {
         app.MapGet("/box/backups", Backups)
-            .Operation("getBoxBackups", [(200, "BoxBackups"), (401, "Error"), (403, "Error"), (404, "Error"), (501, "Error")]);
+            .Operation("getBoxBackups", [(200, "BoxBackups"), (401, "Error"), (403, "Error"), (404, "Error"), (501, "Error"), (503, "Error")]);
         app.MapPost("/box/backups/now", Now)
-            .Operation("backUpBoxNow", [(202, null), (401, "Error"), (403, "Error"), (404, "Error"), (409, "Error"), (501, "Error")]);
+            .Operation("backUpBoxNow", [(202, null), (401, "Error"), (403, "Error"), (404, "Error"), (409, "Error"), (501, "Error"), (503, "Error")]);
         app.MapPost("/box/backups/stick", Stick)
-            .Operation("setBackupStick", [(200, "BoxBackups"), (400, "Error"), (401, "Error"), (403, "Error"), (409, "Error"), (501, "Error"), (504, "Error")], body: "BackupStickRequest");
+            .Operation("setBackupStick", [(200, "BoxBackups"), (400, "Error"), (401, "Error"), (403, "Error"), (409, "Error"), (501, "Error"), (504, "Error"), (503, "Error")], body: "BackupStickRequest");
         app.MapGet("/box/backups/takeover", TakeoverOffer)
             .Operation("getTakeoverOffer", [(200, "TakeoverOffer"), (403, "Error"), (404, "Error"), (504, "Error")]);
         app.MapPost("/box/backups/takeover", TakeOver)

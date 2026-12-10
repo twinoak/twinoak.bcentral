@@ -17,7 +17,7 @@ public static class EventsRoute
     public static void Map(WebApplication app)
     {
         app.MapGet("/events", Stream)
-            .Operation("streamEvents", [(200, "EventStreamMessage"), (401, "Error")], query: ["lastEventId"], headers: ["Last-Event-ID"]);
+            .Operation("streamEvents", [(200, "EventStreamMessage"), (401, "Error"), (503, "Error")], query: ["lastEventId"], headers: ["Last-Event-ID"]);
     }
 
     private static async Task Stream(HttpContext context, SqliteStore store, EventBus bus, Sessions sessions, TimeProvider clock)

@@ -170,6 +170,12 @@ public static class Errors
         return new ErrorResult(501, ErrorCodes.NotImplemented, $"Not in this build: {what}.");
     }
 
+    // A write that did not get its turn within the store's wait (P5-26); it stored nothing.
+    public static ErrorResult StoreUnavailable()
+    {
+        return new ErrorResult(503, ErrorCodes.StoreUnavailable, "The store is busy. Send the request again.", null, Limits.StoreRetryAfterSeconds);
+    }
+
     public static ErrorResult SetupMode()
     {
         return new ErrorResult(503, ErrorCodes.SetupMode, "This route is not served while the box is in setup mode.");

@@ -402,7 +402,15 @@ route reads a file on every call); everywhere else it is 404. In setup mode
 
 ## The store
 
-One SQLite file in WAL mode, a 10 s busy timeout, one connection per operation. Migration
+One SQLite file in WAL mode, a 10 s busy timeout, one connection per operation. The writers of
+a hub process take turns (P5-26, `Store/WriterGate.cs`): every write is a transaction that begins
+behind one gate per store file, first come, first served, the turn handed from the writer that
+finishes to the one that has waited longest — SQLite's own wait is a sleep and a second look, and
+a writer that began again at once kept a tablet's push out for ten seconds. Readers do not stand
+at the gate. A writer that has waited the 10 s, or that SQLite refuses as busy because another
+process (`backup`, `backup-set`, `takeover`) held the file that long, gets `StoreBusyException`:
+a route answers `503 store_unavailable` with `Retry-After`, a CLI command prints one line and
+exits 1, the peer round and the box watcher log it and try again at their next tick. Migration
 `0001_initial.sql` creates `entries`, `incidents`, `register`, `devices`, `sessions`, `peers`,
 `audit` and `meta`; `0002_auth_events.sql` adds `associations` (the password hashes),
 `invitations`, `events` (the ring behind `GET /events`) and the devices' public key and

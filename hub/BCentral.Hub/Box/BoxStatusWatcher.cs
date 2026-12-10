@@ -86,6 +86,15 @@ public sealed class BoxStatusWatcher : BackgroundService
             {
                 logger.LogWarning("box status not read: {Error}", error.Message);
             }
+            catch (StoreBusyException busy)
+            {
+                // The store stayed busy (P5-26): the update's rows or the `box` event were not
+                // written. Both files are forgotten, so the next poll reads them as new and
+                // writes what is missing (UpdateAudit writes each row once, whoever asks).
+                last = null;
+                lastRecord = null;
+                logger.LogWarning("box status not written: {Error}; read again at the next poll", busy.Message);
+            }
             try
             {
                 await Task.Delay(Limits.BoxStatusPoll, stoppingToken);

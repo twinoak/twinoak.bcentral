@@ -46,25 +46,25 @@ public static class BoxRoutes
     public static void Map(WebApplication app)
     {
         app.MapGet("/box/status", Status)
-            .Operation("getBoxStatus", [(200, "BoxStatus"), (401, "Error"), (501, "Error")]);
+            .Operation("getBoxStatus", [(200, "BoxStatus"), (401, "Error"), (501, "Error"), (503, "Error")]);
         app.MapGet("/box/presence", GetPresence)
             .Operation("getBoxPresence", [(200, "Presence"), (404, "Error")]);
         app.MapGet("/box/config", GetConfig)
-            .Operation("getBoxConfig", [(200, "BoxConfig"), (401, "Error"), (403, "Error"), (404, "Error"), (501, "Error")]);
+            .Operation("getBoxConfig", [(200, "BoxConfig"), (401, "Error"), (403, "Error"), (404, "Error"), (501, "Error"), (503, "Error")]);
         app.MapPut("/box/config", PutConfig)
-            .Operation("putBoxConfig", [(200, "BoxConfig"), (400, "Error"), (401, "Error"), (403, "Error"), (501, "Error")], body: "BoxConfig");
+            .Operation("putBoxConfig", [(200, "BoxConfig"), (400, "Error"), (401, "Error"), (403, "Error"), (501, "Error"), (503, "Error")], body: "BoxConfig");
         app.MapPost("/box/apply", Apply)
-            .Operation("applyBoxConfig", [(200, "ApplyResult"), (401, "Error"), (403, "Error"), (404, "Error"), (409, "Error"), (501, "Error"), (504, "Error")]);
+            .Operation("applyBoxConfig", [(200, "ApplyResult"), (401, "Error"), (403, "Error"), (404, "Error"), (409, "Error"), (501, "Error"), (504, "Error"), (503, "Error")]);
         app.MapPost("/box/certificate/renew", RenewCertificate)
             .Operation("renewBoxCertificate", [(202, "CertBlock"), (401, "Error"), (403, "Error"), (404, "Error"), (409, "Error"), (501, "Error"), (503, "Error"), (504, "Error")]);
         app.MapPost("/box/reboot", Reboot)
-            .Operation("rebootBox", [(202, null), (401, "Error"), (403, "Error"), (501, "Error")]);
+            .Operation("rebootBox", [(202, null), (401, "Error"), (403, "Error"), (501, "Error"), (503, "Error")]);
         app.MapPost("/box/factory-reset", FactoryReset)
-            .Operation("factoryResetBox", [(202, null), (400, "Error"), (401, "Error"), (403, "Error"), (501, "Error")], body: "FactoryResetRequest");
+            .Operation("factoryResetBox", [(202, null), (400, "Error"), (401, "Error"), (403, "Error"), (501, "Error"), (503, "Error")], body: "FactoryResetRequest");
         app.MapGet("/box/verify-journal", LastVerification)
-            .Operation("getJournalVerification", [(200, "JournalVerification"), (401, "Error"), (403, "Error"), (404, "Error"), (501, "Error")]);
+            .Operation("getJournalVerification", [(200, "JournalVerification"), (401, "Error"), (403, "Error"), (404, "Error"), (501, "Error"), (503, "Error")]);
         app.MapPost("/box/verify-journal", VerifyJournal)
-            .Operation("verifyJournal", [(200, "JournalVerification"), (401, "Error"), (403, "Error"), (501, "Error")]);
+            .Operation("verifyJournal", [(200, "JournalVerification"), (401, "Error"), (403, "Error"), (501, "Error"), (503, "Error")]);
         BoxUpdateRoutes.Map(app);
         BoxBackupRoutes.Map(app);
     }
