@@ -18,9 +18,13 @@ public sealed partial class SqliteStore
     public const string FileName = "bcentral.sqlite";
     private const string MetaHubDeviceId = "hub.deviceId";
     private const string MetaHubDeviceSeq = "hub.deviceSeq";
-    private const int BusyTimeoutSeconds = 10;
+    // SQLite's own wait for a lock another process holds (`backup`, `backup-set`, `takeover`, a
+    // second opener), and the limit of a writer's wait at this process's gate (P5-26).
+    public const int BusyTimeoutSeconds = 10;
+    private const int SqliteBusy = 5;
 
     private readonly string connectionString;
+    private readonly WriterGate writers;
     // The hub's own signing key (P4-16): every entry the hub writes is signed with it in the
     // transaction that stores it. One handle, guarded: ECDsa is not thread-safe, and the radio
     // service and the HTTP layer write from different threads.
@@ -33,10 +37,19 @@ public sealed partial class SqliteStore
         Validator = validator;
         Identity = identity;
         connectionString = ConnectionString(path);
+        writers = GateOf(path);
         signingKey = Signing.FromPkcs8(hubKey.Pkcs8PrivateKey);
     }
 
     public string Path { get; }
+    // The queue every write transaction of this store file begins behind (P5-26): one per path
+    // in the process, so a second SqliteStore on the same file stands in the same queue.
+    public WriterGate Writers => writers;
+
+    private static WriterGate GateOf(string path)
+    {
+        return WriterGate.For(path, TimeSpan.FromSeconds(BusyTimeoutSeconds));
+    }
     public SchemaValidator Validator { get; }
     public HubIdentity Identity { get; }
 
@@ -71,29 +84,41 @@ public sealed partial class SqliteStore
         {
             Directory.CreateDirectory(directory);
         }
-        using var connection = new SqliteConnection(ConnectionString(path));
-        connection.Open();
-        Migrator.Apply(connection);
-        // The identity is minted once. Two openers of a new store (P5-17) would each mint one
-        // and the later write would win under the first one's feet, so a missing identity is
-        // read again under BEGIN IMMEDIATE and minted there: the second opener finds the first's.
-        var deviceId = MetaGet(connection, null, MetaHubDeviceId);
-        var storedKey = MetaGet(connection, null, MetaHubSigningKey);
-        if (deviceId is null || storedKey is null)
+        // The opener writes too — the migrator begins a transaction on every open — so it takes
+        // its turn with the writers of this process (P5-26), with the opener's own, longer wait.
+        // Against another process's opener there is SQLite's wait, as before.
+        var gate = GateOf(path);
+        gate.Enter(TimeSpan.FromSeconds(Migrator.BusyTimeoutSeconds));
+        try
         {
-            using var transaction = connection.BeginTransaction(System.Data.IsolationLevel.Serializable, deferred: false);
-            deviceId = MetaGet(connection, transaction, MetaHubDeviceId);
-            if (deviceId is null)
+            using var connection = new SqliteConnection(ConnectionString(path));
+            connection.Open();
+            Migrator.Apply(connection);
+            // The identity is minted once. Two openers of a new store (P5-17) would each mint one
+            // and the later write would win under the first one's feet, so a missing identity is
+            // read again under BEGIN IMMEDIATE and minted there: the second opener finds the first's.
+            var deviceId = MetaGet(connection, null, MetaHubDeviceId);
+            var storedKey = MetaGet(connection, null, MetaHubSigningKey);
+            if (deviceId is null || storedKey is null)
             {
-                deviceId = Ulids.New();
-                MetaPut(connection, transaction, MetaHubDeviceId, deviceId);
-                MetaPut(connection, transaction, MetaHubDeviceSeq, "0");
+                using var transaction = connection.BeginTransaction(System.Data.IsolationLevel.Serializable, deferred: false);
+                deviceId = MetaGet(connection, transaction, MetaHubDeviceId);
+                if (deviceId is null)
+                {
+                    deviceId = Ulids.New();
+                    MetaPut(connection, transaction, MetaHubDeviceId, deviceId);
+                    MetaPut(connection, transaction, MetaHubDeviceSeq, "0");
+                }
+                var minted = HubKey(connection, transaction);
+                transaction.Commit();
+                return new SqliteStore(path, validator, new HubIdentity(deviceId), minted);
             }
-            var minted = HubKey(connection, transaction);
-            transaction.Commit();
-            return new SqliteStore(path, validator, new HubIdentity(deviceId), minted);
+            return new SqliteStore(path, validator, new HubIdentity(deviceId), new HubKey(Convert.FromBase64String(storedKey)));
         }
-        return new SqliteStore(path, validator, new HubIdentity(deviceId), new HubKey(Convert.FromBase64String(storedKey)));
+        finally
+        {
+            gate.Leave();
+        }
     }
 
     // The data directory's store file (BCENTRAL_DATA, /data in the image).
@@ -114,17 +139,40 @@ public sealed partial class SqliteStore
 
     // --- transactions -----------------------------------------------------------------------
 
-    // One operation that writes: a connection, BEGIN IMMEDIATE, the work, COMMIT; the writer's
-    // methods see each other's writes, so an envelope's incidents are known to its entries.
+    // One operation that writes: its turn at the gate, a connection, BEGIN IMMEDIATE, the work,
+    // COMMIT; the writer's methods see each other's writes, so an envelope's incidents are known
+    // to its entries. Every write of the store goes through here (P5-26; WriterGateTests reads
+    // the sources): the writers of this process take turns in the order they asked, and one that
+    // waits past the gate's limit gets StoreBusyException. So does one that SQLite itself refuses
+    // as busy — another process held the file past the busy timeout. Either way nothing of the
+    // work is stored.
     public T Transact<T>(Func<Writer, T> work)
     {
-        using var connection = new SqliteConnection(connectionString);
-        connection.Open();
-        using var transaction = connection.BeginTransaction(System.Data.IsolationLevel.Serializable, deferred: false);
-        var writer = new Writer(this, connection, transaction);
-        var result = work(writer);
-        transaction.Commit();
-        return result;
+        writers.Enter();
+        try
+        {
+            using var connection = new SqliteConnection(connectionString);
+            connection.Open();
+            using var transaction = connection.BeginTransaction(System.Data.IsolationLevel.Serializable, deferred: false);
+            var writer = new Writer(this, connection, transaction);
+            var result = work(writer);
+            transaction.Commit();
+            return result;
+        }
+        catch (SqliteException error) when (error.SqliteErrorCode == SqliteBusy)
+        {
+            throw new StoreBusyException($"the store was held by another process past its busy timeout of {BusyTimeoutSeconds} s", error);
+        }
+        finally
+        {
+            writers.Leave();
+        }
+    }
+
+    // One statement that writes, as a transaction of its own.
+    private int Write(string sql, Action<SqliteParameterCollection> bind)
+    {
+        return Transact(writer => Execute(writer.Connection, writer.Transaction, sql, bind));
     }
 
     public void Transact(Action<Writer> work)
@@ -551,12 +599,12 @@ public sealed partial class SqliteStore
     public void ReplaceIdentity(string deviceId, byte[] pkcs8PrivateKey)
     {
         Ulids.Require(deviceId, "deviceId");
-        using var connection = Connect();
-        using var transaction = connection.BeginTransaction();
-        MetaPut(connection, transaction, MetaHubDeviceId, deviceId);
-        MetaPut(connection, transaction, MetaHubDeviceSeq, "0");
-        MetaPut(connection, transaction, MetaHubSigningKey, Convert.ToBase64String(pkcs8PrivateKey));
-        transaction.Commit();
+        Transact(writer =>
+        {
+            MetaPut(writer.Connection, writer.Transaction, MetaHubDeviceId, deviceId);
+            MetaPut(writer.Connection, writer.Transaction, MetaHubDeviceSeq, "0");
+            MetaPut(writer.Connection, writer.Transaction, MetaHubSigningKey, Convert.ToBase64String(pkcs8PrivateKey));
+        });
     }
 
     // --- plumbing ---------------------------------------------------------------------------
@@ -616,7 +664,9 @@ public sealed partial class SqliteStore
         return value is null or DBNull ? null : Convert.ToString(value, CultureInfo.InvariantCulture);
     }
 
-    private static int Execute(SqliteConnection connection, SqliteTransaction? transaction, string sql, Action<SqliteParameterCollection> bind)
+    // A statement that writes. The transaction is not optional (P5-26): there is no write
+    // outside one, and the only transactions are Transact's and the opener's.
+    private static int Execute(SqliteConnection connection, SqliteTransaction transaction, string sql, Action<SqliteParameterCollection> bind)
     {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
@@ -630,7 +680,7 @@ public sealed partial class SqliteStore
         return Scalar(connection, transaction, Sql.MetaGet, p => p.AddWithValue("@key", key));
     }
 
-    private static void MetaPut(SqliteConnection connection, SqliteTransaction? transaction, string key, string value)
+    private static void MetaPut(SqliteConnection connection, SqliteTransaction transaction, string key, string value)
     {
         Execute(connection, transaction, Sql.MetaPut, p =>
         {

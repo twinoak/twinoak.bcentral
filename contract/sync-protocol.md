@@ -774,7 +774,7 @@ YAML; `message` is English for logs; `details` carries the facts (`bytes` and `m
 | 429 | a rate limit, with `Retry-After`: `rate_limited` (per IP, and per device: 1200 requests a minute for one device session, P5-17), `locked_out` (failed logins), `invitations_paused` (ten wrong guesses, or the cap on open codes: three per device, ten per association) |
 | 501 | a box route on a hub that is not a box (`not_a_box`) |
 | 502 | the peer did not answer or answered nonsense (`peer_unreachable`) |
-| 503 | the route is not served in setup mode (`setup_mode`); no radio on this hub (`no_radio_here`, with the url of the hub that has one — relaying is phase 5); the box has no uplink for its releases (`no_uplink`); the store is unavailable |
+| 503 | the route is not served in setup mode (`setup_mode`); no radio on this hub (`no_radio_here`, with the url of the hub that has one — relaying is phase 5); the box has no uplink for its releases (`no_uplink`); the store is unavailable (`store_unavailable`, with `Retry-After`: a hub's writers take turns in the order they asked, and a write that has waited the store's 10 s for its turn — or met a store another process held that long — is refused and stores nothing; the client sends the same request again, and a sync client leaves what it offered waiting for its next round, P5-26) |
 | 504 | the box agent gave no result within 30 s (`agent_timeout`: an apply, or a renewal or update request it did not take) |
 
 The 160-byte rule is the hub's: the text with the drill prefix is counted as UTF-8 at

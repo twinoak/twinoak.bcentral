@@ -13,13 +13,13 @@ public static class AdminRoutes
     public static void Map(WebApplication app)
     {
         app.MapGet("/admin/devices", ListDevices)
-            .Operation("listDevices", [(200, "Device[]"), (401, "Error"), (403, "Error")]);
+            .Operation("listDevices", [(200, "Device[]"), (401, "Error"), (403, "Error"), (503, "Error")]);
         app.MapDelete("/admin/devices/{deviceId}", RevokeDevice)
-            .Operation("revokeDevice", [(200, "Device"), (401, "Error"), (403, "Error"), (404, "Error")]);
+            .Operation("revokeDevice", [(200, "Device"), (401, "Error"), (403, "Error"), (404, "Error"), (503, "Error")]);
         app.MapPost("/admin/password", ChangePassword)
-            .Operation("changePassword", [(204, null), (400, "Error"), (401, "Error"), (403, "Error")], body: "PasswordChange");
+            .Operation("changePassword", [(204, null), (400, "Error"), (401, "Error"), (403, "Error"), (503, "Error")], body: "PasswordChange");
         app.MapGet("/admin/audit", ListAudit)
-            .Operation("listAudit", [(200, "AuditPage"), (401, "Error"), (403, "Error")], query: ["before", "limit"]);
+            .Operation("listAudit", [(200, "AuditPage"), (401, "Error"), (403, "Error"), (503, "Error")], query: ["before", "limit"]);
     }
 
     private static IResult ListDevices(HttpContext context, SqliteStore store, TimeProvider clock)

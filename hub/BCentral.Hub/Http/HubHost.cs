@@ -123,6 +123,7 @@ public static class HubHost
         }
 
         SecurityHeaders.Use(app, peers);
+        StoreBusy.Use(app);
         RequestGuard.Use(app, limits, clock);
         SetupGate.Use(app, options);
         if (appDirectory is not null)

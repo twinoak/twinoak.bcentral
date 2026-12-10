@@ -157,6 +157,9 @@ export class FakeHub {
   readonly refuseRegister = new Set<string>();
   // Entries a test has this hub refuse (`invalid_schema`), by id (P5-24).
   readonly refuseEntries = new Set<string>();
+  // How many of the next pushes this hub answers `503 store_unavailable` (P5-26): its store
+  // stayed busy past its wait, and nothing of the push was written.
+  storeBusyPushes = 0;
   readonly invitations = new Map<string, FakeInvitation>();
   // The last journal verification this hub ran (P5-10): GET answers it, POST runs a new one.
   lastVerification: JournalVerification | null = null;
@@ -946,6 +949,15 @@ export class FakeHub {
       return { status: 200, body: { devices: rows, next: null } };
     }
     if (path === "/sync/entries" && method === "POST") {
+      if (this.storeBusyPushes > 0) {
+        this.storeBusyPushes--;
+        return this.error(
+          503,
+          "store_unavailable",
+          "The store is busy. Send the request again.",
+          { retryAfterSeconds: 10 },
+        );
+      }
       const envelope = body as Envelope;
       let accepted = 0;
       let known = 0;

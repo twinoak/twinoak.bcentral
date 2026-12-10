@@ -17,21 +17,21 @@ public static class SyncRoutes
     public static void Map(WebApplication app)
     {
         app.MapGet("/sync/summary", Summary)
-            .Operation("getSyncSummary", [(200, "SyncSummary"), (401, "Error")]);
+            .Operation("getSyncSummary", [(200, "SyncSummary"), (401, "Error"), (503, "Error")]);
         app.MapGet("/sync/since", Since)
-            .Operation("getEntriesSince", [(200, "EntriesPage"), (400, "Error"), (401, "Error"), (404, "Error")], query: ["device!", "seq!", "limit"]);
+            .Operation("getEntriesSince", [(200, "EntriesPage"), (400, "Error"), (401, "Error"), (404, "Error"), (503, "Error")], query: ["device!", "seq!", "limit"]);
         app.MapGet("/sync/incidents", Incidents)
-            .Operation("getIncidentsSince", [(200, "IncidentsPage"), (401, "Error")], query: ["since", "limit", "next"]);
+            .Operation("getIncidentsSince", [(200, "IncidentsPage"), (401, "Error"), (503, "Error")], query: ["since", "limit", "next"]);
         app.MapGet("/sync/register", Register)
-            .Operation("getRegisterSince", [(200, "RegisterPage"), (401, "Error")], query: ["since", "limit", "next"]);
+            .Operation("getRegisterSince", [(200, "RegisterPage"), (401, "Error"), (503, "Error")], query: ["since", "limit", "next"]);
         app.MapGet("/sync/devices", DevicesSince)
-            .Operation("getDevicesSince", [(200, "DevicesPage"), (401, "Error")], query: ["since", "limit", "next"]);
+            .Operation("getDevicesSince", [(200, "DevicesPage"), (401, "Error"), (503, "Error")], query: ["since", "limit", "next"]);
         app.MapPost("/sync/devices", PushDevices)
-            .Operation("pushDevices", [(200, "PushResult"), (400, "Error"), (401, "Error"), (403, "Error"), (413, "Error")], body: "DevicesPush");
+            .Operation("pushDevices", [(200, "PushResult"), (400, "Error"), (401, "Error"), (403, "Error"), (413, "Error"), (503, "Error")], body: "DevicesPush");
         app.MapPost("/sync/entries", PushEntries)
-            .Operation("pushEntries", [(200, "PushResult"), (400, "Error"), (401, "Error"), (403, "Error"), (413, "Error")], body: "journal");
+            .Operation("pushEntries", [(200, "PushResult"), (400, "Error"), (401, "Error"), (403, "Error"), (413, "Error"), (503, "Error")], body: "journal");
         app.MapPost("/sync/association", PushAssociation)
-            .Operation("pushAssociation", [(200, "AssociationData"), (400, "Error"), (401, "Error"), (403, "Error")], body: "AssociationData");
+            .Operation("pushAssociation", [(200, "AssociationData"), (400, "Error"), (401, "Error"), (403, "Error"), (503, "Error")], body: "AssociationData");
     }
 
     // A paired hub pushes the association data — the two hashes (P4-11) and requireSignatures

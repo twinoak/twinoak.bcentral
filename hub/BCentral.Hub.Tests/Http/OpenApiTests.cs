@@ -68,6 +68,45 @@ public sealed class OpenApiTests : IClassFixture<HubFixture>
         Assert.Equal(string.Join("\n", open), string.Join("\n", listed));
     }
 
+    // P5-26: a write that does not get its turn at the store is 503 store_unavailable, so every
+    // route that writes lists a 503. A route that takes a session writes — the session's expiry
+    // slides and the device's last-seen is stamped — and of the ten open routes three do: the
+    // two that make a session, and /healthz, which answers 503 for a store that does not open.
+    [Fact]
+    public void Every_route_that_writes_lists_a_503()
+    {
+        var contract = hub.Services.GetRequiredService<OpenApiContract>();
+        var openWith503 = new SortedSet<string>(StringComparer.Ordinal);
+        var sessions = 0;
+        foreach (var path in (JsonObject)contract.Document["paths"]!)
+        {
+            foreach (var pair in (JsonObject)path.Value!)
+            {
+                if (pair.Value is not JsonObject operation || operation["responses"] is not JsonObject responses)
+                {
+                    continue;
+                }
+                var name = $"{pair.Key.ToUpperInvariant()} {path.Key}";
+                if (operation["security"] is JsonArray { Count: 0 })
+                {
+                    if (responses.ContainsKey("503"))
+                    {
+                        openWith503.Add(name);
+                    }
+                    continue;
+                }
+                sessions++;
+                Assert.True(responses.ContainsKey("503"), $"{name} takes a session and lists no 503");
+            }
+        }
+        Assert.Equal(44, sessions);
+        Assert.Equal(new[] { "GET /healthz", "POST /auth/enroll", "POST /auth/login" }, openWith503);
+        // The response the routes refer to carries Retry-After.
+        var unavailable = (JsonObject)contract.Document["components"]!["responses"]!["Unavailable"]!;
+        Assert.NotNull(unavailable["headers"]!["Retry-After"]);
+        Assert.Contains("store_unavailable", Fields.RequireString(unavailable, "description"), StringComparison.Ordinal);
+    }
+
     // The patterns the contract spells for text (P5-02), judged by the hub's validator exactly
     // as the app's ajv judges them: no control characters, the line ends in multi-line fields
     // only, and a single-line pattern that ends at the end of the string — .NET's `$` would let
