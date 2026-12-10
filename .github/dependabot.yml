@@ -95,3 +95,21 @@ updates:
       actions:
         patterns: ["*"]
         update-types: ["minor", "patch"]
+  # The two composite actions pin actions of their own. With `directory: /` Dependabot reads
+  # .github/workflows and a root action.yml only, so each folder has its own entry (2026-12-10).
+  - package-ecosystem: github-actions
+    directory: /.github/actions/chromium
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+  - package-ecosystem: github-actions
+    directory: /.github/actions/smoke-engines
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]

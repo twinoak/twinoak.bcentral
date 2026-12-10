@@ -187,6 +187,18 @@ tasks; the assumptions are rows 4.29–4.38 of `docs/open-questions.md`.
 | P5-24 | Defects from the second round: the update's audit row written once and complete (a test that failed on GitHub's runner), `box_update_failed`, one sign for clock offsets, `syncing` under the lock, refused entries not offered again and kept across a reload, the old box recognised by its BSSID, `provision.sh`'s port 80 through `box-apt` | — | default |
 | P5-25 | Leftovers: the wizard shows the TXT record, the takeover step's header, the Hubs table at 1280 px, `previousBoxName`, every count with two forms, the screenshots redone in full, tags on the digest pins, the list of routes that answer without a session held against the contract | P5-23, P5-24 | Opus |
 
+### Fourth round — what the third round's reports left (planned 2026-12-10)
+
+P5-23 … P5-25 ran on 2026-12-09, each on its first attempt. Every push was green on GitHub
+but the last one with code: the Hub workflow failed once on `main` with `database is locked`
+in a push (P5-26). The assumptions are rows 4.39–4.42 of `docs/open-questions.md`.
+
+| Task | Delivers | Depends on | Model |
+|---|---|---|---|
+| P5-26 | Writers take their turn: one first-come-first-served gate for the write transactions of a hub process, so a writer that never pauses cannot keep a push out (the test that failed on `main`); a store that stays busy answers `503 store_unavailable`, not 500 | — | default |
+| P5-27 | More than one open operation: one rule for which is "the" open one (open the longest; the same in the app and the hub from one list of cases), every open operation listed as open, a warning line while there are two, a second key in every sort | — | default |
+| P5-28 | Leftovers: a refusal without an id names the object, the refused list names the hub, "Try again" on every row, the named takeover only when the name differs, a version tag for Pebble, step 1c's wait, the wizard's stick step with no agent, the manual list held against the reports | P5-26, P5-27 | Opus |
+
 ## Phase 5b — more than one association (after the hardware acceptance and the next drill)
 
 Accounts and data separation on the internet hub; a second box at one table (the single-writer
