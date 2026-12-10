@@ -102,14 +102,27 @@ describe("which incident the board shows", () => {
   };
   const newer: Incident = walkthrough.incidents[0]!;
 
-  it("is the open one, the newest should two be open (P5-03: the browser's selection is not read)", () => {
-    expect(pickBoardIncident([older, newer], new Set([older.id]))).toBe(older);
-    expect(pickBoardIncident([older, newer], new Set([older.id, newer.id]))).toBe(newer);
+  // The rule's cases are contract/fixtures/open-operations.json (store/
+  // openOperationsFixture.test.ts holds this function to every one of them).
+  it("is the open one; should more be open, the one open the longest, whatever the order given (P5-27; P5-03: the browser's selection is not read)", () => {
+    const first = { incident: older, openSince: older.createdAt };
+    const second = { incident: newer, openSince: newer.createdAt };
+    expect(pickBoardIncident([first])).toBe(older);
+    expect(pickBoardIncident([second])).toBe(newer);
+    expect(pickBoardIncident([first, second])).toBe(older);
+    expect(pickBoardIncident([second, first])).toBe(older);
+    // Reopened after the newer one was created: the newer one has been open the longest.
+    const reopened = { incident: older, openSince: "2026-10-29T08:00:00Z" };
+    expect(pickBoardIncident([reopened, second])).toBe(newer);
+    // Equal times: the lower id (the walkthrough's, …2W4Z before …5000), not the order given.
+    const tied = { incident: newer, openSince: older.createdAt };
+    expect(newer.id < older.id).toBe(true);
+    expect(pickBoardIncident([tied, first])).toBe(newer);
+    expect(pickBoardIncident([first, tied])).toBe(newer);
   });
 
   it("else none", () => {
-    expect(pickBoardIncident([older, newer], new Set())).toBeNull();
-    expect(pickBoardIncident([], new Set())).toBeNull();
+    expect(pickBoardIncident([])).toBeNull();
   });
 });
 

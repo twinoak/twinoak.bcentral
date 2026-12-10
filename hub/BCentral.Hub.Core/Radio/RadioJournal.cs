@@ -120,35 +120,24 @@ public sealed class RadioJournal
     }
 
     // The incident incoming messages are filed under: the open one (journal.schema.json: one
-    // incident is open per hub at a time). Should a journal hold several open ones, the newest
-    // by createdAt then id, so the choice is the same on every read. Null when none is open:
-    // the companion keeps its queue until one is (P0-06).
+    // incident is open per hub at a time). Should a journal hold several open ones — two devices
+    // that were apart each made one — it is the one that has been open the longest, equal times
+    // by the lower id (P5-27, Derive/OpenOperations.cs; sync-protocol.md, "More than one open
+    // operation"): the operation in use at the table keeps the radio's records when a second one
+    // arrives, and the choice is the same on every read and the same as the app's. Null when
+    // none is open: the companion keeps its queue until one is (P0-06).
     public JsonObject? OpenIncident()
     {
-        JsonObject? chosen = null;
-        foreach (var incident in store.AllIncidents(AssociationId))
-        {
-            var id = Fields.RequireString(incident, "id");
-            if (!IsIncidentOpen(id))
-            {
-                continue;
-            }
-            if (chosen is null || IsNewer(incident, chosen))
-            {
-                chosen = incident;
-            }
-        }
-        return chosen;
+        return OpenOperations().FirstOrDefault()?.Incident;
     }
 
-    private static bool IsNewer(JsonObject candidate, JsonObject current)
+    // Every open incident in the rule's order: the first is the open operation.
+    public IReadOnlyList<OpenOperation> OpenOperations()
     {
-        var byTime = Timestamps.Parse(Fields.RequireString(candidate, "createdAt")).CompareTo(Timestamps.Parse(Fields.RequireString(current, "createdAt")));
-        if (byTime != 0)
-        {
-            return byTime > 0;
-        }
-        return string.CompareOrdinal(Fields.RequireString(candidate, "id"), Fields.RequireString(current, "id")) > 0;
+        var association = AssociationId;
+        return Derive.OpenOperations.Of(
+            store.AllIncidents(association),
+            id => Journal.Entry.From(store.EntriesReferringTo(association, id)));
     }
 
     public JsonObject? RegisterEntry(string id)

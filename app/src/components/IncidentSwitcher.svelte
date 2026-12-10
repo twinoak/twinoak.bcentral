@@ -5,7 +5,12 @@
   // P1-05), close or reopen it with a reason, export, print. One operation (da: indsats) is
   // open at a time (P4-14): the list shows the open one and then the closed ones for reading
   // only, and while one is open the create form and Reopen give way to a sentence naming it
-  // (store/incidents.ts refuses too). This is what IncidentBar.svelte
+  // (store/incidents.ts refuses too). A journal merged from two devices that were apart can
+  // hold more than one open operation (P5-27): the group "Open" then lists every one of them,
+  // the open operation by the rule first (store/incidents.ts: the one open the longest), each
+  // with the time it has been open since; one warning line names them and says to close the
+  // one that should not be open; each can be selected and closed; and the sentence under
+  // Create and Reopen names the open operation by the rule. This is what IncidentBar.svelte
   // (P0-07, P1-04, P1-05) did at the top of the journal screen; the incident is what the
   // operator is working on and belongs in the bar, so the bar component is gone. The store
   // calls are the same ones (store/index.ts); the current incident is the id in
@@ -18,11 +23,17 @@
   } from "../lib/currentIncident.svelte.ts";
   import { formatElapsed } from "../lib/elapsed.ts";
   import { formatDateTime } from "../lib/journalText.ts";
+  import { oneOpenText, openOptionLabel, operationName } from "../lib/openOperations.ts";
   import { closePopover, popoverOpen, togglePopover } from "../lib/popover.svelte.ts";
   import { navigate } from "../lib/router.svelte.ts";
   import { hasOperatorName, settings } from "../lib/settings.svelte.ts";
   import { showToast } from "../lib/toast.svelte.ts";
-  import { isDrill, type IncidentState } from "../store/incidents.ts";
+  import {
+    compareNewestFirst,
+    isDrill,
+    type IncidentState,
+    type OpenOperation,
+  } from "../store/incidents.ts";
   import {
     addIncident,
     closeIncident,
@@ -30,22 +41,24 @@
     exportJournal,
     isIncidentOpen,
     listIncidents,
-    listOpenIncidents,
+    listOpenOperations,
     reopenIncident,
   } from "../store/index.ts";
   import type { Incident } from "../store/types.ts";
   import { sync } from "../sync/index.ts";
   import Icon from "./Icon.svelte";
   import Popover from "./Popover.svelte";
+  import SeveralOpenNotice from "./SeveralOpenNotice.svelte";
 
   const POPOVER = "incident";
 
   let incidents: Incident[] = $state([]);
   // Open or closed, from the store, for the current incident; null while none is selected.
   let incidentState: IncidentState | null = $state(null);
-  // The open operation (P4-14: one at a time), or null while none is open. While one is, no
-  // other can be created or reopened: the switcher says so instead of a form.
-  let openOne = $state<Incident | null>(null);
+  // The open operations in the rule's order (P5-27), each with the time it has been open
+  // since: one by the rule of P4-14, more when a merged journal holds more. While any is open,
+  // no other can be created or reopened: the switcher says so instead of a form.
+  let openOperations = $state.raw<OpenOperation[]>([]);
   let newName = $state("");
   let newDrill = $state(false);
   let reason = $state("");
@@ -61,34 +74,30 @@
   const drill = $derived(isDrill(current));
   const open = $derived(popoverOpen() === POPOVER);
   const operator = $derived(settings.operatorName.trim());
-  // The list: the open operation first, then the closed ones, for reading only, newest first;
-  // a drill reads as "DRILL: name" in either group (P1-05).
-  const openList = $derived(
-    openOne === null ? [] : incidents.filter((incident) => incident.id === openOne?.id),
-  );
+  // The open operation by the rule: the first of the open ones; null while none is open.
+  const openOne = $derived<Incident | null>(openOperations[0]?.incident ?? null);
+  const openIds = $derived(new Set(openOperations.map((each) => each.incident.id)));
+  // The list: every open operation, the open one first, then the closed ones — closed ones
+  // only — for reading, newest first (equal times by the id); a drill reads as "DRILL: name"
+  // in either group (P1-05).
   const closedList = $derived(
-    [...incidents]
-      .filter((incident) => incident.id !== openOne?.id)
-      .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1)),
+    incidents.filter((incident) => !openIds.has(incident.id)).sort(compareNewestFirst),
   );
-  // A second operation cannot be opened while one is: the create form and Reopen give way to
-  // the sentence naming the open one.
+  // One more operation cannot be opened while any is: the create form and Reopen give way to
+  // the sentence naming the open one, with its time while more than one is open.
   const blockedBy = $derived(
     openOne !== null && (incidentState !== "open" || openOne.id !== current?.id) ? openOne : null,
   );
+  const oneOpen = $derived(oneOpenText(openOperations));
 
   function describe(failure: unknown): string {
     return failure instanceof Error ? failure.message : String(failure);
   }
 
-  function optionLabel(incident: Incident): string {
-    return isDrill(incident) ? t("drill.incidentName", { name: incident.name }) : incident.name;
-  }
-
   async function reload() {
     try {
       incidents = await listIncidents();
-      openOne = (await listOpenIncidents())[0] ?? null;
+      openOperations = await listOpenOperations();
       const id = currentIncidentId();
       incidentState = id === null ? null : (await isIncidentOpen(id)) ? "open" : "closed";
     } catch (failure) {
@@ -239,22 +248,28 @@
   {#if open}
     <Popover id="popover-incident" title={t("journal.incident.label")} onclose={close}>
       <div class="stack">
-        <!-- The open operation, then the closed ones for reading only (P4-14). -->
+        <!-- More than one open operation (P5-27): which, since when, and what to do. -->
+        <SeveralOpenNotice open={openOperations} />
+
+        <!-- The open operations, the open one first, then the closed ones for reading only
+             (P4-14, P5-27). -->
         <div class="field">
           <label for="incident-select">{t("switcher.current")}</label>
           <select id="incident-select" value={current?.id ?? ""} onchange={pick}>
             <option value="">{t("journal.incident.choose")}</option>
-            {#if openList.length > 0}
-              <optgroup label={t("journal.incident.group.open")}>
-                {#each openList as incident (incident.id)}
-                  <option value={incident.id}>{optionLabel(incident)}</option>
+            {#if openOperations.length > 0}
+              <optgroup label={t("journal.incident.group.open")} data-incident-group="open">
+                {#each openOperations as each (each.incident.id)}
+                  <option value={each.incident.id} data-open-since={each.openSince}>
+                    {openOptionLabel(each, openOperations)}
+                  </option>
                 {/each}
               </optgroup>
             {/if}
             {#if closedList.length > 0}
-              <optgroup label={t("journal.incident.group.closed")}>
+              <optgroup label={t("journal.incident.group.closed")} data-incident-group="closed">
                 {#each closedList as incident (incident.id)}
-                  <option value={incident.id}>{optionLabel(incident)}</option>
+                  <option value={incident.id}>{operationName(incident)}</option>
                 {/each}
               </optgroup>
             {/if}
@@ -274,7 +289,7 @@
           {#if incidentState === "closed" && blockedBy !== null}
             <!-- Reopening would make a second open operation: say which one is open instead. -->
             <p class="msg" data-one-open={blockedBy.id}>
-              <Icon name="warning" />{t("journal.incident.oneOpen", { name: blockedBy.name })}
+              <Icon name="warning" />{oneOpen}
             </p>
           {:else}
             <form class="row" onsubmit={changeState}>
@@ -307,7 +322,7 @@
         <!-- A new operation, while none is open (P4-14): close the current one first. -->
         {#if openOne !== null}
           <p class="msg" data-one-open={openOne.id}>
-            <Icon name="warning" />{t("journal.incident.oneOpen", { name: openOne.name })}
+            <Icon name="warning" />{oneOpen}
           </p>
         {:else}
           <form class="stack" onsubmit={create}>

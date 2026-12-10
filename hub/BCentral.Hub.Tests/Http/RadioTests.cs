@@ -416,6 +416,46 @@ public sealed class RadioTests
         Assert.Equal(incoming.Id, Fields.String((JsonObject)entryEvent.Data, "id"));
     }
 
+    // P5-27: a second open operation arrives from a device that was apart — taken as it is,
+    // nothing refused. The radio's incoming records stay with the one that has been open the
+    // longest (not the newest, as before); once that one is closed they go to the other.
+    [Fact]
+    public async Task With_two_operations_open_an_incoming_text_is_filed_under_the_one_open_the_longest()
+    {
+        await using var rig = await RadioRig.StartAsync();
+        var second = rig.Incident(id: Ulids.New());
+        second["createdAt"] = "2026-12-05T10:30:00Z";
+        second["updatedAt"] = "2026-12-05T10:30:00Z";
+        var secondId = Fields.RequireString(second, "id");
+        await rig.Admin.Push(Fixtures.Envelope(rig.Admin.DeviceId!, [second], [], []));
+        Assert.Equal([rig.IncidentId, secondId], rig.Radio.Journal.OpenOperations().Select(open => open.Id));
+
+        rig.Fake.Receive(HansKey, "Nr 4 tørt nu", rig.Script.Time + 5);
+        await Wait.Until(() => rig.Hub.Store.EntriesByType(rig.Tenant, EntryTypes.MessageIn).Count == 1, "the first message_in");
+        Assert.Equal(rig.IncidentId, Entry.From(rig.Hub.Store.EntriesByType(rig.Tenant, EntryTypes.MessageIn).Single()).IncidentId);
+
+        var close = new JsonObject
+        {
+            ["id"] = Ulids.New(),
+            ["incidentId"] = rig.IncidentId,
+            ["deviceId"] = rig.Admin.DeviceId,
+            ["deviceSeq"] = 1,
+            ["timestamp"] = "2026-12-05T11:00:00Z",
+            ["clockTrust"] = ClockTrusts.Manual,
+            ["operator"] = "Thomas",
+            ["type"] = EntryTypes.StatusChange,
+            ["refersTo"] = rig.IncidentId,
+            ["newStatus"] = Statuses.Closed,
+        };
+        await rig.Admin.Push(Fixtures.Envelope(rig.Admin.DeviceId!, [], [], [close]));
+        Assert.Equal([secondId], rig.Radio.Journal.OpenOperations().Select(open => open.Id));
+
+        rig.Fake.Receive(PeterKey, "Pumpen kører", rig.Script.Time + 9);
+        await Wait.Until(() => rig.Hub.Store.EntriesByType(rig.Tenant, EntryTypes.MessageIn).Count == 2, "the second message_in");
+        var later = Entry.From(rig.Hub.Store.EntriesByType(rig.Tenant, EntryTypes.MessageIn)).Single(entry => entry.Text == "Pumpen kører");
+        Assert.Equal(secondId, later.IncidentId);
+    }
+
     // P4-14: with two points open and Hans assigned to one, a message from Hans is tagged with
     // that point; released, the next one is untagged; a send while standing in the other point
     // carries that one.

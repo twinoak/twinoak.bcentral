@@ -343,7 +343,10 @@ goes out as a `radio` event on every change. The pieces, each the port of its fi
   drained; the sender's key prefix is resolved against the companion's contacts, then the
   register; an unknown sender gets a `private` register entry labelled `unknown <prefix>`; the
   `message_in` carries its dedupe key and a second delivery stores nothing. Messages are filed
-  under the open incident; with none open they stay on the companion.
+  under the open incident; with none open they stay on the companion. Should the journal hold
+  more than one open incident (two devices that were apart each made one), it is the one that
+  has been open the longest — `Derive/OpenOperations.cs`, the rule of `sync-protocol.md`, "More
+  than one open operation", on the cases of `contract/fixtures/open-operations.json` (P5-27).
 - `SendQueue` — the batch loop with the gap, paused while no radio is connected and resumed on
   connect; `batchId` on every message of a send-to-all; the pending messages of the open
   incidents are queued again on start as restored batches.

@@ -220,6 +220,47 @@ public sealed class DeriveTests
             Undelivered.UndeliveredFor(reversed).SelectMany(group => group.Items).Select(item => item.Message.Id));
     }
 
+    // P5-27 (open-questions 4.39): one rule for which operation is "the" open one.
+    // contract/fixtures/open-operations.json is read by this test and by the app's
+    // (store/openOperationsFixture.test.ts): each case is a journal, the open operations in the
+    // rule's order with the time each has been open since, and the one to pick.
+    [Fact]
+    public void The_shared_cases_give_the_open_operation_each_states_whatever_the_order_read()
+    {
+        var fixture = Fields.ParseObject(File.ReadAllText(Path.Combine(Fixtures.ContractDirectory, "fixtures", "open-operations.json")));
+        var cases = fixture["cases"]!.AsArray().Select(node => (JsonObject)node!).ToList();
+        Assert.Equal(
+            ["none open", "one open", "two never closed", "one reopened after the other was created", "equal times", "three open"],
+            cases.Select(each => Fields.RequireString(each, "name")));
+        foreach (var each in cases)
+        {
+            var name = Fields.RequireString(each, "name");
+            var journal = (JsonObject)each["journal"]!;
+            Assert.Null(Fixtures.Validator.Check(BCentral.Hub.Core.Validation.SchemaShape.Envelope, journal));
+            var incidents = journal["incidents"]!.AsArray().Select(node => (JsonObject)node!).ToList();
+            var entries = Entry.From(journal["entries"]!.AsArray().Select(node => (JsonObject)node!).ToList());
+            var stated = each["open"]!.AsArray().Select(node => (JsonObject)node!).ToList();
+            var pick = each["pick"]?.GetValue<string>();
+
+            var forwards = OpenOperations.Of(incidents, entries);
+            var backwards = OpenOperations.Of(Enumerable.Reverse(incidents), entries.Reverse().ToList());
+            // Read by incident, as the hub's inbox reads the store.
+            var indexed = OpenOperations.Of(incidents, id => entries.Where(entry => entry.RefersTo == id).ToList());
+            foreach (var derived in new[] { forwards, backwards, indexed })
+            {
+                Assert.True(stated.Select(open => Fields.RequireString(open, "id")).SequenceEqual(derived.Select(open => open.Id)), name);
+                Assert.True(stated.Select(open => Timestamps.Parse(Fields.RequireString(open, "openSince"))).SequenceEqual(derived.Select(open => open.OpenSince)), name);
+                Assert.Equal(pick, derived.FirstOrDefault()?.Id);
+            }
+            // Open by this rule is open by the status chain, and nothing else is.
+            foreach (var incident in incidents)
+            {
+                var id = Fields.RequireString(incident, "id");
+                Assert.Equal(StatusChain.IsIncidentOpen(entries, id), forwards.Any(open => open.Id == id));
+            }
+        }
+    }
+
     [Fact]
     public void Status_follows_the_chain_whatever_the_order_read_and_delivered_is_the_end()
     {

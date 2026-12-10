@@ -38,7 +38,9 @@ new codes pause for fifteen minutes.
 
 **The top bar says what needs you.** One bar on every screen: the operation (da: *indsats*) you
 are working in (click it to switch, create, close, export or print; one operation is open at a
-time, the closed ones are listed for reading), the point you are standing in as a chip with ✕
+time, the closed ones are listed for reading — should two devices that were apart each have
+made one, a yellow line names them with the time each has been open since, until one is
+closed), the point you are standing in as a chip with ✕
 when the journal is filtered to one, then a row of small status chips —
 **Last synced** (grey "synced 12 s ago · via box" while the box answers; yellow when nothing has
 been heard for two minutes; red **Not connected to the box** when no hub answers — the popover

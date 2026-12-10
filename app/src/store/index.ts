@@ -22,8 +22,9 @@ import { recordByHand as recordWithStoreByHand, type RecordInput } from "./recor
 import {
   closeIncident as closeWithStore,
   createIncident as createWithStore,
-  openIncidents as openWithStore,
+  openOperations as openWithStore,
   reopenIncident as reopenWithStore,
+  type OpenOperation,
 } from "./incidents.ts";
 import { appendCorrection, appendNote } from "./manual.ts";
 import { lastHeardFrom } from "./journalView.ts";
@@ -184,8 +185,10 @@ export async function addIncident(name: string, drill = false): Promise<Incident
   });
 }
 
-// The open operations, newest first: one by the rule; the switcher says which.
-export async function listOpenIncidents(): Promise<Incident[]> {
+// The open operations with the time each has been open since, the open one first (P5-27,
+// incidents.ts): one by the rule; while a merged journal holds more, the switcher, the journal
+// and the board say so.
+export async function listOpenOperations(): Promise<OpenOperation[]> {
   const store = await journalStore();
   return await openWithStore(store);
 }

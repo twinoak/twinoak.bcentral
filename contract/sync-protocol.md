@@ -442,6 +442,29 @@ backups are. A client may lose its store (an iPad that evicts storage) and come 
 new device key; it re-enrols with a code and pulls everything again. Entries it created and
 never pushed are gone with it — the staff guide says to keep the box reachable.
 
+### More than one open operation
+
+One incident is open at a time (`journal.schema.json`), but that rule is each client's own: a
+client refuses to create or reopen one while its own store holds an open one. Two clients that
+press within one round, or while they are apart, each make one, and the merged journal holds
+two. **Nothing is refused and nothing is merged**: a hub takes a second open incident as it
+takes any other (a device that was apart must be able to deliver what was written), and no
+entry moves between incidents. One rule says which is *the* open one, the same in every
+client and every hub: an open incident has been open since its latest `reopened`
+`status_change` (latest as for every status: timestamp as an instant, then `deviceSeq`, then
+id), or since its own `createdAt` when it was never closed; **the open incident is the one
+that has been open the longest**, equal times (as instants) decided by the lower incident id.
+Every other open incident is *also open*. The hub files the radio's incoming messages under
+the open one ("The single-writer rule"), the board shows it, and a client names it when it
+refuses a create or a reopen — so the operation in use at the table keeps the board and the
+radio's records when a second one arrives. While more than one is open a client lists them
+all as open and says so, each with the time it has been open since (two of one name are told
+apart by it), until someone closes the one that should not be open; "is any incident open"
+(the update's confirmation, the low-battery note) stays *any*.
+`fixtures/open-operations.json` holds the cases — two never closed, one reopened after the
+other was created, equal times, three open, one, none — each a journal with the open incidents
+in order and the one to pick; the hub's and the app's tests both read it (P5-27).
+
 ### Live events
 
 `GET /events` carries every change: an `entry` event per entry, `incident`, `register`,

@@ -16,12 +16,15 @@
   // the operator on duty off the latest handover note, and a live chip; after 30 s without a
   // word from the stream a full-width band says so — the one place a band is right, because
   // on a wall nobody watches a chip (docs/design.md "As built"). The projector's browser is let
-  // in like any client: the enrol and password cards show here when the hub asks. Relative times
+  // in like any client: the enrol and password cards show here when the hub asks. While the
+  // journal holds more than one open operation (P5-27) the board shows the one open the longest
+  // and says so in one line, cut to the width. Relative times
   // tick every 10 s, the clock every second; F or the one button toggles full screen; the
   // pointer hides after 3 s at rest. No row opens, nothing tints under the pointer.
   import EnrolCard from "../components/EnrolCard.svelte";
   import Icon from "../components/Icon.svelte";
   import LoginCard from "../components/LoginCard.svelte";
+  import SeveralOpenNotice from "../components/SeveralOpenNotice.svelte";
   import StatusColumnHead from "../components/StatusColumnHead.svelte";
   import StatusSlots from "../components/StatusSlots.svelte";
   import { language, t, tText } from "../i18n/index.svelte.ts";
@@ -48,12 +51,11 @@
   import { radioChip, uplinkChipModel, type Text } from "../lib/statusChips.ts";
   import { assignmentsByPoint } from "../store/assignments.ts";
   import { quietRadios } from "../store/handoverView.ts";
-  import { isDrill } from "../store/incidents.ts";
+  import { isDrill, type OpenOperation } from "../store/incidents.ts";
   import {
     entriesForIncident,
-    isIncidentOpen,
     lastHeardByCounterparty,
-    listIncidents,
+    listOpenOperations,
     listRegister,
   } from "../store/index.ts";
   import {
@@ -63,11 +65,11 @@
     type MessageView,
     type PointView,
   } from "../store/journalView.ts";
-  import type { Incident, JournalEntry, RegisterEntry } from "../store/types.ts";
+  import type { JournalEntry, RegisterEntry } from "../store/types.ts";
   import { auth, boxPortal, hubRadio, hubReload, hubTime, onBox, sync } from "../sync/index.ts";
 
-  let incidents: Incident[] = $state([]);
-  let openIds: ReadonlySet<string> = $state.raw(new Set());
+  // Every open operation with the time it has been open since (P5-27): one by the rule.
+  let open = $state.raw<OpenOperation[]>([]);
   let register: RegisterEntry[] = $state([]);
   let entries: JournalEntry[] = $state([]);
   let heard: Map<string, string> = $state(new Map());
@@ -79,7 +81,7 @@
   let idle = $state(false);
   let fullscreen = $state(false);
 
-  const current = $derived(pickBoardIncident(incidents, openIds));
+  const current = $derived(pickBoardIncident(open));
   const drill = $derived(isDrill(current));
   const labels = $derived(new Map(register.map((entry) => [entry.id, entry.label])));
   const rows = $derived(buildTimeline(entries));
@@ -159,19 +161,12 @@
 
   async function reload() {
     try {
-      const list = await listIncidents();
-      const open = new Set<string>();
-      for (const incident of list) {
-        if (await isIncidentOpen(incident.id)) {
-          open.add(incident.id);
-        }
-      }
+      const list = await listOpenOperations();
       register = await listRegister();
       heard = await lastHeardByCounterparty();
-      const picked = pickBoardIncident(list, open);
+      const picked = pickBoardIncident(list);
       entries = picked === null ? [] : await entriesForIncident(picked.id);
-      incidents = list;
-      openIds = open;
+      open = list;
       loadError = null;
     } catch (failure) {
       loadError = t("journal.loadFailed", { error: describe(failure) });
@@ -428,7 +423,7 @@
       {#if drill}
         <span class="chip chip-drill"><Icon name="drill" />{t("drill.onAir")}</span>
       {/if}
-      <span class="board-incident-name" data-board-incident>
+      <span class="board-incident-name" data-board-incident={current?.id ?? ""}>
         {current === null ? t("board.noIncident") : current.name}
       </span>
     </div>
@@ -498,6 +493,10 @@
       <Icon name="warning" />{t("board.stillRefused")}
     </p>
   {/if}
+
+  <!-- More than one open operation (P5-27): the board shows the one open the longest, and one
+       line, cut to the width, names them all. No new visual. -->
+  <SeveralOpenNotice {open} cut />
 
   <!-- Getting in (P4-06): the projector's browser is a client like any other. -->
   {#if authPhase === "enrol" || auth.newDevice() !== null}
