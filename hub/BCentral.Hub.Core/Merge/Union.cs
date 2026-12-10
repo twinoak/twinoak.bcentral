@@ -29,8 +29,10 @@ public static class RejectKinds
     public const string Device = "device";
 }
 
-// One refused object: its id, which shape, why, and for invalid_schema the JSON pointer.
-public sealed record RejectedObject(string Id, string Kind, string Reason, string? Pointer = null);
+// One refused object: its id, which shape, why, and for invalid_schema the JSON pointer. When
+// the id could not be read (Id is ""), List and Index say where the object stood in the pushed
+// body (P5-28), so the pusher can tell which of its own objects it was.
+public sealed record RejectedObject(string Id, string Kind, string Reason, string? Pointer = null, string? List = null, int? Index = null);
 
 // What POST /sync/entries answers, plus the objects that were stored (the HTTP layer fans each
 // one out as an event).
@@ -103,7 +105,7 @@ public static class Union
         var stamped = new List<StampedObject>();
         var held = new List<HeldObject>();
 
-        foreach (var incident in Objects(envelope, "incidents", RejectKinds.Incident, rejected))
+        foreach (var (incident, at) in Objects(envelope, "incidents", RejectKinds.Incident, rejected))
         {
             try
             {
@@ -135,11 +137,11 @@ public static class Union
             }
             catch (ValidationError error)
             {
-                rejected.Add(Invalid(incident, RejectKinds.Incident, error));
+                rejected.Add(Invalid(incident, RejectKinds.Incident, "incidents", at, error));
             }
         }
 
-        foreach (var entry in Objects(envelope, "register", RejectKinds.Register, rejected))
+        foreach (var (entry, at) in Objects(envelope, "register", RejectKinds.Register, rejected))
         {
             try
             {
@@ -170,11 +172,11 @@ public static class Union
             }
             catch (ValidationError error)
             {
-                rejected.Add(Invalid(entry, RejectKinds.Register, error));
+                rejected.Add(Invalid(entry, RejectKinds.Register, "register", at, error));
             }
         }
 
-        foreach (var entry in Objects(envelope, "entries", RejectKinds.Entry, rejected))
+        foreach (var (entry, at) in Objects(envelope, "entries", RejectKinds.Entry, rejected))
         {
             try
             {
@@ -219,7 +221,7 @@ public static class Union
             }
             catch (ValidationError error)
             {
-                rejected.Add(Invalid(entry, RejectKinds.Entry, error));
+                rejected.Add(Invalid(entry, RejectKinds.Entry, "entries", at, error));
             }
         }
 
@@ -257,9 +259,10 @@ public static class Union
         }
     }
 
-    // The objects of one array. An element that is not an object cannot be judged by id: it is
-    // rejected under the id "" with the array index as pointer.
-    private static IEnumerable<JsonObject> Objects(JsonObject envelope, string name, string kind, List<RejectedObject> rejected)
+    // The objects of one array, each with its place in it. An element that is not an object
+    // cannot be judged by id: it is rejected under the id "" with the array index as pointer,
+    // and the list and the place named (P5-28).
+    private static IEnumerable<(JsonObject Obj, int Index)> Objects(JsonObject envelope, string name, string kind, List<RejectedObject> rejected)
     {
         if (envelope[name] is not JsonArray array)
         {
@@ -269,18 +272,22 @@ public static class Union
         {
             if (array[i] is JsonObject obj)
             {
-                yield return obj;
+                yield return (obj, i);
             }
             else
             {
-                rejected.Add(new RejectedObject("", kind, RejectReasons.InvalidSchema, $"/{name}/{i}"));
+                rejected.Add(new RejectedObject("", kind, RejectReasons.InvalidSchema, $"/{name}/{i}", name, i));
             }
         }
     }
 
-    private static RejectedObject Invalid(JsonObject obj, string kind, ValidationError error)
+    // An object the schema refused: under its id when that is a ULID, else under "" with the
+    // list and the place it stood at (P5-28) — a malformed id is never echoed (P4-17).
+    private static RejectedObject Invalid(JsonObject obj, string kind, string list, int index, ValidationError error)
     {
         var id = Fields.String(obj, "id");
-        return new RejectedObject(id is not null && Ulids.IsValid(id) ? id : "", kind, RejectReasons.InvalidSchema, error.Pointer);
+        return id is not null && Ulids.IsValid(id)
+            ? new RejectedObject(id, kind, RejectReasons.InvalidSchema, error.Pointer)
+            : new RejectedObject("", kind, RejectReasons.InvalidSchema, error.Pointer, list, index);
     }
 }

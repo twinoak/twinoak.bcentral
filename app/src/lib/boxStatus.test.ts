@@ -21,6 +21,7 @@ import {
   powerHistory,
   sparklinePath,
   statusBlocks,
+  takeoverSentenceKey,
   uplinkChip,
 } from "./boxStatus.ts";
 
@@ -542,5 +543,21 @@ describe("the power sparkline", () => {
         48,
       ),
     ).toBe("M 0.0 0.0 L 240.0 48.0");
+  });
+});
+
+describe("the takeover sentence (P5-28)", () => {
+  it("names the box taken over from only when its name is not this box's own", () => {
+    // Another box's copy: named.
+    expect(takeoverSentenceKey("nord", "syd")).toBe("box.takeover.tookOverNamed");
+    // The same name (the box kept the old one's name, or took over from its own copy): not.
+    expect(takeoverSentenceKey("nord", "nord")).toBe("box.takeover.tookOver");
+    expect(takeoverSentenceKey(" nord ", "nord")).toBe("box.takeover.tookOver");
+    // No name in the manifest, or the agent has not said yet: not.
+    expect(takeoverSentenceKey(null, "nord")).toBe("box.takeover.tookOver");
+    expect(takeoverSentenceKey(undefined, "nord")).toBe("box.takeover.tookOver");
+    expect(takeoverSentenceKey("", "nord")).toBe("box.takeover.tookOver");
+    // This box's own name not read yet: the name in the manifest is not this box's.
+    expect(takeoverSentenceKey("nord", "")).toBe("box.takeover.tookOverNamed");
   });
 });

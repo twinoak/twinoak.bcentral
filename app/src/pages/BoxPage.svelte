@@ -49,7 +49,7 @@
     renewalAllowed,
     resetAllowed,
   } from "../lib/boxGuards.svelte.ts";
-  import { certChip, formatAt, peerOutcomeText } from "../lib/boxStatus.ts";
+  import { certChip, formatAt, peerOutcomeText, takeoverSentenceKey } from "../lib/boxStatus.ts";
   import { generateBackupKey } from "../lib/backupKey.ts";
   import { generateSecret } from "../lib/generate.ts";
   import { cardDate, setCards } from "../lib/cards.svelte.ts";
@@ -519,19 +519,17 @@
       </dl>
       {#if takeover !== null}
         <!-- This box took over from a backup (P5-12): from which box — by name, from the copy's
-             manifest, once the agent has said it (P5-25) — when, from which copy; the old box's
-             warning when it has been seen since (P5-19). -->
+             manifest, once the agent has said it (P5-25) and when it is not this box's own name
+             (P5-28) — when, from which copy; the old box's warning when it has been seen since
+             (P5-19). -->
         <p class="msg" role="status" data-box-takeover>
-          <Icon name="storage" />{t(
-            takeover.previousBoxName ? "box.takeover.tookOverNamed" : "box.takeover.tookOver",
-            {
-              name: takeover.previousBoxName ?? "",
-              previous: takeover.previousHubId,
-              at: formatInstant(takeover.at),
-              backupAt: formatInstant(takeover.backupAt),
-              copy: takeoverCopy ?? t("box.status.none"),
-            },
-          )}
+          <Icon name="storage" />{t(takeoverSentenceKey(takeover.previousBoxName, drafts.boxName), {
+            name: takeover.previousBoxName ?? "",
+            previous: takeover.previousHubId,
+            at: formatInstant(takeover.at),
+            backupAt: formatInstant(takeover.backupAt),
+            copy: takeoverCopy ?? t("box.status.none"),
+          })}
         </p>
         {#if takeover.oldBoxSeenAt !== null}
           <p class="msg msg-danger" role="alert" data-box-takeover-old-box>

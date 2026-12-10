@@ -39,6 +39,8 @@ export interface BoxRig {
   settle: (turns?: number) => Promise<void>;
   // Waits until the condition holds, polling; throws after `ms`.
   until: (condition: () => boolean, ms?: number) => Promise<void>;
+  // Moves the clock the hubs and the wizard read (P5-28: a wait of 30 s in a test of a second).
+  advance: (ms: number) => void;
 }
 
 export async function boxRig(options: { mode?: "setup" | "operational" } = {}): Promise<BoxRig> {
@@ -134,5 +136,8 @@ export async function boxRig(options: { mode?: "setup" | "operational" } = {}): 
     now,
     settle,
     until,
+    advance: (ms) => {
+      clock += ms;
+    },
   };
 }

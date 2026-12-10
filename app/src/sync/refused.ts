@@ -1,7 +1,8 @@
 // The list of what a hub refused, as the device's database keeps it (P5-24): the journal
 // store's `meta` under META_REFUSED, so it survives a reload and dies with the store it
 // describes. The sync client reads it once per page load and writes it after every push that
-// changed it. A row that does not read as a rejection (an older or a damaged list) is left out.
+// changed it. A row that does not read as a rejection (an older or a damaged list) is left out;
+// a row without `hub` (written before P5-28) is read as it is and names no hub.
 
 import { META_REFUSED } from "../store/db.ts";
 import type { JournalStore } from "../store/journalStore.ts";
@@ -22,7 +23,8 @@ function isRejection(value: unknown): value is Rejection {
     (row["at"] === null || typeof row["at"] === "string") &&
     typeof row["text"] === "string" &&
     typeof row["refusedAt"] === "string" &&
-    !Number.isNaN(Date.parse(row["refusedAt"]))
+    !Number.isNaN(Date.parse(row["refusedAt"])) &&
+    (row["hub"] === undefined || typeof row["hub"] === "string")
   );
 }
 
@@ -46,6 +48,8 @@ export function parseRefused(text: string | undefined): Rejection[] {
     at: row.at,
     text: row.text,
     refusedAt: row.refusedAt,
+    // Which hub refused it (P5-28); a row written before that has none.
+    ...(row.hub === undefined ? {} : { hub: row.hub }),
   }));
 }
 

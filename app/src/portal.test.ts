@@ -189,7 +189,8 @@ describe("the box portal's screens (P4-10)", () => {
     // sentence names the box the copy is of once the agent has; no by-hand way out on the card.
     expect(page).toContain('<table class="table" data-peers-table>');
     expect(page).toMatch(/@media \(max-width: 89\.99rem\) \{\s*table\[data-peers-table\]/);
-    expect(page).toContain('"box.takeover.tookOverNamed"');
+    // P5-28: named only when the name is not this box's own (lib/boxStatus.test.ts).
+    expect(page).toContain("takeoverSentenceKey(takeover.previousBoxName, drafts.boxName)");
     expect(page).toContain('name: takeover.previousBoxName ?? ""');
     expect(page).toContain("boxPortal.reboot()");
     expect(page).toContain("boxPortal.factoryReset(resetConfirm)");

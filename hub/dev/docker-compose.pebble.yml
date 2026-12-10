@@ -17,8 +17,9 @@ name: bcentral-pebble
 
 services:
   pebble:
-    # ghcr.io/letsencrypt/pebble:latest on 2026-12-05 (Pebble 2, built 2026-11-11)
-    image: ghcr.io/letsencrypt/pebble:latest@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef
+    # Pebble 2.10.3: the release whose digest :latest pointed at on 2026-12-05 (P5-28 read the
+    # tags list; the digest is unchanged)
+    image: ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef
     # Pebble validates the challenge through challtestsrv (the zone's nameserver). The
     # configuration is upstream's with one 90-day profile (pebble/pebble-config.json says why).
     command: ["-config", "/etc/pebble/pebble-config.json", "-strict", "-dnsserver", "10.30.50.3:53"]
@@ -36,8 +37,8 @@ services:
         ipv4_address: 10.30.50.2
 
   challtestsrv:
-    # ghcr.io/letsencrypt/pebble-challtestsrv:latest on 2026-12-05 (the same build)
-    image: ghcr.io/letsencrypt/pebble-challtestsrv:latest@sha256:0152c8cb506e2ecba2900ed47d23932e27e3e6575a7d2c8ef93c7719ee3dea4c
+    # pebble-challtestsrv 2.10.3, the same release (P5-28; the digest is unchanged)
+    image: ghcr.io/letsencrypt/pebble-challtestsrv:2.10.3@sha256:0152c8cb506e2ecba2900ed47d23932e27e3e6575a7d2c8ef93c7719ee3dea4c
     # DNS on 53: lego queries authoritative nameservers on the standard port.
     command: ["-defaultIPv6", "", "-defaultIPv4", "10.30.50.4", "-dnsserver", ":53"]
     networks:

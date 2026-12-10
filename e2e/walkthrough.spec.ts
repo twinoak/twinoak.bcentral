@@ -327,13 +327,26 @@ test("1b. A opens the incident and binds the fake's three radios; B sees both", 
 });
 
 test("1c. the board, untouched since it loaded itself again, shows the incident, live", async () => {
+  // Each wait is timed (P5-28: the step took 21–23 s, and the report names which wait it was).
+  const waits: string[] = [];
+  let mark = Date.now();
+  const lap = (what: string) => {
+    waits.push(`${what} ${Date.now() - mark} ms`);
+    mark = Date.now();
+  };
   await expectBoard(d, "live");
+  lap("live");
   await expect(d.locator("[data-board-incident]")).toHaveText(INCIDENT);
+  lap("incident");
   await expectRadio(d, "connected");
+  lap("radio");
   // The clock is the box's from the stream's first heartbeat (every 15 s).
   await expect(d.locator('[data-board-clock="hub"]')).toBeVisible({ timeout: 30_000 });
+  lap("clock");
   // Three radios nobody has heard from yet.
   await expect(d.locator("[data-board-quiet] [data-register-id]")).toHaveCount(RADIOS.length);
+  lap("quiet radios");
+  timings.push(`step 1c: ${waits.join(", ")}`);
 });
 
 test("2. A sends to Hans: both see sent, then delivered", async () => {

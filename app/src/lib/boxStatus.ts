@@ -578,6 +578,20 @@ function peersBlock(status: BoxStatus): StatusBlock {
   return block("peers", status.at, [{ key: "peerCount", value: String(peers.length) }], tables);
 }
 
+// The takeover sentence's key (P5-28): the box taken over from is named only when its name, from
+// the copy's manifest (P5-25), is not this box's own — a box restored from its own copy, or one
+// that kept the old box's name, would otherwise read "took over from box Nord" on box Nord.
+export function takeoverSentenceKey(
+  previousBoxName: string | null | undefined,
+  ownBoxName: string | null | undefined,
+): "box.takeover.tookOverNamed" | "box.takeover.tookOver" {
+  const previous = previousBoxName?.trim() ?? "";
+  const own = ownBoxName?.trim() ?? "";
+  return previous !== "" && previous !== own
+    ? "box.takeover.tookOverNamed"
+    : "box.takeover.tookOver";
+}
+
 export function peerOutcomeText(peer: Peer): string {
   if (peer.syncing) {
     return t("box.peers.syncing");
