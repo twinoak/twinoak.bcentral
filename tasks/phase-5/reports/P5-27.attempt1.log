@@ -1,0 +1,35 @@
+﻿# P5-27 attempt 1 - exit 0 - 32 min - model default - session af874369-915c-44d5-8cca-adf1749a029a - turns 204 - cost USD 15.378172800000002 - models used: claude-fable-5-2
+
+P5-27 is built and committed as `09d6b28` on `task/P5-27-more-than-one-open-operation`; it is not merged and not pushed, and the working tree is clean. The e2e stack is down; the only container still up is `meshmaster-db-1`, which is not part of this run.
+
+Every verify command passed on the final tree:
+
+| Command | Result |
+| --- | --- |
+| `npm run check` (app) | 0 errors, 0 warnings |
+| `npm run lint` | clean |
+| `npm run test` | 920 tests passed |
+| `npm run screenshots` | 121 files, no error |
+| `dotnet format --verify-no-changes` | no changes |
+| `dotnet build -warnaserror` | 0 warnings, 0 errors |
+| `dotnet test` | 458 passed |
+| `npm --prefix contract run lint` | valid |
+| `npm run e2e` | 52 passed, three engines |
+
+The e2e run was started in the background and waited for in the foreground, because a foreground command is cut at ten minutes here.
+
+- **The rule:** the open operation is the one open the longest (since its latest reopening, else its creation; equal times by the lower id). The hub's inbox, the board, the switcher and the Create/Reopen refusals all use it, checked against one shared fixture in `contract/fixtures/open-operations.json`.
+- **The screens:** the switcher lists every open operation under "Open" with a warning line naming each and its open-since time; the journal page and the board show the same line, cut to one line on the board. The report shows both at 1280 ├ù 720.
+- **P5-23's first follow-up:** it was not a second operation of the same name. It was a close that never left its browser: the app pushes 300 ms after a write, and that spec closed the browser straight after pressing Close. I reproduced it with a probe and changed nothing there, since that code is outside this task; it is the first follow-up in the report.
+
+Things you may not expect:
+
+- `docs/decisions.md` has a new row dated 2026-12-10 that reverses the earlier "newest open operation".
+- The screenshot seed's drill is now closed, because the seed held two open operations by accident; the `journal-drill` captures show a closed drill.
+- In the e2e the board is a browser of its own. As a second tab of an enrolled browser it kept the "two open" line for over 20 s after the close; I saw this once and did not look into it.
+- At 1280 ├ù 720 the board's head puts the duty officer's chip under the clock; visible in the new capture, not from this task.
+- The manual line in `docs/manual-acceptance.md` has not been walked by a person.
+
+The report is `tasks/phase-5/reports/P5-27.md`, with the contract changes named, five follow-ups and one open question.
+
+## stderr
