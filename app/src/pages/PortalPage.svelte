@@ -207,26 +207,43 @@
           <!-- The USB stick, before the takeover step is opened (P5-20): an adopted stick, how
                many copies it holds and the newest one's time. -->
           <div class="stick-line">
+            <!-- While the box is asked the line counts, as the pairing's wait does; with no
+                 answer it says after how long and what to do (P5-28). -->
             <p
               class="msg"
               class:msg-ok={stick.kind === "copies"}
-              class:msg-warn={stick.kind === "refused" || stick.kind === "unusable"}
+              class:msg-warn={stick.kind === "refused" ||
+                stick.kind === "unusable" ||
+                stick.kind === "noAnswer"}
               role="status"
               data-wizard-stick={stick.kind}
             >
-              <Icon name={stick.kind === "refused" ? "warning" : "storage"} />{stick.kind ===
-              "copies"
+              <Icon
+                name={stick.kind === "refused" || stick.kind === "noAnswer"
+                  ? "warning"
+                  : stick.kind === "reading"
+                    ? "update"
+                    : "storage"}
+              />{stick.kind === "copies"
                 ? t("box.wizard.welcome.stick.copies", {
                     n: stick.count,
                     at: copyTime(stick),
                     box: stick.boxName,
                   })
-                : t(`box.wizard.welcome.stick.${stick.kind}`)}
+                : stick.kind === "reading"
+                  ? t("box.wizard.welcome.stick.reading", {
+                      waited: stick.waited,
+                      max: stick.max,
+                    })
+                  : stick.kind === "noAnswer"
+                    ? t("box.wizard.welcome.stick.noAnswer", { seconds: stick.waited })
+                    : t(`box.wizard.welcome.stick.${stick.kind}`)}
             </p>
             {#if presenceOpen === true}
               <button
                 type="button"
                 class="btn btn-compact"
+                disabled={stick.kind === "reading"}
                 onclick={() => void wizard.readStick()}
                 data-wizard-stick-read
               >

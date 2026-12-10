@@ -2951,6 +2951,14 @@ components:
         pointer:
           type: string
           description: The JSON pointer of the failing field for `invalid_schema`.
+        list:
+          type: string
+          enum: [entries, incidents, register, devices]
+          description: Present exactly when `id` is empty (P5-28) — the array of the pushed body the object stood in, so the pusher can tell which of its own objects it was.
+        index:
+          type: integer
+          minimum: 0
+          description: Present exactly when `id` is empty (P5-28) — the object's place in `list`, counted from 0 in the body as it was sent.
       required: [id, kind, reason]
       additionalProperties: false
 

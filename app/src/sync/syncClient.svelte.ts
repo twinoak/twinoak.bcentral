@@ -94,7 +94,9 @@ export interface SyncStats {
 // One object a hub refused (P5-16; the contract's RejectedObject, with what this device holds
 // of the object so the operator can tell which one it is).
 export interface Rejection {
-  // Empty when the hub could not read an id off the object (`invalid_schema`).
+  // The object's id. When the hub could not read one (`invalid_schema`), the id this device
+  // gave the object that stood at the place the hub named (P5-28); empty only when that place
+  // held nothing this device sent.
   id: string;
   kind: "entry" | "incident" | "register" | "device";
   // The contract's reason (RejectedObject.reason).
@@ -106,6 +108,10 @@ export interface Rejection {
   text: string;
   // When the hub refused it, by this device's clock (P5-24); a second refusal moves it.
   refusedAt: string;
+  // Which hub refused it (P5-28), by the name the hub announces — the name its row in the
+  // list of hubs carries — or its address when it announces none. Absent on rows written
+  // before P5-28.
+  hub?: string;
 }
 
 export type SyncNotice =
@@ -180,10 +186,11 @@ export interface SyncClient {
   // What a hub refused and has not taken since (P5-16), newest first by the object's own
   // time. Kept in the device's database (P5-24), so the list is the same after a reload.
   rejections(): Rejection[];
-  // "Try again" on a refused entry (P5-24): that one entry is offered to the hub once more, in
-  // a round that is run now and waited for. Taken, it leaves the list; refused again, its row
-  // carries the new reason and time and it waits for the next "Try again". An id that is not a
-  // refused entry on the list does nothing.
+  // "Try again" on a refused object (P5-24 for entries; P5-28 for incidents and register
+  // entries): that one object is offered to the hub once more, in a round that is run now and
+  // waited for. Taken, it leaves the list; refused again, its row carries the new reason and
+  // time and it waits for the next "Try again". An id that is not on the list as an entry, an
+  // incident or a register entry does nothing.
   retry(id: string): Promise<void>;
   // The active hub's client, or null while none is reachable.
   activeClient(): HubClient | null;
@@ -201,7 +208,14 @@ interface SyncSummary {
 interface PushResult {
   accepted: number;
   known: number;
-  rejected: { id: string; kind: Rejection["kind"]; reason: string }[];
+  // `list` and `index` only when `id` is empty (P5-28): where the object stood in the push.
+  rejected: {
+    id: string;
+    kind: Rejection["kind"];
+    reason: string;
+    list?: "entries" | "incidents" | "register" | "devices";
+    index?: number;
+  }[];
   // The hub's stamps for the incidents and register entries it now holds (P5-16).
   stamped: HubStamp[];
 }
@@ -286,8 +300,9 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
   // The list as the device's database holds it (P5-24), read once per page load: at start(),
   // so it is on the screen before any hub answers, and awaited by every round before its push.
   let restoring: Promise<void> | null = null;
-  // The refused entries the operator asked to have offered once more (P5-24), by id: each
-  // leaves the set when a hub has answered a push that carried it.
+  // The refused objects the operator asked to have offered once more (P5-24, P5-28), by the
+  // list's key (`entry:<id>`, `incident:<id>`, `register:<id>`): each leaves the set when a hub
+  // has answered a push that carried it.
   const retries = new Set<string>();
 
   const failures = new Map<string, number[]>();
@@ -737,25 +752,12 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
         mine === ""
           ? []
           : (await store.entriesOfDeviceAbove(mine, hubHas)).filter(
-              (entry) => again.has(entry.id) || !refused.has(`entry:${entry.id}`),
+              (entry) => again.has(`entry:${entry.id}`) || !refused.has(`entry:${entry.id}`),
             );
-      if (mine !== "") {
-        for (const id of again) {
-          if (entries.some((entry) => entry.id === id)) {
-            continue;
-          }
-          const held = await store.getEntry(id);
-          if (held !== undefined && held.deviceId === mine && refused.has(`entry:${id}`)) {
-            entries.push(held);
-          } else {
-            // Not this device's any more, or gone from the list: nothing to offer.
-            retries.delete(id);
-          }
-        }
-        entries.sort((a, b) => a.deviceSeq - b.deviceSeq);
-      }
       // The mutable shapes written since the last push to this hub, and — whatever their
-      // `updatedAt` says — every edit made here that no hub has answered yet (P5-16).
+      // `updatedAt` says — every edit made here that no hub has answered yet (P5-16). One a hub
+      // refused is not among them by itself: its edit was settled when it was refused (also
+      // when the hub could not read its id, P5-28), so only a new edit or "Try again" offers it.
       const incidents = byId(
         await store.incidentsUpdatedAfter(marks.pushedSince),
         await store.unpushedIncidents(),
@@ -764,10 +766,46 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
         await store.registerUpdatedAfter(marks.pushedSince),
         await store.unpushedRegister(),
       );
+      if (mine !== "") {
+        for (const key of again) {
+          const [kind, id = ""] = key.split(":");
+          const listed = refused.has(key);
+          if (kind === "entry") {
+            if (entries.some((entry) => entry.id === id)) {
+              continue;
+            }
+            const held = await store.getEntry(id);
+            if (held !== undefined && held.deviceId === mine && listed) {
+              entries.push(held);
+              continue;
+            }
+          } else if (kind === "incident") {
+            if (incidents.some((item) => item.id === id)) {
+              continue;
+            }
+            const held = await store.getIncident(id);
+            if (held !== undefined && listed) {
+              incidents.push(held);
+              continue;
+            }
+          } else if (kind === "register") {
+            if (register.some((item) => item.id === id)) {
+              continue;
+            }
+            const held = await store.getRegisterEntry(id);
+            if (held !== undefined && listed) {
+              register.push(held);
+              continue;
+            }
+          }
+          // Not this device's any more, or gone from the list: nothing to offer.
+          retries.delete(key);
+        }
+        entries.sort((a, b) => a.deviceSeq - b.deviceSeq);
+      }
       let pushed = 0;
       let rejected = 0;
-      // The refusals that still wait to be sent by themselves: everything but an entry the
-      // list now holds by its id.
+      // The refusals that may still be sent by themselves: those the list cannot hold by an id.
       let waiting = 0;
       if (entries.length + incidents.length + register.length > 0 && mine !== "") {
         const envelope: Envelope = {
@@ -791,8 +829,30 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
         }
         const stamps = Array.isArray(result.stamped) ? result.stamped : [];
         await store.adoptStamps(stamps, sent);
+        // Which of the objects sent each refusal names: by its id, or — when the hub could not
+        // read one (P5-28) — by the list and the place it stood at in this push. The rest of the
+        // round knows it by this device's id.
+        const told = result.rejected.map((rejection) => {
+          const sentAt = <T extends { id: string }>(list: readonly T[]): T | undefined =>
+            rejection.id !== ""
+              ? list.find((item) => item.id === rejection.id)
+              : rejection.index !== undefined
+                ? list[rejection.index]
+                : undefined;
+          const placed = (list: NonNullable<PushResult["rejected"][number]["list"]>) =>
+            rejection.id !== "" || rejection.list === list;
+          const entry =
+            rejection.kind === "entry" && placed("entries") ? sentAt(entries) : undefined;
+          const incident =
+            rejection.kind === "incident" && placed("incidents") ? sentAt(incidents) : undefined;
+          const contact =
+            rejection.kind === "register" && placed("register") ? sentAt(register) : undefined;
+          const id =
+            rejection.id !== "" ? rejection.id : ((entry ?? incident ?? contact)?.id ?? "");
+          return { rejection, id, entry, incident, contact };
+        });
         const refusedIds = (kind: Rejection["kind"]) =>
-          result.rejected.filter((r) => r.kind === kind && r.id !== "").map((r) => r.id);
+          told.filter((r) => r.rejection.kind === kind && r.id !== "").map((r) => r.id);
         if (rejected > 0) {
           await store.settleOwnEdits({
             incidents: refusedIds("incident"),
@@ -803,23 +863,26 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
         // was refused is on it with the object as it was sent.
         const listed = refused.size;
         const refusedAt = new Date(deps.now()).toISOString();
+        // Offered and answered: the one more time is used.
         for (const entry of entries) {
           refused.delete(`entry:${entry.id}`);
-          // Offered and answered: the one more time is used.
-          retries.delete(entry.id);
+          retries.delete(`entry:${entry.id}`);
         }
         for (const incident of incidents) {
           refused.delete(`incident:${incident.id}`);
+          retries.delete(`incident:${incident.id}`);
         }
         for (const entry of register) {
           refused.delete(`register:${entry.id}`);
+          retries.delete(`register:${entry.id}`);
         }
-        for (const [index, rejection] of result.rejected.entries()) {
-          const entry = entries.find((e) => e.id === rejection.id);
-          const incident = incidents.find((i) => i.id === rejection.id);
-          const contact = register.find((r) => r.id === rejection.id);
-          const told: Rejection = {
-            id: rejection.id,
+        // The hub by its row in the list as it reads now: this round's own login may be what
+        // gave the row its name.
+        const hubRow = deps.hubs().find((h) => h.origin === hub.origin) ?? hub;
+        const refusedBy = hubRow.name ?? hubRow.origin;
+        for (const [index, { rejection, id, entry, incident, contact }] of told.entries()) {
+          const row: Rejection = {
+            id,
             kind: rejection.kind,
             reason: rejection.reason,
             at:
@@ -839,17 +902,17 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
                     ? (contact?.label ?? "")
                     : "",
             refusedAt,
+            hub: refusedBy,
           };
-          if (!(rejection.kind === "entry" && rejection.id !== "")) {
+          if (id === "") {
+            // Nothing this device sent stood at the place the hub named: it cannot be told
+            // from the next one, so it is one row per refusal and it is not known to be off
+            // the list of what waits.
             waiting += 1;
+            refused.set(`${rejection.kind}:#${deps.now()}:${index}`, row);
+          } else {
+            refused.set(`${rejection.kind}:${id}`, row);
           }
-          // An object without an id cannot be told from the next one: one row per refusal.
-          refused.set(
-            rejection.id === ""
-              ? `${rejection.kind}:#${deps.now()}:${index}`
-              : `${rejection.kind}:${rejection.id}`,
-            told,
-          );
         }
         rejections = [...refused.values()].sort(byNewest);
         // Into the device's database before the round is over (P5-24): a reload after this
@@ -1081,10 +1144,16 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
 
   async function retry(id: string): Promise<void> {
     await restoreRefused();
-    if (id === "" || refused.get(`entry:${id}`)?.kind !== "entry") {
+    if (id === "") {
       return;
     }
-    retries.add(id);
+    const key = ["entry", "incident", "register"]
+      .map((kind) => `${kind}:${id}`)
+      .find((candidate) => refused.has(candidate));
+    if (key === undefined) {
+      return;
+    }
+    retries.add(key);
     await syncNow();
   }
 

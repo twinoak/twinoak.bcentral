@@ -1030,7 +1030,10 @@ absent_check "deploy compose: no docker socket" 'docker\.sock' "$TMP/deploy-rend
 absent_check "deploy compose: no image by tag" 'image: [a-z./-]+:[a-z0-9.-]+$' "$TMP/deploy-rendered.yml"
 check "deploy/Caddyfile (caddy validate)" env BCENTRAL_HOST=hub.bcentral.dk caddy validate --config deploy/Caddyfile --adapter caddyfile
 check "the Pebble compose (docker compose config)" docker compose -f hub/dev/docker-compose.pebble.yml config --quiet
-grep_check "Pebble compose: images by digest" 'ghcr\.io/letsencrypt/pebble:[^@ ]+@sha256:[0-9a-f]{64}$' hub/dev/docker-compose.pebble.yml
+# P5-28: Pebble and its DNS by a release's version tag and that release's digest, never :latest.
+grep_check "Pebble compose: pebble by a release tag and digest" 'image: ghcr\.io/letsencrypt/pebble:[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}$' hub/dev/docker-compose.pebble.yml
+grep_check "Pebble compose: pebble-challtestsrv by a release tag and digest" 'image: ghcr\.io/letsencrypt/pebble-challtestsrv:[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}$' hub/dev/docker-compose.pebble.yml
+absent_check "Pebble compose: no image by :latest" ':latest@sha256:' hub/dev/docker-compose.pebble.yml
 # P5-25 (P5-22's follow-up): an image pinned by digest carries the tag it was taken from as well
 # (name:tag@sha256:…), so Dependabot knows which tag to follow.
 absent_check "deploy compose: no literal image by digest alone (the hub's comes from .env)" '^\s*image: [^ :$]+@sha256:' deploy/docker-compose.yml

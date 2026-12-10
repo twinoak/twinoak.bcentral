@@ -130,7 +130,8 @@
   // again when the popover closes.
   const rejections = $derived(sync.rejections());
   let rejectionsOpen = $state(false);
-  // "Try again" on a refused entry (P5-24): one at a time, the buttons wait for the round.
+  // "Try again" on a refused entry (P5-24), incident or register entry (P5-28): one at a time,
+  // the buttons wait for the round.
   let retrying: string | null = $state(null);
   async function retry(id: string) {
     retrying = id;
@@ -259,12 +260,24 @@
                       </span>
                       <span class="reject-why">{t(rejectReasonKey(rejection.reason))}</span>
                       <span class="reject-why" data-rejected-at>
-                        {t("sync.rejected.refusedAt", {
-                          time: formatDateTime(rejection.refusedAt),
-                        })}
+                        {#if rejection.hub === undefined}
+                          {t("sync.rejected.refusedAt", {
+                            time: formatDateTime(rejection.refusedAt),
+                          })}
+                        {:else}
+                          <!-- Which hub refused it (P5-28), by the name its row in the list of
+                               hubs carries; a row written before that says nothing. -->
+                          <span data-rejected-hub={rejection.hub}
+                            >{t("sync.rejected.refusedAtBy", {
+                              hub: rejection.hub,
+                              time: formatDateTime(rejection.refusedAt),
+                            })}</span
+                          >
+                        {/if}
                       </span>
-                      {#if rejection.kind === "entry" && rejection.id !== ""}
-                        <!-- That one entry, offered once more (P5-24); nothing else sends it. -->
+                      {#if rejection.kind !== "device" && rejection.id !== ""}
+                        <!-- That one object, offered once more (P5-24 entries, P5-28 incidents
+                             and register entries); nothing else sends it. -->
                         <button
                           type="button"
                           class="btn btn-quiet reject-retry"

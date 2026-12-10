@@ -116,7 +116,16 @@ export interface BackupKeys {
 //   copies      an adopted stick with copies: how many, the newest one's time and box
 export type StickSummary =
   | { kind: "unknown" | "none" | "refused" | "unusable" | "notAdopted" | "empty" }
-  | { kind: "copies"; count: number; newestAt: string; boxName: string };
+  | { kind: "copies"; count: number; newestAt: string; boxName: string }
+  // P5-28: the box has been asked and has not answered yet — how long so far, and how long the
+  // hub waits for its agent at most (s), counted as the pairing's wait is.
+  | { kind: "reading"; waited: number; max: number }
+  // P5-28: no answer came (the hub's 504 agent_timeout, or no hub at all): after how long.
+  | { kind: "noAnswer"; waited: number };
+
+// How long the hub waits for the box agent before it answers 504 agent_timeout (the hub's
+// Limits.BoxApplyTimeout, which box.error.agent_timeout names too).
+export const AGENT_WAIT_SECONDS = 30;
 
 export function stickSummary(offer: TakeoverOffer | null): StickSummary {
   if (offer === null) {
@@ -280,6 +289,11 @@ export function createWizard(deps: WizardDeps): Wizard {
   let takeoverAway = 0;
   let stickOffer: TakeoverOffer | null = $state.raw(null);
   let stickAsked = false;
+  // The stick read under way (P5-28): since when by deps.now(), or null; how long it has waited
+  // (s, moved on every poll as the pairing's wait is); whether the last read had no answer.
+  let stickReadingSince: number | null = $state(null);
+  let stickWaited = $state(0);
+  let stickNoAnswer = $state(false);
 
   const status = () => deps.box.status();
 
@@ -532,9 +546,37 @@ export function createWizard(deps: WizardDeps): Wizard {
 
   // The stick (P5-20): the offer is served only while the window is open, so it is asked for
   // once the window is first seen open on the first screen; "Read the stick again" asks again.
+  // While the box is asked, the line says so and counts; with no answer (P5-28: the agent is not
+  // running, or the hub is gone) it says after how long and what to do. A 403 is an answer: the
+  // window closed meanwhile, and the presence line says to press the button.
   async function readStick(): Promise<void> {
+    if (stickReadingSince !== null) {
+      return;
+    }
     stickAsked = true;
-    stickOffer = await deps.box.takeoverOffer().catch(() => null);
+    const since = deps.now();
+    stickReadingSince = since;
+    stickWaited = 0;
+    stickNoAnswer = false;
+    try {
+      stickOffer = await deps.box.takeoverOffer();
+    } catch (failure) {
+      stickOffer = null;
+      stickNoAnswer = translateBoxError(failure).status !== 403;
+    } finally {
+      stickWaited = Math.round((deps.now() - since) / 1000);
+      stickReadingSince = null;
+    }
+  }
+
+  function stick(): StickSummary {
+    if (stickReadingSince !== null) {
+      return { kind: "reading", waited: stickWaited, max: AGENT_WAIT_SECONDS };
+    }
+    if (stickNoAnswer) {
+      return { kind: "noAnswer", waited: stickWaited };
+    }
+    return stickSummary(stickOffer);
   }
 
   async function firstStickRead(): Promise<void> {
@@ -581,6 +623,9 @@ export function createWizard(deps: WizardDeps): Wizard {
   async function tick(): Promise<void> {
     if (switched) {
       return;
+    }
+    if (stickReadingSince !== null) {
+      stickWaited = Math.round((deps.now() - stickReadingSince) / 1000);
     }
     if (!loggedIn) {
       // Before a session the window is the one public fact of a box in setup mode.
@@ -727,7 +772,7 @@ export function createWizard(deps: WizardDeps): Wizard {
         }
       },
     },
-    stick: () => stickSummary(stickOffer),
+    stick,
     readStick,
     start,
     stop,

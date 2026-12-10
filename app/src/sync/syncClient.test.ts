@@ -1044,6 +1044,7 @@ describe("the sync client", () => {
         at: second.updatedAt,
         text: "Peter",
         refusedAt: at(0),
+        hub: "gvf",
       },
       {
         id: first.id,
@@ -1052,6 +1053,7 @@ describe("the sync client", () => {
         at: first.updatedAt,
         text: "Hans",
         refusedAt: at(0),
+        hub: "gvf",
       },
     ]);
     expect(rig.sync.stats().rejected).toBe(2);
@@ -1124,6 +1126,7 @@ describe("the sync client", () => {
           at: refusedNote.timestamp,
           text: "afvist",
           refusedAt: at(0),
+          hub: "gvf",
         },
       ]);
       expect(rig.sync.stats()).toMatchObject({ pendingPush: 0, rejected: 1 });
@@ -1259,6 +1262,146 @@ describe("the sync client", () => {
         next.stop();
         await rig.settle();
       }
+    });
+  });
+
+  describe("the refused list, third round (P5-28)", () => {
+    const pushes = () => rig.box.requestsTo("/sync/entries");
+    const sent = (index: number) => pushes()[index]!.body as Envelope;
+    const hubName = () => rig.sync.activeHub()?.name ?? null;
+
+    it("a refusal without an id names the list and the place: that object goes on the list once and is not offered again — three rounds, one row, one push of it", async () => {
+      const incident = await rig.store.createIncident({ name: "Strømsvigt", createdBy: "Thomas" });
+      const unreadNote = await rig.store.appendEntry({
+        incidentId: incident.id,
+        operator: "Thomas",
+        type: "note",
+        text: "uden id",
+      });
+      const contact = await rig.store.createRegisterEntry({ label: "Hans" });
+      rig.box.refuseUnread.add(unreadNote.id);
+      rig.box.refuseUnread.add(contact.id);
+      rig.sync.start();
+      await rig.settle();
+      // The hub answered with the place, not the id.
+      expect(pushes()).toHaveLength(1);
+      expect(sent(0).entries.map((entry) => entry.id)).toEqual([unreadNote.id]);
+      expect(rig.box.refuseUnread.size).toBe(2);
+      for (let i = 0; i < 3; i++) {
+        await rig.sync.syncNow();
+        await rig.settle();
+      }
+      // One push carried them, and none since.
+      const carrying = pushes().filter(
+        (push) =>
+          (push.body as Envelope).entries.some((entry) => entry.id === unreadNote.id) ||
+          (push.body as Envelope).register.some((entry) => entry.id === contact.id),
+      );
+      expect(carrying).toHaveLength(1);
+      expect(pushes()).toHaveLength(1);
+      // One row each, under this device's id of the object, with what it says.
+      expect(
+        rig.sync
+          .rejections()
+          .map((r) => [r.kind, r.id, r.text, r.reason])
+          .sort((a, b) => (a[0]! < b[0]! ? -1 : 1)),
+      ).toEqual([
+        ["entry", unreadNote.id, "uden id", "invalid_schema"],
+        ["register", contact.id, "Hans", "invalid_schema"],
+      ]);
+      expect((await loadRefused(rig.store)).map((r) => r.id).sort()).toEqual(
+        [unreadNote.id, contact.id].sort(),
+      );
+      expect(rig.sync.stats()).toMatchObject({ pendingPush: 0, rejected: 2 });
+      expect(await rig.store.unpushedRegister()).toEqual([]);
+      // And "Try again" offers it, once.
+      rig.box.refuseUnread.delete(unreadNote.id);
+      await rig.sync.retry(unreadNote.id);
+      await rig.settle();
+      expect(pushes()).toHaveLength(2);
+      expect(sent(1).entries.map((entry) => entry.id)).toEqual([unreadNote.id]);
+      expect(rig.box.entries.has(unreadNote.id)).toBe(true);
+      expect(rig.sync.rejections().map((r) => r.id)).toEqual([contact.id]);
+    });
+
+    it("each row names the hub that refused it, by the name its row in the list of hubs carries; a row written before has none", async () => {
+      const incident = await rig.store.createIncident({ name: "Strømsvigt", createdBy: "Thomas" });
+      const refusedNote = await rig.store.appendEntry({
+        incidentId: incident.id,
+        operator: "Thomas",
+        type: "note",
+        text: "afvist",
+      });
+      rig.box.refuseEntries.add(refusedNote.id);
+      rig.sync.start();
+      await rig.settle();
+      expect(hubName()).not.toBeNull();
+      expect(rig.sync.rejections().map((r) => r.hub)).toEqual([hubName()]);
+      expect((await loadRefused(rig.store)).map((r) => r.hub)).toEqual([hubName()]);
+
+      // A list stored before P5-28: its row reads as it is, with no hub.
+      const old = {
+        id: "01JEJ0000000000000000P0RE1",
+        kind: "entry",
+        reason: "hub_only",
+        at: at(-60),
+        text: "før",
+        refusedAt: at(-30),
+      };
+      await rig.store.putMeta(META_REFUSED, JSON.stringify([old]));
+      expect(await loadRefused(rig.store)).toEqual([old]);
+      expect("hub" in (await loadRefused(rig.store))[0]!).toBe(false);
+    });
+
+    it("“Try again” on a refused incident and a refused register entry offers each once (4.40): taken, it leaves the list; refused again, the row moves", async () => {
+      const incident = await rig.store.createIncident({ name: "Strømsvigt", createdBy: "Thomas" });
+      const contact = await rig.store.createRegisterEntry({ label: "Hans" });
+      rig.box.refuseIncidents.add(incident.id);
+      rig.box.refuseRegister.add(contact.id);
+      rig.sync.start();
+      await rig.settle();
+      expect(
+        rig.sync
+          .rejections()
+          .map((r) => r.kind)
+          .sort(),
+      ).toEqual(["incident", "register"]);
+      await rig.sync.syncNow();
+      await rig.settle();
+      expect(pushes()).toHaveLength(1);
+
+      // The incident, refused once more: one push with it alone, the row carries the new time.
+      vi.setSystemTime(START + 600_000);
+      await rig.sync.retry(incident.id);
+      await rig.settle();
+      expect(pushes()).toHaveLength(2);
+      expect(sent(1).incidents.map((item) => item.id)).toEqual([incident.id]);
+      expect(sent(1).register).toEqual([]);
+      expect(rig.sync.rejections().find((r) => r.kind === "incident")?.refusedAt).toBe(at(600));
+      await rig.sync.syncNow();
+      await rig.settle();
+      expect(pushes()).toHaveLength(2);
+
+      // Now the hub takes both, one "Try again" each.
+      rig.box.refuseIncidents.delete(incident.id);
+      rig.box.refuseRegister.delete(contact.id);
+      await rig.sync.retry(contact.id);
+      await rig.settle();
+      expect(pushes()).toHaveLength(3);
+      expect(sent(2).register.map((item) => item.id)).toEqual([contact.id]);
+      expect(sent(2).incidents).toEqual([]);
+      expect(rig.box.register.get(contact.id)?.label).toBe("Hans");
+      expect(rig.sync.rejections().map((r) => r.kind)).toEqual(["incident"]);
+      await rig.sync.retry(incident.id);
+      await rig.settle();
+      expect(pushes()).toHaveLength(4);
+      expect(rig.box.incidents.has(incident.id)).toBe(true);
+      expect(rig.sync.rejections()).toEqual([]);
+      expect(await rig.store.getMeta(META_REFUSED)).toBeUndefined();
+      // Once each: nothing more is sent.
+      await rig.sync.syncNow();
+      await rig.settle();
+      expect(pushes()).toHaveLength(4);
     });
   });
 

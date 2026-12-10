@@ -67,6 +67,31 @@ public sealed class UnionTests : IDisposable
     }
 
     [Fact]
+    public void An_object_whose_id_is_not_read_is_refused_by_its_list_and_place()
+    {
+        // P5-28: a malformed id is never echoed, so the rejection says where the object stood.
+        var good = Entry(Fixtures.Id(1), 101, EntryTypes.Note);
+        var lowercase = Entry(Fixtures.Id(2).ToLowerInvariant(), 102, EntryTypes.Note);
+        var withId = Entry(Fixtures.Id(3), 103, EntryTypes.Note, e => e.Remove("text"));
+        var walkthrough = Fixtures.Walkthrough();
+        var envelope = Fixtures.Envelope(Fixtures.Device, [(JsonObject)walkthrough["incidents"]![0]!], [], [good, lowercase, withId]);
+        ((JsonArray)envelope["register"]!).Add(JsonValue.Create("not an object"));
+        var result = Union.Import(temp.Store, Fixtures.Tenant, envelope);
+
+        Assert.Equal(2, result.Accepted); // the incident and the good note
+        Assert.Equal(3, result.Rejected.Count);
+        var notAnObject = result.Rejected.Single(r => r.Kind == RejectKinds.Register);
+        Assert.Equal(("", "register", 0, "/register/0"), (notAnObject.Id, notAnObject.List, notAnObject.Index, notAnObject.Pointer));
+        var unread = result.Rejected.Single(r => r.Kind == RejectKinds.Entry && r.Id == "");
+        Assert.Equal(("entries", 1, RejectReasons.InvalidSchema), (unread.List, unread.Index, unread.Reason));
+        // An object refused under its id names no place.
+        var read = result.Rejected.Single(r => r.Id == Fixtures.Id(3));
+        Assert.Equal("/text", read.Pointer);
+        Assert.Null(read.List);
+        Assert.Null(read.Index);
+    }
+
+    [Fact]
     public void The_same_deviceSeq_under_another_id_is_a_fork_and_is_refused()
     {
         var first = Entry(Fixtures.Id(1), 101, EntryTypes.Note);

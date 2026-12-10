@@ -7,6 +7,8 @@
 // EventSources open on it, and two hubs can run a mocked peer sync (the union of what they
 // hold, both ways).
 
+// Real time, for the silent agent's wait (P5-28): the test moves the hub's clock meanwhile.
+import { setTimeout as agentPoll } from "node:timers/promises";
 import { canonicalJson } from "../lib/canonical.ts";
 import { entrySigningMessage } from "../lib/entrySignature.ts";
 import type { Envelope, Incident, JournalEntry, RegisterEntry } from "../store/types.ts";
@@ -134,6 +136,10 @@ export class FakeHub {
   backupNows = 0;
   readonly stickActions: string[] = [];
   takeoverOffer: Record<string, unknown> | null = null;
+  // The box agent answers nothing (P5-28): the takeover offer is waited for, by this hub's
+  // clock, for agentWaitMs and then answered 504 agent_timeout, as the hub does.
+  agentSilent = false;
+  agentWaitMs = 30_000;
   readonly takeovers: { copy: string; boxName: string; encryptedKey: string }[] = [];
   takeoverRefusal: string | null = null;
   operationOpen = false;
@@ -157,6 +163,11 @@ export class FakeHub {
   readonly refuseRegister = new Set<string>();
   // Entries a test has this hub refuse (`invalid_schema`), by id (P5-24).
   readonly refuseEntries = new Set<string>();
+  // Incidents a test has this hub refuse (`invalid_schema`), by id (P5-28).
+  readonly refuseIncidents = new Set<string>();
+  // Objects (entries, incidents, register entries) a test has this hub refuse as if it could
+  // not read their id (P5-28): `invalid_schema` under the id "", with the list and the place.
+  readonly refuseUnread = new Set<string>();
   // How many of the next pushes this hub answers `503 store_unavailable` (P5-26): its store
   // stayed busy past its wait, and nothing of the push was written.
   storeBusyPushes = 0;
@@ -599,6 +610,17 @@ export class FakeHub {
       if (!(this.status()["presence"] as { open: boolean }).open) {
         return this.error(403, "presence_required", "Press the box's button.");
       }
+      if (method === "GET" && this.agentSilent) {
+        const asked = this.now();
+        while (this.now() - asked < this.agentWaitMs) {
+          await agentPoll(5);
+        }
+        return this.error(
+          504,
+          "agent_timeout",
+          `The box agent did not answer within ${String(this.agentWaitMs / 1000)} s.`,
+        );
+      }
       if (method === "GET") {
         return this.takeoverOffer === null
           ? this.error(404, "no_stick", "No stick with copies is plugged in.")
@@ -961,8 +983,28 @@ export class FakeHub {
       const envelope = body as Envelope;
       let accepted = 0;
       let known = 0;
-      const rejected: { id: string; kind: string; reason: string }[] = [];
-      for (const entry of envelope.entries) {
+      const rejected: {
+        id: string;
+        kind: string;
+        reason: string;
+        pointer?: string;
+        list?: string;
+        index?: number;
+      }[] = [];
+      // The hub's answer for an object whose id it could not read (P5-28).
+      const unread = (kind: string, list: string, index: number) => ({
+        id: "",
+        kind,
+        reason: "invalid_schema",
+        pointer: "/id",
+        list,
+        index,
+      });
+      for (const [index, entry] of envelope.entries.entries()) {
+        if (this.refuseUnread.has(entry.id)) {
+          rejected.push(unread("entry", "entries", index));
+          continue;
+        }
         // The hub's order (P4-16): the device must be known, the signature must verify, then
         // the questions of who pushes.
         if (this.refuseEntries.has(entry.id)) {
@@ -1011,7 +1053,15 @@ export class FakeHub {
       // anything else is stored under this hub's clock, never at or before the stamp it
       // replaces. The answer names the stamp of each, accepted or known.
       const stamped: { id: string; kind: "incident" | "register"; updatedAt: string }[] = [];
-      for (const incident of envelope.incidents) {
+      for (const [index, incident] of envelope.incidents.entries()) {
+        if (this.refuseUnread.has(incident.id)) {
+          rejected.push(unread("incident", "incidents", index));
+          continue;
+        }
+        if (this.refuseIncidents.has(incident.id)) {
+          rejected.push({ id: incident.id, kind: "incident", reason: "invalid_schema" });
+          continue;
+        }
         const held = this.incidents.get(incident.id);
         if (held !== undefined && sameContent(held, incident)) {
           known += 1;
@@ -1024,7 +1074,11 @@ export class FakeHub {
         accepted += 1;
         stamped.push({ id: stored.id, kind: "incident", updatedAt: stored.updatedAt });
       }
-      for (const entry of envelope.register) {
+      for (const [index, entry] of envelope.register.entries()) {
+        if (this.refuseUnread.has(entry.id)) {
+          rejected.push(unread("register", "register", index));
+          continue;
+        }
         if (this.refuseRegister.has(entry.id)) {
           rejected.push({ id: entry.id, kind: "register", reason: "invalid_schema" });
           continue;

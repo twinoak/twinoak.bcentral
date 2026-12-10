@@ -343,7 +343,11 @@ A **round** is what a client does on start, on every reconnect, and after every 
    rejection is shown to the operator and the entry stays local (it is never deleted — the
    export has it). A rejected entry is not offered again by itself and does not count as
    waiting to be sent: the client keeps the list of what was rejected, with the time, in its
-   own database, and offers one entry once more when the operator asks for it (P5-24). Each
+   own database, and offers one entry once more when the operator asks for it (P5-24); an
+   incident or a register entry the same way (P5-28). A rejection whose `id` is empty (the
+   hub could not read one) names the `list` and the `index` the object stood at in the push,
+   and the client puts the object it sent there on the list under its own id — once, however
+   many rounds there are (P5-28). Each
    incident and register entry named in `stamped` takes that `updatedAt`
    on the client ("Incidents, the register and the devices" below).
 5. Open or keep `GET /events` from the summary's `eventSeq` (or the last event id seen), and
@@ -392,7 +396,8 @@ whose clock was an hour ahead won every edit for an hour):
   heard on the stream, whatever the stamps: the hub will take it as the newest when it
   arrives, so the client never shows an older version in between. Between versions that came
   from a hub the rule above decides, by the hubs' stamps. A rejected incident or register
-  entry stays on the client as it is and is not offered again; the next version a hub sends
+  entry stays on the client as it is and is not offered again by itself (the operator's "Try
+  again" offers it once); the next version a hub sends
   replaces it by the rule above. The client tells the operator "updated on another device"
   only when a version from a hub replaces what this device last wrote **and reads differently**
   (`updatedAt` aside): its own edit coming back under the hub's stamp is no news.

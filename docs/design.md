@@ -453,9 +453,10 @@ from the text above, and why; the reports under `tasks/phase-2/reports/` have th
   upgrade back; on the old tab itself the band has the Reload button). The board shows the second
   and reloads itself for the first, never while a card is up. The sync popover's refused count is
   a quiet button, "Refused by the hub: n", that opens the list under it: kind, time, the first 60
-  characters, and the hub's reason as a sentence; under it when the hub refused, and on an entry's
-  row a quiet "Try again" that offers that one entry once more (the list is in the device's
-  database and reads the same after a reload). The **Devices** line of Settings → Hub is name,
+  characters, and the hub's reason as a sentence; under it when and which hub refused (by the
+  name the hub announces; a row from before P5-28 names none), and on the row of an entry, an
+  operation or a register entry a quiet "Try again" that offers that one object once more (the
+  list is in the device's database and reads the same after a reload). The **Devices** line of Settings → Hub is name,
   state (enrolled or revoked) and "this device"; who let a device in and when it was last seen
   are on the admin's table only. The enrol card has a done state, shown only when the hub made
   the browser a new device: both names, and that the old one is still in the list. The radio

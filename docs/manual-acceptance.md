@@ -5,8 +5,9 @@ order the maintainer meets them. Each line has a command to run or a field to wr
 (`Record:`). The id in brackets is the report the line closes: copy the result into the *Verify*
 section of `tasks/phase-N/reports/<id>.md` (`phase-4` for a `P4-` id, `phase-5` for a `P5-` id).
 Phase 5a's pending checks joined on 2026-12-09 (P5-14), in the sections they belong to; the
-sections run in the order the maintainer meets them, and the lost box is the last. Nothing here
-has been run on hardware yet.
+sections run in the order the maintainer meets them, and the lost box is the last. The fourth
+round's (P5-23 … P5-27: Safari on an iPad, `provision.sh` and the old-box watch on a real box, a
+copy without `apBssid`) joined on 2026-12-10 (P5-28). Nothing here has been run on hardware yet.
 
 Never record a token, a pairing code, a password or a passphrase. The examples use the box name
 `test` and the domain `bcentral.dk`. "On the box" means over SSH (`ssh box@192.168.4.1`), which is
@@ -59,6 +60,29 @@ use; section 4 checks what the pairing did.
 - [ ] [P4-18] Open `https://test.box.bcentral.dk` and use "Enrol this device" with the admin
       password. Record: minutes from apply until the certificate was there, the result.
 - [ ] [P4-18] Let a laptop in with a code from the first device. Record: the result.
+
+### The app in Safari on the iPad (P5-23)
+
+The e2e's smoke spec runs the app in Playwright's WebKit under the box's real header. It cannot
+show these five, which need a real iPad, its Safari and a real box.
+
+- [ ] [P5-23] Add `https://test.box.bcentral.dk` to the home screen and use the app from there for a
+      day: open it, close it, open it with the box's wifi off and on. Record: iPadOS version,
+      whether it opens offline, whether a new build's "Reload" notice comes after an update.
+- [ ] [P5-23] Leave the iPad without opening the app for a week, then open it on the box's wifi.
+      Record: whether the journal, the enrolment and the refused list were still there, or iPadOS
+      had evicted the site's storage (the app asks the browser to keep it; the storage chip says
+      whether it did).
+- [ ] [P5-23] Write a note and send a radio message with the on-screen keyboard, portrait and
+      landscape. Record: whether the field and the Send button stay in view above the keyboard,
+      and any control that needs a hover to be found.
+- [ ] [P5-23] The same iPad with a content blocker on, with iCloud Private Relay on, with Lockdown
+      Mode on, and (if the association uses one) under a managed-device profile. Record: for each,
+      whether the app logs in, syncs and keeps its live chip.
+- [ ] [P5-23] Safari's own rules on the session: Settings → Safari → Prevent Cross-Site Tracking on,
+      then use the app across a day and across the move from the box to the internet hub
+      (section 9). Record: whether Safari ever asked for the staff password again, and whether the
+      internet hub's session survived.
 
 ## 4. Pairing: the same association id on both hubs
 
@@ -171,6 +195,11 @@ and the code is not spent. There are two ways out, and neither is run for a fres
       Record: the rule `tcp dport 80 accept` before the kill, the empty chain within a second
       after it, the unit's word (`inactive` expected), and that no `apt-get` is left
       (`pgrep -a apt-get`). The same once more with Ctrl-C instead of the kill.
+- [ ] [P5-24] `provision.sh` on a live, provisioned box (`box/build.md`, "Re-provision": overlay
+      off, reboot, `sudo /usr/lib/bcentral/src/provision.sh`), with `sudo nft list chain inet
+      bcentral apt` in a second session while it runs. Record: the chain holds `tcp dport 80
+      accept` only while the script's `apt-get` runs and is empty when it ends, and the script
+      ended without an error.
 - [ ] [P5-18] The firewall's set after a reload: with a wifi uplink applied and a phone on the
       AP with a page open, `sudo systemctl reload nftables`, then
       `sudo nft list set inet bcentral uplink` at once and
@@ -495,6 +524,15 @@ its log to `journalctl -u box-backup`; Settings → Box → Backups shows the st
       adapters in the spare. Record: the minutes until the top bar's red chip "Old box is
       back" (within five expected), the time and the access point's address on the box status
       page, and that the address is the old box's `wlan-ap` (`iw dev wlan-ap info` there).
+- [ ] [P5-24] The old-box watch on the real adapter: on the spare, `sudo iw dev wlan-up scan`
+      while the old box is on, with and without the spare's uplink joined on `wlan-up`, beside
+      `sudo jq -r .apBssid` of the copy's `manifest.json` on the stick. Record: the `BSS` line of
+      the old box as `iw` prints it (case and separators) beside the manifest's address, and
+      whether the scan answered while associated or said "Device or resource busy".
+- [ ] [P5-24] A takeover from a copy written before P5-24 (its `manifest.json` has no `apBssid`).
+      Record: the box status page's row says the old box is not watched for
+      (`sudo jq .backup.takeover.oldBoxWatched /data/status.json` is `false`), and no red chip
+      comes when the old box is switched on beside it.
 - [ ] [P5-19] After an update from the portal, and after one that rolled back (section
       14): the audit export has `box_update_started` with the admin's device and both versions,
       and `box_update_committed`, or `box_update_rolled_back` (a trial boot undone) or

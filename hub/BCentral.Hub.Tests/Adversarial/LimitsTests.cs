@@ -484,8 +484,11 @@ public sealed class LimitsTests
             var rejected = (JsonObject)Assert.Single(result["rejected"]!.AsArray())!;
             Assert.Equal(RejectReasons.InvalidSchema, Fields.String(rejected, "reason"));
             Assert.Equal("/id", Fields.String(rejected, "pointer"));
-            // A bad id is not echoed back as the rejection's id.
+            // A bad id is not echoed back as the rejection's id: the list and the place are
+            // (P5-28), so the client can tell which of its objects it was.
             Assert.Equal("", Fields.String(rejected, "id"));
+            Assert.Equal("entries", Fields.String(rejected, "list"));
+            Assert.Equal(0, (int)rejected["index"]!);
             // And as the envelope's own deviceId: the whole frame is 400.
             var frame = Fixtures.Envelope(bad, [], [], []);
             var frameResponse = await staff.Post("/sync/entries", frame);

@@ -10,7 +10,12 @@ import { Decrypter } from "age-encryption";
 import { AGE_IDENTITY, AGE_RECIPIENT, generateBackupKey } from "./backupKey.ts";
 import { PASSPHRASE_PATTERN } from "./boxConfig.ts";
 import { cards as printedCards } from "./cards.svelte.ts";
-import { WIZARD_STEPS, stickSummary } from "./wizard.svelte.ts";
+import { AGENT_WAIT_SECONDS, WIZARD_STEPS, stickSummary } from "./wizard.svelte.ts";
+import daCatalog from "../i18n/da.json";
+import enCatalog from "../i18n/en.json";
+
+const en = enCatalog as Record<string, string>;
+const da = daCatalog as Record<string, string>;
 import { boxRig, type BoxRig } from "../test-support/boxRig.ts";
 import { NET } from "../test-support/syncRig.ts";
 
@@ -461,6 +466,45 @@ describe("the setup wizard (P4-10, P4-18)", () => {
     });
     // Asked once; "Read the stick again" asks again.
     box.takeoverOffer = { ...box.takeoverOffer, stick: null, copies: [] };
+    await wizard.readStick();
+    expect(wizard.stick()).toEqual({ kind: "none" });
+  });
+
+  it("the stick with no agent answering (P5-28): the line says what it waits for, counts as the pairing's wait does, and ends in a sentence that says what to do", async () => {
+    rig = await boxRig();
+    const { wizard, box } = rig;
+    box.agentSilent = true;
+    await wizard.start();
+    box.pressButton();
+    await rig.until(() => wizard.stick().kind === "reading");
+    expect(wizard.stick()).toEqual({ kind: "reading", waited: 0, max: AGENT_WAIT_SECONDS });
+    // The polls move the count on, as they move the pairing's.
+    rig.advance(12_000);
+    await rig.until(() => {
+      const stick = wizard.stick();
+      return stick.kind === "reading" && stick.waited >= 12;
+    });
+    expect(wizard.stick()).toMatchObject({ kind: "reading", max: 30 });
+    // The hub gives up on its agent at 30 s (504 agent_timeout): the line says after how long.
+    rig.advance(18_000);
+    await rig.until(() => wizard.stick().kind === "noAnswer");
+    const ended = wizard.stick();
+    expect(ended.kind).toBe("noAnswer");
+    expect(ended.kind === "noAnswer" && ended.waited >= 30 && ended.waited <= 31).toBe(true);
+    // Both languages say what to do: wait, read again (the button's own words), restart the box.
+    expect(en["box.wizard.welcome.stick.noAnswer"]).toContain(en["box.wizard.welcome.stick.read"]);
+    expect(da["box.wizard.welcome.stick.noAnswer"]).toContain(da["box.wizard.welcome.stick.read"]);
+    expect(en["box.wizard.welcome.stick.noAnswer"]).toContain("restart the box");
+    expect(da["box.wizard.welcome.stick.noAnswer"]).toContain("genstart boksen");
+    expect(en["box.wizard.welcome.stick.reading"]).toContain("{waited} s of at most {max} s");
+    expect(da["box.wizard.welcome.stick.reading"]).toContain("{waited} s af højst {max} s");
+    // The agent answers again: "Read the stick again" gives the stick's own sentence.
+    box.agentSilent = false;
+    box.takeoverOffer = {
+      recipient: (await generateBackupKey()).recipient,
+      stick: null,
+      copies: [],
+    };
     await wizard.readStick();
     expect(wizard.stick()).toEqual({ kind: "none" });
   });

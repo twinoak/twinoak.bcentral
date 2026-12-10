@@ -290,18 +290,25 @@ public static class SyncRoutes
             // The companion's contact table follows the register (P4-05).
             radio.RegisterChangedExternally();
         }
-        var rejected = new JsonArray(result.Rejected.Select(r => (JsonNode)Rejected(r.Id, r.Kind, r.Reason, r.Pointer)).ToArray());
+        var rejected = new JsonArray(result.Rejected.Select(r => (JsonNode)Rejected(r.Id, r.Kind, r.Reason, r.Pointer, r.List, r.Index)).ToArray());
         // The stamps this hub holds the client's incidents and register entries under (P5-16).
         var held = new JsonArray(result.Held.Select(h => (JsonNode)new JsonObject { ["id"] = h.Id, ["kind"] = h.Kind, ["updatedAt"] = h.UpdatedAt }).ToArray());
         return Wire.Ok(new JsonObject { ["accepted"] = result.Accepted, ["known"] = result.Known, ["rejected"] = rejected, ["stamped"] = held });
     }
 
-    private static JsonObject Rejected(string? id, string kind, string reason, string? pointer)
+    // RejectedObject on the wire. An object whose id was not read also says where it stood in the
+    // pushed body (P5-28): the list and its place in it.
+    private static JsonObject Rejected(string? id, string kind, string reason, string? pointer, string? list = null, int? index = null)
     {
         var obj = new JsonObject { ["id"] = id ?? "", ["kind"] = kind, ["reason"] = reason };
         if (pointer is not null)
         {
             obj["pointer"] = pointer;
+        }
+        if (string.IsNullOrEmpty(id) && list is not null && index is not null)
+        {
+            obj["list"] = list;
+            obj["index"] = index.Value;
         }
         return obj;
     }
