@@ -33,3 +33,4 @@
 - 2026-12-09 22:47 P5-25 OK (merged task/P5-25-portal-and-docs-leftovers (claude-opus-5-5), 29 min)
 - 2026-12-09 22:47 run finished: ok 26, failed 0 [], skipped 0 []
 - 2026-12-10 08:38 run started: phase 5, 29 task file(s), retries 1, keep going, push after every outcome
+- 2026-12-10 09:40 P5-26 OK (merged task/P5-26-writers-take-their-turn (default model), 62 min)

@@ -1,0 +1,36 @@
+﻿# P5-26 attempt 1 - exit 0 - 62 min - model default - session 296b113d-77b2-4ada-b800-51569839094f - turns 168 - cost USD 15.427837800000002 - models used: claude-fable-5-2
+
+P5-26 is committed as `529c655` on `task/P5-26-writers-take-their-turn` ÔÇö not merged, not pushed; the working tree is clean and nothing of mine is left running.
+
+The push that failed on `main` no longer fails: on two CPUs with `/tmp` on a tmpfs, the unchanged test went from 37 failures in 200 runs (2085 s) to 0 in 200 (395 s). All 37 failures were at the push, with SQLite reporting "database is locked" after 10 s; none was in the backup's copy step.
+
+- **The gate:** one per store file, made of a monitor, a flag and a list of waiters in the order they asked. The leaving writer hands the turn straight to the first waiter, so a writer that comes straight back stands last.
+- **Writes:** every store write now runs in a transaction behind the gate, and a source test fails if one is added round it. The opener takes a turn too, since the migrator begins a write on every open.
+- **The limit:** a writer that waits more than 10 s, or that SQLite refuses as busy, gets `StoreBusyException`. Routes answer `503 store_unavailable` with `Retry-After: 10`, never 500.
+- **Contract:** the 503 is added to the 36 writing operations that had none. I took "writes" to mean every route that takes a session, plus enrol and login.
+- **App:** the sync client needed no change; a new test shows a refused push leaves its entries waiting and the next round sends them.
+
+Verify, all on the final tree:
+
+| Command | Result |
+| --- | --- |
+| `dotnet format --verify-no-changes` | exit 0 |
+| `dotnet build -warnaserror` | 0 warnings, 0 errors |
+| `dotnet test` | 456 passed |
+| `npm run check` (app) | 0 errors |
+| `npm run test` (app) | exit 0 |
+| `npm --prefix contract run lint` | valid |
+| `npm run e2e` | 46 passed |
+
+The new gate tests also ran 30 times in the same 2-CPU container without a failure.
+
+- **Before-loop overlap:** an e2e run shared the machine during roughly runs 54ÔÇô110 of the before-fix loop. The 51 runs before that had 11 failures, so the fault reproduces without it.
+- **Radio events:** one that cannot be written while the store is busy is now dropped with a log line, because the exception would otherwise have ended the radio supervisor. This is in `docs/decisions.md`.
+- **Radio messages:** an incoming message that meets a busy store is still lost from the journal, with only its text in the log. That was so before this task; it is a follow-up in the report.
+
+Open questions for you, both in the report (`tasks/phase-5/reports/P5-26.md`):
+
+- The app does not read `Retry-After`: it retries after 1 s and 2 s and moves to the next hub on the third failure. Should a 503 with `Retry-After` hold the client on its hub instead?
+- Is 10 s the right `Retry-After`? It is the store's own wait, so it is never too short, but usually far too long.
+
+## stderr
