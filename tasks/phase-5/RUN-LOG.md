@@ -47,3 +47,4 @@
 - 2026-12-18 19:39 P5-32 OK (merged task/P5-32-the-built-in-wifi-as-the-ap (claude-opus-5-5), 31 min)
 - 2026-12-18 19:39 run finished: ok 33, failed 0 [], skipped 0 []
 - 2026-12-18 22:10 run started: phase 5, 1 task file(s), retries 1, keep going, push after every outcome
+- 2026-12-18 22:10 npm ci in app, contract, the root (before P5-33): node_modules was not at the lockfile
