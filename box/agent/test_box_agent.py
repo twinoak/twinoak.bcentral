@@ -594,6 +594,41 @@ class Renderers(unittest.TestCase):
 
         self.assertNotIn("driver", inspect.signature(render.hostapd_conf).parameters)
 
+    def test_hostapd_on_the_built_in_radio(self):
+        """P5-32: the built-in radio's shape is the adapter's with its client limit (8, a named
+        constant) and without the options its driver refuses (BUILTIN_LEFT_OUT, none read in the
+        driver's source): the same SSID, passphrase, WPA2-PSK, isolation and band rule."""
+        self.assertEqual((32, 8), (render.ADAPTER_MAX_STA, render.BUILTIN_MAX_STA))
+        self.assertEqual(set(), set(render.BUILTIN_LEFT_OUT) & set(render.NEVER_LEFT_OUT), "isolation and WPA2 are never left out")
+        for band, name in ((render.BAND_5GHZ, "hostapd-builtin-5ghz.conf"), (render.BAND_2GHZ, "hostapd-builtin-2ghz.conf")):
+            adapter = render.hostapd_conf("BCentral-GVF", "korrekt-hest-batteri-7", band)
+            builtin = render.hostapd_conf("BCentral-GVF", "korrekt-hest-batteri-7", band, render.RADIO_BUILTIN)
+            self.check(name, builtin)
+            self.assertEqual(adapter, render.hostapd_conf("BCentral-GVF", "korrekt-hest-batteri-7", band, render.RADIO_ADAPTER))
+            settings = [line for line in adapter.splitlines() if not line.startswith("#")]
+            expected = [line.replace("max_num_sta=32", "max_num_sta=8") for line in settings if line.partition("=")[0] not in render.BUILTIN_LEFT_OUT]
+            self.assertEqual(expected, [line for line in builtin.splitlines() if not line.startswith("#")])
+            self.assertIn("max_num_sta=8\n", builtin)
+            for option in render.BUILTIN_LEFT_OUT:
+                self.assertNotIn(f"\n{option}=", builtin)
+            for kept in ("ap_isolate=1", "wpa=2", "wpa_key_mgmt=WPA-PSK", "rsn_pairwise=CCMP", "country_code=DK", "interface=wlan-ap"):
+                self.assertIn(kept + "\n", builtin)
+        self.assertIn("channel=36\n", render.hostapd_conf("A", "korrekt-hest-batteri-7", render.BAND_5GHZ, render.RADIO_BUILTIN))
+        self.assertIn("channel=6\n", render.hostapd_conf("A", "korrekt-hest-batteri-7", render.BAND_2GHZ, render.RADIO_BUILTIN))
+        with self.assertRaises(ValueError):
+            render.hostapd_conf("A", "korrekt-hest-batteri-7", render.BAND_5GHZ, "usb")
+
+    def test_the_built_in_setup_file_is_the_setup_file_with_the_built_in_limit(self):
+        # box/hostapd/hostapd-setup-builtin.conf (P5-32): the same settings, max_num_sta 8.
+        def settings(name):
+            with open(os.path.join(REPO, "box", "hostapd", name), encoding="utf-8", newline="") as f:
+                return [line for line in f.read().splitlines() if line and not line.startswith("#")]
+        adapter = settings("hostapd-setup.conf")
+        builtin = settings("hostapd-setup-builtin.conf")
+        self.assertIn("max_num_sta=32", adapter)
+        self.assertEqual([line.replace("max_num_sta=32", f"max_num_sta={render.BUILTIN_MAX_STA}") for line in adapter
+                          if line.partition("=")[0] not in render.BUILTIN_LEFT_OUT], builtin)
+
     def test_uplink_nft(self):
         self.check("uplink-wifi.nft", render.uplink_nft("wlan-up"))
         self.check("uplink-none.nft", render.uplink_nft(None))
@@ -969,6 +1004,78 @@ class Apply(unittest.TestCase):
         self.agent.apply(json.loads(json.dumps(EXAMPLE)), "portal")
         self.assertEqual(render.hostapd_conf("BCentral-GVF", "korrekt-hest-batteri-7", render.BAND_2GHZ), self.system.files[agent.HOSTAPD_CONF])
 
+    def test_both_radios_get_their_file_and_the_adapter_is_the_default(self):
+        # P5-32: no choice written (an adapter, or none yet) is the adapter's file; the built-in
+        # radio's file is rendered beside it, its band asked of wlan-builtin (5 GHz when not there).
+        self.agent.apply(json.loads(json.dumps(EXAMPLE)), "portal")
+        files = self.system.files
+        self.assertEqual(render.hostapd_conf("BCentral-GVF", "korrekt-hest-batteri-7", render.BAND_5GHZ), files[agent.HOSTAPD_CONF])
+        self.assertEqual(render.hostapd_conf("BCentral-GVF", "korrekt-hest-batteri-7", render.BAND_5GHZ, render.RADIO_BUILTIN), files[agent.HOSTAPD_BUILTIN_CONF])
+        self.assertEqual(0o600, self.system.modes[agent.HOSTAPD_BUILTIN_CONF])
+        # A built-in radio that is not the AP is asked for its band under its own name.
+        self.system.files["/sys/class/net/wlan-builtin/phy80211/name"] = "phy0\n"
+        self.system.respond(["iw", "phy", "phy0", "info"], IW_PHY_2GHZ_ONLY)
+        self.agent.apply(json.loads(json.dumps(EXAMPLE)), "portal")
+        self.assertEqual(render.hostapd_conf("BCentral-GVF", "korrekt-hest-batteri-7", render.BAND_2GHZ, render.RADIO_BUILTIN), files[agent.HOSTAPD_BUILTIN_CONF])
+        self.assertEqual(render.hostapd_conf("BCentral-GVF", "korrekt-hest-batteri-7", render.BAND_5GHZ), files[agent.HOSTAPD_CONF])
+
+    def test_on_the_built_in_radio_its_file_restarts_hostapd(self):
+        # box-ap-radio chose the built-in radio and renamed it wlan-ap: its band is wlan-ap's, and
+        # a change of the adapter's file alone restarts nothing.
+        self.system.files[agent.AP_RADIO_FILE] = "built-in\n"
+        self.system.respond(["iw", "phy", "phy1", "info"], IW_PHY_2GHZ_ONLY)
+        result = self.agent.apply(json.loads(json.dumps(EXAMPLE)), "portal")
+        self.assertEqual("applied", self.results(result)["wifi"])
+        self.assertEqual(render.hostapd_conf("BCentral-GVF", "korrekt-hest-batteri-7", render.BAND_2GHZ, render.RADIO_BUILTIN), self.system.files[agent.HOSTAPD_BUILTIN_CONF])
+        self.assertEqual(render.hostapd_conf("BCentral-GVF", "korrekt-hest-batteri-7", render.BAND_5GHZ), self.system.files[agent.HOSTAPD_CONF])
+        self.assertIn(["systemctl", "restart", "box-hostapd.service"], self.system.commands)
+        self.system.commands.clear()
+        del self.system.files[agent.HOSTAPD_CONF]
+        result = self.agent.apply(json.loads(json.dumps(EXAMPLE)), "portal")
+        self.assertEqual("applied", self.results(result)["wifi"])
+        self.assertIn(agent.HOSTAPD_CONF, self.system.files)
+        self.assertNotIn(["systemctl", "restart", "box-hostapd.service"], self.system.commands)
+        # Any other word than built-in is the adapter.
+        for word in ("adapter\n", "none\n", "", "built-in-ish\n"):
+            self.system.files[agent.AP_RADIO_FILE] = word
+            self.assertEqual(render.RADIO_ADAPTER, self.agent.ap_radio())
+
+    def test_a_wifi_uplink_without_an_adapter_in_the_uplink_port_is_refused(self):
+        # P5-32: the built-in radio is never the uplink; without wlan-up the kind wifi is refused
+        # with the reason, nothing of the uplink is touched, the other items are applied.
+        del self.system.files["/sys/class/net/wlan-up/phy80211/name"]
+        self.system.files["/sys/class/net/wlan-builtin/phy80211/name"] = "phy0\n"
+        result = self.agent.apply(json.loads(json.dumps(EXAMPLE)), "portal")
+        uplink = next(i for i in result["items"] if i["item"] == "uplink")
+        self.assertEqual("failed", uplink["result"])
+        self.assertEqual(agent.WIFI_UPLINK_REFUSED + "; the uplink was left as it was", uplink["reason"])
+        self.assertIn("no wifi adapter in the UPLINK port", uplink["reason"])
+        self.assertEqual("applied", self.results(result)["wifi"])
+        self.assertNotIn(f"{agent.NM_DIR}/box-uplink-wifi.nmconnection", self.system.files)
+        self.assertNotIn(agent.UPLINK_NFT, self.system.files)
+        self.assertFalse([c for c in self.system.commands if c[0] in ("nmcli", "nft") and c[1] not in ("-g", "-j")])
+        self.assertFalse([c for c in self.system.commands if "wlan-builtin" in c])
+        # The other kinds do not need the adapter.
+        ethernet = json.loads(json.dumps(EXAMPLE))
+        ethernet["uplink"] = {"kind": "ethernet"}
+        self.assertEqual("applied", self.results(self.agent.apply(ethernet, "portal"))["uplink"])
+        # An adapter in the UPLINK port: the next look brings the wifi uplink up.
+        self.system.files["/sys/class/net/wlan-up/phy80211/name"] = "phy2\n"
+        self.agent.apply(json.loads(json.dumps(EXAMPLE)), "portal")
+        self.assertEqual(render.nm_wifi("Hjemmenet", "sommerhus2026", "wlan-up"), self.system.files[f"{agent.NM_DIR}/box-uplink-wifi.nmconnection"])
+
+    def test_the_built_in_radio_is_never_the_wifi_uplink(self):
+        # Whatever wifi devices there are, the uplink's is the UPLINK port's name.
+        for present in ({"wlan-builtin"}, {"wlan-builtin", "wlan-up"}, {"wlan0"}, set()):
+            system = FakeSystem()
+            for name in present:
+                system.files[f"/sys/class/net/{name}/phy80211/name"] = "phy9\n"
+            box = agent.Agent(system, log=lambda line: None)
+            self.assertEqual("wlan-up", box.wifi_uplink_interface())
+            self.assertEqual("wlan-up" in present, box.wifi_adapter_present())
+            self.assertIsNone(box.wifi_scan(NOW) if "wlan-up" not in present else None)
+            self.assertFalse([c for c in system.commands if "wlan-builtin" in c])
+
     def test_hostapd_not_starting_is_a_failed_wifi_item(self):
         self.system.respond(["systemctl", "is-active", "--quiet", "box-hostapd.service"], "", code=3)
         result = self.agent.apply(json.loads(json.dumps(EXAMPLE)), "portal")
@@ -1137,6 +1244,21 @@ def box_with_everything(system: FakeSystem) -> None:
 
 
 class Status(unittest.TestCase):
+    def test_the_ap_says_which_radio_and_the_uplink_whether_an_adapter_is_there(self):
+        # P5-32: box-ap-radio chose the built-in radio; no adapter in the UPLINK port.
+        system = FakeSystem()
+        box_with_everything(system)
+        system.files[agent.AP_RADIO_FILE] = "built-in\n"
+        del system.files["/sys/class/net/wlan-up/phy80211/name"]
+        box = agent.Agent(system, log=lambda text: None)
+        box.applied = json.loads(json.dumps(EXAMPLE))
+        doc = box.status(NOW)
+        self.assertEqual(("built-in", 8), (doc["ap"]["radio"], doc["ap"]["maxClients"]))
+        self.assertFalse(doc["uplink"]["wifiAdapter"])
+        # No AP answering: no ap block, so no radio either.
+        system.respond(["hostapd_cli", "-i", "wlan-ap", "status"], "", code=255, err="Failed to connect to hostapd")
+        self.assertNotIn("ap", box.status(NOW))
+
     def test_every_block_with_its_time_matches_the_golden_status(self):
         system = FakeSystem()
         box_with_everything(system)
@@ -1187,8 +1309,11 @@ class Status(unittest.TestCase):
         self.assertEqual({"wlan-ap": "rtw88_8821au", "wlan-up": "mt76x0u", "eth0": "macb", "bcentral0": None}, {i["name"]: i["driver"] for i in doc["interfaces"]})
         self.assertEqual("BCentral-GVF", doc["ap"]["ssid"])
         self.assertEqual(2, len(doc["ap"]["clients"]))
+        # An adapter in the AP port (P5-32): its radio and its client limit.
+        self.assertEqual(("adapter", 32), (doc["ap"]["radio"], doc["ap"]["maxClients"]))
         self.assertEqual({"kind": "wifi", "up": True, "interface": "wlan-up", "ip": "10.0.0.17", "ssid": "Hjemmenet", "signal": -58, "gateway": "10.0.0.1", "dns": ["10.0.0.1"], "since": parse.iso(NOW - 3000),
-                          "reconcileCount": 1, "reconciledAt": parse.iso(NOW - 1800), "reconcileReason": "box-uplink-wifi: was not active, brought up", "at": parse.iso(NOW)}, doc["uplink"])
+                          "reconcileCount": 1, "reconciledAt": parse.iso(NOW - 1800), "reconcileReason": "box-uplink-wifi: was not active, brought up",
+                          "wifiAdapter": True, "at": parse.iso(NOW)}, doc["uplink"])
         self.assertEqual("presence", doc["led"], "the button was pressed 100 s ago")
         self.assertEqual(0, doc["system"]["swapBytes"])
         self.assertEqual({"source": "mains", "percent": 92, "voltage": 4.032, "minutesLeft": None, "powerOffPercent": 10, "history": [{"at": parse.iso(NOW), "percent": 92}], "at": parse.iso(NOW)}, doc["power"])
@@ -1236,7 +1361,7 @@ class Status(unittest.TestCase):
         doc = box.status(NOW)
         self.assertEqual({"mode": "setup", "at": parse.iso(NOW), "presence": {"open": False, "until": None},
                           "uplink": {"kind": "none", "up": False, "interface": None, "ip": None, "ssid": None, "signal": None, "gateway": None, "dns": [], "since": None,
-                                     "reconcileCount": 0, "reconciledAt": None, "reconcileReason": None, "at": parse.iso(NOW)},
+                                     "reconcileCount": 0, "reconciledAt": None, "reconcileReason": None, "wifiAdapter": False, "at": parse.iso(NOW)},
                           "radio": {"devicePresent": False, "at": parse.iso(NOW)},
                           "update": {"state": "idle", "tag": None, "progress": None, "message": None, "reasonCode": None, "checkedAt": None, "at": parse.iso(NOW)},
                           "backup": {"stick": {"present": False, "known": False, "label": None, "freeBytes": None, "refused": None}, "last": None, "newestGoodAt": None, "nextCheckAt": None,

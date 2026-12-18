@@ -215,6 +215,9 @@ export interface Wizard {
   canProceed(): boolean;
   // The networks the agent's scan lists for the uplink step (`uplink.scan`), newest status.
   wifiScan(): WifiScanEntry[];
+  // No wifi adapter is in the UPLINK port (P5-32, `uplink.wifiAdapter` false): the kind wifi is
+  // not offered. False while the box has not said.
+  noWifiAdapter(): boolean;
   // The box name is accepted provisionally: the internet hub judges it at pairing
   // (`name_mismatch`); true until the box is paired.
   boxNameProvisional(): boolean;
@@ -372,7 +375,7 @@ export function createWizard(deps: WizardDeps): Wizard {
       case "wifi":
         return checkWifi(drafts);
       case "uplink":
-        return checkUplink(drafts);
+        return checkUplink(drafts, status()?.uplink?.wifiAdapter);
       case "passwords": {
         const faults: Faults & { pairingCode?: string; pairingUrl?: string } = {
           ...checkPasswords(drafts, true),
@@ -730,6 +733,7 @@ export function createWizard(deps: WizardDeps): Wizard {
     faults: () => faultsOf(step),
     canProceed,
     wifiScan: () => status()?.uplink?.scan ?? [],
+    noWifiAdapter: () => status()?.uplink?.wifiAdapter === false,
     boxNameProvisional: () => pairResult === null,
     applyPhase: () => applyPhase,
     applyResult: () => applyResult,

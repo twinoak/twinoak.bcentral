@@ -24,7 +24,7 @@ the settings that follow from them), `docs/security.md` ("On the box"),
 | `provision.sh`, `packages.txt` | the one idempotent script that turns a Pi OS Lite (trixie) root into the box — run by the pi-gen stage, or by hand on a live Pi; refuses another release; purges Raspberry Pi Connect and cloud-init, removes trixie's first-boot root resize, leaves netplan inert |
 | `boot/` | `bcentral.txt` (included from `config.txt`) and the kernel command-line additions |
 | `rpi/` | the `rpi-swap` drop-in: no swap on the box (trixie's replacement for dphys-swapfile) |
-| `udev/` | `wlan-ap` / `wlan-up` by USB port path (never by chipset: an AWUS036ACS and an AWUS036ACHM are named alike), `/dev/meshcore` by USB vendor id, ModemManager told to leave the companion alone |
+| `udev/` | `wlan-ap` / `wlan-up` by USB port path (never by chipset: an AWUS036ACS and an AWUS036ACHM are named alike), the built-in wifi as `wlan-builtin` by its SDIO platform path (P5-32), `/dev/meshcore` by USB vendor id, ModemManager told to leave the companion alone |
 | `hostapd/` | the setup AP (`BCentral-setup`, 2.4 GHz channel 6) and the operational AP as a complete sample (5 GHz channel 36, 20 MHz) — byte for byte what the agent renders for the contract's example (`agent/golden/hostapd-5ghz.conf`); one configuration for both supported drivers (`rtw88_8821au`, `mt76x0u`), nothing driver-specific |
 | `dnsmasq/` | DHCP on the AP network, local name answers from `/run/bcentral/hosts.d`, rebind protection, upstream only while the uplink is up |
 | `captive/` | the connectivity-probe hosts answered locally while the uplink is down, and the body each OS expects |
@@ -32,9 +32,9 @@ the settings that follow from them), `docs/security.md` ("On the box"),
 | `caddy/` | `Caddyfile.setup` (HTTP, any host, proxy to the hub), `Caddyfile.operational` (HTTPS for the box name with the certificate under `/data/cert`), the shared captive-probe sites |
 | `compose/` | the hub container, hardened (read-only, no capabilities, non-root, `/data/hub` its only writable mount, the companion device by its stable name), the image never pulled |
 | `systemd/` | the units and drop-ins: first boot, data, hub image, hub, hostapd, uplink, LED, presence, the agent, the certificate service and its daily timer, the Docker forward hook, watchdog, journald, logind; `system-preset/00-bcentral.preset` (`disable *`: every boot of the overlay root is a first boot to systemd, and its preset pass must enable nothing — `build.md`) |
-| `networkmanager/` | `wlan-ap` unmanaged, the uplink dispatcher (DNS upstream, captive answers), the Ethernet profile with link-local fallback; the agent adds the wifi, tethering or LTE uplink profile it renders |
+| `networkmanager/` | `wlan-ap` and `wlan-builtin` unmanaged, the uplink dispatcher (DNS upstream, captive answers), the Ethernet profile with link-local fallback; the agent adds the wifi, tethering or LTE uplink profile it renders |
 | `agent/` | `box-agent` (below) and `box-presence` (the power button) in Python, standard library only, with unit tests; `golden/` holds one expected output per rendered file and the full `status.json` the hub's tests validate against the contract |
-| `bin/` | the scripts installed under `/usr/lib/bcentral/`: `box-firstboot`, `box-data`, `box-hub-image`, `box-hub`, `box-hostapd`, `box-fallback`, `box-uplink`, `box-caddy-config`, `box-led`, `box-ssh`, `box-overlay`, `box-eeprom`, `box-factory-reset`, `box-apt` (apt-get in a transient unit, with outbound port 80 open for as long as the unit lives), `box-docker-forward`, and the certificate's `box-cert`, `box-cert-hook`, `box-cert-manual` |
+| `bin/` | the scripts installed under `/usr/lib/bcentral/`: `box-firstboot`, `box-data`, `box-hub-image`, `box-hub`, `box-ap-radio` (which radio is the AP, P5-32), `box-hostapd`, `box-fallback`, `box-uplink`, `box-caddy-config`, `box-led`, `box-ssh`, `box-overlay`, `box-eeprom`, `box-factory-reset`, `box-apt` (apt-get in a transient unit, with outbound port 80 open for as long as the unit lives), `box-docker-forward`, and the certificate's `box-cert`, `box-cert-hook`, `box-cert-manual` |
 | `ssh/`, `sudoers/`, `sysctl/`, `tmpfiles/`, `docker/`, `chrony/`, `resolv.conf`, `fstab` | the rest of the configuration, one file per target |
 
 ## What a box does on its own
@@ -57,7 +57,7 @@ refuse the whole file on the first failing field, and otherwise apply item by it
 | Item | What the agent does |
 | --- | --- |
 | `association` | hostname and `/etc/hosts` from `boxName`; the box's name answered locally by dnsmasq (`/run/bcentral/hosts.d/box`) |
-| `wifi` | renders `/data/box/hostapd.conf` — 5 GHz channel 36 when the AP adapter's phy lists it, else 2.4 GHz channel 6 — and restarts `box-hostapd` only when the file changed |
+| `wifi` | renders `/data/box/hostapd.conf` (an adapter) and `/data/box/hostapd-builtin.conf` (the built-in wifi, at most 8 clients) — 5 GHz channel 36 when that radio's phy lists it, else 2.4 GHz channel 6 — and restarts `box-hostapd` only when the file this boot's AP uses changed |
 | `uplink` | renders the NetworkManager profile of the chosen kind (`wifi` on the wifi interface that is not the AP, `tether` on `usb*`/`eth1`/`enx*`, `lte` with the APN through ModemManager; `ethernet` is P4-08's `box-eth0`), removes the others, keeps exactly one active, and fills the firewall's `uplink` set with the active interface (`/run/bcentral/uplink.nft`) — none: an empty set, no forwarding, no NAT. dnsmasq's upstream stays `box-uplink`'s, written from the default route on every interface event |
 | `passwords` | nothing: the hashes are the hub's (the item is the hub's own outcome) |
 | `certificate` | the provider, lego's token variable (`DESEC_TOKEN`, `CLOUDFLARE_DNS_API_TOKEN`; `manual` keeps none) and, when the configuration names one, the ACME account's address (`BOX_ACME_EMAIL` from `certificate.email`, P5-05; without it `box-cert` registers as `box@<domain>`) into `/data/box.env`; with the uplink up, `box-cert.service` is started (the first issuance, or the 30-day renewal check). The portal's "renew now" is not an apply: the hub writes `/data/hub/cert-renew.flag` (`POST /box/certificate/renew`, P4-18), the agent starts `box-cert-force.service` (`box-cert force`) and answers with `cert-renew-result.json` naming the request |
@@ -173,8 +173,22 @@ uplink-up until a certificate for the name exists. The whole flow runs against L
 Pebble in CI (`hub/dev/docker-compose.pebble.yml`): issuance, the no-op renewal, Caddy serving
 the file, a forced renewal with the reload, the manual provider, a failed run, the lock.
 
-**No AP adapter**: when `wlan-ap` has not appeared within 30 s, `box-fallback` opens the portal on
-the Ethernet port (link-local address, `http://169.254.x.y`) and the LED shows the error pattern.
+**Which radio is the AP** (P5-32, `box-ap-radio.service`, once per boot, before `box-hostapd` and
+the agent): an adapter in the AP port (`wlan-ap`, by USB port path) within 30 s is the AP, and
+the Pi's built-in wifi — named `wlan-builtin` by its SDIO platform path
+(`udev/72-bcentral-wifi-builtin.rules`, never a USB path, so the order the kernel finds the two
+in changes nothing) — is blocked by rfkill and taken down. With no adapter there, the built-in
+wifi is renamed `wlan-ap` and is the AP: same SSID, passphrase, WPA2 and band rule, at most 8
+clients (`/data/box/hostapd-builtin.conf`, `hostapd/hostapd-setup-builtin.conf`). The choice is
+written to `/run/bcentral/ap-radio` (`adapter`, `built-in` or `none`) and holds until the next
+boot; the status's `ap.radio` and `ap.maxClients` say it, and the portal's status card and the
+display say one line while it is the built-in. `wlan-builtin` is never an uplink: no
+NetworkManager profile (it is unmanaged), not in the firewall's `uplink` set, never scanned; a
+wifi uplink without an adapter in the uplink port is refused by the portal and the agent.
+
+**No AP at all** (no adapter and no built-in wifi): when `wlan-ap` has not appeared within 30 s,
+`box-fallback` opens the portal on the Ethernet port (link-local address, `http://169.254.x.y`)
+and the LED shows the error pattern. It is not started while either radio is the AP.
 
 **The LED** (`box-led`: the Pi 5's `ACT` LED and, since P5-13, the panel LED beside the button —
 `/sys/class/leds/bcentral-panel`, GPIO13 through `dtoverlay=gpio-led` — a fixed list of two,
@@ -190,7 +204,7 @@ first that holds, in this order:
 | --- | --- | --- |
 | `powering_off` | the battery reached the power-off charge; the box halts in 20 s | one short flash a second |
 | `presence` | the presence window is open | fast blink |
-| `error` | no AP adapter; the portal is on the Ethernet port | three fast blinks, then a pause |
+| `error` | no AP (no adapter and no built-in wifi); the portal is on the Ethernet port | three fast blinks, then a pause |
 | `setup` | setup mode | slow blink, 1 s on, 1 s off |
 | `on_battery` | running on the UPS | on, with a short wink every two seconds |
 | `cert_soon` | the certificate has under 14 days left | double blink every two seconds |
@@ -211,7 +225,7 @@ untouched. Once a second it reads `/data/hub/status.json`, the applied configura
 | Screen | When | Shows |
 | --- | --- | --- |
 | `powered_off` | the agent wrote `power.shutdown` | "Switched off 06:46", "Battery empty.", "Connect power; press the button to start." — the last picture, and it stays on the glass |
-| `error` | no AP adapter (`box-fallback`) | "No wifi adapter." and the Ethernet port's address |
+| `error` | no AP at all (`box-fallback`) | "No wifi adapter." and the Ethernet port's address |
 | `presence` | for 60 s after a press of the button | the staff wifi as a QR code with its name beside it, "Presence window open — 10 min" |
 | `setup` | setup mode | "Setup", the wifi on the air (`BCentral-setup`), `http://192.168.4.1` |
 | `operational` | otherwise | the box name (14 mm letters on the 5"), `https://<name>.box.<domain>`, the staff wifi's name, mains or battery (percent to the nearest 5 and "about 5 h"), the uplink up or down, the certificate's days when under 14; the time of drawing in the corner |

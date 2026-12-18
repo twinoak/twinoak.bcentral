@@ -182,6 +182,14 @@ function networkBlock(status: BoxStatus): StatusBlock {
           : `${ap.channel}${ap.band ? ` · ${ap.band}` : ""}`,
     });
     rows.push({ key: "apClients", value: String(ap.clients.length) });
+    // The Pi's built-in wifi in the adapter's place (P5-32): one line, with its client limit.
+    if (ap.radio === "built-in" && ap.maxClients !== undefined) {
+      rows.push({
+        key: "apRadio",
+        value: t("box.status.apBuiltIn", { n: ap.maxClients }),
+        warn: true,
+      });
+    }
     tables.push({
       key: "clients",
       columns: ["hostname", "ip", "mac", "signal", "since"],

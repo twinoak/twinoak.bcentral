@@ -104,7 +104,9 @@ by itself.
   roams, and mixes a trusted and an untrusted network on one interface. Two identical
   single-antenna USB adapters (ALFA AWUS036ACS, in-tree `rtw88_8821au`) give one radio per
   job, one driver, one spare in the kit, and fixed names by USB port: swap the plugs and the
-  roles swap, deterministically. The Pi's onboard wifi and Bluetooth are switched off.
+  roles swap, deterministically. With no adapter in the AP port the Pi's built-in wifi is the
+  staff AP (at most 8 devices), never the uplink; with one there it is kept quiet. Bluetooth is
+  switched off.
 - **An uplink is a hostile network.** `wlan-up` joins whatever is there — a neighbour's
   WLAN, a phone, LTE. The firewall lets the staff reach the internet through it and nothing
   else: no forwarding into that network's private ranges, no inbound connections, and the

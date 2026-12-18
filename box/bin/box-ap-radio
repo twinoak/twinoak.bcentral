@@ -1,0 +1,110 @@
+#!/bin/bash
+# box-ap-radio choose|quiet|unblock (P5-32, docs/open-questions.md 4.50): which radio is the staff
+# AP, and the Pi's built-in radio kept quiet while it is not.
+#
+# choose — box-ap-radio.service, once per boot, before box-hostapd and the agent. One rule: a
+#   wifi device in the port labelled AP is the AP, as before; otherwise the Pi's built-in radio
+#   is. The answer is written to /run/bcentral/ap-radio, on a tmpfs, so every boot decides again
+#   and a change of hardware takes effect at the next boot, never between two:
+#     adapter   wlan-ap appeared within WAIT_SECONDS. The built-in radio keeps its name
+#               wlan-builtin, soft-blocked by rfkill and down: it radiates nothing.
+#     built-in  no wlan-ap within WAIT_SECONDS and wlan-builtin is there: it is renamed wlan-ap, so
+#               hostapd, dnsmasq, the firewall, SSH and the backups' address find the AP under the
+#               one name they always used.
+#     none      neither: everything is as before P5-32 — box-hostapd waits for an adapter, fails,
+#               and box-fallback opens the portal on the Ethernet port.
+#   The choice does not depend on the order in which the two radios appear. udev names them by
+#   path — wlan-ap by its USB port (70-bcentral-wifi.rules), wlan-builtin by the SoC's SDIO host
+#   (72-bcentral-wifi-builtin.rules) — so neither can ever take the other's name; the built-in
+#   radio is blocked the moment it has its name (`quiet`, from its udev rule), before or after
+#   this choice; and the one question asked is "is there a wlan-ap by the deadline", which has
+#   the same answer whether the SDIO radio was found before the USB adapter or after it. The
+#   deadline is box-hostapd's 30 s of before. A second run in the same boot changes nothing.
+# quiet — the built-in radio's udev rule, and `choose` for an adapter: rfkill blocks wlan-builtin
+#   and takes it down. Under that name it is never the AP.
+# unblock — box-hostapd, at every start: rfkill unblocks every wifi radio except wlan-builtin
+#   (the `rfkill unblock wifi` of before would have woken it).
+#
+# The BOX_AP_* variables exist for box/check.sh, which runs the three on a fake sysfs; on a box
+# nothing sets them.
+set -euo pipefail
+shopt -s nullglob
+
+AP=wlan-ap
+BUILTIN=wlan-builtin
+CHOICE=${BOX_AP_RADIO_FILE:-/run/bcentral/ap-radio}
+WAIT_SECONDS=${BOX_AP_WAIT_SECONDS:-30}
+SYS_NET=${BOX_AP_SYS_NET:-/sys/class/net}
+SYS_RFKILL=${BOX_AP_SYS_RFKILL:-/sys/class/rfkill}
+
+log() { echo "box-ap-radio: $*"; }
+
+# The rfkill indexes of an interface's radio, one a line.
+rfkill_of() {
+	local r
+	for r in "$SYS_NET/$1"/phy80211/rfkill*; do
+		cat "$r/index"
+	done
+}
+
+quiet() {
+	local i
+	[ -d "$SYS_NET/$BUILTIN" ] || return 0
+	for i in $(rfkill_of "$BUILTIN"); do
+		rfkill block "$i"
+	done
+	ip link set "$BUILTIN" down
+}
+
+choose() {
+	if [ -s "$CHOICE" ]; then
+		log "already chosen this boot: $(cat "$CHOICE")"
+		return 0
+	fi
+	local waited=0 radio
+	while [ ! -d "$SYS_NET/$AP" ] && [ "$waited" -lt "$WAIT_SECONDS" ]; do
+		sleep 1
+		waited=$((waited + 1))
+	done
+	if [ -d "$SYS_NET/$AP" ]; then
+		radio=adapter
+		quiet
+		log "an adapter is in the AP port: it is the AP; the built-in radio, if any, is blocked and down"
+	elif [ -d "$SYS_NET/$BUILTIN/phy80211" ]; then
+		radio=built-in
+		ip link set "$BUILTIN" down
+		ip link set "$BUILTIN" name "$AP"
+		log "no adapter in the AP port after ${WAIT_SECONDS}s: the built-in radio is the AP (at most 8 clients)"
+	else
+		radio=none
+		log "no adapter in the AP port and no built-in radio: no AP (box-hostapd keeps waiting for an adapter)" >&2
+	fi
+	mkdir -p "$(dirname "$CHOICE")"
+	echo "$radio" > "$CHOICE.tmp"
+	mv "$CHOICE.tmp" "$CHOICE"
+}
+
+unblock() {
+	local r i skip=" "
+	for i in $(rfkill_of "$BUILTIN"); do
+		skip="$skip$i "
+	done
+	for r in "$SYS_RFKILL"/rfkill*; do
+		[ "$(cat "$r/type")" = wlan ] || continue
+		i=$(cat "$r/index")
+		case "$skip" in
+		*" $i "*) continue ;;
+		esac
+		rfkill unblock "$i"
+	done
+}
+
+case "${1:-}" in
+choose) choose ;;
+quiet) quiet ;;
+unblock) unblock ;;
+*)
+	echo "usage: box-ap-radio choose|quiet|unblock" >&2
+	exit 2
+	;;
+esac

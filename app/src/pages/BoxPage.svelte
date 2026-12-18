@@ -118,13 +118,15 @@
   const here = $derived(onBox());
   const cert = $derived(status === null ? null : certChip(status.cert));
   const presenceOpen = $derived(status?.presence.open ?? false);
+  // No adapter in the UPLINK port (P5-32): wifi is not offered as the uplink.
+  const noWifiAdapter = $derived(status?.uplink?.wifiAdapter === false);
   const daysLeft = $derived(status?.cert?.daysLeft ?? null);
   const renewAsked = $derived(renewAskedAt !== null && nowMs - renewAskedAt <= RENEW_AGAIN_MS);
   const exportFresh = $derived(exportIsFresh(lastExportAt(), nowMs));
   const faults = $derived({
     association: checkAssociation(drafts),
     wifi: checkWifi(drafts),
-    uplink: checkUplink(drafts),
+    uplink: checkUplink(drafts, status?.uplink?.wifiAdapter),
     certificate: checkCertificate(drafts, true),
     system: checkSystem(drafts),
     display: {},
@@ -673,11 +675,19 @@
                   name="box-uplink-kind"
                   value={kind}
                   bind:group={drafts.uplinkKind}
+                  disabled={kind === "wifi" && noWifiAdapter && drafts.uplinkKind !== "wifi"}
                 />
                 {t(`box.uplink.kind.${kind}`)}
               </label>
             {/each}
           </div>
+          {#if faultText(faults.uplink, "uplinkKind") !== null}
+            <span class="field-error" data-no-wifi-adapter>
+              <Icon name="warning" />{faultText(faults.uplink, "uplinkKind")}
+            </span>
+          {:else if noWifiAdapter}
+            <span class="field-help" data-no-wifi-adapter>{t("box.invalid.noWifiAdapter")}</span>
+          {/if}
         </div>
         {#if drafts.uplinkKind === "wifi"}
           <div class="field">

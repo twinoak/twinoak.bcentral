@@ -60,7 +60,7 @@ if [ -z "$PIN_DOCKER_CE" ] || [ -z "$PIN_COMPOSE" ] || [ -z "$PIN_KERNEL" ] || [
 	echo "verify-image: could not read the pins from $BOX/provision.sh" >&2
 	exit 1
 fi
-ENABLED=(box-data box-firstboot box-hub-image box-hub box-hostapd box-uplink box-docker-forward box-led box-presence box-agent box-display box-update-commit nftables dnsmasq caddy docker chrony NetworkManager ModemManager)
+ENABLED=(box-data box-firstboot box-hub-image box-hub box-ap-radio box-hostapd box-uplink box-docker-forward box-led box-presence box-agent box-display box-update-commit nftables dnsmasq caddy docker chrony NetworkManager ModemManager)
 
 failed=0
 pass() { printf '  ok   %s\n' "$1"; }
@@ -180,7 +180,11 @@ absent_check "cmdline: no placeholder and no PARTUUID left" 'ROOTDEV|root=PARTUU
 if [ "$(BOX_SLOT_CMDLINE="$CMDLINE" bash "$BOX/bin/box-slot" current)" = a ]; then pass "box-slot reads the running slot off it: a"; else fail "box-slot does not read slot a off cmdline.txt"; fi
 absent_check "cmdline: no first-boot root resize (trixie's resize word removed)" '(^| )resize( |$)' "$CMDLINE"
 grep_check "config.txt includes bcentral.txt" '^include bcentral\.txt$' "$MNT/boot/firmware/config.txt"
-grep_check "bcentral.txt: onboard wifi off" '^dtoverlay=disable-wifi$' "$MNT/boot/firmware/bcentral.txt"
+# The built-in wifi is on since P5-32 (the staff AP when no adapter is in the AP port); Bluetooth
+# stays off. The radio's name, its place outside the uplinks and outside NetworkManager are checked
+# on the installed files below.
+grep_check "bcentral.txt: Bluetooth off" '^dtoverlay=disable-bt$' "$MNT/boot/firmware/bcentral.txt"
+absent_check "bcentral.txt: the built-in wifi is not switched off (P5-32)" '^dtoverlay=disable-wifi' "$MNT/boot/firmware/bcentral.txt"
 # The panel (P5-13): SPI for the display, the panel LED's overlay with its file on the partition.
 grep_check "bcentral.txt: SPI on (the e-paper display)" '^dtparam=spi=on$' "$MNT/boot/firmware/bcentral.txt"
 grep_check "bcentral.txt: the panel LED on GPIO13" '^dtoverlay=gpio-led,gpio=13,label=bcentral-panel$' "$MNT/boot/firmware/bcentral.txt"
@@ -232,6 +236,7 @@ if dpkg --compare-versions "${compose_v:-0}" ge "$COMPOSE_MIN"; then pass "docke
 
 echo "the box's files and units"
 for f in /etc/bcentral/image.env /var/lib/bcentral/hub-image.tar /etc/nftables.conf /etc/dnsmasq.conf /etc/bcentral/hostapd/hostapd-setup.conf /etc/rpi/swap.conf.d/bcentral.conf /etc/udev/rules.d/70-bcentral-wifi.rules /usr/lib/bcentral/agent/box-agent \
+	/etc/bcentral/hostapd/hostapd-setup-builtin.conf /etc/udev/rules.d/72-bcentral-wifi-builtin.rules /usr/lib/bcentral/box-ap-radio /etc/systemd/system/box-ap-radio.service \
 	/usr/lib/bcentral/agent/box-update /usr/lib/bcentral/agent/box_update.py /usr/lib/bcentral/box-slot /usr/lib/bcentral/box-update-commit /usr/lib/bcentral/cosign \
 	/etc/systemd/system/box-update.service /etc/systemd/system/box-update-check.service \
 	/usr/lib/bcentral/agent/box-backup /usr/lib/bcentral/agent/box_backup.py /etc/systemd/system/box-backup.service /etc/systemd/system/box-backup.timer /usr/bin/age /usr/bin/age-keygen \
@@ -240,6 +245,11 @@ for f in /etc/bcentral/image.env /var/lib/bcentral/hub-image.tar /etc/nftables.c
 	/usr/bin/gpioget /usr/bin/gpiodetect /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf; do
 	if [ -e "$MNT$f" ]; then pass "$f"; else fail "$f missing"; fi
 done
+# The built-in radio (P5-32): named by its platform path, never an uplink, never NetworkManager's.
+grep_check "udev: the built-in radio is wlan-builtin by its platform path" 'ENV\{ID_PATH\}=="platform-[0-9a-f]+\.mmc", NAME="wlan-builtin"' "$MNT/etc/udev/rules.d/72-bcentral-wifi-builtin.rules"
+if grep -E '^define uplinks' "$MNT/etc/nftables.conf" | grep -q wlan-builtin; then fail "nftables: the built-in radio is in the uplink list"; else pass "nftables: the built-in radio is not in the uplink list"; fi
+grep_check "NetworkManager: the built-in radio is unmanaged" '^unmanaged-devices=.*interface-name:wlan-builtin(;|$)' "$MNT/etc/NetworkManager/conf.d/bcentral.conf"
+if grep -rqs wlan-builtin "$MNT/etc/NetworkManager/system-connections"; then fail "NetworkManager: a profile names the built-in radio"; else pass "NetworkManager: no profile names the built-in radio"; fi
 # No test code in the image (P5-18): provision.sh installs the agent's modules from a list, and
 # nothing that tests them — no test_*.py, no fixture, no golden file — lies beside them.
 tests_found=$(find "$MNT/usr/lib/bcentral" -name 'test_*.py' | sed "s|^$MNT||" | tr '\n' ' ')

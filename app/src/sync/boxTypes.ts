@@ -109,6 +109,9 @@ export interface ApBlock extends Timed {
   band?: string | null;
   state?: string | null;
   clients: ApClient[];
+  // Which radio the staff wifi is on, chosen at boot (P5-32), and how many devices it lets in.
+  radio?: "adapter" | "built-in";
+  maxClients?: number;
 }
 
 // A network the uplink adapter can see; the agent writes the list into the uplink block
@@ -137,6 +140,8 @@ export interface UplinkBlock extends Timed {
   reconcileCount?: number;
   reconciledAt?: string | null;
   reconcileReason?: string | null;
+  // A wifi adapter is in the UPLINK port (P5-32): without one the kind wifi is refused.
+  wifiAdapter?: boolean;
   scan?: WifiScanEntry[];
 }
 

@@ -224,6 +224,39 @@ describe("what the box reports since P5-05 (P5-20)", () => {
     );
   });
 
+  it("the staff wifi on the Pi's built-in wifi is one warning row with its limit, in both languages (P5-32)", () => {
+    // The golden is an adapter in the AP port: no row.
+    expect(golden.ap?.radio).toBe("adapter");
+    expect(golden.ap?.maxClients).toBe(32);
+    expect(Object.keys(rows(golden, "network"))).not.toContain("apRadio");
+    const builtIn: BoxStatus = {
+      ...golden,
+      ap: { ...golden.ap!, radio: "built-in", maxClients: 8 },
+    };
+    const block = statusBlocks(builtIn).find((item) => item.id === "network")!;
+    const row = block.rows.find((item) => item.key === "apRadio");
+    expect(row).toEqual({
+      key: "apRadio",
+      value: "The Pi's built-in wifi: at most 8 devices, until an adapter is in the AP port.",
+      warn: true,
+    });
+    expect(block.rows.filter((item) => item.key === "apRadio")).toHaveLength(1);
+    expect(blockText(block)).toContain("at most 8 devices, until an adapter is in the AP port");
+    setLanguage("da");
+    try {
+      expect(rows(builtIn, "network")["apRadio"]).toBe(
+        "Pi'ens indbyggede wifi: højst 8 enheder, indtil der sidder en adapter i AP-porten.",
+      );
+    } finally {
+      setLanguage("en");
+    }
+    // An agent older than P5-32 names no radio: no row.
+    const older = { ...golden.ap! };
+    delete older.radio;
+    delete older.maxClients;
+    expect(Object.keys(rows({ ...golden, ap: older }, "network"))).not.toContain("apRadio");
+  });
+
   it("swap is a warning row above 0 and nothing at 0 or absent", () => {
     expect(Object.keys(rows(golden, "system"))).not.toContain("swap");
     const status = { ...golden, system: { ...golden.system!, swapBytes: 536_870_912 } };

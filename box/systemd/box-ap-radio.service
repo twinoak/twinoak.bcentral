@@ -1,0 +1,18 @@
+# Which radio is the staff AP, decided once per boot (P5-32, box/bin/box-ap-radio): an adapter in
+# the port labelled AP, else the Pi's built-in radio (renamed wlan-ap), else none. box-hostapd and
+# the agent start after it and read the answer in /run/bcentral/ap-radio. Up to 30 s when no
+# adapter is in the AP port (the wait box-hostapd had before).
+[Unit]
+Description=BCentral box: choose the staff wifi's radio
+After=systemd-udev-settle.service
+Wants=systemd-udev-settle.service
+Before=box-hostapd.service box-agent.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/bcentral/box-ap-radio choose
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target

@@ -28,6 +28,7 @@ import {
   checkPassphrase,
   checkSshKey,
   checkSsid,
+  checkUplink,
   defaultSsid,
   displayLanguageFor,
   draftsFrom,
@@ -68,6 +69,17 @@ describe("the configuration's rules", () => {
       ssh: { enabled: false },
       display: { model: "none", showWifiQr: true, language: "da" },
     });
+  });
+
+  it("a wifi uplink is refused while the box says no adapter is in its UPLINK port (P5-32)", () => {
+    expect(checkUplink(example, false)).toEqual({ uplinkKind: "noWifiAdapter" });
+    // An adapter, or no word from the box yet: nothing refused.
+    expect(checkUplink(example, true)).toEqual({});
+    expect(checkUplink(example)).toEqual({});
+    // The other kinds need no adapter.
+    for (const kind of ["none", "ethernet", "tether"] as const) {
+      expect(checkUplink({ ...example, uplinkKind: kind }, false)).toEqual({});
+    }
   });
 
   it("the write-only fields are sent only when typed; the uplink's sub-object follows its kind; the key only while SSH is on", () => {

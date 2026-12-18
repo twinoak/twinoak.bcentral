@@ -5,7 +5,8 @@
 # (/run/bcentral/resolv.conf) and the captive-probe answers are removed. When none exists: no
 # upstream, the probe hosts are answered locally (box/captive/). Either way dnsmasq is reloaded,
 # which also empties its cache. The result is left in /run/bcentral/uplink for the agent and the
-# LED. Never acts on wlan-ap or the container bridges.
+# LED. Never acts on wlan-ap, the Pi's built-in radio (wlan-builtin, never an uplink: P5-32) or the
+# container bridges.
 set -euo pipefail
 
 RUN=/run/bcentral
@@ -28,7 +29,7 @@ refresh) ;;
 esac
 
 case "$iface" in
-wlan-ap | lo | docker0 | bcentral0 | veth*) exit 0 ;;
+wlan-ap | wlan-builtin | lo | docker0 | bcentral0 | veth*) exit 0 ;;
 esac
 case "$action" in
 up | down | pre-down | dhcp4-change | connectivity-change | boot) ;;
@@ -52,7 +53,7 @@ default_iface() {
 }
 
 dev=$(default_iface)
-if [ -n "$dev" ] && [ "$dev" != "wlan-ap" ]; then
+if [ -n "$dev" ] && [ "$dev" != "wlan-ap" ] && [ "$dev" != "wlan-builtin" ]; then
 	servers=$(nmcli -g IP4.DNS device show "$dev" 2> /dev/null | tr '|' '\n' | sed '/^$/d' || true)
 	{
 		echo "# written by box-uplink from $dev; dnsmasq's upstream while the uplink is up"

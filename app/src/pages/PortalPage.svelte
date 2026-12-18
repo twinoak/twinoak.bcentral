@@ -59,6 +59,8 @@
   const errorText = $derived(error === null ? null : boxErrorText(error));
   const presenceOpen = $derived(wizard.presenceOpen());
   const scan = $derived(wizard.wifiScan());
+  // No adapter in the UPLINK port (P5-32): wifi is not offered as the uplink.
+  const noWifiAdapter = $derived(wizard.noWifiAdapter());
   const applyPhase = $derived(wizard.applyPhase());
   const certState = $derived(wizard.certState());
   const stick = $derived(wizard.stick());
@@ -556,12 +558,20 @@
                   name="uplink-kind"
                   value={kind}
                   bind:group={drafts.uplinkKind}
+                  disabled={kind === "wifi" && noWifiAdapter && drafts.uplinkKind !== "wifi"}
                 />
                 {t(`box.uplink.kind.${kind}`)}
               </label>
             {/each}
           </div>
           <span class="field-help">{t(`box.wizard.uplink.help.${drafts.uplinkKind}`)}</span>
+          {#if faultText("uplinkKind") !== null}
+            <span class="field-error" data-no-wifi-adapter>
+              <Icon name="warning" />{faultText("uplinkKind")}
+            </span>
+          {:else if noWifiAdapter}
+            <span class="field-help" data-no-wifi-adapter>{t("box.invalid.noWifiAdapter")}</span>
+          {/if}
         </div>
         {#if drafts.uplinkKind === "wifi"}
           {#if scan.length > 0}

@@ -118,12 +118,13 @@ container itself never touches the host.
   built on Bookworm/6.12); **root filesystem read-only (overlay)**; the journal, certs and
   hub data on a separate partition or a small USB SSD; hardware watchdog on. SD-card death on
   power loss is the classic failure and is designed out, not hoped away.
-- `hostapd` (AP on `wlan-ap`, a USB adapter), `dnsmasq` (DHCP; answers the box name locally,
+- `hostapd` (AP on `wlan-ap`, a USB adapter, or the Pi's built-in wifi when no adapter is in
+  the AP port), `dnsmasq` (DHCP; answers the box name locally,
   forwards the rest when an uplink exists), `nftables` NAT from the AP to whichever uplink is
   up, `Caddy` terminating TLS for the box name and reverse-proxying the hub container, the
   hub in Docker (compose), a small status page on the box (uplink, cert expiry, radio,
   clients, disk) and a status LED.
-- **Radios**: two identical single-antenna USB wifi adapters (AP and uplink, named by USB port path), onboard wifi disabled, and a MeshCore companion on USB — the exact parts in `docs/box-hardware.md`.
+- **Radios**: two identical single-antenna USB wifi adapters (AP and uplink, named by USB port path), the built-in wifi as the AP only when no adapter is in the AP port (never the uplink, P5-32), and a MeshCore companion on USB — the exact parts in `docs/box-hardware.md`.
 - **Uplink** is whatever is there: a USB wifi dongle as a client on an existing WLAN, Ethernet,
   a phone on USB tethering, an LTE modem. The AP radio is never also the uplink.
 - **Certificate**: a real name per association (`gvf.box.bcentral.dk`) resolving publicly to

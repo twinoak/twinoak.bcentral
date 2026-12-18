@@ -68,6 +68,12 @@ def on_battery(status: dict, percent=63, minutes=317) -> dict:
     return status
 
 
+def built_in(status: dict) -> dict:
+    """The staff wifi on the Pi's own radio (P5-32): no adapter in the AP port at boot."""
+    status["ap"].update({"radio": "built-in", "maxClients": 8})
+    return status
+
+
 def in_language(cfg, language: str):
     """The configuration with `display.language` set (P5-21); None stays None."""
     if cfg is None:
@@ -115,6 +121,7 @@ def english_scenarios() -> dict:
     long_status["ap"]["ssid"] = long_cfg["wifi"]["ssid"]
     return {
         "operational": facts(),
+        "operational-built-in": facts(built_in(status_full())),
         "operational-battery-cert-uplink": facts(worried),
         "setup": facts(setup),
         "setup-before-the-wizard": facts(fresh, cfg=None),
@@ -477,7 +484,7 @@ class Screens(unittest.TestCase):
                     self.assertTrue(golden(file, actual) == actual, f"{file} differs (UPDATE_GOLDENS=1 writes it; look at it)")
         # Every golden file is a picture of today's screens: none is left over from a renamed one.
         self.assertEqual(sorted(written), sorted(name for name in os.listdir(GOLDEN) if name.endswith(".pbm")))
-        self.assertEqual(36, len(written))
+        self.assertEqual(40, len(written))
 
     def test_the_screens_speak_the_configured_language_and_danish_without_one(self):
         # P5-21: the two tables hold the same words, each filled in the same way.
@@ -546,10 +553,35 @@ class Screens(unittest.TestCase):
         for letter in "æøåÆØÅ":
             self.assertIn(letter, words)
 
+    def test_the_built_in_radio_is_one_line_in_both_languages(self):
+        # P5-32: the staff wifi on the Pi's own radio says so, with the client limit from the
+        # status, on the operational and the setup screen; an adapter says nothing.
+        size = SIZES["waveshare-5in"]
+        lines = {"en": "On the Pi's built-in wifi: at most 8 devices, until an adapter is in the AP port.",
+                 "da": "På Pi'ens indbyggede wifi: højst 8 enheder, indtil der sidder en adapter i AP-porten."}
+        for language, line in lines.items():
+            operational = screens.content(scenarios(language)["operational-built-in"], size, clock)
+            self.assertEqual([["text", "builtin", line]], [row for row in operational["rows"] if row[1] == "builtin"])
+            setup = status_full()
+            setup["mode"] = "setup"
+            shown = screens.content(facts(built_in(setup), cfg=in_language(EXAMPLE, language)), size, clock)
+            self.assertEqual("setup", shown["screen"])
+            self.assertIn(["text", "builtin", line], shown["rows"])
+            for adapter in (scenarios(language)["operational"], scenarios(language)["setup"]):
+                self.assertFalse(any(row[1] == "builtin" for row in screens.content(adapter, size, clock)["rows"]))
+        one = built_in(status_full())
+        one["ap"]["maxClients"] = 1
+        self.assertEqual("On the Pi's built-in wifi: at most 1 device, until an adapter is in the AP port.", screens.built_in_radio(one, "en"))
+        self.assertIsNone(screens.built_in_radio({"ap": {"radio": "built-in"}}, "en"), "no limit in the status: no line")
+        self.assertIsNone(screens.built_in_radio({}, "da"))
+        # The small display leaves it out before the wifi's name.
+        self.assertLess(screens.content(scenarios("en")["operational-built-in"], SIZES["waveshare-2in9-v2"], clock)["drop"].index("builtin"),
+                        screens.content(scenarios("en")["operational-built-in"], SIZES["waveshare-2in9-v2"], clock)["drop"].index("wifi"))
+
     def test_the_screen_the_facts_ask_for(self):
         chosen = {name: screens.choose(given) for name, given in english_scenarios().items()}
         self.assertEqual({
-            "operational": "operational", "operational-battery-cert-uplink": "operational", "setup": "setup", "setup-before-the-wizard": "setup",
+            "operational": "operational", "operational-built-in": "operational", "operational-battery-cert-uplink": "operational", "setup": "setup", "setup-before-the-wizard": "setup",
             "presence": "presence", "presence-qr-off": "presence", "presence-longest-wifi": "presence", "powered-off": "powered_off", "error": "error",
         }, chosen)
         self.assertEqual(set(screens.SCREENS), set(chosen.values()))
@@ -633,7 +665,7 @@ class Screens(unittest.TestCase):
         size = SIZES["waveshare-2in9-v2"]
         content = screens.content(english_scenarios()["operational-battery-cert-uplink"], size, clock)
         self.assertEqual(["url", "wifi", "power", "uplink", "cert"], [row[1] for row in content["rows"]])
-        self.assertEqual(["url", "uplink", "wifi"], content["drop"])
+        self.assertEqual(["url", "uplink", "builtin", "wifi"], content["drop"])
         # Five rows of 18 px under a 36 px title do not fit 128 px less the 16 px strip: the
         # address goes first, and the picture without it is the golden one.
         without = dict(content, rows=[row for row in content["rows"] if row[1] != "url"])
@@ -807,7 +839,7 @@ class Drivers(unittest.TestCase):
         import io
         glass = {"waveshare-5in": (epd5, (960, 552)), "waveshare-2in9-v2": (epd29, (128, 296))}
         names = sorted(name for name in os.listdir(GOLDEN) if name.endswith(".pbm"))
-        self.assertEqual(36, len(names))  # both languages since P5-21
+        self.assertEqual(40, len(names))  # both languages since P5-21; the built-in radio's screen since P5-32
         seen = {model: 0 for model in glass}
         for name in names:
             model = next(m for m in glass if name.startswith(m + "-"))
@@ -833,7 +865,7 @@ class Drivers(unittest.TestCase):
             self.assertEqual(a.getpixel((0, 0)), b.getpixel((ram_size[0] - 1, ram_size[1] - 1)))
             self.assertEqual(a.getpixel((ram_size[0] - 1, 0)), b.getpixel((0, ram_size[1] - 1)))
             seen[model] += 1
-        self.assertEqual({"waveshare-5in": 18, "waveshare-2in9-v2": 18}, seen)
+        self.assertEqual({"waveshare-5in": 20, "waveshare-2in9-v2": 20}, seen)
 
     @unittest.skipUnless(PICTURES, "python3-pil is needed")
     def test_a_turned_panel_takes_the_same_sizes_and_nothing_but_half_a_turn(self):
