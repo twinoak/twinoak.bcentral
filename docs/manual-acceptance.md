@@ -222,7 +222,33 @@ and the code is not spent. There are two ways out, and neither is run for a fres
       `ip -4 addr show eth0` at once, after the profile's 20 s DHCP timeout and after ten minutes.
       Record: whether `eth0` gets and keeps its `169.254.x.y` address (NetworkManager may take it
       down with a failed DHCP; raspi-config pairs `link-local` with an endless timeout), and
-      whether the portal answers on it.
+      whether the portal answers on it. (Since P5-32 a box without an AP adapter puts the AP on
+      its built-in wifi and `box-fallback` does not start; this line is then checked with
+      `dtoverlay=disable-wifi` added to `config.txt` for the test and taken out after.)
+- [ ] [P5-32] The built-in wifi's platform path: no adapter in either port, boot, then
+      `udevadm info -q property /sys/class/net/wlan-ap | grep -E 'ID_PATH=|INTERFACE='` and
+      `cat /run/bcentral/ap-radio`. Record: the `ID_PATH` (`platform-1001100000.mmc` is what
+      `box/udev/72-bcentral-wifi-builtin.rules` expects; another value goes into that rule and
+      `box/check.sh`), and `built-in` in the file.
+- [ ] [P5-32] hostapd on the built-in wifi: same boot, `systemctl status box-hostapd`,
+      `iw dev wlan-ap info` and a phone joining the staff wifi. Record: whether it came up on
+      5 GHz channel 36 (or 2.4 GHz channel 6, with the reason — the phy's channel list, or
+      hostapd's last lines), and the portal's status card's "Wifi from" row saying "The Pi's
+      built-in wifi: at most 8 devices, …".
+- [ ] [P5-32] The client limit: join as many devices as are at hand to the built-in AP.
+      Record: how many joined, and for the ninth (if there are nine) what the device said and
+      `journalctl -u box-hostapd` said.
+- [ ] [P5-32] Range on the built-in wifi with the enclosure's lid closed: walk away with a
+      phone on the staff wifi and the portal open. Record: the distance at which the page
+      stops loading, indoors and outdoors, beside the same walk with an adapter in the AP port.
+- [ ] [P5-32] Ethernet uplink on a home router, the AP on the built-in wifi: the cable from
+      the router to the box, uplink kind Ethernet in the portal. Record: the address `eth0` got
+      by DHCP, a phone on the staff wifi reaching a website, and the same phone **not** reaching
+      the router's own page or another device on the router's LAN.
+- [ ] [P5-32] An adapter into the AP port and reboot: with the box running on the built-in
+      wifi, plug an adapter into the AP port and `sudo reboot`. Record: `cat
+      /run/bcentral/ap-radio` (`adapter`), `rfkill list` (the built-in's `phy` soft blocked),
+      `ip link show wlan-builtin` (down), and the status card no longer showing the built-in line.
 
 ## 6. Certificate and domain
 

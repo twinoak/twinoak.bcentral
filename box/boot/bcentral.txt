@@ -2,8 +2,10 @@
 # line). The settings follow docs/box-hardware.md; box/check.sh greps every one of them.
 
 [pi5]
-# The onboard radios never grab an interface name (the two USB adapters are wlan-ap and wlan-up).
-dtoverlay=disable-wifi
+# Bluetooth stays off. The built-in wifi is on (P5-32): it is the staff AP when no adapter is in
+# the port labelled AP at boot, and kept down by rfkill otherwise (box-ap-radio). It is named
+# wlan-builtin by its platform path (box/udev/72-bcentral-wifi-builtin.rules), so it never takes
+# an adapter's name, and it is never the uplink.
 dtoverlay=disable-bt
 # A UPS HAT on GPIO negotiates no USB-PD, so the firmware would cap USB at 600 mA; two wifi
 # adapters and the companion draw about 0.85 A.

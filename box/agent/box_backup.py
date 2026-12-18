@@ -110,7 +110,8 @@ OLD_BOX_RETRY_SECONDS = 30
 BSSID_PATTERN = r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}(?![\s\S])"
 # The box's own access point's address (P5-24): a copy's manifest carries it as `apBssid`, and
 # the box that takes over from the copy knows the old box on the wifi by it — not by the network
-# name, which a neighbour's network may share.
+# name, which a neighbour's network may share. wlan-ap is the AP whichever radio it is: an adapter,
+# or the Pi's built-in radio that box-ap-radio renamed when no adapter was in the AP port (P5-32).
 AP_ADDRESS = "/sys/class/net/wlan-ap/address"
 CHUNK = 1024 * 1024
 
@@ -159,6 +160,7 @@ NOT_NEEDED = {
     "box/backup-state.json": "what the agent remembers of the stick between runs, read again from the stick",
     "box/takeover.json": "the outcome of this box's own takeover",
     "box/hostapd.conf": "the access point's configuration, rendered again from applied.json at boot",
+    "box/hostapd-builtin.conf": "the access point's configuration for the Pi's built-in radio (P5-32), rendered again from applied.json at boot",
     "status.json": "a link to hub/status.json",
     "presence": "when the button of this machine was last pressed",
     "power.log": "the battery's history on this hardware",

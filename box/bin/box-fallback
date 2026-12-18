@@ -1,5 +1,6 @@
 #!/bin/bash
-# box-fallback open|close: the portal on the Ethernet port when there is no AP adapter. `open` lets
+# box-fallback open|close: the portal on the Ethernet port when there is no AP: no adapter in the
+# port labelled AP and no built-in radio to stand in for it (box-ap-radio, P5-32). `open` lets
 # link-local peers (a laptop plugged straight in; NetworkManager's box-eth0 profile falls back to
 # 169.254/16 when no DHCP answers) reach ports 80 and 443 through the nftables chain portal_eth and
 # marks the error for the LED; `close` reverts both. Idempotent.

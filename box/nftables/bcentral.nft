@@ -4,10 +4,13 @@
 # its iptables-nft tables beside it (box-docker-forward adds the two DOCKER-USER accepts Docker's
 # FORWARD policy needs), so this file never flushes the ruleset — it replaces its own table only.
 #
-# Interfaces (docs/box-hardware.md): wlan-ap is the staff wifi (hostapd); the uplink is whichever
-# of wlan-up / eth0 / usb0 / wwan0 has the default route — every one of them is a hostile network
-# (a neighbour's WLAN, a phone, a LAN we do not own); bcentral0 is the hub container's bridge
-# (box/compose/docker-compose.yml), docker0 Docker's default bridge.
+# Interfaces (docs/box-hardware.md): wlan-ap is the staff wifi (hostapd), an adapter or the Pi's
+# built-in radio (P5-32); the uplink is whichever of wlan-up / eth0 / usb0 / wwan0 has the default
+# route — every one of them is a hostile network (a neighbour's WLAN, a phone, a LAN we do not
+# own); bcentral0 is the hub container's bridge (box/compose/docker-compose.yml), docker0 Docker's
+# default bridge. The built-in radio under its own name, wlan-builtin (an adapter is the AP), is
+# no uplink and is in no list here: it is blocked and down, and the input policy drops anything
+# that came from it.
 #
 # Rules, in words:
 #   - from the AP network: DHCP, DNS, HTTP(S) to the hub, NTP, ping; SSH only when the portal

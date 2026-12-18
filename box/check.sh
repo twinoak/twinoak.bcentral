@@ -162,9 +162,21 @@ hostapd_check() {
 		return 1
 	}
 }
-for f in box/hostapd/hostapd-setup.conf box/hostapd/hostapd-operational.conf box/agent/golden/hostapd-5ghz.conf box/agent/golden/hostapd-2ghz.conf; do
+# The built-in radio's shapes (P5-32) beside the adapter's: the setup file and the agent's two.
+HOSTAPD_FILES=(box/hostapd/hostapd-setup.conf box/hostapd/hostapd-operational.conf box/agent/golden/hostapd-5ghz.conf box/agent/golden/hostapd-2ghz.conf
+	box/hostapd/hostapd-setup-builtin.conf box/agent/golden/hostapd-builtin-5ghz.conf box/agent/golden/hostapd-builtin-2ghz.conf)
+for f in "${HOSTAPD_FILES[@]}"; do
 	check "$f parses" hostapd_check "$f"
 done
+for f in box/hostapd/hostapd-setup-builtin.conf box/agent/golden/hostapd-builtin-5ghz.conf box/agent/golden/hostapd-builtin-2ghz.conf; do
+	grep_check "$f: at most 8 clients (the built-in radio's firmware)" '^max_num_sta=8$' "$f"
+done
+for f in box/hostapd/hostapd-setup.conf box/hostapd/hostapd-operational.conf box/agent/golden/hostapd-5ghz.conf box/agent/golden/hostapd-2ghz.conf; do
+	grep_check "$f: an adapter's 32 clients, unchanged" '^max_num_sta=32$' "$f"
+done
+grep_check "agent built-in AP: 5 GHz channel 36" '^channel=36$' box/agent/golden/hostapd-builtin-5ghz.conf
+grep_check "agent built-in AP 2.4 GHz: channel 6" '^channel=6$' box/agent/golden/hostapd-builtin-2ghz.conf
+check "setup AP on the built-in radio: the setup file but for max_num_sta" bash -c "diff <(grep -v '^#' box/hostapd/hostapd-setup.conf | grep -v '^max_num_sta=') <(grep -v '^#' box/hostapd/hostapd-setup-builtin.conf | grep -v '^max_num_sta=')"
 check "operational AP: the P4-08 sample is the agent's rendering, byte for byte" cmp box/hostapd/hostapd-operational.conf box/agent/golden/hostapd-5ghz.conf
 grep_check "agent AP 2.4 GHz: hw_mode g channel 6" '^channel=6$' box/agent/golden/hostapd-2ghz.conf
 grep_check "setup AP: SSID BCentral-setup" '^ssid=BCentral-setup$' box/hostapd/hostapd-setup.conf
@@ -173,7 +185,7 @@ grep_check "setup AP: hw_mode g" '^hw_mode=g$' box/hostapd/hostapd-setup.conf
 grep_check "operational AP: 5 GHz channel 36" '^channel=36$' box/hostapd/hostapd-operational.conf
 grep_check "operational AP: hw_mode a" '^hw_mode=a$' box/hostapd/hostapd-operational.conf
 grep_check "operational AP: 20 MHz" '^vht_oper_chwidth=0$' box/hostapd/hostapd-operational.conf
-for f in box/hostapd/hostapd-setup.conf box/hostapd/hostapd-operational.conf box/agent/golden/hostapd-5ghz.conf box/agent/golden/hostapd-2ghz.conf; do
+for f in "${HOSTAPD_FILES[@]}"; do
 	grep_check "$f: country_code=DK" '^country_code=DK$' "$f"
 	grep_check "$f: ieee80211d=1" '^ieee80211d=1$' "$f"
 	grep_check "$f: ap_isolate=1" '^ap_isolate=1$' "$f"
@@ -467,7 +479,8 @@ fi
 
 echo "hardware settings (docs/box-hardware.md)"
 B=box/boot/bcentral.txt
-grep_check "config.txt: onboard wifi off" '^dtoverlay=disable-wifi$' $B
+# P5-32: the built-in wifi is on (the staff AP when no adapter is in the AP port); Bluetooth is off.
+absent_check "config.txt: the built-in wifi is not switched off (it may be the AP, P5-32)" '^dtoverlay=disable-wifi' $B
 grep_check "config.txt: onboard bluetooth off" '^dtoverlay=disable-bt$' $B
 grep_check "config.txt: usb_max_current_enable=1" '^usb_max_current_enable=1$' $B
 grep_check "config.txt: PCIe for the NVMe" '^dtparam=pciex1$' $B
@@ -488,8 +501,117 @@ grep_check "udev: ModemManager ignores the companion's USB device" 'ENV\{DEVTYPE
 grep_check "NetworkManager: wlan-ap unmanaged" 'unmanaged-devices=interface-name:wlan-ap' box/networkmanager/conf.d/bcentral.conf
 grep_check "NetworkManager: never writes resolv.conf" '^dns=none$' box/networkmanager/conf.d/bcentral.conf
 grep_check "NetworkManager: eth0 falls back to link-local (4 is the keyfile's spelling of fallback)" '^link-local=4$' box/networkmanager/system-connections/box-eth0.nmconnection
-grep_check "box-hostapd: rfkill unblocked" 'rfkill unblock wifi' box/bin/box-hostapd
+grep_check "box-hostapd: rfkill unblocked, the built-in radio left blocked unless it is the AP (P5-32)" '^/usr/lib/bcentral/box-ap-radio unblock ' box/bin/box-hostapd
+absent_check "box-hostapd: no rfkill unblock of every radio (it would wake the built-in one)" 'rfkill unblock wifi' box/bin/box-hostapd
 grep_check "box-hostapd: regulatory domain set" 'iw reg set DK' box/bin/box-hostapd
+grep_check "box-hostapd: the built-in radio's own file" '^LIVE_CONF_BUILTIN=/data/box/hostapd-builtin\.conf$' box/bin/box-hostapd
+grep_check "box-hostapd: starts after the radio is chosen" '^After=.*box-ap-radio\.service' box/systemd/box-hostapd.service
+grep_check "box-agent: starts after the radio is chosen" '^After=.*box-ap-radio\.service' box/systemd/box-agent.service
+grep_check "box-ap-radio: a oneshot that runs the choice" '^ExecStart=/usr/lib/bcentral/box-ap-radio choose$' box/systemd/box-ap-radio.service
+
+echo "the built-in wifi (P5-32): named by its path, never an uplink, never NetworkManager's"
+W=box/udev/72-bcentral-wifi-builtin.rules
+grep_check "udev: the built-in radio is wlan-builtin by its platform path" 'ENV\{ID_PATH\}=="platform-[0-9a-f]+\.mmc", NAME="wlan-builtin"' $W
+grep_check "udev: the platform path is to be verified on the real Pi, with the command" 'VERIFY ON THE REAL PI.*|udevadm info -q property /sys/class/net/wlan-builtin' $W
+grep_check "udev: the built-in radio is blocked the moment it has its name" 'NAME="wlan-builtin", RUN\+="/usr/lib/bcentral/box-ap-radio quiet"$' $W
+absent_check "udev: the built-in radio by its path, never by driver, chipset or MAC" 'DRIVERS|ATTRS\{|ATTR\{address\}|idVendor' $W
+absent_check "udev: the built-in rule names no USB port" 'usb-usb' $W
+absent_check "udev: the built-in rule never names wlan-ap or wlan-up" 'NAME="wlan-(ap|up)"' $W
+absent_check "udev: the USB ports' rule never names the built-in radio" 'wlan-builtin' box/udev/70-bcentral-wifi.rules
+check "nftables: the built-in radio is not in the uplink list" bash -c "! grep -E '^define uplinks' box/nftables/bcentral.nft | grep -q wlan-builtin"
+grep_check "NetworkManager: the built-in radio is unmanaged" '^unmanaged-devices=.*interface-name:wlan-builtin(;|$)' box/networkmanager/conf.d/bcentral.conf
+check "NetworkManager: no profile in the tree names the built-in radio" bash -c "! grep -l wlan-builtin box/networkmanager/system-connections/* box/agent/golden/*.nmconnection"
+grep_check "box-uplink: never acts on the built-in radio" '^wlan-ap \| wlan-builtin \| lo ' box/bin/box-uplink
+grep_check "agent: the wifi uplink is the UPLINK port's adapter only" '^        return render\.UPLINK_WIFI_INTERFACE$' box/agent/box_agent.py
+grep_check "agent: the uplink kind wifi is refused without that adapter" 'if kind == "wifi" and not self\.wifi_adapter_present\(\):' box/agent/box_agent.py
+grep_check "agent: the built-in radio's client limit, a named constant" '^BUILTIN_MAX_STA = 8$' box/agent/box_agent_render.py
+grep_check "contract: BoxStatus.ap.radio" '^              enum: \[adapter, built-in\]$' contract/sync-api.openapi.yaml
+grep_check "contract: BoxStatus.uplink.wifiAdapter" '^            wifiAdapter:$' contract/sync-api.openapi.yaml
+grep_check "agent golden: the AP's radio" '"radio": "adapter"' box/agent/golden/status-full.json
+ap_radio_case() {
+	# box-ap-radio on a fake sysfs, with ip and rfkill as stand-ins that log what they were asked
+	# (ip's rename moves the fake interface). $1: the interfaces there at the start (a = the AP
+	# adapter, b = the built-in radio, u = the uplink adapter); $2: one that appears 1 s into the
+	# wait ("" for none); $3: the choice expected; $4: a pattern the log must hold ("" for none);
+	# $5: one it must not.
+	local dir="$TMP/ap-radio" out choice
+	rm -rf "$dir"
+	mkdir -p "$dir/bin" "$dir/net" "$dir/rfkill"
+	printf '%s\n' '#!/bin/bash' 'echo "ip $*" >> "$LOG"' \
+		'if [ "$1 $2 ${4:-}" = "link set name" ]; then mv "$BOX_AP_SYS_NET/$3" "$BOX_AP_SYS_NET/$5"; fi' > "$dir/bin/ip"
+	printf '%s\n' '#!/bin/bash' 'echo "rfkill $*" >> "$LOG"' > "$dir/bin/rfkill"
+	chmod +x "$dir/bin/ip" "$dir/bin/rfkill"
+	ap_radio_iface() {
+		# The interface's radio with an rfkill switch: index 0 the built-in, 1 the AP's, 2 the uplink's.
+		local name=$1 index=$2
+		mkdir -p "$dir/net/$name/phy80211/rfkill$index" "$dir/rfkill/rfkill$index"
+		echo "$index" > "$dir/net/$name/phy80211/rfkill$index/index"
+		echo "$index" > "$dir/rfkill/rfkill$index/index"
+		echo wlan > "$dir/rfkill/rfkill$index/type"
+	}
+	ap_radio_add() {
+		case "$1" in
+		a) ap_radio_iface wlan-ap 1 ;;
+		b) ap_radio_iface wlan-builtin 0 ;;
+		u) ap_radio_iface wlan-up 2 ;;
+		esac
+	}
+	local c
+	for c in $(echo "$1" | grep -o .); do ap_radio_add "$c"; done
+	export LOG="$dir/log" BOX_AP_SYS_NET="$dir/net" BOX_AP_SYS_RFKILL="$dir/rfkill" BOX_AP_RADIO_FILE="$dir/ap-radio" BOX_AP_WAIT_SECONDS=3
+	: > "$LOG"
+	if [ -n "$2" ]; then
+		(
+			sleep 1
+			ap_radio_add "$2"
+		) &
+	fi
+	out=$(PATH="$dir/bin:$PATH" bash box/bin/box-ap-radio choose 2>&1)
+	wait
+	choice=$(cat "$dir/ap-radio")
+	if [ "$choice" != "$3" ]; then
+		printf 'chose %s, expected %s\n%s\n' "$choice" "$3" "$out"
+		cat "$LOG"
+		return 1
+	fi
+	if [ -n "$4" ] && ! grep -qE -- "$4" "$LOG"; then
+		printf 'the log lacks /%s/:\n' "$4"
+		cat "$LOG"
+		return 1
+	fi
+	if [ -n "$5" ] && grep -qE -- "$5" "$LOG"; then
+		printf 'the log holds /%s/:\n' "$5"
+		cat "$LOG"
+		return 1
+	fi
+}
+check "box-ap-radio: an adapter in the AP port is the AP; the built-in radio is blocked and down" ap_radio_case ab "" adapter '^rfkill block 0$' 'name wlan-ap'
+check "box-ap-radio: an adapter alone is the AP, nothing is blocked" ap_radio_case a "" adapter '' 'rfkill block'
+check "box-ap-radio: no adapter: the built-in radio is renamed wlan-ap" ap_radio_case bu "" built-in '^ip link set wlan-builtin name wlan-ap$' 'rfkill'
+check "box-ap-radio: neither: none, as before P5-32" ap_radio_case u "" none '' 'ip link set'
+check "box-ap-radio: the built-in radio first and the adapter 1 s later: the adapter (the order decides nothing)" ap_radio_case b a adapter '^rfkill block 0$' 'name wlan-ap'
+check "box-ap-radio: the adapter first and the built-in radio 1 s later: the adapter" ap_radio_case a b adapter '' 'name wlan-ap'
+ap_radio_after() {
+	# The choice made, then: the built-in radio's udev rule (quiet) blocks it; a second choice in the
+	# same boot changes nothing; box-hostapd's unblock wakes every radio but the built-in one, or
+	# the built-in one too once it is wlan-ap.
+	local dir="$TMP/ap-radio"
+	ap_radio_case au "" adapter '' 'rfkill' || return 1
+	ap_radio_add b
+	PATH="$dir/bin:$PATH" bash box/bin/box-ap-radio quiet
+	grep -qx 'rfkill block 0' "$LOG" || return 1
+	: > "$LOG"
+	PATH="$dir/bin:$PATH" bash box/bin/box-ap-radio unblock
+	[ "$(sort "$LOG" | tr '\n' ' ')" = "rfkill unblock 1 rfkill unblock 2 " ] || { cat "$LOG"; return 1; }
+	rm -rf "$dir/net/wlan-ap"
+	PATH="$dir/bin:$PATH" bash box/bin/box-ap-radio choose > /dev/null
+	[ "$(cat "$dir/ap-radio")" = adapter ] || return 1
+	ap_radio_case bu "" built-in '' '' || return 1
+	: > "$LOG"
+	PATH="$dir/bin:$PATH" bash box/bin/box-ap-radio unblock
+	[ "$(sort "$LOG" | tr '\n' ' ')" = "rfkill unblock 0 rfkill unblock 2 " ] || { cat "$LOG"; return 1; }
+}
+check "box-ap-radio: quiet, a second choice, and box-hostapd's unblock" ap_radio_after
 grep_check "sshd: no passwords" '^PasswordAuthentication no$' box/ssh/sshd_config.d/bcentral.conf
 grep_check "sshd: no root" '^PermitRootLogin no$' box/ssh/sshd_config.d/bcentral.conf
 grep_check "sshd: keys from /data" '^AuthorizedKeysFile /data/ssh/authorized_keys$' box/ssh/sshd_config.d/bcentral.conf
@@ -1312,8 +1434,9 @@ absent_check "display: no vouching, enrolment or invite code is ever read" 'vouc
 absent_check "display: the service reads no code either" 'vouch|enrol|invite|staffPassword|adminPassword' box/agent/box_display.py
 grep_check "display: the GPIO chip is found by its label" '^GPIO_CHIP_LABEL = "pinctrl-rp1"$' box/agent/box_epd.py
 absent_check "display: no chip number or path is assumed" 'gpiochip[0-9]' box/agent/box_epd.py
-check "display: a golden picture of every screen on both displays in both languages, and the Danish letters (36)" bash -c '[ "$(find box/agent/display-golden -name "*.pbm" | wc -l | tr -d " ")" = 36 ]'
-check "display: the Danish and the English golden sets are both there" bash -c '[ "$(find box/agent/display-golden -name "*-da-*.pbm" | wc -l | tr -d " ")" = 20 ] && [ "$(find box/agent/display-golden -name "*-en-*.pbm" | wc -l | tr -d " ")" = 16 ]'
+check "display: a golden picture of every screen on both displays in both languages, the Danish letters and the built-in radio's line (40)" bash -c '[ "$(find box/agent/display-golden -name "*.pbm" | wc -l | tr -d " ")" = 40 ]'
+check "display: the Danish and the English golden sets are both there" bash -c '[ "$(find box/agent/display-golden -name "*-da-*.pbm" | wc -l | tr -d " ")" = 22 ] && [ "$(find box/agent/display-golden -name "*-en-*.pbm" | wc -l | tr -d " ")" = 18 ]'
+check "display: the built-in radio's screen on both displays in both languages (P5-32)" bash -c '[ "$(find box/agent/display-golden -name "*-operational-built-in.pbm" | wc -l | tr -d " ")" = 4 ]'
 grep_check "display: Danish without a word in the configuration" '^DEFAULT_LANGUAGE = "da"$' box/agent/box_display_screens.py
 grep_check "agent: the power-loss pin's chip is found by its label" '^GPIO_CHIP_LABEL = "pinctrl-rp1"$' box/agent/box_agent.py
 grep_check "agent: the pin is read with gpioget, as an argument list" '\["gpioget", "--numeric", "-c", self\.gpio_chip, str\(pin\)\]' box/agent/box_agent.py

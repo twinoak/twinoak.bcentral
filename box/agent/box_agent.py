@@ -75,6 +75,9 @@ BACKUPS_DIR = HUB_DATA + "/backups"
 APPLIED_JSON = DATA + "/box/applied.json"
 MODE_ENV = DATA + "/box/mode.env"
 HOSTAPD_CONF = DATA + "/box/hostapd.conf"
+# The built-in radio's shape (P5-32): both files are rendered on every apply, so box-hostapd finds
+# the one for this boot's radio before the agent has started.
+HOSTAPD_BUILTIN_CONF = DATA + "/box/hostapd-builtin.conf"
 BOX_ENV = DATA + "/box.env"
 # The agent's settings (P5-05; box-data writes the file once): what is no secret and may be tuned.
 # box.env stays the secrets file.
@@ -100,6 +103,11 @@ HOSTS_D_NAME = RUN + "/hosts.d/box"
 UPLINK_NFT = RUN + "/uplink.nft"
 LEASES_FILE = RUN + "/dnsmasq.leases"
 FALLBACK_FLAG = RUN + "/fallback"
+# Which radio is the AP this boot (P5-32): box-ap-radio writes `adapter`, `built-in` or `none`.
+AP_RADIO_FILE = RUN + "/ap-radio"
+# Why the uplink kind `wifi` is refused (P5-32): the portal says the same in the user's language.
+WIFI_UPLINK_REFUSED = ("no wifi adapter in the UPLINK port: a wifi uplink needs one, and the Pi's built-in radio is never "
+                       "the uplink (it is the staff wifi when no adapter is in the AP port, and never AP and client at once)")
 # What box-display last drew (P5-13; box_display.py writes it, the status carries it as `display`).
 DISPLAY_STATE = RUN + "/display.json"
 I2C_BUS = "/dev/i2c-1"
@@ -458,10 +466,17 @@ class Agent:
         changed |= self.write_if_changed(HOSTS_D_NAME, render.hosts_name(name, self.domain()), 0o644)
         return ("applied" if changed else "unchanged"), None
 
-    def ap_band(self) -> str:
-        """5 GHz when the AP adapter's phy lists channel 36, else 2.4 GHz; 5 GHz (the hardware
-        document's choice) when the adapter is not there to ask."""
-        phy = (self.system.read_text(f"{SYS_NET}/{render.AP_INTERFACE}/phy80211/name") or "").strip()
+    def ap_radio(self) -> str:
+        """Which radio is the AP this boot (P5-32): `built-in` when box-ap-radio chose the Pi's own
+        radio, else `adapter` — an adapter in the AP port, or none yet (box-hostapd waits for one
+        as it always did)."""
+        word = (self.system.read_text(AP_RADIO_FILE) or "").strip()
+        return render.RADIO_BUILTIN if word == render.RADIO_BUILTIN else render.RADIO_ADAPTER
+
+    def band_of(self, interface: str) -> str:
+        """5 GHz when the radio's phy lists channel 36, else 2.4 GHz; 5 GHz (the hardware
+        document's choice) when the radio is not there to ask."""
+        phy = (self.system.read_text(f"{SYS_NET}/{interface}/phy80211/name") or "").strip()
         if not phy:
             return render.BAND_5GHZ
         info = self.system.run(["iw", "phy", phy, "info"])
@@ -469,10 +484,28 @@ class Agent:
             return render.BAND_5GHZ
         return render.BAND_5GHZ if parse.phy_has_5ghz(info.out) else render.BAND_2GHZ
 
+    def ap_band(self) -> str:
+        """The band of the radio that is the AP now (wlan-ap, an adapter or the built-in radio)."""
+        return self.band_of(render.AP_INTERFACE)
+
     def apply_wifi(self, cfg) -> tuple:
-        text = render.hostapd_conf(cfg["wifi"]["ssid"], cfg["wifi"]["passphrase"], self.ap_band())
-        if not self.write_if_changed(HOSTAPD_CONF, text, 0o600):
-            return "unchanged", None
+        """Both shapes of the staff wifi (P5-32), each with its radio's band: the adapter's and the
+        built-in radio's. The radio that is the AP now is asked through wlan-ap; the other one
+        through its own name (the built-in radio is wlan-builtin while an adapter is the AP) or,
+        when it is not there, the 5 GHz default — the next boot's apply asks it again. hostapd is
+        restarted when this boot's file changed."""
+        radio = self.ap_radio()
+        if radio == render.RADIO_BUILTIN:
+            bands = {render.RADIO_BUILTIN: self.ap_band(), render.RADIO_ADAPTER: render.BAND_5GHZ}
+        else:
+            bands = {render.RADIO_ADAPTER: self.ap_band(), render.RADIO_BUILTIN: self.band_of(render.BUILTIN_INTERFACE)}
+        files = {render.RADIO_ADAPTER: HOSTAPD_CONF, render.RADIO_BUILTIN: HOSTAPD_BUILTIN_CONF}
+        changed = {}
+        for which, path in files.items():
+            text = render.hostapd_conf(cfg["wifi"]["ssid"], cfg["wifi"]["passphrase"], bands[which], which)
+            changed[which] = self.write_if_changed(path, text, 0o600)
+        if not changed[radio]:
+            return ("applied" if any(changed.values()) else "unchanged"), None
         self.run_or_raise(["systemctl", "restart", "box-hostapd.service"])
         self.system.sleep(2)
         if self.system.run(["systemctl", "is-active", "--quiet", "box-hostapd.service"]).code != 0:
@@ -480,14 +513,14 @@ class Agent:
         return "applied", None
 
     def wifi_uplink_interface(self) -> str:
-        """The wifi interface that is not the AP; the udev name when the dongle is not plugged in."""
-        others = [
-            name for name in self.system.listdir(SYS_NET)
-            if name != render.AP_INTERFACE and self.system.exists(f"{SYS_NET}/{name}/phy80211")
-        ]
-        if "wlan-up" in others:
-            return "wlan-up"
-        return others[0] if others else "wlan-up"
+        """The adapter in the port labelled UPLINK, by its udev name, whether it is plugged in or
+        not. Never the AP and never the Pi's built-in radio (P5-32): a wifi device under any other
+        name — the built-in radio, an adapter in a port of no role — is not the uplink."""
+        return render.UPLINK_WIFI_INTERFACE
+
+    def wifi_adapter_present(self) -> bool:
+        """An adapter is in the UPLINK port (P5-32): the uplink kind `wifi` needs one."""
+        return self.system.exists(f"{SYS_NET}/{render.UPLINK_WIFI_INTERFACE}/phy80211")
 
     def apply_uplink(self, cfg) -> tuple:
         actions, failure = self.ensure_uplink(cfg, APPLY_UP_WAIT_SECONDS)
@@ -507,6 +540,10 @@ class Agent:
         outcome, the reconcile (0) does not."""
         uplink = cfg["uplink"]
         kind = uplink["kind"]
+        if kind == "wifi" and not self.wifi_adapter_present():
+            # Refused (P5-32): nothing is written, nothing taken down; the next look after an
+            # adapter is in the UPLINK port brings the wifi uplink up.
+            return [], WIFI_UPLINK_REFUSED + "; the uplink was left as it was"
         actions = []
         wanted = {}
         expected_device = None
@@ -842,6 +879,9 @@ class Agent:
         block = parse.hostapd_status(status.out)
         if "ssid" not in block:
             return None
+        # Which radio it is and how many clients it lets in (P5-32).
+        block["radio"] = self.ap_radio()
+        block["maxClients"] = render.BUILTIN_MAX_STA if block["radio"] == render.RADIO_BUILTIN else render.ADAPTER_MAX_STA
         stations = self.system.run(["hostapd_cli", "-i", render.AP_INTERFACE, "all_sta"])
         leases = parse.dnsmasq_leases(self.system.read_text(LEASES_FILE) or "")
         block["clients"] = parse.ap_clients(parse.hostapd_stations(stations.out if stations.code == 0 else "", now), leases)
@@ -857,6 +897,8 @@ class Agent:
                  "reconcileCount": self.reconcile_count,
                  "reconciledAt": parse.iso(self.reconcile_last_at) if self.reconcile_last_at is not None else None,
                  "reconcileReason": self.reconcile_reason,
+                 # An adapter is in the UPLINK port (P5-32): without one the kind `wifi` is refused.
+                 "wifiAdapter": self.wifi_adapter_present(),
                  "at": parse.iso(now)}
         if scan:
             # Setup mode with a client on the AP: the networks the wizard's uplink step offers (a

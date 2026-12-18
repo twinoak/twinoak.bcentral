@@ -1,4 +1,5 @@
-# No AP adapter (unplugged, failed): the portal falls back to the Ethernet port with its link-local
+# No AP (no adapter in the AP port and no built-in radio chosen at boot, or the one chosen
+# failed): the portal falls back to the Ethernet port with its link-local
 # address (NetworkManager's box-eth0 profile) and the LED shows the error pattern, so a box is
 # never unreachable. Triggered by box-hostapd's OnFailure; box-hostapd's success clears it.
 [Unit]

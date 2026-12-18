@@ -1,0 +1,20 @@
+# The Pi 5's built-in wifi (P5-32; docs/box-hardware.md): named wlan-builtin by its platform path,
+# never by MAC, driver or order. It is a CYW43455 on the SoC's SDIO bus (brcmfmac), not on USB,
+# so its path can never be one of the two USB ports of 70-bcentral-wifi.rules and it can never be
+# named wlan-ap or wlan-up by udev, whichever of the radios the kernel finds first.
+#
+# What it becomes is box-ap-radio's choice, made once per boot: with no adapter in the port
+# labelled AP it is renamed wlan-ap and is the staff wifi; otherwise it keeps this name. Under
+# this name it is blocked by rfkill and down from the moment it has it (`box-ap-radio quiet`
+# below), whether it appeared before the choice or after it, and it is never the AP and never
+# the uplink: NetworkManager leaves it alone
+# (conf.d/bcentral.conf), the agent never scans on it or writes a profile for it, and it is not in
+# the firewall's uplink list.
+#
+# 1001100000.mmc is the SoC's second SD host (SDIO2), the one the wifi chip hangs off on a Pi 5;
+# path_id names a device on it by that platform device alone. VERIFY ON THE REAL PI (manual
+# acceptance): with no adapter plugged in, run
+#   udevadm info -q property /sys/class/net/wlan-builtin /sys/class/net/wlan-ap | grep -E 'ID_PATH=|INTERFACE='
+# (the radio is wlan-ap after box-ap-radio has chosen it) and correct the ID_PATH value here if it
+# differs.
+SUBSYSTEM=="net", ACTION=="add", ENV{DEVTYPE}=="wlan", IMPORT{builtin}="path_id", ENV{ID_PATH}=="platform-1001100000.mmc", NAME="wlan-builtin", RUN+="/usr/lib/bcentral/box-ap-radio quiet"

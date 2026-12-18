@@ -263,6 +263,7 @@ files() {
 	done
 
 	install_file "$SRC/hostapd/hostapd-setup.conf" "$ETC/hostapd/hostapd-setup.conf" 600
+	install_file "$SRC/hostapd/hostapd-setup-builtin.conf" "$ETC/hostapd/hostapd-setup-builtin.conf" 600
 	install_file "$SRC/hostapd/hostapd-operational.conf" "$ETC/hostapd/hostapd-operational.conf" 600
 	install_file "$SRC/caddy/Caddyfile.setup" "$ETC/caddy/Caddyfile.setup" 644
 	install_file "$SRC/caddy/Caddyfile.operational" "$ETC/caddy/Caddyfile.operational" 644
@@ -273,6 +274,7 @@ files() {
 
 	install_file "$SRC/udev/70-bcentral-wifi.rules" /etc/udev/rules.d/70-bcentral-wifi.rules 644
 	install_file "$SRC/udev/71-bcentral-meshcore.rules" /etc/udev/rules.d/71-bcentral-meshcore.rules 644
+	install_file "$SRC/udev/72-bcentral-wifi-builtin.rules" /etc/udev/rules.d/72-bcentral-wifi-builtin.rules 644
 	install_file "$SRC/dnsmasq/dnsmasq.conf" /etc/dnsmasq.conf 644
 	install_file "$SRC/dnsmasq/default" /etc/default/dnsmasq 644
 	install_file "$SRC/nftables/bcentral.nft" /etc/nftables.conf 755
@@ -424,7 +426,7 @@ services() {
 	local u
 	hostnamectl_or_file bcentral-box
 
-	for u in nftables box-data box-firstboot box-hub-image box-hub box-hostapd box-uplink box-docker-forward \
+	for u in nftables box-data box-firstboot box-hub-image box-hub box-ap-radio box-hostapd box-uplink box-docker-forward \
 		box-led box-presence box-agent box-display dnsmasq caddy docker containerd chrony NetworkManager ModemManager; do
 		systemctl enable "$u.service" > /dev/null 2>&1 || systemctl enable "$u.service"
 	done

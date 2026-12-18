@@ -82,6 +82,8 @@ TEXTS = {
         "aboutMinutes": "about {m} min",
         "underTenMinutes": "under 10 min",
         "box": "box",
+        "builtInRadio.one": "On the Pi's built-in wifi: at most {n} device, until an adapter is in the AP port.",
+        "builtInRadio.other": "On the Pi's built-in wifi: at most {n} devices, until an adapter is in the AP port.",
     },
     "da": {
         "switchedOff": "Slukket",
@@ -115,6 +117,8 @@ TEXTS = {
         "aboutMinutes": "ca. {m} min",
         "underTenMinutes": "under 10 min",
         "box": "boks",
+        "builtInRadio.one": "På Pi'ens indbyggede wifi: højst {n} enhed, indtil der sidder en adapter i AP-porten.",
+        "builtInRadio.other": "På Pi'ens indbyggede wifi: højst {n} enheder, indtil der sidder en adapter i AP-porten.",
     },
 }
 
@@ -135,6 +139,17 @@ def text(language: str, key: str, **words) -> str:
 def days_left(language: str, days: int) -> str:
     """`1 day left`, `12 days left`: the two plural forms both languages have."""
     return text(language, "daysLeft.one" if days == 1 else "daysLeft.other", n=days)
+
+
+def built_in_radio(status, language: str) -> str | None:
+    """The one line for a staff wifi on the Pi's own radio (P5-32): for at most `ap.maxClients`
+    devices, until an adapter is in the AP port. None when an adapter is the AP, or the status
+    has no AP."""
+    ap = (status or {}).get("ap") or {}
+    if ap.get("radio") != "built-in" or not isinstance(ap.get("maxClients"), int):
+        return None
+    n = ap["maxClients"]
+    return text(language, "builtInRadio.one" if n == 1 else "builtInRadio.other", n=n)
 
 # --- the QR code ----------------------------------------------------------------------------------
 # The rule (tasks/phase-5/P5-13): the smallest version that holds the payload at error correction
@@ -324,9 +339,12 @@ def content(facts: dict, size: tuple, clock) -> dict:
     elif name == "setup":
         screen["title"] = text(lang, "setup")
         screen["rows"] = [["pair", "wifi", text(lang, "wifi"), ap_ssid or SETUP_SSID], ["text", "url", SETUP_URL]]
+        builtin = built_in_radio(status, lang)
+        if builtin is not None:
+            screen["rows"].append(["text", "builtin", builtin])
         if (status.get("power") or {}).get("source") == "battery":
             screen["rows"].append(["pair", "power", text(lang, "power"), power_text(status["power"], lang)])
-        screen["drop"] = ["power"]
+        screen["drop"] = ["power", "builtin"]
     else:
         box_name = ((cfg or {}).get("association") or {}).get("boxName") or (status.get("system") or {}).get("hostname") or text(lang, "box")
         host = (status.get("cert") or {}).get("name") or f"{box_name}.box.{facts.get('domain') or 'bcentral.dk'}"
@@ -335,6 +353,9 @@ def content(facts: dict, size: tuple, clock) -> dict:
         ssid = ap_ssid or ((cfg or {}).get("wifi") or {}).get("ssid")
         if ssid:
             rows.append(["pair", "wifi", text(lang, "wifi"), ssid])
+        builtin = built_in_radio(status, lang)
+        if builtin is not None:
+            rows.append(["text", "builtin", builtin])
         power = power_text(status.get("power"), lang)
         if power is not None:
             rows.append(["pair", "power", text(lang, "power"), power])
@@ -345,8 +366,9 @@ def content(facts: dict, size: tuple, clock) -> dict:
         if days is not None and days < CERT_SOON_DAYS:
             rows.append(["pair", "cert", text(lang, "certificate"), days_left(lang, days) if days >= 1 else text(lang, "expired")])
         screen["rows"] = rows
-        # What a small display leaves out first: the address (the name says it), then the uplink.
-        screen["drop"] = ["url", "uplink", "wifi"]
+        # What a small display leaves out first: the address (the name says it), then the uplink,
+        # then the built-in radio's line (P5-32) before the wifi's name.
+        screen["drop"] = ["url", "uplink", "builtin", "wifi"]
     return screen
 
 

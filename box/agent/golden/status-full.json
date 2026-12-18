@@ -48,6 +48,8 @@
     "channel": 36,
     "band": "5 GHz",
     "state": "ENABLED",
+    "radio": "adapter",
+    "maxClients": 32,
     "clients": [
       {
         "mac": "aa:bb:cc:dd:ee:01",
@@ -81,6 +83,7 @@
     "reconcileCount": 1,
     "reconciledAt": "2025-12-06T05:16:40Z",
     "reconcileReason": "box-uplink-wifi: was not active, brought up",
+    "wifiAdapter": true,
     "at": "2025-12-06T05:46:40Z"
   },
   "power": {

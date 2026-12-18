@@ -23,6 +23,7 @@ import unittest
 
 import box_agent as agent
 import box_agent_config as config
+import box_agent_render as render
 import box_backup as backup
 from test_box_agent import CONTRACT, EXAMPLE, NOW, REPO, FakeSystem
 
@@ -485,6 +486,18 @@ class Runs(unittest.TestCase):
 
     def decrypt(self, path: str) -> bytes:
         return subprocess.run(["age", "--decrypt", "--identity", self.identity, path], check=True, capture_output=True).stdout
+
+    def test_a_copy_made_on_the_built_in_radio_carries_its_address(self):
+        # P5-32: with no adapter in the AP port the Pi's own radio is the AP, renamed wlan-ap by
+        # box-ap-radio, so the copy's address is read where it always was and is the built-in
+        # radio's (a Raspberry Pi address): what a box that takes over looks for on the air.
+        self.assertEqual(f"/sys/class/net/{render.AP_INTERFACE}/address", backup.AP_ADDRESS)
+        rig = Rig(self, self.recipient)
+        rig.set_ap("d8:3a:dd:12:34:56")
+        outcome = rig.run()
+        self.assertEqual("ok", outcome["result"], outcome)
+        with open(os.path.join(rig.copy_dir(outcome["copy"]), "manifest.json"), encoding="utf-8") as f:
+            self.assertEqual("d8:3a:dd:12:34:56", json.load(f)["apBssid"])
 
     def test_a_copy_is_encrypted_read_back_marked_done_and_the_stick_unmounted(self):
         rig = Rig(self, self.recipient)

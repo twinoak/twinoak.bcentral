@@ -1,39 +1,57 @@
 #!/bin/bash
-# box-hostapd: wait for wlan-ap (named by USB port path, box/udev/70-bcentral-wifi.rules), set the
-# regulatory domain and the AP address, clear the fallback if one was opened, and run hostapd in
-# the foreground with the operational configuration when the agent has written it, else the setup
-# one. Exits non-zero when the adapter never appears (box-hostapd.service's OnFailure opens the
-# Ethernet fallback) and when hostapd ends (the unit restarts it).
+# box-hostapd: wait for wlan-ap (an adapter named by USB port path, box/udev/70-bcentral-wifi.rules,
+# or the Pi's built-in radio when box-ap-radio chose it at boot, P5-32), set the regulatory domain
+# and the AP address, clear the fallback if one was opened, and run hostapd in the foreground with
+# the operational configuration for that radio when the agent has written it, else the setup one.
+# Exits non-zero when no AP appears (box-hostapd.service's OnFailure opens the Ethernet fallback)
+# and when hostapd ends (the unit restarts it).
 set -euo pipefail
 
 IFACE=wlan-ap
 ADDR=192.168.4.1/24
+# box-ap-radio's choice for this boot: adapter, built-in or none (box/bin/box-ap-radio).
+CHOICE=/run/bcentral/ap-radio
 SETUP_CONF=/etc/bcentral/hostapd/hostapd-setup.conf
 LIVE_CONF=/data/box/hostapd.conf
+# The built-in radio's shapes (P5-32): the client limit of its firmware, rendered by the agent.
+SETUP_CONF_BUILTIN=/etc/bcentral/hostapd/hostapd-setup-builtin.conf
+LIVE_CONF_BUILTIN=/data/box/hostapd-builtin.conf
 WAIT_SECONDS=30
 
 log() { echo "box-hostapd: $*"; }
 
+radio=none
+if [ -s "$CHOICE" ]; then
+	radio=$(cat "$CHOICE")
+fi
+
 waited=0
 while [ ! -d "/sys/class/net/$IFACE" ]; do
 	if [ "$waited" -ge "$WAIT_SECONDS" ]; then
-		log "no $IFACE after ${WAIT_SECONDS}s: no AP adapter (unplugged or failed)" >&2
+		log "no $IFACE after ${WAIT_SECONDS}s: no AP adapter (unplugged or failed) and no built-in radio chosen at boot" >&2
 		exit 1
 	fi
 	sleep 1
 	waited=$((waited + 1))
 done
 
-rfkill unblock wifi || true
+# Every wifi radio but a built-in one that is not the AP (it stays blocked).
+/usr/lib/bcentral/box-ap-radio unblock || log "rfkill unblock failed (continuing)"
 iw reg set DK || log "iw reg set DK failed (continuing; hostapd sets country_code)"
 ip link set "$IFACE" up
 ip addr replace "$ADDR" dev "$IFACE"
 
-conf=$SETUP_CONF
-if [ -s "$LIVE_CONF" ]; then
-	conf=$LIVE_CONF
+if [ "$radio" = built-in ]; then
+	conf=$SETUP_CONF_BUILTIN
+	live=$LIVE_CONF_BUILTIN
+else
+	conf=$SETUP_CONF
+	live=$LIVE_CONF
 fi
-log "starting hostapd on $IFACE with $conf"
+if [ -s "$live" ]; then
+	conf=$live
+fi
+log "starting hostapd on $IFACE ($radio radio) with $conf"
 
 # An earlier failure may have opened the portal on the Ethernet port; the AP is back.
 /usr/lib/bcentral/box-fallback close || true

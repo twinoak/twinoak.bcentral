@@ -17,7 +17,7 @@ in [`hardware/enclosure/`](../hardware/enclosure/README.md).
 | Staff wifi (AP) — **primary** | [ALFA AWUS036ACS](https://alfa-network.eu/awus036acs) (Realtek **RTL8811AU**, USB id **`0bda:0811`**, one RP-SMA antenna, 2.4/5 GHz, 1T1R, USB 2.0), mounted inside the enclosure, antenna connector to a bulkhead feedthrough. **2× ordered 2026-12-05.** | In-tree `rtw88_8821au` (kernel 6.14+; the box runs 6.18) with hostapd AP mode on 5 GHz; firmware `rtw88/rtw8821a_fw.bin` from `firmware-realtek`; smaller and cheaper than the ACHM; ~0.3 A |
 | Staff wifi (AP) — **equal alternative** | [ALFA AWUS036ACHM](https://alfa-network.eu/awus036achm) (MediaTek **MT7610U**, USB id **`0e8d:7610`**, one RP-SMA antenna, 2.4/5 GHz, 1T1R, USB 2.0), same mounting | In-tree `mt76x0u` with full hostapd support; firmware `mediatek/mt7610u.bin` from `firmware-mediatek` (trixie split it out of `firmware-misc-nonfree`); ~0.35 A. Alternative for 2.4 GHz only: AWUS036NHA (Atheros AR9271, `ath9k_htc`) — not configured |
 | Uplink wifi (STA) | A second adapter of either model, same mounting | Two of one model means one spare on the shelf; the two models may also be mixed — the udev rule names by port, not by chipset, and the AP configuration is the same for both drivers |
-| Onboard wifi/BT | **Disabled** (`dtoverlay=disable-wifi`, `dtoverlay=disable-bt`) | Poor antenna, shares with Bluetooth, and it must never grab an interface name |
+| Built-in wifi (CYW43455, SDIO) | **The staff AP when no adapter is in the AP port** (P5-32); otherwise kept down by rfkill. Bluetooth stays **disabled** (`dtoverlay=disable-bt`) | Not the primary AP, and the reasons stand: a poor antenna inside the enclosure, **at most 8 clients** (`max_num_sta=8`, a named constant in the agent's renderer), and the chip shares its radio with Bluetooth. It never takes an adapter's name: udev names it `wlan-builtin` by its SDIO platform path (`box/udev/72-bcentral-wifi-builtin.rules`, the path is VERIFY on the real Pi), `box-ap-radio` decides once per boot and renames it `wlan-ap` only when no adapter is there. It is never the uplink, has no NetworkManager profile and is never scanned |
 | LoRa | A MeshCore **companion** on USB inside the box: **Heltec Mesh Node T096** (nRF52840 + SX1262 + GNSS, USB-C, native CDC) with companion firmware; U.FL→SMA pigtail to the 868 MHz feedthrough, GNSS patch inside; mounted so the USB-C port carries no load (TwinOak's own mount). Alternative: RAK4631 on a WisBlock base. | The hub speaks the companion protocol over USB CDC (`docs/architecture-v2.md`, P4-04). **Not** the RAK6421 + RAK13302 HAT: that is a bare SX1262 on SPI made for `meshtasticd`; MeshCore has no Linux-native node, so using it would mean porting the whole MeshCore stack. Its 1 W PA buys nothing legally in DK (869.4–869.65 MHz: 500 mW ERP; the standard is 22 dBm). |
 | RTC battery | The Pi 5's RTC coin cell (ML2020 on the J5 connector) | The box must keep time through a power cut; see also the GNSS note below |
 | Cooling | Active cooler for the Pi 5 | Closed enclosure, continuous load |
@@ -46,13 +46,19 @@ reason for the 6.18 kernel requirement above.
 
 ## Settings that follow
 
-- `config.txt`: `dtoverlay=disable-wifi`, `dtoverlay=disable-bt`, `usb_max_current_enable=1`
+- `config.txt`: `dtoverlay=disable-bt`, `usb_max_current_enable=1` (no `disable-wifi` since
+  P5-32: the built-in wifi is the AP of last resort)
   (a UPS on the pogo pins negotiates no PD, so the Pi would otherwise cap USB at 600 mA; with the
   flag 1.6 A — two wifi adapters + the companion ≈ 0.85 A), PCIe enabled for the NVMe,
   `dtparam=watchdog=on`.
 - udev: the two wifi adapters are named by **USB port path**, not by MAC, chipset or order:
   `wlan-ap` and `wlan-up`. The ports are labelled inside the enclosure accordingly; swapping
   the plugs swaps the roles, deterministically, whichever of the two models is in the port.
+  The built-in wifi is on SDIO, not USB, so no USB port rule can match it and its own rule (by
+  its `platform-…mmc` path) cannot match an adapter: which device the kernel finds first changes
+  nothing. `box-ap-radio` waits up to 30 s for an adapter in the AP port before it gives the AP
+  to the built-in wifi, and the choice holds until the next boot (an adapter plugged in later
+  takes over at the next reboot).
 - Ports: the two wifi adapters in the **USB 3 ports** (blue), each on a 0.2 m extension (two
   ALFA dongles do not fit the stacked ports side by side), the T096 in a **USB 2 port**
   (black), the backup stick's panel socket in the other black port (P5-12): **a USB 2 stick, or
@@ -72,7 +78,12 @@ reason for the 6.18 kernel requirement above.
 - AP on **5 GHz, channel 36** (non-DFS), **20 MHz**, `country_code=DK`, WPA2-PSK, `ieee80211ac=1`;
   2.4 GHz channel 6 as the fallback when the adapter's phy lists no channel 36. One hostapd
   configuration for both drivers: `nl80211`, nothing driver-specific, no 80 MHz, no `vht_capab`
-  (`box/hostapd/`, the agent's renderer; a test holds it). Uplink on whatever the existing WLAN uses.
+  (`box/hostapd/`, the agent's renderer; a test holds it). The built-in wifi gets the same
+  SSID, passphrase, WPA2 and band rule, with `max_num_sta=8` instead of 32; its own files are
+  `hostapd-setup-builtin.conf` and `/data/box/hostapd-builtin.conf` (the renderer's list of
+  options `brcmfmac` refuses is empty, with the reason, read from the driver's source). Uplink on
+  whatever the existing WLAN uses; with no adapter in the uplink port the uplink is Ethernet or
+  phone tethering, never wifi.
 - The companion appears as `/dev/ttyACM*`; a udev rule names it `/dev/meshcore` by vendor id so
   the hub's `BCENTRAL_RADIO=serial:/dev/meshcore` never changes.
 - **Presence button**: the Pi 5's power button is the "I am holding the box" proof for setup and

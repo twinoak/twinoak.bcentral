@@ -4,8 +4,8 @@
 # configuration and restarts the services that read them.
 [Unit]
 Description=BCentral box agent
-After=box-data.service box-uplink.service NetworkManager.service nftables.service
-Wants=box-uplink.service
+After=box-data.service box-uplink.service NetworkManager.service nftables.service box-ap-radio.service
+Wants=box-uplink.service box-ap-radio.service
 
 [Service]
 Type=exec

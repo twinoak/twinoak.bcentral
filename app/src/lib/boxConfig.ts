@@ -336,8 +336,14 @@ export function checkWifi(drafts: ConfigDrafts): Faults {
   return faults;
 }
 
-export function checkUplink(drafts: ConfigDrafts): Faults {
+// `wifiAdapter` is the status's word on the UPLINK port (P5-32): false refuses the kind wifi —
+// the Pi's built-in wifi is never the uplink, so the agent would refuse it too. Unknown (no
+// status yet) refuses nothing.
+export function checkUplink(drafts: ConfigDrafts, wifiAdapter?: boolean): Faults {
   const faults: Faults = {};
+  if (drafts.uplinkKind === "wifi" && wifiAdapter === false) {
+    faults.uplinkKind = "noWifiAdapter";
+  }
   if (drafts.uplinkKind === "wifi") {
     const ssid = checkSsid(drafts.uplinkSsid);
     if (ssid !== null) {
