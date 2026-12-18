@@ -23,11 +23,13 @@ import {
 } from "../test-support/syncRig.ts";
 import { openTestStore, steppingClock } from "../test-support/testStore.ts";
 import { META_REFUSED } from "../store/db.ts";
+import { closeIncident } from "../store/incidents.ts";
+import type { StoreChange } from "../store/journalStore.ts";
 import type { Envelope } from "../store/types.ts";
 import { hubList } from "./hubs.ts";
 import { createHubRadio, RadioActionError } from "./radio.svelte.ts";
 import { loadRefused } from "./refused.ts";
-import { createSyncClient, type SyncNotice } from "./syncClient.svelte.ts";
+import { createSyncClient, KEEPALIVE_BODY_LIMIT, type SyncNotice } from "./syncClient.svelte.ts";
 import { loadWatermarks } from "./watermarks.ts";
 
 const START = Date.parse("2026-10-28T19:00:00Z");
@@ -138,6 +140,109 @@ describe("the sync client", () => {
     expect(envelope.entries.map((e) => e.text)).toEqual(["anden"]);
     expect(envelope.incidents).toEqual([]);
     expect(rig.sync.stats().pendingPush).toBe(0);
+  });
+
+  // P5-29 (docs/open-questions.md 4.45): a write in the last 300 ms before the page went stayed
+  // on the device. Hidden, the page sends what it holds in that same turn, with keepalive.
+  it("a page that is hidden pushes a local write at once, with keepalive, before any timer runs", async () => {
+    const incident = await rig.store.createIncident({ name: "Strømsvigt", createdBy: "Thomas" });
+    rig.sync.start();
+    await rig.settle();
+    expect(rig.box.requestsTo("/sync/entries")).toHaveLength(1);
+    const closed = await rig.store.appendEntry({
+      incidentId: incident.id,
+      operator: "Thomas",
+      type: "note",
+      text: "skrevet lige før låget gik i",
+    });
+    rig.sync.localWrite();
+    // The store's work runs (the push is made ready); the fake timers do not move, so the
+    // 300 ms timer has not run.
+    await rig.settle();
+    expect(rig.box.requestsTo("/sync/entries")).toHaveLength(1);
+    const before = rig.fetches.length;
+
+    rig.sync.pageHidden();
+    // In the same turn, before any await: the push, with keepalive.
+    expect(rig.fetches.slice(before)).toEqual([
+      { url: `${BOX}/sync/entries`, method: "POST", keepalive: true },
+    ]);
+    // `pagehide` after `visibilitychange` sends nothing more.
+    rig.sync.pageHidden();
+    expect(rig.fetches.slice(before)).toHaveLength(1);
+    await rig.settle();
+    expect(rig.box.entries.has(closed.id)).toBe(true);
+    const pushed = rig.box.requestsTo("/sync/entries")[1]!.body as Envelope;
+    expect(pushed.entries.map((entry) => entry.text)).toEqual(["skrevet lige før låget gik i"]);
+    expect(pushed.incidents).toEqual([]);
+    expect(rig.log).toContainEqual(
+      expect.stringMatching(/page hidden: pushing 1 objects .* with keepalive/),
+    );
+    // The page stayed (a tab in the background): a round settled the rest, and the timer that
+    // was cleared sends nothing more.
+    expect(rig.sync.stats().pendingPush).toBe(0);
+    await vi.advanceTimersByTimeAsync(300);
+    await rig.settle();
+    expect(rig.box.requestsTo("/sync/entries")).toHaveLength(2);
+  });
+
+  // WebKit's database reads outlast a frame: a page left in the next frame after the write found
+  // no push ready (P5-29's smoke run). The store hands the written objects to the listener, and
+  // the push is ready in the write's own turn.
+  it("a page hidden in the same turn as the write still pushes it: the store's change carries the objects", async () => {
+    const incident = await rig.store.createIncident({ name: "Strømsvigt", createdBy: "Thomas" });
+    rig.sync.start();
+    await rig.settle();
+    let change: StoreChange | undefined;
+    const unsubscribe = rig.store.onChange((each) => {
+      if (!each.remote) {
+        change = each;
+      }
+    });
+    const closed = await closeIncident(rig.store, incident, {
+      operator: "Thomas",
+      text: "Strømmen er tilbage",
+    });
+    unsubscribe();
+    expect(change?.written).toEqual([closed]);
+    const before = rig.fetches.length;
+
+    // No store work between the write and the event.
+    rig.sync.localWrite(change);
+    rig.sync.pageHidden();
+    expect(rig.fetches.slice(before)).toEqual([
+      { url: `${BOX}/sync/entries`, method: "POST", keepalive: true },
+    ]);
+    await rig.settle();
+    expect(rig.box.entries.has(closed.id)).toBe(true);
+    const pushed = rig.box.requestsTo("/sync/entries")[1]!.body as Envelope;
+    expect(pushed.entries.map((entry) => entry.id)).toEqual([closed.id]);
+  });
+
+  it("a hidden page with nothing waiting sends nothing; a push over the keepalive limit goes without it", async () => {
+    const incident = await rig.store.createIncident({ name: "Strømsvigt", createdBy: "Thomas" });
+    rig.sync.start();
+    await rig.settle();
+    const before = rig.fetches.length;
+    rig.sync.pageHidden();
+    expect(rig.fetches).toHaveLength(before);
+
+    await rig.store.appendEntry({
+      incidentId: incident.id,
+      operator: "Thomas",
+      type: "note",
+      text: "x".repeat(KEEPALIVE_BODY_LIMIT),
+    });
+    rig.sync.localWrite();
+    await rig.settle();
+    rig.sync.pageHidden();
+    expect(rig.fetches.slice(before)).toEqual([
+      { url: `${BOX}/sync/entries`, method: "POST", keepalive: false },
+    ]);
+    expect(rig.log).toContainEqual(
+      expect.stringMatching(/page hidden: pushing 1 objects .* without keepalive: over the limit/),
+    );
+    await rig.settle();
   });
 
   it("pull since: a device the hub has more of is pulled from the watermark, page by page", async () => {

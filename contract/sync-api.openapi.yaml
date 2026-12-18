@@ -932,7 +932,7 @@ paths:
         | `radio` | the whole `RadioState` object (connection, queue progress, contacts) |
         | `peer` | one `Peer` as it now reads (sync attempt, outcome) |
         | `box` | the `BoxStatus` object (box role only) |
-        | `heartbeat` | `{"at": <date-time>}` every 15 s; a client that misses two reconnects |
+        | `heartbeat` | `{"at": <date-time>}`: one when the stream opens (after the replay), then every 15 s, whatever else is written; a client that misses two reconnects |
 
         Resume: `Last-Event-ID` (header, or the `lastEventId` query for clients that cannot set
         headers) replays everything after that sequence from a bounded ring; when the id is

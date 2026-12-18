@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Text.Json.Nodes;
 using BCentral.Hub.Core.Journal;
@@ -27,7 +28,12 @@ public sealed class EventsTests : IClassFixture<HubFixture>
         var watcher = hub.NewClient();
         await watcher.EnrollWithCode(await admin.Invite(), "watcher");
 
-        await using var stream = await SseReader.Open(watcher);
+        await using var stream = await SseReader.Open(watcher, heartbeats: true);
+        // P5-29: the first message is a heartbeat, the hub's time and its current sequence.
+        var opening = await stream.Next();
+        Assert.Equal(EventNames.Heartbeat, opening!.Event);
+        Assert.Equal(hub.Store.EventSeq(), opening.Id);
+        Assert.True(DateTimeOffset.TryParse(Fields.String((JsonObject)opening.Data, "at"), System.Globalization.CultureInfo.InvariantCulture, out _));
         var pushed = await admin.Push(admin.OwnWalkthrough());
         Assert.Equal(11, pushed["accepted"]!.GetValue<long>());
 
@@ -57,7 +63,7 @@ public sealed class EventsTests : IClassFixture<HubFixture>
         await admin.Push(admin.OwnWalkthrough());
 
         // Header form.
-        await using var resumed = await SseReader.Open(admin, configure: r => r.Headers.Add("Last-Event-ID", before.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        await using var resumed = await SseReader.Open(admin, configure: r => r.Headers.Add("Last-Event-ID", before.ToString(System.Globalization.CultureInfo.InvariantCulture)), heartbeats: true);
         var replayed = new List<SseReader.Message>();
         for (var i = 0; i < 11; i++)
         {
@@ -66,6 +72,10 @@ public sealed class EventsTests : IClassFixture<HubFixture>
         Assert.Equal(before + 1, replayed[0].Id);
         Assert.Equal(EventNames.Incident, replayed[0].Event);
         Assert.Equal(before + 11, replayed[^1].Id);
+        // P5-29: the opening heartbeat comes after the replay, with the replay's last id.
+        var opening = await resumed.Next();
+        Assert.Equal(EventNames.Heartbeat, opening!.Event);
+        Assert.Equal(before + 11, opening.Id);
 
         // Then live: a new device enrols (a device event), and its push arrives after the replay.
         var other = hub.NewClient();
@@ -128,7 +138,7 @@ public sealed class EventsTests : IClassFixture<HubFixture>
         }
 
         // From before the ring: reset (its id the hub's current sequence), then the ring.
-        await using (var late = await SseReader.Open(admin, configure: From(before)))
+        await using (var late = await SseReader.Open(admin, configure: From(before), heartbeats: true))
         {
             var reset = await late.Next();
             Assert.Equal(EventNames.Reset, reset!.Event);
@@ -140,6 +150,10 @@ public sealed class EventsTests : IClassFixture<HubFixture>
                 Assert.Equal(seq, replayed!.Id);
                 Assert.Equal(EventNames.Entry, replayed.Event);
             }
+            // P5-29: then the opening heartbeat.
+            var opening = await late.Next();
+            Assert.Equal(EventNames.Heartbeat, opening!.Event);
+            Assert.Equal(current, opening.Id);
             // Then live.
             var newcomer = small.NewClient();
             await newcomer.EnrollWithCode(await admin.Invite(), "newcomer");
@@ -204,6 +218,67 @@ public sealed class EventsTests : IClassFixture<HubFixture>
         Assert.Equal(10_000, HubOptions.From(With("10000")).EventRing);
         var error = Assert.Throws<ArgumentException>(() => HubOptions.From(With(value)));
         Assert.Contains("BCENTRAL_EVENT_RING", error.Message, StringComparison.Ordinal);
+    }
+
+    // P5-29: the heartbeat was written only after 15 s in which nothing else was, so a stream with
+    // an event every second had none, and the board kept "this PC's clock". Now: one when the
+    // stream opens, then every 15 s whatever else is written. Takes 15 s of real time — the beat
+    // is measured on the machine's clock, not on the hub's TimeProvider.
+    [Fact]
+    public async Task A_stream_with_an_event_every_second_still_gets_its_heartbeats()
+    {
+        var admin = hub.NewClient();
+        await admin.EnrollWithAdminPassword();
+        var writer = hub.NewClient();
+        await writer.EnrollWithCode(await admin.Invite(), "writer");
+        var incident = Fixtures.Walkthrough()["incidents"]![0]!.AsObject();
+        incident["id"] = Ulids.New();
+        await writer.Push(Fixtures.Envelope(writer.DeviceId!, [incident], [], []));
+
+        await using var stream = await SseReader.Open(admin, heartbeats: true);
+        var opening = await stream.Next();
+        Assert.Equal(EventNames.Heartbeat, opening!.Event);
+        var opened = Stopwatch.StartNew();
+        var notes = 0;
+        TimeSpan? beatAt = null;
+        while (beatAt is null && opened.Elapsed < Limits.Heartbeat + TimeSpan.FromSeconds(10))
+        {
+            notes++;
+            var note = new JsonObject
+            {
+                ["id"] = Ulids.New(),
+                ["incidentId"] = Fields.String(incident, "id"),
+                ["deviceId"] = writer.DeviceId,
+                ["deviceSeq"] = notes,
+                ["timestamp"] = "2026-10-28T19:50:00Z",
+                ["clockTrust"] = "manual",
+                ["operator"] = "Anne",
+                ["type"] = "note",
+                ["text"] = "busy " + notes.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            };
+            await writer.Push(Fixtures.Envelope(writer.DeviceId!, [], [], [note]));
+            // Read up to this note; a heartbeat on the way is the one this test waits for.
+            while (true)
+            {
+                var message = await stream.Next();
+                Assert.NotNull(message);
+                if (message!.Event == EventNames.Heartbeat)
+                {
+                    beatAt ??= opened.Elapsed;
+                    continue;
+                }
+                Assert.Equal(EventNames.Entry, message.Event);
+                if (Fields.String((JsonObject)message.Data, "text") == (string)note["text"]!)
+                {
+                    break;
+                }
+            }
+            await Task.Delay(TimeSpan.FromSeconds(1));
+        }
+        Assert.NotNull(beatAt);
+        // Not before its time, and while the stream was never silent for a second.
+        Assert.True(beatAt >= Limits.Heartbeat - TimeSpan.FromSeconds(1), $"the heartbeat came after {beatAt}");
+        Assert.True(notes >= 10, $"only {notes} notes went over the stream before the heartbeat");
     }
 
     [Fact]

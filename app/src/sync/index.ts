@@ -32,6 +32,7 @@ import {
 import { hubList, normalizeOrigin } from "./hubs.ts";
 import { createHubTime } from "./hubTime.svelte.ts";
 import { createHubRadio, RadioActionError } from "./radio.svelte.ts";
+import { linkTabs, TAB_CHANNEL } from "./otherTabs.ts";
 import { createSyncClient, type StreamLike } from "./syncClient.svelte.ts";
 
 const inBrowser = typeof window !== "undefined" && typeof document !== "undefined";
@@ -346,9 +347,17 @@ export function startSync(): void {
   void journalStore().then((store) => {
     store.onChange((change) => {
       if (!change.remote && isEnrolled()) {
-        sync.localWrite();
+        sync.localWrite(change);
       }
     });
+    // What another tab of this browser stored, this tab's screens read too (P5-29, otherTabs.ts).
+    if (typeof BroadcastChannel !== "undefined") {
+      linkTabs({
+        onChange: (listener) => store.onChange(listener),
+        channel: new BroadcastChannel(TAB_CHANNEL),
+        changedElsewhere: () => sync.changedElsewhere(),
+      });
+    }
   });
   void auth.start().then(() => {
     sync.start();
@@ -357,10 +366,15 @@ export function startSync(): void {
   watchPolicy(hubReload.refused);
   hubReload.check();
   window.addEventListener("online", () => void sync.syncNow());
+  // Hidden (P5-29): what waits to be pushed leaves now, with keepalive, not after the 300 ms — the
+  // lid may be shutting. `pagehide` too: a page that is left is not always hidden first.
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") {
       void sync.syncNow();
+    } else {
+      sync.pageHidden();
     }
   });
+  window.addEventListener("pagehide", () => sync.pageHidden());
   setInterval(followHub, 1000);
 }

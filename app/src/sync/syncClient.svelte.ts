@@ -32,10 +32,16 @@
 // edit no hub has taken yet is offered whatever its `updatedAt` says; what a hub refused is kept
 // as a list — which object, when, what it says, why — for the sync popover.
 //
+// Since P5-29: after every local write the push is made ready in memory, and pageHidden() — the
+// page's `visibilitychange` to hidden and its `pagehide` — sends it in that turn with
+// `keepalive`, so a Close pressed just before the lid shuts leaves the tablet; and
+// changedElsewhere() has the screens read the store again when another tab of the browser
+// stored something.
+//
 // A factory over injected clients, an EventSource factory and a clock, so the tests run against
 // hubs in memory with fake timers; sync/index.ts builds the app's.
 
-import type { HubStamp, JournalStore } from "../store/journalStore.ts";
+import type { HubStamp, JournalStore, StoreChange } from "../store/journalStore.ts";
 import type {
   Envelope,
   ExportDevice,
@@ -174,8 +180,18 @@ export interface SyncClient {
   stop(): void;
   // A round now (a login succeeded, the operator asked, the browser came back online).
   syncNow(): Promise<void>;
-  // A local write: the push runs shortly (coalesced).
-  localWrite(): void;
+  // A local write: the push runs shortly (coalesced). With the store's change, its objects go
+  // into the push kept ready for a hidden page at once (P5-29).
+  localWrite(change?: LocalWrite): void;
+  // The page is being hidden or left (P5-29: `visibilitychange` to hidden, `pagehide`): what
+  // waits to be pushed is sent now, in this turn, with `keepalive` so the request outlives the
+  // page — from the push kept ready after every local write, so nothing here waits for the
+  // device's database. A visible page keeps its LOCAL_WRITE_DELAY_MS.
+  pageHidden(): void;
+  // Another tab of this browser stored something in the database this one shares (P5-29): the
+  // screens read the store again. This tab's own merges of the same objects say "known" and
+  // would not tell them.
+  changedElsewhere(): void;
   // The pending push now (P5-01): when a local write has not been pushed yet, a round is run
   // (or the one under way is followed by another) and waited for; with nothing pending it
   // returns at once. A radio action calls it first, so the hub knows what the action names.
@@ -241,9 +257,26 @@ function byId<T extends { id: string }>(...lists: T[][]): T[] {
   return [...seen.values()];
 }
 
+// A local write as the store tells it (P5-29): its kind and the objects it stored.
+export type LocalWrite = Pick<StoreChange, "kind" | "written">;
+
+// A push kept ready for a page that is being hidden (P5-29): for which hub, how many local
+// writes it covers, and the envelope.
+interface ReadyPush {
+  origin: string;
+  writes: number;
+  envelope: Envelope;
+}
+
 type RoundOutcome = "ok" | "login" | "unreachable" | "setup" | "error";
 
 export const LOCAL_WRITE_DELAY_MS = 300;
+// The most a request made with `keepalive` may carry (P5-29). Fetch Standard, "HTTP-network-or-
+// cache fetch" (https://fetch.spec.whatwg.org/#http-network-or-cache-fetch), the keepalive step:
+// "If the sum of contentLength and inflightKeepaliveBytes is greater than 64 kibibytes, then
+// return a network error." A push over it is sent without keepalive: it leaves while the page
+// stays, and is the next round's when the page goes first.
+export const KEEPALIVE_BODY_LIMIT = 64 * 1024;
 export const PAGE_SIZE = 500;
 const WATCHDOG_SLACK_MS = 5_000;
 
@@ -323,6 +356,17 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
   let streamHub: KnownHub | null = null;
   let watchdog: ReturnType<typeof setTimeout> | null = null;
   let streamWatermarks: HubWatermarks | null = null;
+  // What the last round learnt of its hub for the next push (P5-29): how far the hub holds this
+  // device's entries, and the watermark of the mutable shapes pushed. Null before the first round.
+  let pushBase: { origin: string; hubHas: number; pushedSince: string | null } | null = null;
+  // The push as it would leave now, kept ready after every local write so a page that is being
+  // hidden can send it in the same turn (P5-29); `writes` is how many local writes it covers.
+  let ready: ReadyPush | null = null;
+  let preparing: Promise<void> | null = null;
+  let prepareAgain = false;
+  // The ready push the page sent as it was hidden, until its answer: `pagehide` after
+  // `visibilitychange` does not send it twice.
+  let sentHidden: ReadyPush | null = null;
 
   const log = (line: string) => deps.log?.(`sync: ${line}`);
 
@@ -608,6 +652,95 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
     return pulled;
   }
 
+  // What a push to a hub carries (the round's, and the one kept ready for a hidden page, P5-29):
+  // this device's entries above what the hub holds of it, less those a hub refused unless their
+  // key is in `again` ("Try again"); and the mutable shapes written since the last push to this
+  // hub, with — whatever their `updatedAt` says — every edit made here that no hub has answered
+  // yet (P5-16). One a hub refused is not among them by itself: its edit was settled when it was
+  // refused (also when the hub could not read its id, P5-28), so only a new edit or "Try again"
+  // offers it.
+  async function unpushed(
+    store: JournalStore,
+    mine: string,
+    hubHas: number,
+    pushedSince: string | null,
+    again: ReadonlySet<string>,
+  ): Promise<{ entries: JournalEntry[]; incidents: Incident[]; register: RegisterEntry[] }> {
+    const entries =
+      mine === ""
+        ? []
+        : (await store.entriesOfDeviceAbove(mine, hubHas)).filter(
+            (entry) => again.has(`entry:${entry.id}`) || !refused.has(`entry:${entry.id}`),
+          );
+    const incidents = byId(
+      await store.incidentsUpdatedAfter(pushedSince),
+      await store.unpushedIncidents(),
+    );
+    const register = byId(
+      await store.registerUpdatedAfter(pushedSince),
+      await store.unpushedRegister(),
+    );
+    return { entries, incidents, register };
+  }
+
+  function envelopeOf(
+    mine: string,
+    content: { entries: JournalEntry[]; incidents: Incident[]; register: RegisterEntry[] },
+  ): Envelope {
+    return {
+      format: "bcentral-journal",
+      version: 1,
+      deviceId: mine,
+      exportedAt: new Date(deps.now()).toISOString(),
+      incidents: content.incidents,
+      register: content.register,
+      entries: content.entries,
+    };
+  }
+
+  // The push kept ready (P5-29): read from the store after a local write, against what the last
+  // round learnt of its hub, so the page can send it the moment it is hidden. One at a time; a
+  // write while one is read has it read again.
+  function prepare(): Promise<void> {
+    if (preparing !== null) {
+      prepareAgain = true;
+      return preparing;
+    }
+    const mine = (async () => {
+      do {
+        prepareAgain = false;
+        const base = pushBase;
+        const device = deps.deviceId();
+        if (!started || base === null || device === "") {
+          ready = null;
+          continue;
+        }
+        const writesRead = writes;
+        const store = await deps.store();
+        await restoreRefused();
+        const content = await unpushed(store, device, base.hubHas, base.pushedSince, new Set());
+        const size = content.entries.length + content.incidents.length + content.register.length;
+        // A push that the writes since have made ready in their own turn covers more: kept.
+        if (ready !== null && ready.origin === base.origin && ready.writes > writesRead) {
+          continue;
+        }
+        ready =
+          size === 0
+            ? null
+            : { origin: base.origin, writes: writesRead, envelope: envelopeOf(device, content) };
+      } while (prepareAgain);
+    })();
+    preparing = mine
+      .catch((error: unknown) => {
+        ready = null;
+        log(`push not made ready: ${error instanceof Error ? error.message : String(error)}`);
+      })
+      .finally(() => {
+        preparing = null;
+      });
+    return preparing;
+  }
+
   async function round(hub: KnownHub): Promise<RoundOutcome> {
     const session = await deps.ensureSession(hub.origin);
     if (session === "unreachable") {
@@ -748,23 +881,12 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
       // past it since.
       await restoreRefused();
       const again = new Set(retries);
-      const entries =
-        mine === ""
-          ? []
-          : (await store.entriesOfDeviceAbove(mine, hubHas)).filter(
-              (entry) => again.has(`entry:${entry.id}`) || !refused.has(`entry:${entry.id}`),
-            );
-      // The mutable shapes written since the last push to this hub, and — whatever their
-      // `updatedAt` says — every edit made here that no hub has answered yet (P5-16). One a hub
-      // refused is not among them by itself: its edit was settled when it was refused (also
-      // when the hub could not read its id, P5-28), so only a new edit or "Try again" offers it.
-      const incidents = byId(
-        await store.incidentsUpdatedAfter(marks.pushedSince),
-        await store.unpushedIncidents(),
-      );
-      const register = byId(
-        await store.registerUpdatedAfter(marks.pushedSince),
-        await store.unpushedRegister(),
+      const { entries, incidents, register } = await unpushed(
+        store,
+        mine,
+        hubHas,
+        marks.pushedSince,
+        again,
       );
       if (mine !== "") {
         for (const key of again) {
@@ -807,17 +929,20 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
       let rejected = 0;
       // The refusals that may still be sent by themselves: those the list cannot hold by an id.
       let waiting = 0;
+      // How far the hub holds this device's entries once this round is over (P5-29: the push
+      // kept ready starts above it).
+      let hubHolds = hubHas;
       if (entries.length + incidents.length + register.length > 0 && mine !== "") {
-        const envelope: Envelope = {
-          format: "bcentral-journal",
-          version: 1,
-          deviceId: mine,
-          exportedAt: new Date(deps.now()).toISOString(),
-          incidents,
-          register,
-          entries,
-        };
+        const envelope = envelopeOf(mine, { entries, incidents, register });
         const result = (await client.post("/sync/entries", envelope)) as PushResult;
+        const refusedEntries = new Set(
+          result.rejected.filter((r) => r.kind === "entry").map((r) => r.id),
+        );
+        for (const entry of entries) {
+          if (!refusedEntries.has(entry.id)) {
+            hubHolds = Math.max(hubHolds, entry.deviceSeq);
+          }
+        }
         pushed = result.accepted;
         rejected = result.rejected.length;
         // The hub's stamps (P5-16): each incident and register entry it holds now takes the
@@ -944,6 +1069,13 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
       }
       await saveWatermarks(store, hub.origin, marks);
       pushedWrites = writesRead;
+      pushBase = { origin: hub.origin, hubHas: hubHolds, pushedSince: marks.pushedSince };
+      // What was written during the round is made ready against what the hub holds now.
+      if (writes !== pushedWrites) {
+        void prepare();
+      } else {
+        ready = null;
+      }
 
       bump({
         pulled: stats.pulled + pulled,
@@ -1203,12 +1335,65 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
       clearTimeout(writeTimer);
       writeTimer = null;
     }
+    ready = null;
     phase = "idle";
   }
 
-  function localWrite() {
+  // The write's own objects into the ready push, in this turn (P5-29): when the ready push holds
+  // everything up to the write before this one — or the hub held everything then — the push
+  // with this write is that plus these objects, and no database read stands between the write
+  // and a page that goes in the next frame (WebKit's reads outlast a frame). Otherwise the read
+  // below makes it ready.
+  function addToReady(change: LocalWrite | undefined) {
+    const written = change?.written ?? [];
+    const base = pushBase;
+    const device = deps.deviceId();
+    if (written.length === 0 || base === null || device === "") {
+      return;
+    }
+    let from: ReadyPush;
+    if (ready !== null && ready.writes === writes - 1 && ready.origin === base.origin) {
+      from = ready;
+    } else if (pushedWrites === writes - 1 && preparing === null && loop === null) {
+      from = {
+        origin: base.origin,
+        writes: pushedWrites,
+        envelope: envelopeOf(device, { entries: [], incidents: [], register: [] }),
+      };
+    } else {
+      return;
+    }
+    const entries = [...from.envelope.entries];
+    let incidents = [...from.envelope.incidents];
+    let register = [...from.envelope.register];
+    for (const object of written) {
+      if (change?.kind === "entry") {
+        const entry = object as JournalEntry;
+        if (!entries.some((held) => held.id === entry.id)) {
+          entries.push(entry);
+        }
+      } else if (change?.kind === "incident") {
+        const incident = object as Incident;
+        incidents = [...incidents.filter((held) => held.id !== incident.id), incident];
+      } else {
+        const contact = object as RegisterEntry;
+        register = [...register.filter((held) => held.id !== contact.id), contact];
+      }
+    }
+    ready = {
+      origin: from.origin,
+      writes,
+      envelope: { ...from.envelope, entries, incidents, register },
+    };
+  }
+
+  function localWrite(change?: LocalWrite) {
     writes += 1;
     bump({ pendingPush: stats.pendingPush + 1 });
+    // Made ready at once (P5-29), for a page that is hidden before the timer below runs: the
+    // written objects now, and the whole push from the database after.
+    addToReady(change);
+    void prepare();
     if (writeTimer !== null) {
       return;
     }
@@ -1216,6 +1401,62 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
       writeTimer = null;
       void syncNow();
     }, LOCAL_WRITE_DELAY_MS);
+  }
+
+  // P5-29 (docs/open-questions.md 4.45): a write made in the last 300 ms before the page went
+  // stayed on the device until the browser was opened again. Everything here is synchronous up
+  // to the request: the push was made ready after the write, and the hub client calls fetch
+  // before its first await.
+  function pageHidden() {
+    if (!started || writes === pushedWrites) {
+      return;
+    }
+    const push = ready;
+    if (push !== null && push === sentHidden) {
+      // `pagehide` after `visibilitychange`: sent already.
+      return;
+    }
+    if (push === null || push.writes <= pushedWrites) {
+      log("page hidden: no push ready; the next round sends what waits");
+      return;
+    }
+    // A round under way may be pushing the same: the hub takes a second copy as known.
+    if (
+      active?.origin !== push.origin ||
+      (phase !== "live" && phase !== "stale" && phase !== "syncing")
+    ) {
+      log(`page hidden: ${push.origin} is not the hub in use; the next round sends what waits`);
+      return;
+    }
+    if (writeTimer !== null) {
+      clearTimeout(writeTimer);
+      writeTimer = null;
+    }
+    const bytes = new TextEncoder().encode(JSON.stringify(push.envelope)).length;
+    const keepalive = bytes <= KEEPALIVE_BODY_LIMIT;
+    const count =
+      push.envelope.entries.length + push.envelope.incidents.length + push.envelope.register.length;
+    log(
+      `page hidden: pushing ${count} objects (${bytes} bytes) ${keepalive ? "with keepalive" : "without keepalive: over the limit"}`,
+    );
+    sentHidden = push;
+    const request = deps.client(push.origin).post("/sync/entries", push.envelope, { keepalive });
+    // A page that stays (a tab put in the background) settles the rest in a round: the stamps,
+    // the refused list, the counters.
+    void request
+      .catch((error: unknown) => {
+        log(`page hidden: push failed: ${error instanceof Error ? error.message : String(error)}`);
+      })
+      .finally(() => {
+        if (sentHidden === push) {
+          sentHidden = null;
+        }
+        void syncNow();
+      });
+  }
+
+  function changedElsewhere() {
+    revision += 1;
   }
 
   function freshness(nowMs: number): SyncPhase {
@@ -1239,6 +1480,8 @@ export function createSyncClient(deps: SyncDeps): SyncClient {
     stop,
     syncNow,
     localWrite,
+    pageHidden,
+    changedElsewhere,
     flush,
     devices: () => deviceRows,
     rejections: () => rejections,

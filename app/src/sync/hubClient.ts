@@ -45,10 +45,15 @@ export interface HubClientDeps {
   timeoutMs?: number;
 }
 
+export interface RequestOptions {
+  keepalive?: boolean;
+}
+
 export interface HubClient {
   readonly origin: string;
   get(path: string): Promise<unknown>;
-  post(path: string, body?: unknown): Promise<unknown>;
+  // `keepalive` (P5-29): the request outlives the page (a push made as the page is hidden).
+  post(path: string, body?: unknown, options?: RequestOptions): Promise<unknown>;
   // The portal's two other verbs (P4-10): PUT /box/config, DELETE /admin/devices/{id}.
   put(path: string, body: unknown): Promise<unknown>;
   delete(path: string): Promise<unknown>;
@@ -71,6 +76,7 @@ export function createHubClient(origin: string, deps: HubClientDeps): HubClient 
     method: "GET" | "POST" | "PUT" | "DELETE",
     path: string,
     body?: unknown,
+    options: RequestOptions = {},
   ): Promise<unknown> {
     const headers: Record<string, string> = { Accept: "application/json" };
     if (method !== "GET") {
@@ -87,6 +93,7 @@ export function createHubClient(origin: string, deps: HubClientDeps): HubClient 
         body: body === undefined ? undefined : JSON.stringify(body),
         credentials: "include",
         signal: AbortSignal.timeout(timeoutMs),
+        ...(options.keepalive === true ? { keepalive: true } : {}),
       });
     } catch (error) {
       throw new HubUnreachableError(`${method} ${base}${path}: no answer`, error);
@@ -137,7 +144,7 @@ export function createHubClient(origin: string, deps: HubClientDeps): HubClient 
   return {
     origin: base,
     get: (path) => send("GET", path),
-    post: (path, body) => send("POST", path, body ?? {}),
+    post: (path, body, options) => send("POST", path, body ?? {}, options),
     put: (path, body) => send("PUT", path, body),
     delete: (path) => send("DELETE", path),
   };

@@ -473,8 +473,9 @@ in order and the one to pick; the hub's and the app's tests both read it (P5-27)
 ### Live events
 
 `GET /events` carries every change: an `entry` event per entry, `incident`, `register`,
-`device`, `radio` (the whole radio state, queue included), `peer`, `box`, and a `heartbeat`
-every 15 s. A client that misses two heartbeats closes and reopens the stream with
+`device`, `radio` (the whole radio state, queue included), `peer`, `box`, and a `heartbeat`:
+one when the stream opens (after the replay, below), then every 15 s, whatever else the stream
+carries (P5-29: a busy stream keeps its beat). A client that misses two heartbeats closes and reopens the stream with
 `Last-Event-ID`; the hub replays from a bounded ring. When the id is older than the ring
 holds, the first message is `reset`, and the client runs a full round (summary → since) before
 it trusts the stream again. Entries arriving over the stream are applied exactly like pulled
@@ -779,8 +780,9 @@ that clock (`CMD_GET_DEVICE_TIME`, whole seconds). The chain from there:
     nothing for the operator to confirm. A hub that says `unknown` changes nothing: the client
     keeps the operator's confirmation rule.
   - **The board's clock** — shown on the wall, stamping nothing. The projector board takes the
-    hub's time from the `at` of each `heartbeat` on the event stream (every 15 s, one way, no
-    round-trip correction), and says "this PC's clock" until the first heartbeat has arrived. It
+    hub's time from the `at` of each `heartbeat` on the event stream (one when the stream opens,
+    then every 15 s; one way, no round-trip correction), and says "this PC's clock" until the
+    first heartbeat has arrived. It
     reads no `Date` header.
 
 ## Errors and limits

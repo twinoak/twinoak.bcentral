@@ -35,6 +35,9 @@ export interface SyncRig {
   // The origins a card let this browser in on, in order (P5-01: auth's onLoggedIn).
   loggedIn: string[];
   log: string[];
+  // Every fetch the hub clients made, as it was made (P5-29: the push of a hidden page leaves in
+  // the same turn, with keepalive).
+  fetches: { url: string; method: string; keepalive: boolean }[];
   client: (origin: string) => HubClient;
   // Enrols the browser on the box with the invitation code: the test's "a device at the table".
   enrol: () => Promise<void>;
@@ -65,7 +68,12 @@ export async function syncRig(options: { now?: () => number } = {}): Promise<Syn
     clock: steppingClock(now()),
     sign: true,
   });
-  const fetch = browser.fetch();
+  const fetches: { url: string; method: string; keepalive: boolean }[] = [];
+  const browserFetch = browser.fetch();
+  const fetch: typeof browserFetch = (input, init) => {
+    fetches.push({ url: input, method: init.method ?? "GET", keepalive: init.keepalive === true });
+    return browserFetch(input, init);
+  };
   const clients = new Map<string, HubClient>();
   const client = (origin: string): HubClient => {
     let held = clients.get(origin);
@@ -146,6 +154,7 @@ export async function syncRig(options: { now?: () => number } = {}): Promise<Syn
     heartbeats,
     loggedIn,
     log,
+    fetches,
     client,
     enrol: async () => {
       box.mintInvitation(CODE, new Date(now() + 5 * 60_000).toISOString());

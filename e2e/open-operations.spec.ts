@@ -11,14 +11,16 @@
 //
 // The hub is `short` (docker-compose.e2e.yml): an association of its own, vouching codes that
 // live 20 s. This spec runs before screens.spec.ts and smoke.spec.ts, which share one operation
-// on the same hub, so it leaves none open: its last step closes the last one and waits until
-// another browser has heard it — a close that has not left its browser when the browser goes
-// is known to nobody else.
+// on the same hub, so it leaves none open: its last step closes the last one, closes that page at
+// once (P5-29: the page pushes what it holds as it goes, with keepalive), and waits until another
+// browser has heard it. Step O4 also has a board in a second tab of the first browser (P5-29).
 import { expect, test, type BrowserContext, type Page, type Route } from "@playwright/test";
 import {
   SHORT_URL,
   changeIncidentState,
+  closeAtOnce,
   composeLogs,
+  everyFrameUntil,
   contextOptions,
   createIncident,
   da,
@@ -53,6 +55,8 @@ let first: Page;
 let second: Page;
 let board: Page;
 let late: Page;
+// The board in a second tab of the first browser (P5-29: P5-27 saw it keep the line once).
+let firstBoard: Page | undefined;
 // The two operations by the rule, read off the hub in step O3: the one open the longest, and
 // the other.
 let longest: HubIncident;
@@ -99,6 +103,7 @@ test.afterEach(async ({}, testInfo) => {
     ["second", second],
     ["board", board],
     ["late", late],
+    ["first board tab", firstBoard],
   ] as const) {
     if (page === undefined || page.isClosed()) {
       continue;
@@ -272,6 +277,15 @@ test("O3. after the sync both browsers say there are two, with both times, and l
 });
 
 test("O4. one is closed in one browser: the line is gone in both, and the sentence under Create names the one still open", async () => {
+  // A board in a second tab of the first browser (P5-29, P5-27's "seen once"): the two tabs share
+  // one database, and the journal tab's stream may store the close before the board tab's
+  // stream brings it — which the board tab's merge then calls known. It hears it from the other
+  // tab (app/src/sync/otherTabs.ts).
+  firstBoard = await firstContext.newPage();
+  firstBoard.on("pageerror", (error) => pageErrors.push(`first board tab: ${error.message}`));
+  await firstBoard.goto("/#/board");
+  await expectBoard(firstBoard, "live");
+  await expect(firstBoard.locator("[data-board] [data-several-open]")).toBeVisible();
   // The second browser is in the operation it made — the one that should not be open.
   await openSwitcher(second);
   await expect(second.locator("#incident-select")).toHaveValue(other.id);
@@ -281,7 +295,12 @@ test("O4. one is closed in one browser: the line is gone in both, and the senten
   await expect(second.locator("[data-several-open]")).toHaveCount(0);
   await expect(first.locator("[data-several-open]")).toHaveCount(0);
   await expect(board.locator("[data-several-open]")).toHaveCount(0);
-  timings.push(`O4: the line was gone in both browsers ${Date.now() - started} ms after the close`);
+  // Well inside the 20 s P5-27 saw it stay: the other tab's word comes within 100 ms of its store.
+  await expect(firstBoard.locator("[data-several-open]")).toHaveCount(0, { timeout: 10_000 });
+  timings.push(
+    `O4: the line was gone in both browsers, and on the board in the first browser's second tab, ${Date.now() - started} ms after the close`,
+  );
+  await firstBoard.close();
 
   for (const page of [first, second]) {
     await openSwitcher(page);
@@ -326,9 +345,20 @@ test("O5. a browser let in after an operation was closed reads it as closed; wit
   await expect(late.locator("[data-several-open]")).toHaveCount(0);
   await late.keyboard.press("Escape");
 
-  // The last one is closed where it is in use. The late browser hears it — so the hub holds
-  // the close before this spec's browsers go — and offers a new operation.
-  await changeIncidentState(first, "Strømmen er tilbage");
+  // The last one is closed where it is in use, and that browser's page is closed at once — the
+  // lid shut, well inside the 300 ms after which a visible page pushes (P5-29, 4.45). The page
+  // sends the close as it goes; the late browser reads the operation as closed and is offered a
+  // new one.
+  await first.locator("[data-incident-state] button.chip").click();
+  await first.locator("#incident-reason").fill("Strømmen er tilbage");
+  await first.locator("#incident-reason").locator("..").locator("..").getByRole("button").click();
+  // The reason field goes once the close is stored; the page is closed in the next frame.
+  await everyFrameUntil(first, () => {
+    const field = document.querySelector("#incident-reason");
+    return field === null || field.getClientRects().length === 0;
+  });
+  const started = Date.now();
+  const hidden = await closeAtOnce(first);
   await openSwitcher(late);
   await expect(late.locator("#incident-new")).toBeVisible();
   await expect(late.locator("[data-incident-state] .popover [data-one-open]")).toHaveCount(0);
@@ -337,6 +367,12 @@ test("O5. a browser let in after an operation was closed reads it as closed; wit
   await late.locator("#incident-select").selectOption(longest.id);
   await expect(late.locator("[data-incident-closed]")).toBeVisible();
   await expect(board.locator("[data-board-incident]")).toHaveText(da["board.noIncident"]!);
+  timings.push(
+    `O5: the close, from a page closed at once, was heard by another browser after ${Date.now() - started} ms; the page said: ${hidden.join(" | ") || "nothing"}`,
+  );
+  expect(hidden).toContainEqual(
+    expect.stringMatching(/page hidden: pushing \d+ objects .* with keepalive/),
+  );
 });
 
 test("O6. no page error on any screen", async () => {

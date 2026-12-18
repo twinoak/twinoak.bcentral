@@ -77,6 +77,9 @@ export interface HubStamp {
 export interface StoreChange {
   kind: "entry" | "incident" | "register";
   remote: boolean;
+  // A local write's objects as stored (P5-29): the sync client adds them to the push it keeps
+  // ready for a page that is being hidden, in this turn, without reading the database.
+  written?: readonly (JournalEntry | Incident | RegisterEntry)[];
 }
 
 export type StoreListener = (change: StoreChange) => void;
@@ -276,10 +279,14 @@ export class JournalStore {
     };
   }
 
-  private changed(kind: StoreChange["kind"], remote: boolean): void {
+  private changed(
+    kind: StoreChange["kind"],
+    remote: boolean,
+    written?: StoreChange["written"],
+  ): void {
     for (const listener of [...this.listeners]) {
       try {
-        listener({ kind, remote });
+        listener(written === undefined ? { kind, remote } : { kind, remote, written });
       } catch {
         // A listener's failure is its own; the write is done.
       }
@@ -359,7 +366,7 @@ export class JournalStore {
         await abortQuietly(tx);
         throw error;
       }
-      this.changed("entry", false);
+      this.changed("entry", false, [entry]);
       return entry;
     }
   }
@@ -552,7 +559,7 @@ export class JournalStore {
       await abortQuietly(tx);
       throw error;
     }
-    this.changed("incident", false);
+    this.changed("incident", false, [value]);
     return value;
   }
 
@@ -664,7 +671,7 @@ export class JournalStore {
       await abortQuietly(tx);
       throw error;
     }
-    this.changed("register", false);
+    this.changed("register", false, [value]);
     return value;
   }
 
@@ -866,7 +873,7 @@ export class JournalStore {
       await abortQuietly(tx);
       throw error;
     }
-    this.changed("register", false);
+    this.changed("register", false, values);
     return values;
   }
 
