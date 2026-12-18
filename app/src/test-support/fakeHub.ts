@@ -973,12 +973,9 @@ export class FakeHub {
     if (path === "/sync/entries" && method === "POST") {
       if (this.storeBusyPushes > 0) {
         this.storeBusyPushes--;
-        return this.error(
-          503,
-          "store_unavailable",
-          "The store is busy. Send the request again.",
-          { retryAfterSeconds: 10 },
-        );
+        return this.error(503, "store_unavailable", "The store is busy. Send the request again.", {
+          retryAfterSeconds: 10,
+        });
       }
       const envelope = body as Envelope;
       let accepted = 0;

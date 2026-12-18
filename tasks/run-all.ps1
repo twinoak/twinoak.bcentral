@@ -11,6 +11,7 @@
   .\tasks\run-all.ps1 -Phase 4 -Retries 0      # no second attempt
   .\tasks\run-all.ps1 -Phase 5 -Model claude-opus-5-5   # every task on that model (a task file's own "**Model:**" line otherwise decides)
   .\tasks\run-all.ps1 -Phase 5 -NoPush        # keep everything local (main is pushed after every outcome otherwise)
+  .\tasks\run-all.ps1 -Phase 5 -NoInstall     # leave node_modules alone (npm ci runs before a task when a lockfile changed otherwise)
 
 Per task: checks every id in the task file's "Depends on" line has a commit on main whose
 subject starts with that id (or a comma-joined list of ids) or is "Merge task/<id>-..."; starts
@@ -35,6 +36,13 @@ Git is told never to prompt, so a missing credential fails the push instead of h
 A failed push does not stop the run: main stays correct locally, the first failure and the first
 success after it are written to RUN-LOG.md, and every later outcome tries again. -NoPush turns
 all of it off.
+
+Installing: the sessions test with what is in node_modules, and CI installs from the lockfiles.
+Before every task, each folder with a tracked package-lock.json is brought to its lockfile: when
+the lockfile's SHA-256 is not the one recorded at the last install (node_modules\.bcentral-lock),
+'npm ci' runs in that folder and the hash is recorded; RUN-LOG.md gets a line. A failed install
+stops the run with a resume line, because nothing can be verified without it. -NoInstall turns it
+off.
 #>
 param(
   [Parameter(Mandatory = $true)][int]$Phase,
@@ -48,6 +56,7 @@ param(
   [switch]$SkipDependencyCheck,
   [switch]$Force,
   [switch]$NoPush,
+  [switch]$NoInstall,
   [string[]]$AllowedTools = @("Bash(npm:*)", "Bash(npx:*)", "Bash(node:*)", "Bash(git:*)", "Bash(dotnet:*)", "Bash(docker:*)", "Bash(shellcheck:*)", "Bash(python:*)", "Bash(python3:*)")
 )
 
@@ -64,6 +73,7 @@ $tmpDir = Join-Path $env:TEMP "bcentral-run-all"
 if (-not (Test-Path $tmpDir)) { New-Item -ItemType Directory -Path $tmpDir | Out-Null }
 $script:pendingRunLog = @()
 $script:pushFailing = $false
+$script:npmError = ""
 
 function Get-TaskId([System.IO.FileInfo]$file) { ($file.BaseName -split "-")[0..1] -join "-" }
 
@@ -212,6 +222,57 @@ function Sync-WithOrigin {
     return
   }
   throw "run-all: main and origin/main have diverged. Merge them by hand (git pull), push, then start the run again."
+}
+
+# The sessions test with what is installed in node_modules; CI installs from the lockfiles. So
+# before every task each folder with a tracked package-lock.json is brought to its lockfile: when
+# the lockfile's SHA-256 is not the one recorded at the last install (node_modules\.bcentral-lock),
+# `npm ci` runs in that folder and the hash is recorded. Call on main with a clean tree. Leaves
+# $script:npmError empty, or with the reason when an install failed (the caller stops the run).
+function Sync-NodeModules([string]$context) {
+  $script:npmError = ""
+  if ($NoInstall) { return }
+  $listed = Invoke-Git @("ls-files", "--", "package-lock.json", "*/package-lock.json")
+  if ($listed.code -ne 0) { $script:npmError = "git ls-files failed: $($listed.out)"; return }
+  $npm = if ($env:OS -eq "Windows_NT") { "npm.cmd" } else { "npm" }
+  $installed = @()
+  foreach ($rel in @($listed.out -split "`n" | Where-Object { $_ })) {
+    $lock = Join-Path $repo $rel
+    if (-not (Test-Path $lock)) { continue }
+    $dir = Split-Path -Parent $lock
+    $name = if ($rel -eq "package-lock.json") { "the root" } else { ($rel -replace "/package-lock\.json$", "") }
+    $want = (Get-FileHash -Algorithm SHA256 -Path $lock).Hash
+    $modules = Join-Path $dir "node_modules"
+    $mark = Join-Path $modules ".bcentral-lock"
+    $have = ""
+    if (Test-Path $mark) { $have = ([string](Get-Content -Path $mark -Raw)).Trim() }
+    if ($have -eq $want) { continue }
+    Write-Host "[npm] ${name}: node_modules is not at its lockfile ($context) - npm ci"
+    $out = @()
+    $code = 1
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    Push-Location $dir
+    try {
+      $out = & $npm ci --no-audit --no-fund 2>&1 | ForEach-Object { "$_" }
+      $code = $LASTEXITCODE
+    } finally {
+      Pop-Location
+      $ErrorActionPreference = $prev
+    }
+    if ($code -ne 0) {
+      $last = (@($out | Where-Object { $_ }) | Select-Object -Last 4) -join " / "
+      $script:npmError = "npm ci failed in ${name}: $last"
+      return
+    }
+    if (-not (Test-Path $modules)) { New-Item -ItemType Directory -Path $modules | Out-Null }
+    Set-Content -Path $mark -Value $want -Encoding ASCII
+    $installed += $name
+  }
+  if ($installed.Count -gt 0) {
+    Write-RunLog "npm ci in $($installed -join ', ') ($context): node_modules was not at the lockfile"
+    Commit-RunLog "npm ci"
+  }
 }
 
 # Leaves main clean after a failed session: leftover work is kept on a branch, never lost,
@@ -368,6 +429,12 @@ try {
 
     Write-Host "=== $($task.BaseName) ==="
     Assert-OnMain "before $id"
+    Sync-NodeModules "before $id" | Out-Null
+    if ($script:npmError) {
+      Write-RunLog "STOPPED before ${id}: $($script:npmError). Fix it, then resume with -From $id."
+      Commit-RunLog "stopped, npm ci failed"
+      break
+    }
     $result = $null
     $previousLog = ""
     $attempt = 1

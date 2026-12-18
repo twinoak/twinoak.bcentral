@@ -166,7 +166,9 @@ tests is [docs/threat-model.md](docs/threat-model.md).
   (P5-23 … P5-25: the e2e suite under the hub's real Content-Security-Policy, the defects the
   second round left, and the portal's and the documents' leftovers), and a fourth round
   (P5-26 … P5-28: the hub's writers take turns, more than one open operation, and the third
-  round's leftovers). What is still open is in
+  round's leftovers). A fifth round is written and has not run (P5-29 … P5-31: the last write
+  before a page goes and the stream's heartbeat, radio messages kept until the journal has
+  them, and two dependency majors). What is still open is in
   [docs/open-questions.md](docs/open-questions.md) §4 and
   [tasks/phase-5/FOLLOWUPS.md](tasks/phase-5/FOLLOWUPS.md).
 - **Hardware**: the box's parts list and two enclosures, printed and Peli 1400, are in

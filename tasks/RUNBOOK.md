@@ -28,6 +28,15 @@ Claude Code session and the checklist for a human doing it by hand.
    is no later, and the task counts as failed (the run script checks that the branch has a
    commit with the report and that the tree is clean). Long steps are run one at a time,
    each waited for; a step that cannot finish is reported as such, with the reason.
+   **What CI runs on the folders you changed is part of every task's verify, named there or
+   not:** for `app/` or `e2e/`: `npm run check`, `npm run lint`, `npm run format:check` and
+   `npm run test` in `app/`; for `hub/`: `dotnet format --verify-no-changes`,
+   `dotnet build -warnaserror` and `dotnet test`; for `box/`: `box/check.sh`; for `contract/`:
+   `npm --prefix contract run lint` and `npm run e2e`. A file that fails the format check is
+   formatted in the task that meets it (`npm run format`), whoever left it so: it is a red
+   job on `main`, never a follow-up. (2026-12-10: one unformatted test file kept the App
+   workflow red through three tasks, because no verify list named `format:check` and two
+   reports left it as a follow-up.)
 7. Write the report to `tasks/phase-N/reports/<task id>.md` (template below).
 8. Commit on the task branch with a message that starts with the task id, e.g.
    `P0-05 send to one recipient`. Do not merge and do not push: in an unattended run
@@ -72,6 +81,15 @@ every outcome as `tasks: run log - ...`, so a session never sees them as untrack
 and each attempt's full session output is `tasks/phase-N/reports/<id>.attemptN.log`. Reports land
 in `tasks/phase-N/reports/`. The reviewer then goes through the merged tasks one by one;
 a bad merge is reverted, not amended.
+
+Before every task the script brings `node_modules` to the lockfiles, so a session tests with
+what CI installs: in each folder with a tracked `package-lock.json` it compares the lockfile's
+SHA-256 with the one recorded at the last install (`node_modules/.bcentral-lock`) and runs
+`npm ci` there when they differ, with a line in `RUN-LOG.md`. A failed install stops the run
+with a resume line. `-NoInstall` turns it off. (2026-12-10: after Dependabot's merges of the
+evening before, five tasks were verified on the workstation with 23 packages in
+`app/node_modules` older than the lockfile; CI had the new ones.) The browsers Playwright
+drives are not part of this: when its version moves, `npm run e2e` says which to install.
 
 ## Which model runs a task
 

@@ -199,6 +199,20 @@ in a push (P5-26). The assumptions are rows 4.39–4.42 of `docs/open-questions.
 | P5-27 | More than one open operation: one rule for which is "the" open one (open the longest; the same in the app and the hub from one list of cases), every open operation listed as open, a warning line while there are two, a second key in every sort | — | default |
 | P5-28 | Leftovers: a refusal without an id names the object, the refused list names the hub, "Try again" on every row, the named takeover only when the name differs, a version tag for Pebble, step 1c's wait, the wizard's stick step with no agent, the manual list held against the reports | P5-26, P5-27 | Opus |
 
+### Fifth round — what the fourth round's reports left (planned 2026-12-10)
+
+P5-26 … P5-28 ran on 2026-12-10, each on its first attempt. The App workflow was red on all
+three pushes for one unformatted test file (fixed by hand; `tasks/RUNBOOK.md` and
+`run-all.ps1` changed so that it does not come back). The assumptions are rows 4.43–4.49 of
+`docs/open-questions.md`.
+
+| Task | Delivers | Depends on | Model |
+|---|---|---|---|
+| P5-29 | A page that is hidden sends what it holds at once, so a Close just before the lid shuts reaches the hub; a heartbeat when a stream opens and then every 15 s whatever else is sent, so the board has the hub's clock at once; "open for" from the reopening; the board in a second tab | — | default |
+| P5-30 | A radio message taken from the companion is kept in order until the journal has it, tried again at a fixed interval, counted in the radio state; the shutdown notice's mark and notes in one transaction | — | default |
+| P5-31 | `@eslint/js` 10 and `prettier-plugin-svelte` 4 with what they change, TypeScript 7 held back with the reason, two more Dependabot groups, the captures the fourth round left, three unused strings, the manual list | P5-29, P5-30 | Opus |
+| P5-32 | The Pi's built-in wifi as the staff AP when no adapter is in the AP port (added 2026-12-14: the adapters are backordered): one rule decided at boot, at most 8 clients, never AP and client at once, said on the status card and the display | — | default |
+
 ## Phase 5b — more than one association (after the hardware acceptance and the next drill)
 
 Accounts and data separation on the internet hub; a second box at one table (the single-writer
