@@ -12,8 +12,13 @@ while read -r _ local_sha _ remote_sha; do
   [ "$local_sha" = "$zero" ] && continue   # a branch deletion
   if [ "$remote_sha" = "$zero" ]; then
     range="$local_sha"                      # a new branch: scan all of it
-  else
+  elif git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
     range="$remote_sha..$local_sha"
+  else
+    # The remote has moved on to a commit this clone has not fetched (2026-12-18: Dependabot
+    # merges during a run). Scan every commit that is on no remote-tracking branch: at least
+    # what this push carries. The remote then refuses a push that is not a fast-forward.
+    range="$local_sha --not --remotes"
   fi
   gitleaks git --redact --no-banner --config .gitleaks.toml --log-opts="$range" . || status=1
 done

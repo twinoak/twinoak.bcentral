@@ -10,7 +10,10 @@
 #      bcentral-password-hash rule, P4-21) and asserts the commit is refused the same way;
 #   3. commits a token-shaped value with --no-verify and asserts the pre-push hook refuses the push
 #      and the remote is unchanged; asserts a clean push passes before and after;
-#   4. with gitleaks taken off the PATH, asserts the pre-commit hook refuses to commit at all.
+#   4. pushes from a clone whose remote has moved on to a commit it has not fetched, and asserts
+#      the pre-push hook still refuses a token-shaped value and leaves a clean push to the
+#      remote's own non-fast-forward refusal;
+#   5. with gitleaks taken off the PATH, asserts the pre-commit hook refuses to commit at all.
 #
 # The token-shaped value and the hash-shaped one are derived at run time (hashes, base64), so this
 # file holds no secret-shaped literal and passes the very hook it tests. Needs git, gitleaks,
@@ -162,6 +165,51 @@ if g push -q origin main 2>&1; then
 	pass "a clean commit on top of the pushed branch is pushed"
 else
 	fail "a clean commit on top of the pushed branch was refused"
+fi
+
+# The remote has a commit this clone has not fetched (P5 review, 2026-12-18): the hook still scans
+# what is about to leave, refuses a token-shaped value, and leaves a clean push to the remote's own
+# non-fast-forward refusal instead of failing on a range it cannot resolve.
+OTHER="$TMP/other"
+git clone -q "$REMOTE" "$OTHER"
+printf 'from another clone\n' > "$OTHER/hook-test-4.txt"
+git -C "$OTHER" add hook-test-4.txt
+git -C "$OTHER" -c user.name=hook-test -c user.email=hook-test@example.invalid -c commit.gpgsign=false commit -q -m "a commit this clone has not fetched"
+git -C "$OTHER" -c core.hooksPath=/dev/null push -q origin main
+moved=$(git -C "$REMOTE" rev-parse main)
+printf 'DESEC_TOKEN=%s\n' "$SECRETISH" > "$WORK/hook-test.txt"
+g add hook-test.txt
+g commit -q --no-verify -m "a token-shaped value, on a branch the remote has moved past"
+if out=$(g push -q origin main 2>&1); then
+	fail "a token-shaped value was pushed past a remote that moved on"
+else
+	if printf '%s\n' "$out" | grep -q "Invalid revision range"; then
+		fail "the hook failed on the range instead of scanning: $out"
+	elif printf '%s\n' "$out" | grep -qF -- "$SECRETISH"; then
+		fail "the refusal printed the value"
+	elif printf '%s\n' "$out" | grep -q "leaks found" && ! printf '%s\n' "$out" | grep -q "rejected"; then
+		pass "with the remote moved on, a token-shaped value is refused by the hook"
+	else
+		fail "with the remote moved on, the push was refused, but not by the hook: $out"
+	fi
+fi
+g reset -q --hard HEAD~1
+printf 'another line without a secret\n' > "$WORK/hook-test-5.txt"
+g add hook-test-5.txt
+g commit -q -m "a clean commit while the remote has moved on"
+if out=$(g push -q origin main 2>&1); then
+	fail "a push that is not a fast-forward went through"
+elif printf '%s\n' "$out" | grep -q "Invalid revision range"; then
+	fail "the hook failed on the range: $out"
+elif printf '%s\n' "$out" | grep -qE "rejected|fetch first|non-fast-forward"; then
+	pass "with the remote moved on, a clean push passes the hook and the remote refuses it"
+else
+	fail "with the remote moved on, the clean push failed for another reason: $out"
+fi
+if [ "$(git -C "$REMOTE" rev-parse main)" = "$moved" ]; then
+	pass "the remote still points at the other clone's commit"
+else
+	fail "the remote moved"
 fi
 
 echo "without gitleaks"

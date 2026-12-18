@@ -199,6 +199,13 @@ function Push-Main([string]$context) {
     return
   }
   $first = (($r.out -split "`n") | Where-Object { $_ -notmatch "RemoteException" } | Select-Object -First 3) -join " / "
+  # The usual cause: origin/main has commits this clone lacks (a pull request merged on GitHub
+  # during the run). Say that plainly instead of whatever the hook or the remote printed.
+  $f = Invoke-Git @("fetch", "-q", "origin", "main")
+  if ($f.code -eq 0 -and (Invoke-Git @("merge-base", "--is-ancestor", "origin/main", "main")).code -ne 0) {
+    $first = "origin/main has commits this main lacks (merged on GitHub during the run). After the run: git pull --no-rebase, then git push"
+  }
+  $first = $first -replace "\x1b\[[0-9;]*m", ""
   Write-Host "[push] FAILED ($context): $first"
   if (-not $script:pushFailing) {
     $script:pushFailing = $true
