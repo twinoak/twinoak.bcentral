@@ -212,6 +212,7 @@ three pushes for one unformatted test file (fixed by hand; `tasks/RUNBOOK.md` an
 | P5-30 | A radio message taken from the companion is kept in order until the journal has it, tried again at a fixed interval, counted in the radio state; the shutdown notice's mark and notes in one transaction | — | default |
 | P5-31 | `@eslint/js` 10 and `prettier-plugin-svelte` 4 with what they change, TypeScript 7 held back with the reason, two more Dependabot groups, the captures the fourth round left, three unused strings, the manual list | P5-29, P5-30 | Opus |
 | P5-32 | The Pi's built-in wifi as the staff AP when no adapter is in the AP port (added 2026-12-14: the adapters are backordered): one rule decided at boot, at most 8 clients, never AP and client at once, said on the status card and the display | — | default |
+| P5-33 | The image holds its pins and its size (added 2026-12-18 after the first Release run failed in `verify-image.sh`): Docker's pins held through pi-gen's dist-upgrade, the root filesystem measured and brought back under half its slot | — | Opus |
 
 ## Phase 5b — more than one association (after the hardware acceptance and the next drill)
 
