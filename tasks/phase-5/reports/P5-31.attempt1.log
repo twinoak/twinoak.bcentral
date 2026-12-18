@@ -1,0 +1,30 @@
+﻿# P5-31 attempt 1 - exit 0 - 20 min - model claude-opus-5-5 - session 5b671285-2ada-4652-9029-4d3a5d751637 - turns 159 - cost USD 5.424962000000001 - models used: claude-opus-5-5
+
+P5-31 is finished on `task/P5-31-dependency-majors-and-captures`, in three commits. Every verify command passed, the tree is clean and nothing of mine is still running. I haven't merged or pushed.
+
+**Verify results**
+- **App:** `npm ci`, check, lint, format check, 931 tests, and the screenshots run (129 files, no page errors) all pass.
+- **Hub:** `dotnet format`, the `-warnaserror` build and 466 tests pass.
+- **Rest:** the contract lint and `box/check.sh` pass, and `npm run e2e` passed all 58 tests in all three browsers.
+
+**What was done**
+- **`@eslint/js` 10:** its new rules reported five problems, all fixed in the code with no rule switched off. Two rethrown errors now carry their original error as the `cause` (`JournalPage.svelte`, `e2e/run.mjs`). Three initial values that were never read are gone (`e2e/run.mjs`, two in `e2e/uninvited.spec.ts`).
+- **`prettier-plugin-svelte` 4:** after the bump, `npm run format` rewrote 27 `.svelte` files. That reformatting is a commit of its own. It only moves whitespace that Svelte 5 removes anyway, and the tests and screenshots show nothing rendered differently.
+- **TypeScript 7 held back:** I ran `npm ci` in a scratch copy with TypeScript 7. It fails because `svelte-check` 4.7.9 only accepts TypeScript 5 or 6, and `typescript-eslint` 8.74 only accepts versions below 6.1.0. The newest `svelte-check` (4.8.1) already accepts 7; the newest `typescript-eslint` (8.76) still doesn't, so that is what to watch. `.github/dependabot.yml` now ignores `typescript` 7 and later in `/app`, with the reason beside it.
+- **Version 6 is not ignored:** I chose to ignore only 7 and up rather than every major, because TypeScript 6 is inside both packages' ranges and nothing refuses it. Dependabot may therefore propose TypeScript 6, which you would review like any other pull request.
+- **Dependabot groups:** `eslint-stack` and `prettier-stack` now include majors, like `vite-stack`. `globals` 17 (#47) will come back inside `eslint-stack`.
+- **New screenshots** (each at both sizes):
+  - the wizard's stick step while the box is being asked, and after no answer;
+  - the radio page with messages the hub is still holding;
+  - the end of the refused list: a refused operation's row with its own "Try again", and every row naming the hub.
+
+  The full run is committed. 23 older screenshots also changed, because P5-28 to P5-30 hadn't re-run them. One visible difference: the style guide now prints `#fff` where it printed `#ffffff`, because of the build tool's update, not this task.
+- **Unused strings:** `journal.incident.state.open`, `register.unknownLabel` and `portal.setupMode` are removed from both language files; nothing in the repository used any of them.
+- **Manual list:** two new unticked lines. One is an iPad note sent as Safari locks, switches app or closes the tab (P5-29). The other is the hub's restart under Docker with held radio messages (P5-30).
+- **Ledgers:** 4.48 is marked ended, the Dependabot line in `FOLLOWUPS.md` is ticked, and the README status says the fifth round has run.
+
+**Worth a look:** Docker kills the hub 10 s after asking it to stop, because the box's compose file sets no longer grace period. The hub's last try to write held radio messages can itself wait 10 s, so with a busy store at shutdown, that try and its log line could be cut off. It's in the report's follow-ups, with a manual line to measure it. The other follow-up is a moderate `npm audit` advisory (`semver` under `workbox-build`), which was already on `main` before these bumps.
+
+The report is at `tasks/phase-5/reports/P5-31.md`.
+
+## stderr
