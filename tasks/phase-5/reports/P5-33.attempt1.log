@@ -1,0 +1,30 @@
+﻿# P5-33 attempt 1 - exit 0 - 54 min - model claude-opus-5-5 - session 5c17119c-c125-42da-9b06-38ff37aaae50 - turns 151 - cost USD 7.160884199999999 - models used: claude-opus-5-5
+
+P5-33 is finished and committed as `0eb8d26` on `task/P5-33-the-image-holds-its-pins-and-its-size`. All four verify steps pass, the tree is clean, and nothing of mine is still running. The image now keeps its pinned packages and its root filesystem is 2504 MiB, down from 3256 MiB and under the 2900 MiB goal. The report is `tasks/phase-5/reports/P5-33.md`.
+
+One thing to know before anyone flashes a real box: the box will probably refuse to start the hub on every boot. This was already broken before this task, so I only wrote it up as a follow-up and didn't fix it. `box-hub-image` checks the loaded image's id against the config hash in `image.env`. Docker 29 uses a different image store on a fresh install (containerd), and there the id is a different hash. On this workstation's Docker 29.5.2, the archive loads with id `sha256:3a9cÔÇª` while its config hash is `sha256:4af1ÔÇª`. If the box behaves the same, the check deletes the image it just loaded. The new manual check for the first boot would show it.
+
+**Pins:**
+- `box/provision.sh` now holds Docker's three packages, both kernel packages and the versioned kernels behind them (`apt-mark hold`). It also checks Docker's versions against the pins, which it only logged before.
+- The build log shows the holds working: pi-gen's own upgrade step printed `The following packages have been kept back: docker-ce docker-ce-cli`, 0 upgraded. Docker 29.10.2 is still out, so this is the same situation that broke the release run.
+- `box/verify-image.sh` checks the holds as well as the versions.
+- `box-apt` on a box refuses any option that would override a hold. Before running a command it does a dry run and refuses if a held package would change, naming it. I tested this against a real apt in a Debian trixie container.
+
+**Size:**
+- **What grew since P4-19's 2.6ÔÇô2.7 GiB:** the release build stores the hub image uncompressed, which adds about 200 MiB of root; local builds never did. The 130 MiB cosign binary from P5-11 adds about 156 MiB. Together that roughly accounts for the release run's 3096 MiB.
+- **What I removed:** the hub image is now stored gzip-compressed, which `docker load` reads directly (272 MB down to 96 MB). The image also no longer carries apt's package lists and caches, documentation (copyright files kept), manual pages or translations. A small dpkg config file stops later installs from bringing those back.
+- **Size before and after:** with the release's uncompressed archive and the old handling, the root was 3256 MiB. That is 160 MiB more than the release run's 3096, which I can't explain without the release run's log. After the changes it is 2504 MiB, with pi-gen counting 1913 MiB of files against 2545 before. The compression and the caches alone would reach about 2712 MiB.
+- The report lists the 15 largest directories before and after, and `verify-image.sh` now prints them for every image.
+
+**Verify:**
+- `box/check.sh`: 837 checks pass, 0 fail, 32 of them new.
+- The arm64 hub archive built.
+- `box/build.sh` finished in 18 minutes.
+- `verify-image.sh` on that image: all 196 checks passed.
+- I removed `box/build/` and the kept build container afterwards.
+
+**Docs:** `box/build.md` (pins table says "held", new root size), `docs/release.md` (a failed rehearsal is retried as `v0.0.0-test.2`), a new line in `docs/manual-acceptance.md`, and `docs/open-questions.md` 4.51 marked ended.
+
+**Manual check pending:** on a Pi 5's first boot, how long loading the compressed hub image takes, and the output of `apt-mark showhold`. Because of the image-id problem, I don't expect the "loaded and verified" line to appear yet.
+
+## stderr
