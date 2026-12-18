@@ -41,3 +41,4 @@
 - 2026-12-18 17:40 npm ci in app, contract, the root (before P5-29): node_modules was not at the lockfile
 - 2026-12-18 18:22 P5-29 OK (merged task/P5-29-the-last-write-and-the-heartbeat (claude-opus-5-5), 42 min)
 - 2026-12-18 18:22 PUSH FAILED (P5-29 OK): [90m6:22PM[0m [31mERR[0m [1m[git] fatal: Invalid revision range 438dade8749fd1067846f4768b515a71b5d98a54..c0162faac682b292994894896240fbce96bc15e0[0m / [90m6:22PM[0m [31mERR[0m [36merror=[0m[31m[1m"stderr is not empty"[0m[0m / [90m6:22PM[0m [32mINF[0m [1m0 commits scanned.[0m - main is kept locally; every later outcome tries again
+- 2026-12-18 18:49 P5-30 OK (merged task/P5-30-nothing-the-radio-heard-is-dropped (claude-opus-5-5), 27 min)

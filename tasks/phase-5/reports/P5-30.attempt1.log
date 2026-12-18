@@ -1,0 +1,42 @@
+﻿# P5-30 attempt 1 - exit 0 - 27 min - model claude-opus-5-5 - session 8519696f-caa9-4b24-8af1-d2a29544a460 - turns 132 - cost USD 6.288257999999998 - models used: claude-opus-5-5
+
+P5-30 is done and committed as `eca64d3` on `task/P5-30-nothing-the-radio-heard-is-dropped`. It is not merged or pushed, the tree is clean, and nothing of mine is left running. Every verify command passed.
+
+**What changed**
+- **Inbox** (`hub/BCentral.Hub.Core/Radio/Inbox.cs`): a radio message is no longer dropped when the store refuses to write it:
+  - It is held in memory in the order heard, with its receive time and the operation that was open then.
+  - Held messages are written first, before anything newer.
+  - While anything is held, the hub tries again every 10 s on its own clock, with or without a new message. The 10 s comes from the same constant as the store's wait.
+  - When the service stops it tries once more. Anything still held is logged in one line with the count and every text.
+- **Written once:** writing a radio message and announcing it are now two separate steps. If the announcement is refused after the write, the message is not held and not written again.
+- **Contract:** `RadioState` has a new required field, `heldMessages`. The radio page shows one warning line, in Danish and English with both plural forms, while it is above 0.
+- **Shutdown notice** (`BoxStatusWatcher.NoticeShutdown`): the mark and the notes are now written in one transaction. If the store refuses it, neither is written and the next poll writes both.
+- **Tests:** five new hub tests in `RadioHeldTests.cs`, one in `BoxTests.cs`, and one app test in `screens.test.ts`. None uses a sleep to stand in for an order.
+
+**Verify**
+
+| Check | Result |
+| --- | --- |
+| Hub: `dotnet format`, `dotnet build -warnaserror` | clean |
+| Hub: `dotnet test` | 466 passed |
+| The six new tests, 20 runs in a 2-CPU Linux container | 20 of 20 passed |
+| All radio, store-busy and box tests, 3 runs in the same container | 3 of 3 passed |
+| App: `check`, `lint`, `format:check` | clean |
+| App: `npm run test` | 931 passed |
+| `npm --prefix contract run lint` | valid |
+| `npm run e2e` | 58 passed |
+
+**Decisions you may want to look at**
+- **Pulling from the radio while the store refuses:** the inbox keeps taking messages off the radio and holds them, rather than leaving them on the radio. The radio's queue is small, and held messages show up in the page's count.
+- **Busy vs. other errors:** a busy store stops the pass so the order is kept. Any other error holds only that one message, so a message the store will never take doesn't keep the rest out of the journal.
+
+The report says what each kind of stop does to a held message. A stop of the service tries once more, then logs what's left. A restart behaves the same, and the messages are then gone. A kill loses them silently; only the lines logged when each was held remain. The report also covers what a file beside the store would cost.
+
+**Follow-ups in the report**
+- While the store refuses writes, the radio-state event that carries the count is refused too. An open page only sees the warning at its next refresh.
+- There is no cap on how many messages can be held.
+- A message refused for a reason other than "busy" is retried every 10 s for as long as the hub runs.
+
+**Open question for you:** should held messages survive a restart or a kill? That needs the file beside the store described in the report.
+
+## stderr
