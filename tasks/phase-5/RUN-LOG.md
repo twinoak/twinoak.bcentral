@@ -38,3 +38,4 @@
 - 2026-12-10 10:39 P5-28 OK (merged task/P5-28-leftovers-of-the-third-round (claude-opus-5-5), 27 min)
 - 2026-12-10 10:39 run finished: ok 29, failed 0 [], skipped 0 []
 - 2026-12-18 17:39 run started: phase 5, 33 task file(s), retries 1, keep going, push after every outcome
+- 2026-12-18 17:40 npm ci in app, contract, the root (before P5-29): node_modules was not at the lockfile
