@@ -37,3 +37,4 @@
 - 2026-12-10 10:12 P5-27 OK (merged task/P5-27-more-than-one-open-operation (default model), 32 min)
 - 2026-12-10 10:39 P5-28 OK (merged task/P5-28-leftovers-of-the-third-round (claude-opus-5-5), 27 min)
 - 2026-12-10 10:39 run finished: ok 29, failed 0 [], skipped 0 []
+- 2026-12-18 17:39 run started: phase 5, 33 task file(s), retries 1, keep going, push after every outcome
