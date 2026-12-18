@@ -1,0 +1,30 @@
+﻿# P5-29 attempt 1 - exit 0 - 42 min - model claude-opus-5-5 - session bbdd7082-7183-4e3a-921d-381ee31daf8f - turns 212 - cost USD 11.083880600000002 - models used: claude-opus-5-5
+
+P5-29 is committed on `task/P5-29-the-last-write-and-the-heartbeat` as `1d09b7c`, with the report at `tasks/phase-5/reports/P5-29.md`. Every verify command passed, the last full `npm run e2e` ran 58 tests in all three browser engines, and nothing is left running or uncommitted.
+
+**The last write before a page goes.** When the page is hidden or left (`visibilitychange` to hidden, or `pagehide`), the app now sends what is waiting at once, with `keepalive`, instead of after 300 ms.
+- My first version read the push from the device's database after each write. In WebKit that read hadn't finished by the next frame, so the note was lost.
+- Now the store hands each write's objects to the sync client in the write's own turn, so the push is ready immediately.
+- A push over the 64 KiB `keepalive` limit is sent without it.
+
+**Did the push leave, per engine:**
+
+| Engine | Page navigated away | Page closed |
+| --- | --- | --- |
+| Chromium | arrived after 45 ms | arrived after 31 ms |
+| WebKit | arrived after 235 ms | did not arrive in any run |
+| Firefox | arrived after 110 ms | arrived after 47 ms |
+
+When Playwright closes a WebKit page, the page's own hide handlers never run, so the WebKit close result is recorded in the test but not asserted. Whether a real iPad sends the note when Safari closes the tab or the iPad is locked is listed as a manual check in the report.
+
+**The heartbeat.** The hub now sends one heartbeat when the stream opens and then one every 15 s, even while events keep coming. Both contract texts say so. The board now shows the hub's clock 3 ms into walkthrough step 1c, against 15 073 ms in P5-28's run. A new hub test sends an event every second and still gets its heartbeat at 15 s; it takes 15 s of real time.
+
+**"Open for ÔÇª" in the top bar** now counts from the operation's latest reopening, using the same function as P5-27's warning line.
+
+**The board in a second tab.** The cause: the two tabs share one database, but each has its own sync client. If the journal tab stores the close first, the board tab sees it as already known and never re-reads. The fix: each tab now tells the browser's other tabs over a `BroadcastChannel` when it stores something. A unit test reproduces the cause, and a new e2e step (one browser with a journal tab and a board tab, the operation closed from a second browser) clears the line after 939 ms.
+
+Two things to know:
+- One flag for `docs/decisions.md`: a store change event now carries the objects of a local write.
+- The handover page's own "open for" line still counts from creation. The task only named the top bar, so it's a follow-up in the report.
+
+## stderr
