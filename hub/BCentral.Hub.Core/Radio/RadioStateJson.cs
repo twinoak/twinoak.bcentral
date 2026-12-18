@@ -9,7 +9,8 @@ namespace BCentral.Hub.Core.Radio;
 // same object goes out on GET /radio/state and as the `radio` event.
 public static class RadioStateJson
 {
-    public static JsonObject State(RadioState state, RadioOptions options, ContactsLoaded? contacts, QueueSnapshot queue, ActiveSend? active)
+    // `heldMessages`: what the radio heard and the store has not yet taken (P5-30, Inbox).
+    public static JsonObject State(RadioState state, RadioOptions options, ContactsLoaded? contacts, QueueSnapshot queue, ActiveSend? active, int heldMessages)
     {
         return new JsonObject
         {
@@ -23,6 +24,7 @@ public static class RadioStateJson
             ["companionClock"] = state.CompanionClock?.ToJson(),
             ["contacts"] = contacts is null ? null : new JsonObject { ["known"] = contacts.Known, ["registered"] = contacts.Registered, ["max"] = contacts.Max },
             ["queue"] = Queue(queue, active, options),
+            ["heldMessages"] = heldMessages,
             ["at"] = Timestamps.Wire(state.At),
         };
     }

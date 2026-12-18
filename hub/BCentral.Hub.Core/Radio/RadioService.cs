@@ -59,6 +59,7 @@ public sealed class RadioService : BackgroundService
         Queue.Changed += PublishState;
         Outbox.Changed += PublishState;
         Contacts.Changed += PublishState;
+        Inbox.Changed += PublishState;
     }
 
     public RadioJournal Journal { get; }
@@ -92,7 +93,14 @@ public sealed class RadioService : BackgroundService
             Queue.Start();
             while (!stoppingToken.IsCancellationRequested)
             {
-                await work.WaitAsync(stoppingToken);
+                // Woken by work, or by the tick while the inbox holds messages the store refused
+                // (P5-30): their next try is due every Inbox.RetryInterval on the service's clock,
+                // with or without a new message.
+                if (!await work.WaitAsync(options.Tick, stoppingToken))
+                {
+                    RetryHeldWhenDue(stoppingToken);
+                    continue;
+                }
                 bool sync;
                 bool drain;
                 bool reread;
@@ -124,6 +132,7 @@ public sealed class RadioService : BackgroundService
                 {
                     logger.LogError(error, "radio background work failed (contact sync {Sync}, reread {Reread}, drain {Drain}); the service goes on", sync, reread, drain);
                 }
+                RetryHeldWhenDue(stoppingToken);
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -133,6 +142,32 @@ public sealed class RadioService : BackgroundService
         finally
         {
             await Queue.StopAsync();
+            // What the radio heard and the store refused gets one more try; what is still held is
+            // logged with its text (P5-30).
+            try
+            {
+                Inbox.StopAndReport();
+            }
+            catch (Exception error)
+            {
+                logger.LogError(error, "the inbox's last try at the stop failed");
+            }
+        }
+    }
+
+    private void RetryHeldWhenDue(CancellationToken stoppingToken)
+    {
+        if (!Inbox.RetryDue(Journal.Now))
+        {
+            return;
+        }
+        try
+        {
+            Inbox.RetryHeld();
+        }
+        catch (Exception error) when (!stoppingToken.IsCancellationRequested)
+        {
+            logger.LogError(error, "retrying the inbox's held messages failed; the service goes on");
         }
     }
 
@@ -258,7 +293,7 @@ public sealed class RadioService : BackgroundService
 
     public JsonObject State()
     {
-        return RadioStateJson.State(supervisor.State, options, Contacts.Loaded, Queue.Snapshot, Outbox.Active);
+        return RadioStateJson.State(supervisor.State, options, Contacts.Loaded, Queue.Snapshot, Outbox.Active, Inbox.Held);
     }
 
     public JsonObject QueueState()

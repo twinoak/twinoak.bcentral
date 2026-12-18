@@ -98,6 +98,8 @@ export interface RadioState {
   companionClock: CompanionClock | null;
   contacts: ContactsLoaded | null;
   queue: QueueState;
+  // Messages the radio heard that the hub holds because the store refused their write (P5-30).
+  heldMessages: number;
   at: string;
 }
 

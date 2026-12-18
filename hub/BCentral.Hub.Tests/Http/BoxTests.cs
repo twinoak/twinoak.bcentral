@@ -648,6 +648,75 @@ public sealed class BoxTests
         Assert.Single(box.Store.AllEntries(box.HomeAssociationId), e => Fields.String(e, "type") == EntryTypes.Note);
     }
 
+    // P5-30 (P5-26's second follow-up): the shutdown notice's mark and its notes are one write. The
+    // store refuses the notice's writes — told apart from the watcher's other writes by
+    // NoticeShutdown on the stack of the turn (a Debug build, as the tests run, inlines nothing):
+    // neither the mark nor a note is there, and a later poll writes both. Then the store takes the
+    // notice's first write and refuses what follows it (the notes' events): with the mark written
+    // first on its own, as before, that left the mark without the notes for good.
+    [Fact]
+    public async Task The_shutdown_notice_writes_its_mark_and_its_notes_together_or_neither()
+    {
+        using var box = new HubFixture(HubOptions.RoleBox, name: "gvf");
+        var admin = box.NewClient();
+        await admin.EnrollWithAdminPassword();
+        var incidents = new[] { Ulids.New(), Ulids.New() };
+        await admin.Push(Fixtures.Envelope(admin.DeviceId!, incidents.Select(id => (JsonObject)new JsonObject
+        {
+            ["id"] = id,
+            ["name"] = "Strømsvigt",
+            ["createdAt"] = "2026-12-05T10:00:00Z",
+            ["clockTrust"] = ClockTrusts.Manual,
+            ["createdOnDevice"] = admin.DeviceId,
+            ["updatedAt"] = "2026-12-05T10:00:00Z",
+            ["createdBy"] = "Thomas",
+        }), [], []));
+        const string Mark = "box.shutdownNoticedAt";
+        const string At = "2026-12-05T21:00:00Z";
+        int Notes() => box.Store.AllEntries(box.HomeAssociationId).Count(e => Fields.String(e, "type") == EntryTypes.Note);
+
+        // 1: every write of the notice refused.
+        var phase = 1;
+        var refused = 0;
+        var noticeTurns = 0;
+        box.Store.Writers.Watch = _ =>
+        {
+            if (!new System.Diagnostics.StackTrace().GetFrames().Any(frame => frame.GetMethod()?.Name == "NoticeShutdown"))
+            {
+                return;
+            }
+            if (Volatile.Read(ref phase) == 1 || Interlocked.Increment(ref noticeTurns) > 1)
+            {
+                Interlocked.Increment(ref refused);
+                throw new Core.Store.StoreBusyException("the notice's write refused by the test");
+            }
+        };
+        try
+        {
+            var status = Fields.ParseObject(File.ReadAllText(AgentGolden));
+            status["power"]!["shutdown"] = new JsonObject { ["at"] = At, ["percent"] = 9, ["reason"] = "battery at 9 %, below 10 %: clean power-off" };
+            var files = box.Services.GetRequiredService<BoxFiles>();
+            files.WriteJson(files.Status, status);
+
+            await Wait.Until(() => Volatile.Read(ref refused) >= 2, "two polls' notices refused");
+            Assert.Null(box.Store.GetMeta(Mark));
+            Assert.Equal(0, Notes());
+            Assert.Contains(box.Logs.Lines, line => line.Contains("box status not written", StringComparison.Ordinal));
+
+            // 2: the notice's first write taken, everything after it refused.
+            Volatile.Write(ref phase, 2);
+            await Wait.Until(() => box.Store.GetMeta(Mark) == At && Notes() == 2, "the mark and both notes");
+            await Wait.Until(() => box.Logs.Lines.Any(line => line.Contains("the shutdown note's `entry` event was not published", StringComparison.Ordinal)), "the line about the refused event");
+        }
+        finally
+        {
+            box.Store.Writers.Watch = null;
+        }
+        var notes = box.Store.AllEntries(box.HomeAssociationId).Where(e => Fields.String(e, "type") == EntryTypes.Note).ToList();
+        Assert.Equal(incidents.Order(StringComparer.Ordinal), notes.Select(note => Fields.RequireString(note, "incidentId")).Order(StringComparer.Ordinal));
+        Assert.All(notes, note => Assert.Equal("The box's battery is at 9 %: the box agent is powering the box off cleanly.", Fields.String(note, "text")));
+    }
+
     // P4-15: the hub's own clockTrust is what the agent's time block says chrony has — ntp for an
     // NTP server or the GNSS reference clock, unknown for the RTC's orphan source, for no block,
     // and for a block the agent stopped refreshing.

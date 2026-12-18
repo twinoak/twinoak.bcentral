@@ -212,6 +212,7 @@ export function radioState(connection: RadioState["state"], at: string): RadioSt
       batches: [],
       errors: {},
     },
+    heldMessages: 0,
     at,
   };
 }

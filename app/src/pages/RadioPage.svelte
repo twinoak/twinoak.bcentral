@@ -40,6 +40,7 @@
   const elapsed = $derived(hubRadio.elapsedMs(nowMs));
   const reason = $derived(radioState === "disconnected" ? (radio?.reason ?? null) : null);
   const clockDrift = $derived(radio?.clockDriftSeconds ?? null);
+  const heldMessages = $derived(availability === "ok" ? (radio?.heldMessages ?? 0) : 0);
   const driftTooLarge = $derived(clockDrift !== null && Math.abs(clockDrift) > CLOCK_DRIFT_LIMIT_S);
   const connected = $derived(radioState === "connected" || radioState === "blind");
   const labels = $derived(new Map(register.map((entry) => [entry.id, entry.label])));
@@ -124,6 +125,13 @@
       </p>
     {/if}
 
+    <!-- What the radio heard and the hub's store has not yet taken (P5-30): held by the hub and
+         tried again; one line while there is any. -->
+    {#if heldMessages > 0}
+      <p class="msg msg-warn" role="alert" data-radio-held>
+        <Icon name="warning" />{t("radio.heldMessages", { n: heldMessages })}
+      </p>
+    {/if}
     {#if elapsed !== null && connected}
       <p class="msg">{t("radio.heard", { elapsed: formatElapsed(elapsed) })}</p>
     {/if}

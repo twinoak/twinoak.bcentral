@@ -1362,6 +1362,7 @@ async function mockBoxHub(page, origin, state) {
             batches: [],
             errors: {},
           },
+          heldMessages: 0,
           at: "2026-10-28T19:44:00Z",
         });
       }
