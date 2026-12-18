@@ -163,10 +163,10 @@
 
 <section class="card" aria-labelledby="points-heading" data-points>
   <h2 id="points-heading" class="card-title" title={t("journal.points.help")}>
-    <span class="title-text"
-      >{t("journal.points.title")}
-      <span class="count">({t("journal.points.openCount", { n: open.length })})</span></span
-    >
+    <span class="title-text">
+      {t("journal.points.title")}
+      <span class="count">({t("journal.points.openCount", { n: open.length })})</span>
+    </span>
     <span class="card-actions">
       {#if filter !== null}
         <button
@@ -274,16 +274,16 @@
               onclick={() => jump(view)}
             >
               <span class="row-body text">{view.title}</span>
-              <span class="row-time" title={formatDateTime(view.closedAt ?? view.point.timestamp)}
-                >{formatShortTime(view.closedAt ?? view.point.timestamp)}</span
-              >
-              <span class="row-meta"
-                >{t("journal.points.closedAt", {
+              <span class="row-time" title={formatDateTime(view.closedAt ?? view.point.timestamp)}>
+                {formatShortTime(view.closedAt ?? view.point.timestamp)}
+              </span>
+              <span class="row-meta">
+                {t("journal.points.closedAt", {
                   time: formatShortTime(view.closedAt ?? view.point.timestamp),
                   operator: view.closedBy ?? view.point.operator,
                   reason: view.reason ?? "",
-                })}</span
-              >
+                })}
+              </span>
             </button>
             {#if assignedTo(view).length > 0}
               <PointAssignments

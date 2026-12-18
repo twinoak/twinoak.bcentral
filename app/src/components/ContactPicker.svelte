@@ -42,8 +42,10 @@
       class="btn btn-quiet btn-icon"
       aria-label={t("register.picker.close")}
       title={t("register.picker.close")}
-      onclick={onclose}><Icon name="close" /></button
+      onclick={onclose}
     >
+      <Icon name="close" />
+    </button>
   </h3>
 
   {#if error}

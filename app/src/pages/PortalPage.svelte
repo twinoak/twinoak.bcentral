@@ -144,9 +144,9 @@
       <span>{t("portal.title")}</span>
       {#if stepNumber !== null}
         <!-- A step outside the five (the takeover) has no number (P5-25). -->
-        <span class="count" data-wizard-step-of
-          >{t("box.wizard.stepOf", { n: stepNumber, total: WIZARD_STEPS.length })}</span
-        >
+        <span class="count" data-wizard-step-of>
+          {t("box.wizard.stepOf", { n: stepNumber, total: WIZARD_STEPS.length })}
+        </span>
       {/if}
     </h2>
 
@@ -264,13 +264,13 @@
               disabled={!wizard.canLogin()}
               aria-describedby="setup-password-help"
             />
-            <span class="field-help" id="setup-password-help"
-              >{t(
+            <span class="field-help" id="setup-password-help">
+              {t(
                 presenceOpen === true
                   ? "box.wizard.welcome.setupPasswordHelp"
                   : "box.wizard.welcome.setupPasswordLocked",
-              )}</span
-            >
+              )}
+            </span>
           </div>
         {/if}
         {#if errorText !== null}
@@ -408,8 +408,7 @@
                 bind:value={backupKeyText}
                 disabled={takeoverPhase === "sending"}
                 aria-describedby="takeover-key-help"
-                data-takeover-key
-              ></textarea>
+                data-takeover-key></textarea>
               <span class="field-help" id="takeover-key-help">{t("box.takeover.keyHelp")}</span>
             </div>
           {/if}
@@ -488,15 +487,15 @@
             />
             <span class="row-meta host">.box.{wizard.domain()}</span>
           </div>
-          <span class="field-help"
-            >{t("box.wizard.association.boxNameHelp", { url: wizard.boxUrl() })}</span
-          >
+          <span class="field-help">
+            {t("box.wizard.association.boxNameHelp", { url: wizard.boxUrl() })}
+          </span>
           {#if faultText("boxName") !== null}
             <span class="field-error"><Icon name="warning" />{faultText("boxName")}</span>
           {:else if drafts.boxName !== ""}
-            <span class="msg" data-box-name-provisional
-              >{t("box.wizard.association.provisional")}</span
-            >
+            <span class="msg" data-box-name-provisional>
+              {t("box.wizard.association.provisional")}
+            </span>
           {/if}
         </div>
         {@render actions()}
@@ -611,8 +610,9 @@
               aria-invalid={faultText("uplinkPassphrase") !== null}
             />
             {#if faultText("uplinkPassphrase") !== null}
-              <span class="field-error"><Icon name="warning" />{faultText("uplinkPassphrase")}</span
-              >
+              <span class="field-error">
+                <Icon name="warning" />{faultText("uplinkPassphrase")}
+              </span>
             {/if}
           </div>
         {:else if drafts.uplinkKind === "lte"}
@@ -676,9 +676,9 @@
           >
             {t(showSecrets ? "box.wizard.hideSecrets" : "box.wizard.showSecrets")}
           </button>
-          <button type="button" class="btn" onclick={printCards}
-            ><Icon name="print" />{t("box.wizard.printCards")}</button
-          >
+          <button type="button" class="btn" onclick={printCards}>
+            <Icon name="print" />{t("box.wizard.printCards")}
+          </button>
         </div>
         <p class="msg msg-warn"><Icon name="warning" />{t("box.wizard.shownOnce")}</p>
 
@@ -736,9 +736,9 @@
         <h3>{t("box.wizard.certificate.title")}</h3>
         <p class="msg">{t("box.wizard.certificate.intro")}</p>
         <div class="field" role="radiogroup" aria-labelledby="cert-provider-label">
-          <span class="field-label" id="cert-provider-label"
-            >{t("box.wizard.certificate.provider")}</span
-          >
+          <span class="field-label" id="cert-provider-label">
+            {t("box.wizard.certificate.provider")}
+          </span>
           <div class="options">
             {#each CERT_PROVIDERS as provider (provider)}
               <label class="check">
@@ -794,12 +794,12 @@
         <ApplyProgress phase={applyPhase} result={wizard.applyResult()} error={errorText} />
         {#if applyPhase === "failed"}
           <div class="form-actions actions">
-            <button type="button" class="btn" onclick={() => wizard.back()}
-              >{t("box.wizard.back")}</button
-            >
-            <button type="button" class="btn btn-primary" onclick={() => void wizard.apply()}
-              >{t("box.wizard.applyAgain")}</button
-            >
+            <button type="button" class="btn" onclick={() => wizard.back()}>
+              {t("box.wizard.back")}
+            </button>
+            <button type="button" class="btn btn-primary" onclick={() => void wizard.apply()}>
+              {t("box.wizard.applyAgain")}
+            </button>
           </div>
         {/if}
         {#if pairing.code !== "" && (applyPhase === "pairing" || step === "done")}
@@ -889,8 +889,10 @@
                     type="button"
                     class="btn"
                     onclick={() => void copyRecord("name", record.name)}
-                    data-record-copy="name">{t("box.wizard.done.record.copy")}</button
+                    data-record-copy="name"
                   >
+                    {t("box.wizard.done.record.copy")}
+                  </button>
                 </div>
               </div>
               <div class="field field-mono">
@@ -911,8 +913,10 @@
                     type="button"
                     class="btn"
                     onclick={() => void copyRecord("value", record.value)}
-                    data-record-copy="value">{t("box.wizard.done.record.copy")}</button
+                    data-record-copy="value"
                   >
+                    {t("box.wizard.done.record.copy")}
+                  </button>
                 </div>
               </div>
               {#if copied !== null}
@@ -944,9 +948,9 @@
             <li>{t("box.wizard.done.firstDevice.vouch")}</li>
           </ol>
           <div class="form-actions actions">
-            <button type="button" class="btn" onclick={printCards}
-              ><Icon name="print" />{t("box.wizard.printCards")}</button
-            >
+            <button type="button" class="btn" onclick={printCards}>
+              <Icon name="print" />{t("box.wizard.printCards")}
+            </button>
           </div>
         {/if}
       </div>
@@ -963,9 +967,9 @@
   <div class="form-actions actions">
     <button type="button" class="btn" onclick={() => wizard.back()}>{t("box.wizard.back")}</button>
     {#if withPrint}
-      <button type="button" class="btn" onclick={printCards}
-        ><Icon name="print" />{t("box.wizard.printCards")}</button
-      >
+      <button type="button" class="btn" onclick={printCards}>
+        <Icon name="print" />{t("box.wizard.printCards")}
+      </button>
     {/if}
     <span class="toolbar-end"></span>
     <button type="submit" class="btn btn-primary" disabled={!wizard.canProceed()} data-wizard-next>

@@ -165,12 +165,12 @@
   <div class="columns">
     <!-- The recipients: a checklist table grouped by street. -->
     <div class="field recipients">
-      <span class="field-label" id="batch-recipients-label"
-        >{t("queue.compose.recipients", {
+      <span class="field-label" id="batch-recipients-label">
+        {t("queue.compose.recipients", {
           chosen: chosenIds.length,
           total: recipients.length,
-        })}</span
-      >
+        })}
+      </span>
       {#if recipients.length === 0}
         <p class="msg msg-warn"><Icon name="warning" />{t("send.recipient.noRadio")}</p>
       {:else}
@@ -186,9 +186,9 @@
           <table class="table">
             <thead>
               <tr>
-                <th class="pick" scope="col"
-                  ><span class="visually-hidden">{t("queue.compose.pickColumn")}</span></th
-                >
+                <th class="pick" scope="col">
+                  <span class="visually-hidden">{t("queue.compose.pickColumn")}</span>
+                </th>
                 <th scope="col">{t("register.field.label")}</th>
                 <th scope="col">{t("register.field.person")}</th>
               </tr>
@@ -219,10 +219,9 @@
                         onchange={(event) => toggle(entry.id, event.currentTarget.checked)}
                       />
                     </td>
-                    <td
-                      ><label class="pick-label" for="batch-pick-{entry.id}">{entry.label}</label
-                      ></td
-                    >
+                    <td>
+                      <label class="pick-label" for="batch-pick-{entry.id}">{entry.label}</label>
+                    </td>
                     <td>{entry.person ?? ""}</td>
                   </tr>
                 {/each}
@@ -258,15 +257,14 @@
           bind:value={body}
           disabled={disabledReason !== null}
           aria-invalid={preview.tooLong}
-          aria-describedby="batch-meta"
-        ></textarea>
+          aria-describedby="batch-meta"></textarea>
       </div>
       <div class="meta field-help" id="batch-meta">
-        <span
-          >{preview.prefix === ""
+        <span>
+          {preview.prefix === ""
             ? t("send.textHelp")
-            : t("send.textHelpPrefix", { prefix: preview.prefix })}</span
-        >
+            : t("send.textHelpPrefix", { prefix: preview.prefix })}
+        </span>
         <span class="counter" class:field-error={preview.tooLong} role="status">
           {t("send.bytes", { n: preview.bytes, max: MAX_MESSAGE_BYTES })}
         </span>

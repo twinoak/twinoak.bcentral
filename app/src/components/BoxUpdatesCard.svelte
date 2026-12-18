@@ -204,9 +204,9 @@
       )}
       {#if percent !== null}<span class="row-meta">· {percent} %</span>{/if}
       {#if update.message !== null && update.message !== undefined}
-        <span class="row-meta" data-update-reason={update.reasonCode ?? ""}
-          >· {updateReasonText(update.reasonCode, update.message)}</span
-        >
+        <span class="row-meta" data-update-reason={update.reasonCode ?? ""}>
+          · {updateReasonText(update.reasonCode, update.message)}
+        </span>
       {/if}
     </p>
     {#if percent !== null}
@@ -230,9 +230,9 @@
         },
       )}
       {#if list.last.message !== null && list.last.message !== undefined}
-        <span class="row-meta" data-update-last-reason={list.last.reasonCode ?? ""}
-          >· {updateReasonText(list.last.reasonCode, list.last.message)}</span
-        >
+        <span class="row-meta" data-update-last-reason={list.last.reasonCode ?? ""}>
+          · {updateReasonText(list.last.reasonCode, list.last.message)}
+        </span>
       {/if}
     </p>
   {/if}
@@ -277,13 +277,13 @@
                 <td class="num">{sizeText(release)}</td>
                 <td>
                   {#if release.state === "installed"}
-                    <span class="chip chip-ok"
-                      ><Icon name="check" />{t("box.updates.release.installed")}</span
-                    >
+                    <span class="chip chip-ok">
+                      <Icon name="check" />{t("box.updates.release.installed")}
+                    </span>
                   {:else if release.state === "cannot_install"}
-                    <span class="chip chip-danger"
-                      ><Icon name="close" />{t("box.updates.release.cannot_install")}</span
-                    >
+                    <span class="chip chip-danger">
+                      <Icon name="close" />{t("box.updates.release.cannot_install")}
+                    </span>
                     <span class="row-meta" data-release-reason>{reasonText(release)}</span>
                   {:else}
                     {t(`box.updates.release.${release.state}`)}
@@ -343,9 +343,9 @@
             bind:value={typed}
             placeholder={OPEN_OPERATION_PHRASE}
           />
-          <span class="field-help"
-            >{t("box.updates.confirm.phraseHelp", { phrase: OPEN_OPERATION_PHRASE })}</span
-          >
+          <span class="field-help">
+            {t("box.updates.confirm.phraseHelp", { phrase: OPEN_OPERATION_PHRASE })}
+          </span>
         </div>
       {/if}
       <div class="form-actions">

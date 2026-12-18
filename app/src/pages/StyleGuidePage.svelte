@@ -139,8 +139,10 @@
               <span
                 class="pair-sample"
                 style:color="var({pair.fg})"
-                style:background="var({pair.bg})">Aa 0123</span
+                style:background="var({pair.bg})"
               >
+                Aa 0123
+              </span>
             </td>
             <td class="num">{ratio(pair.fg, pair.bg)}</td>
             <td class="num">{pair.kind === "text" ? TEXT_MIN : CHROME_MIN}</td>
@@ -298,13 +300,13 @@
   <div class="samples">
     <span class="chip"><span class="chip-dot"></span>{t("journal.status.sent")}</span>
     <span class="chip chip-ok"><span class="chip-dot"></span>{t("journal.status.delivered")}</span>
-    <span class="chip chip-warn"
-      ><span class="chip-dot chip-dot-outline"></span>{t("journal.strip.waiting")}</span
-    >
+    <span class="chip chip-warn">
+      <span class="chip-dot chip-dot-outline"></span>{t("journal.strip.waiting")}
+    </span>
     <span class="chip chip-warn"><span class="chip-dot"></span>{t("journal.status.pending")}</span>
-    <span class="chip chip-danger"
-      ><span class="chip-dot"></span>{t("journal.status.given_up")}</span
-    >
+    <span class="chip chip-danger">
+      <span class="chip-dot"></span>{t("journal.status.given_up")}
+    </span>
     <span class="chip chip-drill"><Icon name="drill" />{t("drill.onAir")}</span>
     <span class="chip chip-accent"><span class="chip-dot"></span>{t("nav.journal")}</span>
   </div>
@@ -314,9 +316,9 @@
     <span class="chip chip-warn"><Icon name="clock" />{t("settings.clockTrust.unknown")}</span>
     <span class="chip chip-danger"><Icon name="warning" />{t("radio.status.blind")}</span>
     <button type="button" class="chip"><Icon name="radio" />{t("topbar.radio")}</button>
-    <button type="button" class="chip chip-warn"
-      ><Icon name="storage" />{t("settings.storage")}</button
-    >
+    <button type="button" class="chip chip-warn">
+      <Icon name="storage" />{t("settings.storage")}
+    </button>
     <button type="button" class="chip chip-warn"><Icon name="update" />{t("update.reload")}</button>
     <span class="chip">{t("handover.undelivered.title")}</span>
   </div>
@@ -375,15 +377,19 @@
       class="tab"
       role="tab"
       aria-selected={activeTab === 0}
-      onclick={() => (activeTab = 0)}>{t("journal.add.title")}</button
+      onclick={() => (activeTab = 0)}
     >
+      {t("journal.add.title")}
+    </button>
     <button
       type="button"
       class="tab"
       role="tab"
       aria-selected={activeTab === 1}
-      onclick={() => (activeTab = 1)}>{t("journal.compose.title")}</button
+      onclick={() => (activeTab = 1)}
     >
+      {t("journal.compose.title")}
+    </button>
   </div>
   <p>{activeTab === 0 ? t("journal.add.kind.note") : t("send.textHelp")}</p>
 </section>
@@ -407,33 +413,33 @@
           <td>08:04</td>
           <td>{t("register.field.person")} A</td>
           <td>{t("register.field.street")} 1</td>
-          <td
-            ><span class="chip chip-ok"
-              ><span class="chip-dot"></span>{t("journal.status.delivered")}</span
-            ></td
-          >
+          <td>
+            <span class="chip chip-ok">
+              <span class="chip-dot"></span>{t("journal.status.delivered")}
+            </span>
+          </td>
           <td class="num">3 min</td>
         </tr>
         <tr aria-selected="true">
           <td>08:12</td>
           <td>{t("register.field.person")} B</td>
           <td>{t("register.field.street")} 12</td>
-          <td
-            ><span class="chip chip-warn"
-              ><span class="chip-dot"></span>{t("journal.status.pending")}</span
-            ></td
-          >
+          <td>
+            <span class="chip chip-warn">
+              <span class="chip-dot"></span>{t("journal.status.pending")}
+            </span>
+          </td>
           <td class="num">11 min</td>
         </tr>
         <tr>
           <td>08:30</td>
           <td>{t("register.field.person")} C</td>
           <td>{t("register.field.street")} 4</td>
-          <td
-            ><span class="chip chip-danger"
-              ><span class="chip-dot"></span>{t("journal.status.given_up")}</span
-            ></td
-          >
+          <td>
+            <span class="chip chip-danger">
+              <span class="chip-dot"></span>{t("journal.status.given_up")}
+            </span>
+          </td>
           <td class="num">1 h 5 min</td>
         </tr>
       </tbody>
@@ -457,15 +463,17 @@
     </li>
     <li aria-current="true">
       <div class="row-line" role="button" tabindex="0" aria-expanded="false">
-        <span class="row-time"
-          >08:12:40<span
+        <span class="row-time">
+          08:12:40<span
             class="row-point"
             data-state="open"
             role="img"
             title={t("journal.point.glyph.open", { title: t("handover.quiet.title") })}
-            aria-label={t("journal.point.glyph.open", { title: t("handover.quiet.title") })}>◆</span
-          ></span
-        >
+            aria-label={t("journal.point.glyph.open", { title: t("handover.quiet.title") })}
+          >
+            ◆
+          </span>
+        </span>
         <span class="row-who">{t("register.field.person")} B</span>
         <span class="row-body">{t("handover.intro")}</span>
       </div>

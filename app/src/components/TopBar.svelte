@@ -77,8 +77,10 @@
         class="chip-remove"
         aria-label={t("journal.filter.clear")}
         title={t("journal.filter.clear")}
-        onclick={clearPointFilter}><Icon name="close" /></button
+        onclick={clearPointFilter}
       >
+        <Icon name="close" />
+      </button>
     </span>
   {/if}
 
@@ -138,8 +140,10 @@
         class="btn btn-quiet btn-icon"
         aria-label={t("shortcuts.open")}
         title={t("shortcuts.open")}
-        onclick={openHelp}>?</button
+        onclick={openHelp}
       >
+        ?
+      </button>
     </div>
   </div>
 </header>

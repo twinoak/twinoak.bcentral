@@ -144,13 +144,13 @@
     <a class="btn" href={hashFor("box")}>{t("box.status.backToBox")}</a>
     <h2 class="heading">{t("box.status.title")}</h2>
     {#if status !== null}
-      <span class="chip" role="status" data-status-at
-        >{t("box.status.updatedAt", { time: formatAt(status.at) })}</span
-      >
+      <span class="chip" role="status" data-status-at>
+        {t("box.status.updatedAt", { time: formatAt(status.at) })}
+      </span>
     {:else}
-      <span class="chip chip-warn" role="status" data-status-at="none"
-        >{t("box.status.noStatus")}</span
-      >
+      <span class="chip chip-warn" role="status" data-status-at="none">
+        {t("box.status.noStatus")}
+      </span>
     {/if}
     <span class="toolbar-end"></span>
     <button type="button" class="btn" disabled={status === null} onclick={download}>
@@ -279,15 +279,15 @@
               {#if internetHub === null}
                 <span class="field-help">{t("box.status.testInternetNoHub")}</span>
               {:else if probeResult === true}
-                <span class="msg msg-ok" role="status"
-                  ><Icon name="check" />{t("box.status.testInternetOk", { hub: internetHub })}</span
-                >
+                <span class="msg msg-ok" role="status">
+                  <Icon name="check" />{t("box.status.testInternetOk", { hub: internetHub })}
+                </span>
               {:else if probeResult === false}
-                <span class="msg msg-danger" role="status"
-                  ><Icon name="warning" />{t("box.status.testInternetFailed", {
+                <span class="msg msg-danger" role="status">
+                  <Icon name="warning" />{t("box.status.testInternetFailed", {
                     hub: internetHub,
-                  })}</span
-                >
+                  })}
+                </span>
               {/if}
             </div>
           {/if}

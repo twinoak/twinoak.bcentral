@@ -30,9 +30,9 @@
     <ul>
       {#each history as item (item.entry.id)}
         <li data-entry-id={item.entry.id}>
-          <span class="row-time" title={formatDateTime(item.entry.timestamp)}
-            >{formatTime(item.entry.timestamp)}</span
-          >
+          <span class="row-time" title={formatDateTime(item.entry.timestamp)}>
+            {formatTime(item.entry.timestamp)}
+          </span>
           <span>{historyDetail(item.entry)}</span>
           <span class="row-meta">{item.entry.operator}</span>
         </li>
@@ -52,10 +52,10 @@
           title={recordedBy(version)}
         >
           <span class="row-time">{formatTime(version.timestamp)}</span>
-          <span
-            >{index === 0 ? t("journal.correction.original") : t("journal.type.correction")}: {version.text ??
-              ""}</span
-          >
+          <span>
+            {index === 0 ? t("journal.correction.original") : t("journal.type.correction")}: {version.text ??
+              ""}
+          </span>
           <span class="row-meta">{version.operator}</span>
         </li>
       {/each}

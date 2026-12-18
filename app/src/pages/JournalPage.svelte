@@ -379,8 +379,10 @@
               id="tab-record"
               aria-selected={tab === "record"}
               aria-controls="panel-record"
-              onclick={() => (tab = "record")}>{t("journal.add.title")}</button
+              onclick={() => (tab = "record")}
             >
+              {t("journal.add.title")}
+            </button>
             <button
               type="button"
               class="tab"
@@ -388,8 +390,10 @@
               id="tab-meshcore"
               aria-selected={tab === "meshcore"}
               aria-controls="panel-meshcore"
-              onclick={() => (tab = "meshcore")}>{t("journal.compose.title")}</button
+              onclick={() => (tab = "meshcore")}
             >
+              {t("journal.compose.title")}
+            </button>
           </div>
           <div
             id="panel-record"
