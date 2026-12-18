@@ -121,8 +121,14 @@
     return () => clearInterval(timer);
   });
 
+  // Since when it has been open (P5-29): its latest reopening, else its creation — the time the
+  // open operations carry (store/incidents.ts openSinceOf, P5-27's warning line), so a reopened
+  // operation counts from the reopening, not from the day it was made.
   function openFor(incident: Incident): string {
-    return formatElapsed(Math.max(60_000, nowMs - Date.parse(incident.createdAt)));
+    const since =
+      openOperations.find((each) => each.incident.id === incident.id)?.openSince ??
+      incident.createdAt;
+    return formatElapsed(Math.max(60_000, nowMs - Date.parse(since)));
   }
 
   function toggle() {

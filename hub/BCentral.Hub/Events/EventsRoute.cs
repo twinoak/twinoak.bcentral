@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -11,7 +12,8 @@ namespace BCentral.Hub.Events;
 
 // GET /events: text/event-stream with the session cookie. Resume with Last-Event-ID (header or the
 // lastEventId query) replays from the ring; an id older than the ring holds gets `reset` first; a
-// heartbeat every 15 s carries the hub's current sequence as its id.
+// heartbeat when the stream opens and then every 15 s, whatever else is written, carries the hub's
+// current sequence as its id.
 public static class EventsRoute
 {
     public static void Map(WebApplication app)
@@ -56,11 +58,33 @@ public static class EventsRoute
             {
                 lastWritten = await Replay(context, store, associationId, lastEventId.Value);
             }
+            // P5-29: one heartbeat when the stream opens (after the replay), then one every 15 s
+            // whatever else is written — a busy stream keeps its beat, and the board has the hub's
+            // time at once. The interval is measured on the machine's monotonic clock, not on the
+            // TimeProvider: a test that moves the hub's time must not move the beat.
+            lastWritten = await Drain(context, subscription, lastWritten);
+            await Heartbeat(context, store, clock, lastWritten);
+            var sinceBeat = Stopwatch.StartNew();
             using var aborted = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, subscription.Closed);
             while (!aborted.IsCancellationRequested)
             {
+                var untilBeat = Limits.Heartbeat - sinceBeat.Elapsed;
+                if (untilBeat <= TimeSpan.Zero)
+                {
+                    // The heartbeat: the stream's own check that the session still stands. What
+                    // waits on the bus goes first, so the beat's id is never behind an event the
+                    // stream has not written yet.
+                    if (!sessions.StillValid(session, clock.GetUtcNow()))
+                    {
+                        break;
+                    }
+                    lastWritten = await Drain(context, subscription, lastWritten);
+                    await Heartbeat(context, store, clock, lastWritten);
+                    sinceBeat.Restart();
+                    continue;
+                }
                 using var tick = CancellationTokenSource.CreateLinkedTokenSource(aborted.Token);
-                tick.CancelAfter(Limits.Heartbeat);
+                tick.CancelAfter(untilBeat);
                 var open = false;
                 try
                 {
@@ -68,27 +92,14 @@ public static class EventsRoute
                 }
                 catch (OperationCanceledException) when (!aborted.IsCancellationRequested)
                 {
-                    // The heartbeat: the stream's own check that the session still stands.
-                    if (!sessions.StillValid(session, clock.GetUtcNow()))
-                    {
-                        break;
-                    }
-                    await Write(context, Math.Max(lastWritten, store.EventSeq()), EventNames.Heartbeat, Fields.Serialize(new JsonObject { ["at"] = Timestamps.Wire(clock.GetUtcNow()) }));
+                    // Time for the beat; the top of the loop writes it.
                     continue;
                 }
                 if (!open)
                 {
                     break;
                 }
-                while (subscription.Channel.Reader.TryRead(out var row))
-                {
-                    if (row.Seq <= lastWritten)
-                    {
-                        continue;
-                    }
-                    await Write(context, row.Seq, row.Event, row.Data);
-                    lastWritten = row.Seq;
-                }
+                lastWritten = await Drain(context, subscription, lastWritten);
             }
         }
         catch (OperationCanceledException)
@@ -99,6 +110,27 @@ public static class EventsRoute
         {
             bus.Unsubscribe(subscription);
         }
+    }
+
+    // What waits on the bus for this stream, written in order; returns the last sequence written.
+    private static async Task<long> Drain(HttpContext context, EventBus.Subscription subscription, long lastWritten)
+    {
+        while (subscription.Channel.Reader.TryRead(out var row))
+        {
+            if (row.Seq <= lastWritten)
+            {
+                continue;
+            }
+            await Write(context, row.Seq, row.Event, row.Data);
+            lastWritten = row.Seq;
+        }
+        return lastWritten;
+    }
+
+    // A heartbeat: the hub's time, and the hub's current sequence as its id.
+    private static async Task Heartbeat(HttpContext context, SqliteStore store, TimeProvider clock, long lastWritten)
+    {
+        await Write(context, Math.Max(lastWritten, store.EventSeq()), EventNames.Heartbeat, Fields.Serialize(new JsonObject { ["at"] = Timestamps.Wire(clock.GetUtcNow()) }));
     }
 
     // Everything after `after` from the ring, `reset` first when the ring no longer reaches back

@@ -1,6 +1,7 @@
 // The smoke spec (P5-23, docs/open-questions.md 4.36): the app started once in the engine the
 // iPads use. The whole suite runs on Chromium; this one story — a device let in with a code, a
-// note written, the note seen in a second browser, the board opened — runs in every project of
+// note written, the note seen in a second browser, the board opened, a note written just before
+// its page is left and one just before it is closed (P5-29) — runs in every project of
 // playwright.config.ts: Chromium, then Playwright's WebKit (Safari's engine) and Firefox,
 // against a real hub and under the header it serves, with every refusal recorded and failing
 // the step (support.ts, `watchPolicy`).
@@ -24,7 +25,9 @@ import {
   SHORT_OPERATION,
   SHORT_URL,
   addNote,
+  closeAtOnce,
   composeLogs,
+  everyFrameUntil,
   contextOptions,
   endPolicyWatch,
   enrolAdmin,
@@ -78,6 +81,9 @@ test.afterEach(async ({}, testInfo) => {
     ["first", first],
     ["second", second],
   ] as const) {
+    if (page.isClosed()) {
+      continue;
+    }
     const file = testInfo.outputPath(`${name}.png`);
     await page.screenshot({ path: file, fullPage: true });
     await testInfo.attach(`screen ${name}`, { path: file, contentType: "image/png" });
@@ -142,6 +148,90 @@ test("K3. a style set from script takes effect", async () => {
   await expect(first.locator(".compose-card")).toBeVisible();
 });
 
-test("K4. no page error on any screen", async () => {
+// P5-29 (docs/open-questions.md 4.45): a note written and its page gone at once, inside the 300 ms
+// after which a visible page pushes. The page sends what it holds as it goes (`pagehide`,
+// `visibilitychange` to hidden), with keepalive; the board in the second browser shows it.
+
+// Written, and the page stored the note: the form empties then. The next step acts in the next
+// frame.
+async function writeNote(note: string): Promise<void> {
+  await addNote(first, note);
+  await everyFrameUntil(
+    first,
+    () => document.querySelector<HTMLTextAreaElement>("#manual-text")?.value === "",
+  );
+}
+
+const onBoard = (note: string) => second.locator("[data-board-latest] > li", { hasText: note });
+
+// What the page said about the push it made as it went (`sync: page hidden: …`), over K4 and K5:
+// each engine hands such lines over in one of the two ways of going and not in the other
+// (Chromium drops the lines of a page that navigates away, Firefox those of a page that closes).
+const saidHidden: string[] = [];
+const HIDDEN_PUSH = /page hidden: pushing \d+ objects .* with keepalive/;
+
+// Left for another page: the engine runs the page's `pagehide` as on any navigation. Every engine
+// delivers the note.
+test("K4. a note written just before its page is left reaches the other browser", async () => {
+  const note = `Skrevet lige før siden blev forladt (${engine})`;
+  const said: string[] = [];
+  first.on("console", (message) => {
+    if (message.text().includes("sync: page hidden")) {
+      said.push(message.text());
+    }
+  });
+  await writeNote(note);
+  const started = Date.now();
+  // A new load of the app, the query making it a navigation and not a hash change: about:blank
+  // refuses the contexts' init script localStorage, and WebKit shows the JSON of /healthz with
+  // inline styles the policy refuses.
+  await first.goto("/?left#/journal");
+  const left = await onBoard(note)
+    .waitFor({ state: "visible", timeout: 20_000 })
+    .then(
+      () => true,
+      () => false,
+    );
+  saidHidden.push(...said);
+  timings.push(
+    `K4 (${engine}): the page was left; ${left ? `the note on the board after ${Date.now() - started} ms` : "the note did not reach the board within 20 s"}; the page said: ${said.join(" | ") || "nothing"}`,
+  );
+  expect(left).toBe(true);
+});
+
+// Closed — not killed — the way Playwright closes a page. Per engine, whether the push left. In
+// Chromium and Firefox the close runs the page's `pagehide` and the note arrives. Playwright's
+// WebKit closes the page without running it: the page says nothing, not even that it had nothing
+// ready, and the note did not arrive in any of P5-29's runs, while K4 shows the same WebKit page
+// sending as it goes. Safari closing a tab or an iPad being locked is a different path, so for
+// WebKit the outcome is recorded here, not asserted; a real iPad is a manual check (the P5-29
+// report).
+test("K5. a note written just before its page is closed: whether the push left, per engine", async () => {
+  // K4 left the page for the journal again; no navigation here — one while that page is still
+  // starting cuts its requests off, which WebKit reports as a page error.
+  await expectSyncLive(first);
+  await expect(first.locator(".compose-card")).toBeVisible();
+  const note = `Skrevet lige før låget gik i (${engine})`;
+  await writeNote(note);
+  const started = Date.now();
+  const said = await closeAtOnce(first);
+  const left = await onBoard(note)
+    .waitFor({ state: "visible", timeout: 10_000 })
+    .then(
+      () => true,
+      () => false,
+    );
+  saidHidden.push(...said);
+  timings.push(
+    `K5 (${engine}): the page was closed; ${left ? `the note on the board after ${Date.now() - started} ms` : "the note did not reach the board within 10 s"}; the page said: ${said.join(" | ") || "nothing"}`,
+  );
+  if (engine !== "webkit") {
+    expect(left).toBe(true);
+  }
+  // The note left by the push made as the page went, not by the 300 ms timer: the page said so.
+  expect(saidHidden).toContainEqual(expect.stringMatching(HIDDEN_PUSH));
+});
+
+test("K6. no page error on any screen", async () => {
   expect(pageErrors).toEqual([]);
 });

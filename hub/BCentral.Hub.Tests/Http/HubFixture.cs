@@ -639,19 +639,23 @@ public sealed class HubClient
     public static MediaTypeHeaderValue JsonMedia => new("application/json") { CharSet = "utf-8" };
 }
 
-// Reads one SSE stream message by message.
+// Reads one SSE stream message by message. Since P5-29 every stream opens with a heartbeat and
+// beats every 15 s whatever else it carries: a reader skips them unless it is opened with
+// `heartbeats: true` (EventsTests, which reads them where they come).
 public sealed class SseReader : IAsyncDisposable
 {
     private readonly HttpResponseMessage response;
     private readonly StreamReader reader;
+    private readonly bool heartbeats;
 
-    private SseReader(HttpResponseMessage response, StreamReader reader)
+    private SseReader(HttpResponseMessage response, StreamReader reader, bool heartbeats)
     {
         this.response = response;
         this.reader = reader;
+        this.heartbeats = heartbeats;
     }
 
-    public static async Task<SseReader> Open(HubClient client, string path = "/events", Action<HttpRequestMessage>? configure = null)
+    public static async Task<SseReader> Open(HubClient client, string path = "/events", Action<HttpRequestMessage>? configure = null, bool heartbeats = false)
     {
         var response = await client.Send(HttpMethod.Get, path, null, configure, HttpCompletionOption.ResponseHeadersRead);
         if (response.StatusCode != HttpStatusCode.OK)
@@ -659,7 +663,7 @@ public sealed class SseReader : IAsyncDisposable
             throw new InvalidOperationException($"events answered {(int)response.StatusCode}: {await response.Content.ReadAsStringAsync()}");
         }
         var stream = await response.Content.ReadAsStreamAsync();
-        return new SseReader(response, new StreamReader(stream, Encoding.UTF8));
+        return new SseReader(response, new StreamReader(stream, Encoding.UTF8), heartbeats);
     }
 
     public sealed record Message(long Id, string Event, JsonNode Data);
@@ -680,10 +684,13 @@ public sealed class SseReader : IAsyncDisposable
             }
             if (line.Length == 0)
             {
-                if (eventName is not null)
+                if (eventName is not null && (heartbeats || eventName != BCentral.Hub.Events.EventNames.Heartbeat))
                 {
                     return new Message(id ?? 0, eventName, JsonNode.Parse(data ?? "null")!);
                 }
+                id = null;
+                eventName = null;
+                data = null;
                 continue;
             }
             if (line.StartsWith("id: ", StringComparison.Ordinal))

@@ -668,6 +668,30 @@ export async function addNote(page: Page, text: string): Promise<void> {
   await page.locator("#manual-text").press("Control+Enter");
 }
 
+// Waits for `done` in the page, checked every frame (P5-29): a step that must act inside the
+// 300 ms after a write cannot wait on an expectation, whose polls are 100 ms and more apart.
+export async function everyFrameUntil(page: Page, done: () => boolean): Promise<void> {
+  await page.waitForFunction(done, undefined, { polling: "raf", timeout: 20_000 });
+}
+
+// Closes a page at once the way its user does — closed, not killed (P5-29): the page's own
+// `visibilitychange` and `pagehide` run, as when a tab is closed or a lid shut. Returns the sync
+// client's console lines about the push it made as it went ("sync: page hidden: …"), read once
+// the page is gone.
+export async function closeAtOnce(page: Page): Promise<string[]> {
+  const lines: string[] = [];
+  // On the context: a page that is closing may hand its last lines to the context only.
+  page.context().on("console", (message) => {
+    if (message.page() === page && message.text().includes("sync: page hidden")) {
+      lines.push(message.text());
+    }
+  });
+  // Without `runBeforeUnload` (the app has no beforeunload handler): with it, Playwright's
+  // WebKit never finished the close (P5-29).
+  await page.close();
+  return lines;
+}
+
 // One operation is open at a time (P4-14): the real one is closed before a drill is created,
 // and reopened once the drill is closed, so the later steps write into it again.
 export async function changeIncidentState(page: Page, reason: string): Promise<void> {

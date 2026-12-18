@@ -340,7 +340,9 @@ test("1c. the board, untouched since it loaded itself again, shows the incident,
   lap("incident");
   await expectRadio(d, "connected");
   lap("radio");
-  // The clock is the box's from the stream's first heartbeat (every 15 s).
+  // The clock is the box's from the stream's first heartbeat: one when the stream opens, then
+  // every 15 s whatever else it carries (P5-29; before, the first came 15 s after the last
+  // event, and this wait was 15.1 s in P5-28's run).
   await expect(d.locator('[data-board-clock="hub"]')).toBeVisible({ timeout: 30_000 });
   lap("clock");
   // Three radios nobody has heard from yet.
