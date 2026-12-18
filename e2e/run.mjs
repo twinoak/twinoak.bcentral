@@ -220,6 +220,7 @@ async function checkEngines() {
     } catch (error) {
       throw new Error(
         `${name} does not start; run \`npx playwright install ${names.join(" ")}\` (${error?.message ?? "unknown"})`,
+        { cause: error },
       );
     }
   }
@@ -248,7 +249,6 @@ async function main() {
   if (step("password hashes", written) !== 0) {
     return 1;
   }
-  let code = 1;
   try {
     if (step("docker compose up", docker(["up", "-d"])) !== 0) {
       return 1;
@@ -287,7 +287,7 @@ async function main() {
         },
       },
     );
-    code = step("playwright test", test);
+    const code = step("playwright test", test);
     if (code !== 0) {
       keepLogs();
     }

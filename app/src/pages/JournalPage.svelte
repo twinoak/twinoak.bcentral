@@ -267,7 +267,7 @@
     try {
       await hubRadio.giveUp(message.id, reason);
     } catch (failure) {
-      throw new Error(radioErrorText(failure));
+      throw new Error(radioErrorText(failure), { cause: failure });
     }
     await changed();
   }

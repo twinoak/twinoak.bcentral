@@ -174,7 +174,7 @@ test("U1. a browser on the box's URL without a code sees only the enrol card and
               : { "Content-Type": "application/json", "X-BCentral-Request": "1" },
           body: method === "get" ? undefined : "{}",
         });
-        let code: string | null = null;
+        let code: string | null;
         try {
           code = ((await response.json()) as { code?: string }).code ?? null;
         } catch {
@@ -285,7 +285,7 @@ test("U2. a device revoked from the portal loses its SSE within 5 s and its next
     const statuses: { status: number; code: string | null }[] = [];
     for (let i = 0; i < 2; i++) {
       const response = await fetch("/sync/summary", { credentials: "include" });
-      let code: string | null = null;
+      let code: string | null;
       try {
         code = ((await response.json()) as { code?: string }).code ?? null;
       } catch {
