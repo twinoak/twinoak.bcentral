@@ -169,8 +169,9 @@
         class="row-trust"
         data-trust={entry.clockTrust}
         title={t(`settings.clockTrust.${entry.clockTrust}`)}
-        >{t(`journal.trust.${entry.clockTrust}`)}</abbr
-      >{/if}
+      >
+        {t(`journal.trust.${entry.clockTrust}`)}
+      </abbr>{/if}
   </td>
 {/snippet}
 

@@ -44,9 +44,9 @@
         <li data-never={row.at === null ? "true" : undefined}>
           <span class="row-who">{row.entry.label}</span>
           {#if row.at === null}
-            <span class="row-strip chip chip-danger"
-              ><span class="glyph">!</span>{t("journal.heard.never")}</span
-            >
+            <span class="row-strip chip chip-danger">
+              <span class="glyph">!</span>{t("journal.heard.never")}
+            </span>
           {:else}
             <span class="row-strip row-time" title={formatDateTime(row.at)}>
               {t("journal.heard.ago", { elapsed: formatElapsed(nowMs - Date.parse(row.at)) })}

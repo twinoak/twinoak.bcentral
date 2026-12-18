@@ -32,10 +32,25 @@ updates:
     directory: /app
     schedule:
       interval: weekly
+    ignore:
+      # TypeScript 7 is held back (docs/open-questions.md 4.48; #48, 2026-12-10): `npm ci` refuses
+      # it, because svelte-check 4.7.9 asks for typescript ^5 || ^6 and typescript-eslint 8.74.0
+      # (@typescript-eslint/utils and the rest) for >=4.8.4 <6.1.0. svelte-check 4.8.1 already
+      # takes ^7.1. Take this out when typescript-eslint's peer range takes 7 (`npm view
+      # typescript-eslint peerDependencies`) and `npm ci` resolves in a copy with typescript ^7.
+      # Only 7 and later: 6 is inside both ranges.
+      - dependency-name: "typescript"
+        versions: [">= 7"]
     groups:
+      # eslint, its rule sets, plugins and configs move together, majors included: @eslint/js 10
+      # alone brought new recommended rules to fix in the code (#44, 2026-12-10).
       eslint-stack:
-        patterns: ["eslint", "eslint-*", "typescript-eslint", "@typescript-eslint/*", "svelte-eslint-parser"]
-        update-types: ["minor", "patch"]
+        patterns:
+          ["eslint", "@eslint/*", "typescript-eslint", "eslint-plugin-*", "eslint-config-*", "globals"]
+      # prettier and its plugins move together, majors included: prettier-plugin-svelte 4 alone
+      # reformatted 27 files (#46, 2026-12-10).
+      prettier-stack:
+        patterns: ["prettier", "prettier-plugin-*"]
       # vite, its plugins and vitest move together, majors included: a major of one alone does
       # not install (#31, 2026-12-09: vite 8 beside @sveltejs/vite-plugin-svelte 6).
       vite-stack:

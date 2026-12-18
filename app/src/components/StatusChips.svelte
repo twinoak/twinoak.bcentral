@@ -267,12 +267,12 @@
                         {:else}
                           <!-- Which hub refused it (P5-28), by the name its row in the list of
                                hubs carries; a row written before that says nothing. -->
-                          <span data-rejected-hub={rejection.hub}
-                            >{t("sync.rejected.refusedAtBy", {
+                          <span data-rejected-hub={rejection.hub}>
+                            {t("sync.rejected.refusedAtBy", {
                               hub: rejection.hub,
                               time: formatDateTime(rejection.refusedAt),
-                            })}</span
-                          >
+                            })}
+                          </span>
                         {/if}
                       </span>
                       {#if rejection.kind !== "device" && rejection.id !== ""}

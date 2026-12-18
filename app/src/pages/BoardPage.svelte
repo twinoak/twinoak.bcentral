@@ -379,8 +379,10 @@
     {formatShortTime(entry.timestamp)}{#if point !== undefined}<span
         class="row-point"
         data-state={point.state}
-        aria-hidden="true">{POINT_GLYPH[point.state]}</span
-      >{/if}
+        aria-hidden="true"
+      >
+        {POINT_GLYPH[point.state]}
+      </span>{/if}
   </span>
 {/snippet}
 
@@ -388,7 +390,8 @@
   <span class="row-who">
     <span class="row-dir" aria-hidden="true">{DIRECTION_GLYPH[direction]}</span><span
       class="visually-hidden"
-      >{t(`journal.type.message_${direction}`)}
+    >
+      {t(`journal.type.message_${direction}`)}
     </span>{name}
     {#if entry.transport !== undefined && entry.transport !== "mesh"}
       <span class="row-meta">· {t(`send.transport.${entry.transport}`)}</span>
@@ -445,9 +448,9 @@
         </span>
       {/if}
       {#if operator !== null}
-        <span class="chip" data-board-operator={operator}
-          >{t("board.operator", { name: operator })}</span
-        >
+        <span class="chip" data-board-operator={operator}>
+          {t("board.operator", { name: operator })}
+        </span>
       {/if}
       <span class="chip {chipClass(liveTint)}" data-board-live={freshness} data-tint={liveTint}>
         <span class="chip-dot" class:chip-dot-outline={freshness !== "live"}></span>{liveText()}
@@ -461,8 +464,10 @@
     <time
       class="board-clock"
       datetime={new Date(boxTime).toISOString()}
-      data-board-clock={clockFromHub ? "hub" : "local"}>{clockText}</time
+      data-board-clock={clockFromHub ? "hub" : "local"}
     >
+      {clockText}
+    </time>
     <button
       type="button"
       class="btn btn-quiet btn-compact board-fullscreen"
@@ -514,10 +519,10 @@
          through at the bottom. -->
     <section class="card board-col" aria-labelledby="board-points-heading" data-board-col="points">
       <h2 id="board-points-heading" class="card-title">
-        <span
-          >{t("handover.points.title")}
-          <span class="count">{points.filter((row) => !row.closed).length}</span></span
-        >
+        <span>
+          {t("handover.points.title")}
+          <span class="count">{points.filter((row) => !row.closed).length}</span>
+        </span>
       </h2>
       {#if points.length === 0}
         <p class="msg">{t("handover.points.empty")}</p>
@@ -550,8 +555,9 @@
                         data-assigned={entry.id}
                         data-quiet={quietIds.has(entry.id) ? "true" : undefined}
                       >
-                        {#if quietIds.get(entry.id) === true}<span class="glyph">!</span
-                          >{/if}{entry.label}
+                        {#if quietIds.get(entry.id) === true}<span class="glyph">
+                            !
+                          </span>{/if}{entry.label}
                       </span>
                     {/each}
                   </span>
@@ -571,9 +577,9 @@
       data-board-col="undelivered"
     >
       <h2 id="board-undelivered-heading" class="card-title">
-        <span
-          >{t("handover.undelivered.title")} <span class="count">{undelivered.length}</span></span
-        >
+        <span>
+          {t("handover.undelivered.title")} <span class="count">{undelivered.length}</span>
+        </span>
       </h2>
       {#if undelivered.length === 0}
         <p class="msg">{t("handover.undelivered.empty")}</p>
@@ -583,8 +589,9 @@
             {#each undelivered as item (item.id)}
               <li data-entry-id={item.id} data-kind={item.kind} data-state={item.state}>
                 <span class="row-who">
-                  <span class="row-dir" aria-hidden="true">{DIRECTION_GLYPH.out}</span
-                  >{item.kind === "batch"
+                  <span class="row-dir" aria-hidden="true">
+                    {DIRECTION_GLYPH.out}
+                  </span>{item.kind === "batch"
                     ? t("journal.batch.toAll", { n: item.progress?.total ?? 0 })
                     : (labels.get(item.counterpartyId ?? "") ?? "")}
                 </span>
@@ -602,9 +609,9 @@
                     {stateText(item)}
                   {/if}
                 </span>
-                <span class="row-body"
-                  >{item.kind === "batch" ? batchText(item.text, item.drill) : item.text}</span
-                >
+                <span class="row-body">
+                  {item.kind === "batch" ? batchText(item.text, item.drill) : item.text}
+                </span>
                 <span class="row-time" title={formatDateTime(item.entry.timestamp)}>
                   {age(item.entry.timestamp)}
                 </span>

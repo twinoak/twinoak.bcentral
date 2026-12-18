@@ -493,9 +493,9 @@
         <span class="count">{sync.activeHub()?.name ?? ""}</span>
       </h2>
       <div class="form-actions">
-        <a class="btn btn-primary" href={hashFor("boxStatus")}
-          ><Icon name="storage" />{t("box.status.title")}</a
-        >
+        <a class="btn btn-primary" href={hashFor("boxStatus")}>
+          <Icon name="storage" />{t("box.status.title")}
+        </a>
         <a
           class="btn"
           href={hashFor("cards")}
@@ -575,17 +575,17 @@
             aria-invalid={faultText(faults.association, "associationName") !== null}
           />
           {#if faultText(faults.association, "associationName") !== null}
-            <span class="field-error"
-              ><Icon name="warning" />{faultText(faults.association, "associationName")}</span
-            >
+            <span class="field-error">
+              <Icon name="warning" />{faultText(faults.association, "associationName")}
+            </span>
           {/if}
         </div>
         <div class="field">
           <label for="box-box-name">{t("box.wizard.association.boxName")}</label>
           <input id="box-box-name" type="text" readonly value={drafts.boxName} />
-          <span class="field-help"
-            >{t("box.card.boxNameFixed", { url: boxUrl(drafts.boxName, domain) })}</span
-          >
+          <span class="field-help">
+            {t("box.card.boxNameFixed", { url: boxUrl(drafts.boxName, domain) })}
+          </span>
         </div>
         {@render applyActions("association")}
       </form>
@@ -629,9 +629,9 @@
           </div>
           <span class="field-help">{t("box.card.passphraseHelp")}</span>
           {#if faultText(faults.wifi, "passphrase") !== null}
-            <span class="field-error"
-              ><Icon name="warning" />{faultText(faults.wifi, "passphrase")}</span
-            >
+            <span class="field-error">
+              <Icon name="warning" />{faultText(faults.wifi, "passphrase")}
+            </span>
           {/if}
         </div>
         {@render applyActions("wifi")}
@@ -690,9 +690,9 @@
               aria-invalid={faultText(faults.uplink, "uplinkSsid") !== null}
             />
             {#if faultText(faults.uplink, "uplinkSsid") !== null}
-              <span class="field-error"
-                ><Icon name="warning" />{faultText(faults.uplink, "uplinkSsid")}</span
-              >
+              <span class="field-error">
+                <Icon name="warning" />{faultText(faults.uplink, "uplinkSsid")}
+              </span>
             {/if}
           </div>
           <div class="field">
@@ -706,9 +706,9 @@
               aria-invalid={faultText(faults.uplink, "uplinkPassphrase") !== null}
             />
             {#if faultText(faults.uplink, "uplinkPassphrase") !== null}
-              <span class="field-error"
-                ><Icon name="warning" />{faultText(faults.uplink, "uplinkPassphrase")}</span
-              >
+              <span class="field-error">
+                <Icon name="warning" />{faultText(faults.uplink, "uplinkPassphrase")}
+              </span>
             {/if}
           </div>
         {:else if drafts.uplinkKind === "lte"}
@@ -722,9 +722,9 @@
               aria-invalid={faultText(faults.uplink, "apn") !== null}
             />
             {#if faultText(faults.uplink, "apn") !== null}
-              <span class="field-error"
-                ><Icon name="warning" />{faultText(faults.uplink, "apn")}</span
-              >
+              <span class="field-error">
+                <Icon name="warning" />{faultText(faults.uplink, "apn")}
+              </span>
             {/if}
           </div>
         {/if}
@@ -826,9 +826,9 @@
         {/if}
         <p class="msg">{t("box.card.certificateHelp")}</p>
         <div class="field" role="radiogroup" aria-labelledby="box-cert-provider-label">
-          <span class="field-label" id="box-cert-provider-label"
-            >{t("box.wizard.certificate.provider")}</span
-          >
+          <span class="field-label" id="box-cert-provider-label">
+            {t("box.wizard.certificate.provider")}
+          </span>
           <div class="options">
             {#each CERT_PROVIDERS as provider (provider)}
               <label class="check">
@@ -856,9 +856,9 @@
             />
             <span class="field-help">{t("box.card.tokenHelp")}</span>
             {#if faultText(faults.certificate, "certToken") !== null}
-              <span class="field-error"
-                ><Icon name="warning" />{faultText(faults.certificate, "certToken")}</span
-              >
+              <span class="field-error">
+                <Icon name="warning" />{faultText(faults.certificate, "certToken")}
+              </span>
             {/if}
           </div>
         {/if}
@@ -874,9 +874,9 @@
           />
           <span class="field-help">{t("box.wizard.certificate.emailHelp")}</span>
           {#if faultText(faults.certificate, "certEmail") !== null}
-            <span class="field-error"
-              ><Icon name="warning" />{faultText(faults.certificate, "certEmail")}</span
-            >
+            <span class="field-error">
+              <Icon name="warning" />{faultText(faults.certificate, "certEmail")}
+            </span>
           {/if}
         </div>
         {@render applyActions("certificate")}
@@ -904,9 +904,9 @@
           />
           <span class="field-help">{t("box.card.timezoneHelp")}</span>
           {#if faultText(faults.system, "timezone") !== null}
-            <span class="field-error"
-              ><Icon name="warning" />{faultText(faults.system, "timezone")}</span
-            >
+            <span class="field-error">
+              <Icon name="warning" />{faultText(faults.system, "timezone")}
+            </span>
           {/if}
         </div>
         <div class="field">
@@ -924,13 +924,12 @@
               rows="3"
               spellcheck="false"
               bind:value={drafts.sshKey}
-              aria-invalid={faultText(faults.system, "sshKey") !== null}
-            ></textarea>
+              aria-invalid={faultText(faults.system, "sshKey") !== null}></textarea>
             <span class="field-help">{t("box.card.sshKeyHelp")}</span>
             {#if faultText(faults.system, "sshKey") !== null}
-              <span class="field-error"
-                ><Icon name="warning" />{faultText(faults.system, "sshKey")}</span
-              >
+              <span class="field-error">
+                <Icon name="warning" />{faultText(faults.system, "sshKey")}
+              </span>
             {/if}
           </div>
         {/if}
@@ -967,9 +966,9 @@
             <span class="field-help">{t("box.card.displayQrHelp")}</span>
           </div>
           <div class="field" role="radiogroup" aria-labelledby="box-display-rotation-label">
-            <span class="field-label" id="box-display-rotation-label"
-              >{t("box.card.displayRotationLabel")}</span
-            >
+            <span class="field-label" id="box-display-rotation-label">
+              {t("box.card.displayRotationLabel")}
+            </span>
             <div class="options">
               {#each DISPLAY_ROTATIONS as rotation (rotation)}
                 <label class="check">
@@ -988,9 +987,9 @@
           </div>
           <!-- The language of the screens (P5-21): each named in its own language. -->
           <div class="field" role="radiogroup" aria-labelledby="box-display-language-label">
-            <span class="field-label" id="box-display-language-label"
-              >{t("box.card.displayLanguageLabel")}</span
-            >
+            <span class="field-label" id="box-display-language-label">
+              {t("box.card.displayLanguageLabel")}
+            </span>
             <div class="options">
               {#each DISPLAY_LANGUAGES as displayLanguage (displayLanguage)}
                 <label class="check">
@@ -1068,10 +1067,10 @@
     <!-- Peers -->
     <section class="card section" aria-labelledby="box-peers-heading" data-box-peers>
       <h2 id="box-peers-heading" class="card-title">
-        <span
-          >{t("box.peers.title")}
-          {#if peers !== null}<span class="count">{peers.length}</span>{/if}</span
-        >
+        <span>
+          {t("box.peers.title")}
+          {#if peers !== null}<span class="count">{peers.length}</span>{/if}
+        </span>
       </h2>
       <p class="msg">{t("box.peers.intro")}</p>
       {#if peersError !== null}
@@ -1131,9 +1130,9 @@
               aria-invalid={pairFaults.url !== null}
             />
             {#if pairFaults.url !== null}
-              <span class="field-error"
-                ><Icon name="warning" />{t(`box.invalid.${pairFaults.url}`)}</span
-              >
+              <span class="field-error">
+                <Icon name="warning" />{t(`box.invalid.${pairFaults.url}`)}
+              </span>
             {/if}
           </div>
           <div class="field field-mono">
@@ -1149,9 +1148,9 @@
             />
             <span class="field-help">{t("box.wizard.pairing.codeHelp")}</span>
             {#if pairFaults.code !== null}
-              <span class="field-error"
-                ><Icon name="warning" />{t(`box.invalid.${pairFaults.code}`)}</span
-              >
+              <span class="field-error">
+                <Icon name="warning" />{t(`box.invalid.${pairFaults.code}`)}
+              </span>
             {/if}
           </div>
         </div>
@@ -1184,9 +1183,9 @@
           <p class="msg msg-danger" role="alert"><Icon name="warning" />{pairError}</p>
         {/if}
         <div class="form-actions">
-          <button type="submit" class="btn btn-primary" disabled={!canPair}
-            >{t("box.peers.pair")}</button
-          >
+          <button type="submit" class="btn btn-primary" disabled={!canPair}>
+            {t("box.peers.pair")}
+          </button>
         </div>
       </form>
     </section>
@@ -1217,19 +1216,23 @@
             class="btn btn-danger"
             disabled={busy}
             onclick={reboot}
-            data-reboot-confirm>{t("box.reboot.confirm")}</button
+            data-reboot-confirm
           >
-          <button type="button" class="btn" onclick={() => (rebootAsked = false)}
-            >{t("journal.action.cancel")}</button
-          >
+            {t("box.reboot.confirm")}
+          </button>
+          <button type="button" class="btn" onclick={() => (rebootAsked = false)}>
+            {t("journal.action.cancel")}
+          </button>
         {:else}
           <button
             type="button"
             class="btn"
             disabled={busy}
             onclick={() => (rebootAsked = true)}
-            data-reboot>{t("box.reboot.action")}</button
+            data-reboot
           >
+            {t("box.reboot.action")}
+          </button>
         {/if}
       </div>
 

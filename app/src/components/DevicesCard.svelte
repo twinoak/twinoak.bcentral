@@ -119,10 +119,10 @@
 
 <section class="card devices" aria-labelledby="box-devices-heading" data-box-devices>
   <h2 id="box-devices-heading" class="card-title">
-    <span
-      >{t("box.devices.title")}
-      {#if devices !== null}<span class="count">{devices.length}</span>{/if}</span
-    >
+    <span>
+      {t("box.devices.title")}
+      {#if devices !== null}<span class="count">{devices.length}</span>{/if}
+    </span>
     <button type="button" class="btn btn-compact" disabled={busy} onclick={load}>
       <Icon name="retry" />{t("radio.contacts.refresh")}
     </button>
@@ -156,26 +156,26 @@
                   <span class="row-meta">· {t("box.devices.thisDevice")}</span>
                 {/if}
                 <!-- Below 1440 px the sessions sit under the name (P5-20). -->
-                <span class="row-meta under" data-sessions-under
-                  >{t("box.devices.sessionsUnder", {
+                <span class="row-meta under" data-sessions-under>
+                  {t("box.devices.sessionsUnder", {
                     n: device.sessions ?? t("box.status.none"),
-                  })}</span
-                >
+                  })}
+                </span>
               </td>
               <td>{t(`box.devices.role.${device.role}`)}</td>
               <td>{voucherText(device)}</td>
               <td>{hubName(device.enrolledOnHub)}</td>
               <td>{formatInstant(device.lastSeenAt)}</td>
-              <td class="num wide-only" data-sessions={device.sessions}
-                >{device.sessions ?? t("box.status.none")}</td
-              >
+              <td class="num wide-only" data-sessions={device.sessions}>
+                {device.sessions ?? t("box.status.none")}
+              </td>
               <td class="actions">
                 {#if device.revoked}
-                  <span class="chip chip-danger"
-                    ><Icon name="close" />{t("box.devices.revokedAt", {
+                  <span class="chip chip-danger">
+                    <Icon name="close" />{t("box.devices.revokedAt", {
                       time: formatInstant(device.revokedAt),
-                    })}</span
-                  >
+                    })}
+                  </span>
                 {:else if revoking === device.deviceId}
                   <span class="confirm">
                     <button
@@ -231,9 +231,9 @@
     </div>
   {:else}
     <div class="field field-mono">
-      <label for="new-password"
-        >{t("box.passwords.new", { role: t(`box.passwords.role.${changing}`) })}</label
-      >
+      <label for="new-password">
+        {t("box.passwords.new", { role: t(`box.passwords.role.${changing}`) })}
+      </label>
       <div class="field-line">
         <input
           id="new-password"
@@ -253,9 +253,9 @@
           </button>
         {/if}
       </div>
-      <span class="field-help"
-        >{t(changed ? "box.passwords.changedHelp" : "box.passwords.newHelp")}</span
-      >
+      <span class="field-help">
+        {t(changed ? "box.passwords.changedHelp" : "box.passwords.newHelp")}
+      </span>
     </div>
     <p class="msg msg-warn"><Icon name="warning" />{t("box.wizard.shownOnce")}</p>
     <div class="form-actions">

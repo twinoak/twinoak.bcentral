@@ -7,7 +7,9 @@ section of `tasks/phase-N/reports/<id>.md` (`phase-4` for a `P4-` id, `phase-5` 
 Phase 5a's pending checks joined on 2026-12-09 (P5-14), in the sections they belong to; the
 sections run in the order the maintainer meets them, and the lost box is the last. The fourth
 round's (P5-23 … P5-27: Safari on an iPad, `provision.sh` and the old-box watch on a real box, a
-copy without `apBssid`) joined on 2026-12-10 (P5-28). Nothing here has been run on hardware yet.
+copy without `apBssid`) joined on 2026-12-10 (P5-28); the fifth round's (P5-29: a note as the
+iPad's Safari goes; P5-30: the hub's stop under Docker) on 2026-12-18 (P5-31). Nothing here has
+been run on hardware yet.
 
 Never record a token, a pairing code, a password or a passphrase. The examples use the box name
 `test` and the domain `bcentral.dk`. "On the box" means over SSH (`ssh box@192.168.4.1`), which is
@@ -83,6 +85,10 @@ show these five, which need a real iPad, its Safari and a real box.
       then use the app across a day and across the move from the box to the internet hub
       (section 9). Record: whether Safari ever asked for the staff password again, and whether the
       internet hub's session survived.
+- [ ] [P5-29] Write a note in Safari and, within a second, lock the iPad; again and switch to
+      another app; again and close the tab. Playwright's WebKit runs no `pagehide` when it closes a
+      page, which Safari does, so the e2e cannot show these. Record: for each of the three, whether
+      the note reached the box (the laptop's journal shows it) before the iPad was opened again.
 
 ## 4. Pairing: the same association id on both hubs
 
@@ -256,6 +262,11 @@ The phone is paired with a second MeshCore radio. Use an operation that is **not
 - [ ] [P4-14] Assign the field radio to a point and send from the phone;
       `sudo docker logs bcentral-hub 2>&1 | grep message_in | tail -3`.
       Record: the `[points …]` part, seconds until the laptop's point filter shows the line.
+- [ ] [P5-30] With the radio connected, `time sudo docker restart bcentral-hub`, then
+      `sudo docker logs bcentral-hub 2>&1 | grep -E 'held|the radio heard' | tail -5`. The inbox's
+      last try at a stop can wait 10 s at the store's gate, and Docker's default grace before a
+      kill is 10 s; no test ran the hub under Docker's stop. Record: the seconds the restart took,
+      and any line about held messages.
 
 ## 8. Time under the sky
 

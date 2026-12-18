@@ -214,8 +214,10 @@
       class="btn btn-icon"
       href={hashFor("printRegister")}
       aria-label={t("register.print")}
-      title={t("register.print")}><Icon name="print" /></a
+      title={t("register.print")}
     >
+      <Icon name="print" />
+    </a>
     <button type="button" class="btn" onclick={() => start("batch")}>
       {t("register.addBatch")}
     </button>
@@ -302,9 +304,9 @@
                     >
                       <Icon name="radio" /><code>{entry.publicKey.slice(0, 12)}…</code>
                       {#if onRadio.has(entry.publicKey)}
-                        <span class="chip chip-ok" title={t("register.onRadioHelp")}
-                          >{t("register.onRadio")}</span
-                        >
+                        <span class="chip chip-ok" title={t("register.onRadioHelp")}>
+                          {t("register.onRadio")}
+                        </span>
                       {/if}
                     </span>
                   {/if}

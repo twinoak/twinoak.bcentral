@@ -103,8 +103,10 @@
           aria-label={t("journal.assign.release", { label: entry.label })}
           title={t("journal.assign.release", { label: entry.label })}
           disabled={busy}
-          onclick={() => release(entry)}><Icon name="close" /></button
+          onclick={() => release(entry)}
         >
+          <Icon name="close" />
+        </button>
       {/if}
     </span>
   {/each}

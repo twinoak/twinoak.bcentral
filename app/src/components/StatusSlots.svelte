@@ -41,8 +41,10 @@
         data-tint={slot.tint}
         title={text}
         aria-label={text}
-        role="img">{slot.n}/{slot.total}</span
+        role="img"
       >
+        {slot.n}/{slot.total}
+      </span>
     {/each}
     {#if counters.givenUp > 0}
       {@const text = t("journal.batch.counter.given_up", { n: counters.givenUp })}
@@ -53,8 +55,10 @@
           data-tint="danger"
           title={text}
           aria-label={text}
-          role="img"><SlotSymbol shape="cross" />{counters.givenUp}</span
+          role="img"
         >
+          <SlotSymbol shape="cross" />{counters.givenUp}
+        </span>
       </span>
     {/if}
   </span>
@@ -69,8 +73,10 @@
         data-tint={slot.tint}
         title={text}
         aria-label={text}
-        role="img"><SlotSymbol shape={slot.shape} /></span
+        role="img"
       >
+        <SlotSymbol shape={slot.shape} />
+      </span>
     {/each}
   </span>
 {/if}

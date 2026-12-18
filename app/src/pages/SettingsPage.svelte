@@ -259,9 +259,9 @@
         {:else}
           {activeHub.origin}
           {#if activeHub.role !== null}
-            <span class="row-meta"
-              >· {t(activeHub.role === "box" ? "sync.via.box" : "sync.via.internet")}</span
-            >
+            <span class="row-meta">
+              · {t(activeHub.role === "box" ? "sync.via.box" : "sync.via.internet")}
+            </span>
           {/if}
         {/if}
       </dd>
@@ -272,11 +272,9 @@
             <li>
               <code>{hub.origin}</code>
               {#if hub.role !== null}
-                <span class="row-meta"
-                  >· {t(`settings.hub.role.${hub.role}`)}{hub.name === null
-                    ? ""
-                    : ` ${hub.name}`}</span
-                >
+                <span class="row-meta">
+                  · {t(`settings.hub.role.${hub.role}`)}{hub.name === null ? "" : ` ${hub.name}`}
+                </span>
               {/if}
             </li>
           {/each}
@@ -288,12 +286,12 @@
           <span class="msg">{t("settings.hub.notEnrolled")}</span>
         {:else}
           <code>{settings.deviceId}</code>
-          <span class="field-help"
-            >{t("settings.hub.enrolledAs", {
+          <span class="field-help">
+            {t("settings.hub.enrolledAs", {
               name: settings.deviceName,
               origin: settings.enrolledOn ?? "",
-            })}</span
-          >
+            })}
+          </span>
         {/if}
       </dd>
       <!-- The enrolled devices (P5-01), read-only, as the hub lists them at /sync/devices. -->
@@ -327,8 +325,7 @@
         rows="2"
         placeholder="https://"
         bind:value={additionalHubs}
-        aria-invalid={hubUrlError !== null}
-      ></textarea>
+        aria-invalid={hubUrlError !== null}></textarea>
       <span class="field-help">{t("settings.hub.additionalHelp")}</span>
       {#if hubUrlError}
         <span class="field-error"><Icon name="warning" />{hubUrlError}</span>
@@ -353,8 +350,9 @@
       <h2 id="settings-box-heading" class="card-title">{t("box.title")}</h2>
       <p class="msg">{t(isAdmin() ? "settings.box.help" : "settings.box.helpStaff")}</p>
       <div class="form-actions">
-        <a class="btn" href={hashFor("boxStatus")}><Icon name="storage" />{t("box.status.title")}</a
-        >
+        <a class="btn" href={hashFor("boxStatus")}>
+          <Icon name="storage" />{t("box.status.title")}
+        </a>
         {#if isAdmin()}
           <a class="btn btn-primary" href={hashFor("box")}>{t("settings.box.open")}</a>
         {/if}
@@ -450,9 +448,9 @@
         {:else if persistence.persisted()}
           <span class="msg msg-ok"><Icon name="check" />{t("settings.storage.persisted")}</span>
         {:else}
-          <span class="msg msg-warn"
-            ><Icon name="warning" />{t("settings.storage.notPersisted")}</span
-          >
+          <span class="msg msg-warn">
+            <Icon name="warning" />{t("settings.storage.notPersisted")}
+          </span>
         {/if}
         <span class="field-help">
           {#if usage === null}

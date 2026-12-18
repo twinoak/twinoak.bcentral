@@ -326,6 +326,13 @@ describe("the other screens (P2-04)", () => {
       // P5-25: the wizard's last step with the manual provider's TXT record, the Hubs table.
       "wizard-done-record",
       "box-peers",
+      // P5-31: the stick read while the box is asked and after no answer (P5-28), the radio
+      // page's line for held messages (P5-30), the refused list with its hub and its retries.
+      "wizard-stick-reading",
+      "wizard-stick-no-answer",
+      "radio-held",
+      "sync-rejected",
+      "sync-rejected-end",
     ];
     const script = readFileSync(join(srcDir, "..", "scripts", "screenshots.mjs"), "utf8");
     const screens = join(srcDir, "..", "..", "docs", "screens");

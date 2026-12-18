@@ -200,16 +200,18 @@
   {#if replying !== null}
     <p class="msg replying" role="status" data-replying-to={replying.id}>
       <Icon name="reply" />
-      <span class="replying-text"
-        >{t("send.replyingTo", { text: replySnippet(replying.text ?? "") })}</span
-      >
+      <span class="replying-text">
+        {t("send.replyingTo", { text: replySnippet(replying.text ?? "") })}
+      </span>
       <button
         type="button"
         class="btn btn-quiet btn-icon drop"
         aria-label={t("send.dropReply")}
         title={t("send.dropReply")}
-        onclick={dropReply}><Icon name="close" /></button
+        onclick={dropReply}
       >
+        <Icon name="close" />
+      </button>
     </p>
   {/if}
 
@@ -254,8 +256,7 @@
         bind:value={body}
         disabled={disabledReason !== null}
         aria-invalid={preview.tooLong}
-        aria-describedby="send-meta"
-      ></textarea>
+        aria-describedby="send-meta"></textarea>
     </div>
 
     <button type="submit" class="btn btn-primary" disabled={!canSend}>
@@ -266,11 +267,11 @@
   <!-- The meta line: how the text goes out (as typed, or with the drill prefix), the byte
        counter, the key. -->
   <div class="meta field-help" id="send-meta">
-    <span
-      >{preview.prefix === ""
+    <span>
+      {preview.prefix === ""
         ? t("send.textHelp")
-        : t("send.textHelpPrefix", { prefix: preview.prefix })}</span
-    >
+        : t("send.textHelpPrefix", { prefix: preview.prefix })}
+    </span>
     <span class="counter" class:field-error={preview.tooLong} role="status">
       {t("send.bytes", { n: preview.bytes, max: MAX_MESSAGE_BYTES })}
     </span>

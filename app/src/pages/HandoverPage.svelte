@@ -523,9 +523,9 @@
      (components/Timeline.svelte). -->
 {#snippet timeCell(entry: JournalEntry)}
   <span class="row-time" title={formatDateTime(entry.timestamp)}>
-    {formatShortTime(entry.timestamp)}<span class="row-meta age" title={t("handover.column.age")}
-      >{age(entry.timestamp)}</span
-    >
+    {formatShortTime(entry.timestamp)}<span class="row-meta age" title={t("handover.column.age")}>
+      {age(entry.timestamp)}
+    </span>
   </span>
 {/snippet}
 
@@ -533,7 +533,8 @@
   <span class="row-who">
     <span class="row-dir" aria-hidden="true">{DIRECTION_GLYPH[direction]}</span><span
       class="visually-hidden"
-      >{t(`journal.type.message_${direction}`)}
+    >
+      {t(`journal.type.message_${direction}`)}
     </span>{label(entry)}
     {#if entry.transport !== undefined && entry.transport !== "mesh"}
       <span class="row-meta">· {t(`send.transport.${entry.transport}`)}</span>
@@ -588,9 +589,9 @@
         <span class="value">
           {incidentName(current)}
           {#if incidentState === "closed"}
-            <span class="chip"
-              ><span class="chip-dot"></span>{t("journal.incident.state.closed")}</span
-            >
+            <span class="chip">
+              <span class="chip-dot"></span>{t("journal.incident.state.closed")}
+            </span>
           {/if}
         </span>
         <span class="field-help">
@@ -691,18 +692,18 @@
         data-compose={composeOpen}
       >
         <h2 id="handover-compose-heading" class="card-title">
-          <span
-            >{composeOpen === "meshcore"
-              ? t("journal.compose.title")
-              : t("journal.add.title")}</span
-          >
+          <span>
+            {composeOpen === "meshcore" ? t("journal.compose.title") : t("journal.add.title")}
+          </span>
           <button
             type="button"
             class="btn btn-quiet btn-icon"
             aria-label={t("handover.compose.close")}
             title={t("handover.compose.close")}
-            onclick={closeCompose}><Icon name="close" /></button
+            onclick={closeCompose}
           >
+            <Icon name="close" />
+          </button>
         </h2>
         {#key current.id}
           {#if composeOpen === "meshcore"}
@@ -758,8 +759,10 @@
                     <span class="row-time" title={formatDateTime(view.openedAt)}>
                       {formatShortTime(view.openedAt)}<span
                         class="row-meta age"
-                        title={t("handover.column.age")}>{age(view.openedAt)}</span
+                        title={t("handover.column.age")}
                       >
+                        {age(view.openedAt)}
+                      </span>
                     </span>
                     <span class="row-body">{view.title}</span>
                     <span class="row-meta">{originText(view)}</span>
@@ -847,10 +850,10 @@
           class="card-title"
           title={t("handover.undelivered.help")}
         >
-          <span
-            >{t("handover.undelivered.title")}
-            <span class="count">{lists.undelivered.length}</span></span
-          >
+          <span>
+            {t("handover.undelivered.title")}
+            <span class="count">{lists.undelivered.length}</span>
+          </span>
         </h2>
         {#if lists.undelivered.length === 0}
           <p class="msg">{t("handover.undelivered.empty")}</p>
@@ -892,9 +895,9 @@
         data-list="givenUp"
       >
         <h2 id="handover-givenup-heading" class="card-title" title={t("handover.givenUp.help")}>
-          <span
-            >{t("handover.givenUp.title")} <span class="count">{lists.givenUp.length}</span></span
-          >
+          <span>
+            {t("handover.givenUp.title")} <span class="count">{lists.givenUp.length}</span>
+          </span>
         </h2>
         {#if lists.givenUp.length === 0}
           <p class="msg">{t("handover.givenUp.empty")}</p>
@@ -963,10 +966,10 @@
           class="card-title"
           title={t("handover.unanswered.help")}
         >
-          <span
-            >{t("handover.unanswered.title")}
-            <span class="count">{lists.unanswered.length}</span></span
-          >
+          <span>
+            {t("handover.unanswered.title")}
+            <span class="count">{lists.unanswered.length}</span>
+          </span>
         </h2>
         {#if lists.unanswered.length === 0}
           <p class="msg">{t("handover.unanswered.empty")}</p>
@@ -1022,9 +1025,9 @@
                 >
                   <span class="row-who">{row.entry.label}</span>
                   {#if row.at === null}
-                    <span class="row-strip chip chip-danger"
-                      ><span class="glyph">!</span>{t("journal.heard.never")}</span
-                    >
+                    <span class="row-strip chip chip-danger">
+                      <span class="glyph">!</span>{t("journal.heard.never")}
+                    </span>
                   {:else}
                     <span class="row-strip row-time" title={formatDateTime(row.at)}>
                       {t("journal.heard.ago", { elapsed: age(row.at) })}

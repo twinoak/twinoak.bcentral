@@ -559,7 +559,7 @@ async function run() {
         width,
         height,
       );
-      await captureBox(browser, base, width, height, { envelope, realId });
+      await captureBox(browser, base, width, height, { envelope, realId, drillId });
     }
     await captureBoard(browser, base, { envelope, secondOpen, realId });
   } finally {
@@ -984,6 +984,9 @@ async function captureSize(browser, base, data, width, height) {
 // screen with a backup stick in the port and the takeover step it opens, and on Settings → Box
 // the display and power cards, the updates card (P5-11), the backups card with a stick in use and
 // with one refused in a blue port, and the box after a takeover with the old box seen again.
+// P5-31 added the stick read while the box is asked and after no answer (P5-28), the radio page
+// with messages the hub holds (P5-30), and the end of the refused list: an operation's row, every
+// row naming the hub that refused it.
 
 const API_PREFIXES = [
   "/auth",
@@ -1242,7 +1245,13 @@ async function mockBoxHub(page, origin, state) {
         return json(route, state.status());
       }
       if (path === "/box/backups/takeover" && method === "GET") {
-        // Setup mode, the button pressed, no session (P5-12): the stick's copies.
+        // Setup mode, the button pressed, no session (P5-12): the stick's copies. With
+        // `holdOffer` the agent does not answer (P5-28): the request waits until the capture
+        // has the hub give up on it with 504 agent_timeout.
+        if (state.holdOffer === true) {
+          state.answerHeldOffer = () => error(route, 504, "agent_timeout");
+          return;
+        }
         return state.mode === "setup" && state.offer !== undefined
           ? json(route, state.offer)
           : error(route, 404, "not_found");
@@ -1362,9 +1371,14 @@ async function mockBoxHub(page, origin, state) {
             batches: [],
             errors: {},
           },
-          heldMessages: 0,
+          // What the radio heard and the store has not taken yet (P5-30).
+          heldMessages: state.heldMessages ?? 0,
           at: "2026-10-28T19:44:00Z",
         });
+      }
+      if (path === "/radio/contacts") {
+        // The radio page's contact list (P5-31, for "radio-held"): none read out here.
+        return json(route, []);
       }
       if (path === "/events") {
         // The stream stays open and silent: the client is live, nothing arrives.
@@ -1497,6 +1511,24 @@ async function captureBox(browser, base, width, height, data) {
   await page.locator('[data-wizard-stick="copies"]').waitFor();
   await page.locator("[data-wizard-takeover]").waitFor();
   await shot("wizard-welcome-stick");
+  // The stick read again with no agent answering (P5-28): first while the box is asked, 12 s
+  // into the hub's 30 s, then the hub's 504 agent_timeout at 30 s. The clock goes back and the
+  // stick is read once more, so the steps below see its copies as before.
+  setup.holdOffer = true;
+  await page.locator("[data-wizard-stick-read]").click();
+  await page.locator('[data-wizard-stick="reading"]').waitFor();
+  await page.clock.setFixedTime(new Date(Date.parse(NOW) + 12_000));
+  await page.locator('[data-wizard-stick="reading"]', { hasText: /\b12\b/ }).waitFor();
+  await page.evaluate(() => document.activeElement?.blur());
+  await shot("wizard-stick-reading");
+  await page.clock.setFixedTime(new Date(Date.parse(NOW) + 30_000));
+  setup.holdOffer = false;
+  await setup.answerHeldOffer();
+  await page.locator('[data-wizard-stick="noAnswer"]').waitFor();
+  await shot("wizard-stick-no-answer");
+  await page.clock.setFixedTime(new Date(NOW));
+  await page.locator("[data-wizard-stick-read]").click();
+  await page.locator('[data-wizard-stick="copies"]').waitFor();
   // The takeover step (P5-12): the copies, the newest picked, the backup key's field; then back.
   await page.locator("[data-wizard-takeover]").click();
   await page.locator('[data-takeover="choosing"] [data-takeover-copy]').first().waitFor();
@@ -1656,7 +1688,8 @@ async function captureBox(browser, base, width, height, data) {
     },
     updates: BOX_UPDATES,
     // What this hub refuses of a push (P5-16, the "sync-rejected" capture): the two notes typed
-    // for the capture — one for its key, one for its operation — and the first contact.
+    // for the capture — one for its key, one for its operation — the first contact, and (P5-31)
+    // the drill, so an operation's row with its "Try again" is in the list too.
     refuse(body) {
       const reasons = { "Nr 7": "key_rotated", Vagtskifte: "unknown_incident" };
       return [
@@ -1672,6 +1705,14 @@ async function captureBox(browser, base, width, height, data) {
           reason: "invalid_schema",
           pointer: "/label",
         })),
+        ...(body.incidents ?? [])
+          .filter((incident) => incident.id === data.drillId)
+          .map((incident) => ({
+            id: incident.id,
+            kind: "incident",
+            reason: "invalid_schema",
+            pointer: "/name",
+          })),
       ];
     },
   };
@@ -1758,6 +1799,14 @@ async function captureBox(browser, base, width, height, data) {
     await page.goto(`${base}#/settings`);
     await page.locator("[data-settings-box]").waitFor();
     await shot("settings-box");
+    // The radio page while the hub holds two messages the radio heard and the store has not
+    // taken yet (P5-30): the warning line above the radio's state.
+    operational.heldMessages = 2;
+    await page.goto(`${base}#/radio`);
+    await page.locator("[data-radio-held]").waitFor();
+    await page.evaluate(() => document.activeElement?.blur());
+    await shot("radio-held");
+    operational.heldMessages = 0;
 
     // What the hub refused (P5-16): the seeded journal on this device, two notes typed here and
     // refused — the key replaced over seven days ago, an operation the hub does not know — and
@@ -1781,9 +1830,20 @@ async function captureBox(browser, base, width, height, data) {
     }
     await page.locator('[data-chip="sync"] button.chip').click();
     await page.locator("[data-rejected-open]").click();
-    await page.locator("[data-rejected-list] li").nth(2).waitFor();
+    await page.locator("[data-rejected-list] li").nth(3).waitFor();
+    // Each row names the hub that refused it (P5-28), and the operation's row has its own
+    // "Try again" (4.40).
+    await page.locator('[data-rejected-list] [data-rejected-hub="gvf"]').first().waitFor();
+    await page.locator(`[data-rejected-retry="${data.drillId}"]`).waitFor();
     await page.locator(".toast").waitFor({ state: "hidden" });
     await shot("sync-rejected");
+    // The end of the list (P5-31): the operation's row and the contact's, each with the hub's
+    // name and its own "Try again".
+    await page
+      .locator(`[data-rejected-retry="${data.drillId}"]`)
+      .evaluate((button) => button.scrollIntoView({ block: "end" }));
+    await page.evaluate(() => document.activeElement?.blur());
+    await shot("sync-rejected-end");
     await page.keyboard.press("Escape");
 
     // The page was loaded before the box named its internet hub (P5-16): the browser's own

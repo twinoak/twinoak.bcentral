@@ -217,16 +217,18 @@
   {#if replying !== null}
     <p class="msg replying" role="status" data-replying-to={replying.id}>
       <Icon name="reply" />
-      <span class="replying-text"
-        >{t("send.replyingTo", { text: replySnippet(replying.text ?? "") })}</span
-      >
+      <span class="replying-text">
+        {t("send.replyingTo", { text: replySnippet(replying.text ?? "") })}
+      </span>
       <button
         type="button"
         class="btn btn-quiet btn-icon drop"
         aria-label={t("send.dropReply")}
         title={t("send.dropReply")}
-        onclick={dropReply}><Icon name="close" /></button
+        onclick={dropReply}
       >
+        <Icon name="close" />
+      </button>
     </p>
   {/if}
 
@@ -292,8 +294,9 @@
       <textarea id="manual-text" rows="1" bind:this={textField} bind:value={text}></textarea>
     </div>
 
-    <button type="submit" class="btn btn-primary" disabled={!canAdd}>{t("journal.add.save")}</button
-    >
+    <button type="submit" class="btn btn-primary" disabled={!canAdd}>
+      {t("journal.add.save")}
+    </button>
   </div>
 
   <div class="meta field-help">

@@ -655,22 +655,27 @@
         class="row-trust"
         data-trust={entry.clockTrust}
         title={t(`settings.clockTrust.${entry.clockTrust}`)}
-        >{t(`journal.trust.${entry.clockTrust}`)}</abbr
-      >{/if}{#if latest !== undefined}<span
+      >
+        {t(`journal.trust.${entry.clockTrust}`)}
+      </abbr>{/if}{#if latest !== undefined}<span
         class="chip"
         data-corrected={latest.id}
         title={t("journal.correction.correctedBy", {
           time: formatShortTime(latest.timestamp),
           operator: latest.operator,
-        })}><Icon name="edit" />{t("journal.correction.corrected")}</span
-      >{/if}{#if point !== undefined}<span
+        })}
+      >
+        <Icon name="edit" />{t("journal.correction.corrected")}
+      </span>{/if}{#if point !== undefined}<span
         class="row-point"
         data-state={point.state}
         data-point-id={point.point.id}
         role="img"
         title={glyphText(point)}
-        aria-label={glyphText(point)}>{POINT_GLYPH[point.state]}</span
-      >{/if}
+        aria-label={glyphText(point)}
+      >
+        {POINT_GLYPH[point.state]}
+      </span>{/if}
   </span>
 {/snippet}
 
@@ -680,7 +685,8 @@
   <span class="row-who">
     <span class="row-dir" aria-hidden="true">{DIRECTION_GLYPH[direction]}</span><span
       class="visually-hidden"
-      >{t(`journal.type.message_${direction}`)}
+    >
+      {t(`journal.type.message_${direction}`)}
     </span>{name}
     {#if entry.transport !== undefined && entry.transport !== "mesh"}
       <span class="row-meta">· {t(`send.transport.${entry.transport}`)}</span>
@@ -699,9 +705,9 @@
      to release and Assign. -->
 {#snippet pointLine(point: PointView)}
   <p class="row-point-line" data-point-state={point.state}>
-    <span class="row-point" data-state={point.state} aria-hidden="true"
-      >{POINT_GLYPH[point.state]}</span
-    >
+    <span class="row-point" data-state={point.state} aria-hidden="true">
+      {POINT_GLYPH[point.state]}
+    </span>
     {#if point.state === "open"}
       {t("journal.point.line.open", {
         title: point.title,
@@ -806,8 +812,7 @@
           id="correction-text"
           rows="1"
           bind:this={correctionField}
-          bind:value={correctionBody}
-        ></textarea>
+          bind:value={correctionBody}></textarea>
       </div>
       <button type="submit" class="btn btn-primary" disabled={busy || !canSave}>
         {t("journal.action.save")}
@@ -842,9 +847,9 @@
         {t(`send.manual.${next}`)}
       </button>
     {/each}
-    <button type="button" class="btn btn-quiet" onclick={cancelForms}
-      >{t("journal.action.cancel")}</button
-    >
+    <button type="button" class="btn btn-quiet" onclick={cancelForms}>
+      {t("journal.action.cancel")}
+    </button>
     {#if error}
       <span class="field-error" role="alert"><Icon name="warning" />{error}</span>
     {/if}
@@ -936,9 +941,9 @@
     <!-- The column header stuck to the top of the box; the "N new" chip at its left. -->
     <StatusColumnHead>
       {#if newCount > 0}
-        <button type="button" class="chip chip-accent" onclick={jumpToTop}
-          >{t("journal.timeline.newRows", { n: newCount })}</button
-        >
+        <button type="button" class="chip chip-accent" onclick={jumpToTop}>
+          {t("journal.timeline.newRows", { n: newCount })}
+        </button>
       {/if}
     </StatusColumnHead>
     <ol class="rows">

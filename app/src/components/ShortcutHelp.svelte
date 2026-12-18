@@ -45,13 +45,13 @@
         <tr>
           <td class="keys">
             {#each shortcut.keys as key, index (index)}
-              {#if index > 0}<small class="then"
-                  >{shortcut.action === "send"
+              {#if index > 0}<small class="then">
+                  {shortcut.action === "send"
                     ? "+"
                     : shortcut.action === "expandRow"
                       ? t("shortcuts.or")
-                      : t("shortcuts.then")}</small
-                >{/if}<kbd>{key}</kbd>
+                      : t("shortcuts.then")}
+                </small>{/if}<kbd>{key}</kbd>
             {/each}
           </td>
           <td>{t(`shortcuts.${shortcut.action}`)}</td>

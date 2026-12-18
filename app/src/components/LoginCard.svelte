@@ -82,8 +82,9 @@
       </p>
     {/if}
     <div class="actions">
-      <button type="submit" class="btn btn-primary" disabled={!canLogin}>{t("login.action")}</button
-      >
+      <button type="submit" class="btn btn-primary" disabled={!canLogin}>
+        {t("login.action")}
+      </button>
     </div>
   </form>
 </section>

@@ -307,12 +307,12 @@
               <span>{t("queue.idle")}</span>
             {/if}
             {#if queue !== null && waiting.length > 0}
-              <span
-                >{t("queue.drain", {
+              <span>
+                {t("queue.drain", {
                   n: waiting.length,
                   time: formatElapsed(drainMs(queue)),
-                })}</span
-              >
+                })}
+              </span>
             {/if}
           </span>
         </span>
@@ -353,9 +353,9 @@
                 <th scope="col">{t("journal.timeline.status")}</th>
                 <th scope="col" class="num">{t("queue.item.attempt")}</th>
                 <th scope="col" class="num">{t("queue.item.next")}</th>
-                <th scope="col"
-                  ><span class="visually-hidden">{t("journal.timeline.actions")}</span></th
-                >
+                <th scope="col">
+                  <span class="visually-hidden">{t("journal.timeline.actions")}</span>
+                </th>
               </tr>
             </thead>
             {#each batches as batch (batch.id)}
