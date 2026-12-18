@@ -94,9 +94,21 @@ and since P5-05 the versions P4-19's image shipped with, as variables at the top
 
 | Variable | Version | What it does |
 | --- | --- | --- |
-| `DOCKER_CE_VERSION` | `5:29.10.1-1~debian.13~trixie` | `docker-ce` and `docker-ce-cli` are installed at exactly this version from Docker's repository |
-| `DOCKER_COMPOSE_PLUGIN_VERSION` | `5.8.1-1~debian.13~trixie` | `docker-compose-plugin` likewise; `provision.sh` then asserts the installed plugin is **2.24 or newer** (`COMPOSE_MIN_VERSION`), the first that reads `env_file: required: false` of `box/compose/docker-compose.yml` |
-| `KERNEL_PACKAGE_VERSION` | `1:6.18.65-1+rpt1` | a check, not an install: `linux-image-rpi-2712` and `linux-image-rpi-v8` come with pi-gen's stages, and `provision.sh` stops when either is at another version — a kernel that moved under the two wifi drivers is a decision, not a side effect of a rebuild |
+| `DOCKER_CE_VERSION` | `5:29.10.1-1~debian.13~trixie` | `docker-ce` and `docker-ce-cli` are installed at exactly this version from Docker's repository, checked, and **held** |
+| `DOCKER_COMPOSE_PLUGIN_VERSION` | `5.8.1-1~debian.13~trixie` | `docker-compose-plugin` likewise, **held**; `provision.sh` then asserts the installed plugin is **2.24 or newer** (`COMPOSE_MIN_VERSION`), the first that reads `env_file: required: false` of `box/compose/docker-compose.yml` |
+| `KERNEL_PACKAGE_VERSION` | `1:6.18.65-1+rpt1` | a check, not an install: `linux-image-rpi-2712` and `linux-image-rpi-v8` come with pi-gen's stages, and `provision.sh` stops when either is at another version — a kernel that moved under the two wifi drivers is a decision, not a side effect of a rebuild. Both are **held**, with the versioned kernels they depend on (`linux-image-6.18.65+rpt-rpi-2712`, `…-rpi-v8`) |
+
+**The pins are held (P5-33).** A pinned install is true only until the next `apt-get`: pi-gen's
+own export step (`export-image/02-set-sources`) runs `apt-get dist-upgrade` on the image after the
+box's stage, and on the first Release run (2026-12-18) it moved Docker to 29.10.2, which Docker had
+released in between. So `provision.sh` ends its package step with `apt-mark hold` on every pinned
+package — dpkg's own selection, kept in `/var/lib/dpkg/status` on the root — and every later
+`apt-get` leaves them where they are: the export's dist-upgrade logs them as kept back.
+`verify-image.sh` checks the versions and the holds. On a box, `box-apt` keeps them held: it refuses
+`--allow-change-held-packages` and `APT::Ignore-Hold`, simulates every install, upgrade and removal
+first (`apt-get -s`) and refuses one that would move a held package, naming it. **The pins move only
+by a change of `provision.sh`**: a re-run releases Docker's holds for its own pinned install and
+holds again after it.
 
 Raspberry Pi's and Docker's repositories keep only recent versions: when a pinned one is gone the
 build stops at that line. Take the new version from the repository (`apt-cache madison docker-ce`
@@ -189,8 +201,18 @@ names are the partition labels, which is how everything on the box finds a parti
 | 6 | `data` | 1 GiB in the image, grown to the disk at first boot | `/data`: the journal, the certificate, the devices, the configuration. An update never writes here |
 
 Each slot has its own boot partition: a kernel and its modules move together, and the
-bootloader's A/B switch is a switch of boot partition. Today's root filesystem is 2.6–2.7 GiB,
-so a 6 GiB slot holds more than twice that. **The sizes are fixed for a disk's life** — a
+bootloader's A/B switch is a switch of boot partition. The root filesystem was 2.6–2.7 GiB when
+the slots were drawn (P4-19, P5-11), grew to 3096 MiB on the first Release run — over half the
+slot, which failed the build — and is 2504 MiB since P5-33 (1913 MiB of files in the stage's
+root), so a 6 GiB slot holds more than twice it.
+pi-gen sizes it from the apparent size of the stage's root plus 20 % and 200 MiB, so what the
+root carries counts 1.2 times. It no longer carries: the hub image uncompressed (it is
+`/var/lib/bcentral/hub-image.tar.gz`, gzip, which `docker load` reads itself — a release's archive
+from skopeo is 272 MB as a tar and 96 MB as gzip), apt's binary caches and package lists (the
+export step and `box-apt update` fetch the lists again), documentation but the copyright files,
+manual and info pages, translations (`provision.sh`'s `slim`, and
+`/etc/dpkg/dpkg.cfg.d/bcentral-slim` so a later install brings none). `verify-image.sh` prints
+the root's size and its 15 largest directories with every image. **The sizes are fixed for a disk's life** — a
 release whose root no longer fits needs a re-flash. `postrun.sh` refuses to build when a
 filesystem does not fit its slot and says so when the root passes half of it;
 `verify-image.sh` fails an image whose root slot is under twice its root filesystem
@@ -306,7 +328,9 @@ sudo reboot
   an empty chain at any other time, and `systemctl status box-apt.service` a run in progress. What apt installs is gone at the next
   boot unless the overlay is off (above). `provision.sh` run again on a live, provisioned box
   runs its own `apt-get update` and `install` the same way, through the `box-apt` beside it
-  (P5-24): it opens nothing itself and sets no trap.
+  (P5-24): it opens nothing itself and sets no trap. Since P5-33 the image carries no package
+  lists, so `box-apt update` comes first; and `box-apt` refuses a command that would move a held
+  package (the pins, above) and says which.
 - **No swap**: `swapon --show` prints nothing on a box; the agent reports the same fact as
   `system.swapBytes` (0) in `status.json` and says one line in its log when it is not.
 - **The agent's settings** are in `/data/box/agent.env` (`BOX_POWER_OFF_PERCENT=10`, written once

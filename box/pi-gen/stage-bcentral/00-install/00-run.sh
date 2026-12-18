@@ -8,7 +8,13 @@ FILES="${STAGE_DIR}/files"
 
 install -d -m 755 "${ROOTFS_DIR}/usr/lib/bcentral/src"
 rsync -a --delete "${FILES}/box/" "${ROOTFS_DIR}/usr/lib/bcentral/src/"
-install -D -m 644 "${FILES}/hub-image.tar" "${ROOTFS_DIR}/var/lib/bcentral/hub-image.tar"
+# The hub image goes into the root gzip-compressed (P5-33): `docker load` reads gzip itself, and the
+# docker-archive skopeo writes for a release holds every layer uncompressed (272 MB for 96 MB of
+# gzip). gzip -n: no name or time in the header, so the same archive gives the same file.
+install -d -m 755 "${ROOTFS_DIR}/var/lib/bcentral"
+rm -f "${ROOTFS_DIR}/var/lib/bcentral/hub-image.tar"
+gzip -n -6 -c "${FILES}/hub-image.tar" > "${ROOTFS_DIR}/var/lib/bcentral/hub-image.tar.gz"
+chmod 644 "${ROOTFS_DIR}/var/lib/bcentral/hub-image.tar.gz"
 
 on_chroot << EOF
 /usr/lib/bcentral/src/provision.sh --image

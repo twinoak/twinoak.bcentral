@@ -1,0 +1,12 @@
+# The box carries no documentation, manual pages or translations (P5-33; box/build.md, "Two slots
+# and updates"): the root slot is 6144 MiB for a box's life and an image's root may fill at most
+# half of it. box/provision.sh removes what the base left and installs this file, so a package
+# installed later (pi-gen's export step, box-apt on a box) brings none either. The copyright files
+# stay: the image is distributed.
+path-exclude=/usr/share/doc/*
+path-include=/usr/share/doc/*/copyright
+path-exclude=/usr/share/man/*
+path-exclude=/usr/share/info/*
+path-exclude=/usr/share/locale/*
+path-include=/usr/share/locale/locale.alias
+path-exclude=/usr/share/lintian/*

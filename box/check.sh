@@ -703,6 +703,90 @@ pins_agree() {
 }
 check "pins: provision.sh and build.md agree; the compose pin is 2.24 or newer" pins_agree
 grep_check "verify-image: the pins are read from provision.sh and compared with the image" '^pin\(\) \{$' box/verify-image.sh
+
+echo "the pins are held, the root carries less (P5-33)"
+# pi-gen's export step runs apt-get dist-upgrade after the box's stage: the first Release run's image
+# came out with Docker 29.10.2 for a pin of 29.10.1. The pinned packages are held (dpkg's own
+# selection), released by provision.sh only for its own pinned install.
+grep_check "provision: the pinned packages are held" '^\s*apt-mark hold "\$\{held\[@\]\}" > /dev/null$' box/provision.sh
+grep_check "provision: the versioned kernels are held with the two kernel packages" "dpkg-query -W -f '\\$\\{db:Status-Status\\} \\$\\{Package\\}\\\\n' 'linux-image-\\*'" box/provision.sh
+grep_check "provision: Docker's holds are released only for the pinned install" '^\s*apt-mark unhold "\$p" > /dev/null$' box/provision.sh
+pin_steps_in_order() {
+	# The calls in packages(), in file order: release, the pinned install, check, hold, slim.
+	local order
+	order=$(grep -oE '^\s*(unhold_pins|check_pins|hold_pins|slim)$|^\s*"docker-ce\$\{DOCKER_CE_VERSION' box/provision.sh | tr -d '\t "' | sed 's/\${DOCKER_CE_VERSION$//' | tr '\n' ' ')
+	[ "$order" = 'unhold_pins docker-ce check_pins hold_pins slim ' ] || {
+		echo "$order"
+		return 1
+	}
+}
+check "provision: unhold, the pinned install, then check, hold and slim" pin_steps_in_order
+grep_check "provision: Docker's packages are checked against their pins" 'the box is pinned to \$DOCKER_CE_VERSION' box/provision.sh
+grep_check "verify-image: dpkg's held packages count as installed" "\\\$0 ~ /\\^Status: \\(install\\|hold\\) ok installed\\\$/" box/verify-image.sh
+grep_check "verify-image: every pinned package is held" 'pass "\$p held"' box/verify-image.sh
+grep_check "box-apt: a command is held against the holds before it runs" '^held_guard "\$@" \|\| exit 1$' box/bin/box-apt
+held_guard_runs() {
+	# held_guard as box-apt defines it, with apt-mark and apt-get stand-ins: $1 the held packages
+	# (one per line), $2 what `apt-get -s` prints; the rest are box-apt's arguments. A stand-in
+	# apt-get that is asked for anything but a simulation fails the test.
+	local dir="$TMP/held-guard" held=$1 sim=$2
+	shift 2
+	rm -rf "$dir"
+	mkdir -p "$dir/bin"
+	printf '%s\n' "$held" > "$dir/held"
+	printf '%s\n' "$sim" > "$dir/sim"
+	printf '%s\n' '#!/bin/bash' "[ \"\$1\" = showhold ] && grep . '$dir/held'; exit 0" > "$dir/bin/apt-mark"
+	printf '%s\n' '#!/bin/bash' "[ \"\$1\" = -s ] || exit 99" "cat '$dir/sim'" > "$dir/bin/apt-get"
+	chmod +x "$dir/bin/apt-mark" "$dir/bin/apt-get"
+	{
+		echo 'log() { echo "box-apt: $*" >&2; }'
+		sed -n '/^held_guard() {$/,/^}$/p' box/bin/box-apt
+		echo 'held_guard "$@"'
+	} > "$dir/guard.sh"
+	env PATH="$dir/bin:$PATH" bash "$dir/guard.sh" "$@"
+}
+held_guard_is() {
+	# held_guard_is <0|1> <held> <simulation> <arguments...>
+	local want=$1 rc=0
+	shift
+	held_guard_runs "$@" > "$TMP/held-guard.out" 2>&1 || rc=$?
+	[ "$rc" = "$want" ] || {
+		cat "$TMP/held-guard.out"
+		return 1
+	}
+}
+HELD=$'docker-ce\ndocker-ce-cli\nlinux-image-rpi-2712'
+check "box-apt: an upgrade that leaves the holds alone runs" held_guard_is 0 "$HELD" 'Inst curl [8.14.1-2] (8.14.1-2+deb13u1 Debian-Security:13/stable-security [arm64])' upgrade -y
+check "box-apt: an install that would move a held package is refused" held_guard_is 1 "$HELD" 'Inst docker-ce [5:29.10.1-1~debian.13~trixie] (5:29.10.2-1~debian.13~trixie Docker CE:trixie [arm64])' install -y docker-ce=5:29.10.2-1~debian.13~trixie
+check "box-apt: a removal of a held package is refused" held_guard_is 1 "$HELD" 'Remv docker-ce-cli [5:29.10.1-1~debian.13~trixie]' remove docker-ce-cli
+check "box-apt: a purge that takes a held kernel along is refused" held_guard_is 1 "$HELD" $'Purg raspi-firmware [1:1.20251201-1]\nPurg linux-image-rpi-2712:arm64 [1:6.18.65-1+rpt1]' purge raspi-firmware
+check "box-apt: --allow-change-held-packages is refused" held_guard_is 1 "$HELD" '' install --allow-change-held-packages docker-ce
+check "box-apt: APT::Ignore-Hold is refused" held_guard_is 1 "$HELD" '' -o APT::Ignore-Hold=true dist-upgrade
+check "box-apt: update is not simulated (it moves no package)" held_guard_is 0 "$HELD" '' update
+check "box-apt: an -o value is not taken for the command" held_guard_is 0 "$HELD" 'Inst jq (1.7.1-6 Debian:13 [arm64])' -o Debug::NoLocking=1 install jq
+check "box-apt: with nothing held nothing is simulated" held_guard_is 0 '' '' install docker-ce=5:29.10.2-1~debian.13~trixie
+held_guard_names_it() {
+	if held_guard_runs "$HELD" 'Inst docker-ce [1] (2 x [arm64])' install docker-ce > "$TMP/held-guard.out" 2>&1; then
+		return 1
+	fi
+	grep -q "'apt-get install docker-ce' would move the held package(s) docker-ce; refused" "$TMP/held-guard.out"
+}
+check "box-apt: the refusal names the command and the held package" held_guard_names_it
+# The hub image is carried gzip-compressed: docker load reads gzip itself (P5-33).
+grep_check "stage: the hub archive goes into the root gzip-compressed" '^gzip -n -6 -c "\$\{FILES\}/hub-image\.tar" > "\$\{ROOTFS_DIR\}/var/lib/bcentral/hub-image\.tar\.gz"$' box/pi-gen/stage-bcentral/00-install/00-run.sh
+absent_check "stage: no uncompressed hub archive in the root" 'install .*hub-image\.tar"' box/pi-gen/stage-bcentral/00-install/00-run.sh
+grep_check "box-hub-image: loads the compressed archive" '^ARCHIVE=/var/lib/bcentral/hub-image\.tar\.gz$' box/bin/box-hub-image
+grep_check "verify-image: the compressed archive is the image image.env names" "the archive's config is image.env's BCENTRAL_HUB_IMAGE_ID" box/verify-image.sh
+# No documentation but the copyright files, no manual pages, no translations, no apt caches.
+grep_check "slim: copyright files stay" '^path-include=/usr/share/doc/\*/copyright$' box/dpkg/dpkg.cfg.d/bcentral-slim
+for p in '/usr/share/doc/\*' '/usr/share/man/\*' '/usr/share/info/\*' '/usr/share/locale/\*'; do
+	grep_check "slim: dpkg leaves out $p" "^path-exclude=$p\$" box/dpkg/dpkg.cfg.d/bcentral-slim
+done
+grep_check "provision: the dpkg file is installed" 'install_file "\$SRC/dpkg/dpkg\.cfg\.d/bcentral-slim" /etc/dpkg/dpkg\.cfg\.d/bcentral-slim 644' box/provision.sh
+grep_check "provision: apt's binary caches are removed" '^\s*rm -f /var/cache/apt/pkgcache\.bin /var/cache/apt/srcpkgcache\.bin$' box/provision.sh
+grep_check "provision: the package lists are removed" '^\s*find /var/lib/apt/lists -mindepth 1 -maxdepth 1 -type f -delete$' box/provision.sh
+grep_check "provision: documentation goes, copyright files stay" "^\s*find /usr/share/doc -mindepth 2 \\\\\( -type f -o -type l \\\\\) ! -name copyright -delete$" box/provision.sh
+grep_check "verify-image: the root's 15 largest directories are printed" 'du -x --apparent-size -m --max-depth=3 "\$MNT"' box/verify-image.sh
 grep_check "compose: the feature the floor is for (env_file required: false)" 'required: false' box/compose/docker-compose.yml
 
 echo "the agent's loop, the LED and the settings file (P5-05)"

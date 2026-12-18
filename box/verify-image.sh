@@ -18,7 +18,10 @@
 #   - the box's units enabled, trixie's first-boot root growth not, the hub archive baked in;
 #   - no test code (P5-18): no test_*.py under /usr/lib/bcentral, none of the tests' directories;
 #   - the pins of box/provision.sh (P5-05): Docker's two packages and the kernel at exactly the
-#     pinned versions, a compose that reads `env_file: required: false`;
+#     pinned versions, a compose that reads `env_file: required: false`; and held (P5-33), with the
+#     versioned kernels and the compose plugin, so no later apt-get moves them;
+#   - the hub archive gzip-compressed and the image image.env names (P5-33); the root's size and
+#     its 15 largest directories printed;
 #   - under the overlay every boot is a first boot to systemd (P5-05): every unit that carries
 #     ConditionFirstBoot is found and must be masked, and a preset pass — what PID 1 runs on a
 #     first boot — over a copy of the image's unit directories must not enable a single unit;
@@ -140,6 +143,12 @@ mkdir -p "$MNT/boot/firmware" 2> /dev/null || true
 mount -o ro "${LOOP}p2" "$MNT/boot/firmware"
 mount -o ro "${LOOP}p1" "$TMP/autoboot"
 
+# What the root holds (P5-33): pi-gen sizes the root filesystem from the apparent size of the
+# stage's root plus 20 % and 200 MiB, so the half rule above is a rule on these numbers. Printed for
+# the log, so the next image that grows says where.
+echo "the root filesystem: $root_fs_mib MiB, $(df -m --output=used "$MNT" | tail -1 | tr -d ' ') MiB used; the 15 largest directories (apparent size, MiB, three levels deep)"
+du -x --apparent-size -m --max-depth=3 "$MNT" 2> /dev/null | sort -rn | head -15 | sed "s|$MNT||; s|\t\$|\t/|" | sed 's/^/       /' || true
+
 echo "the bootloader's partition"
 if [ -f "$TMP/autoboot/autoboot.txt" ]; then
 	sed 's/^/       /' "$TMP/autoboot/autoboot.txt"
@@ -201,8 +210,16 @@ pkg_version() {
 	awk -v p="$1" '
 		$1 == "Package:" {pkg = $2; ver = ""; ok = 0}
 		$1 == "Version:" {ver = $2}
-		$1 == "Status:" && $0 ~ /install ok installed/ {ok = 1}
+		$1 == "Status:" && $0 ~ /^Status: (install|hold) ok installed$/ {ok = 1}
 		/^$/ {if (pkg == p && ok) {print ver; exit}}
+	' "$MNT/var/lib/dpkg/status"
+}
+# pkg_want <package>: dpkg's selection (the first word of Status:) — `hold` for a held package.
+pkg_want() {
+	awk -v p="$1" '
+		$1 == "Package:" {pkg = $2; want = ""}
+		$1 == "Status:" {want = $2}
+		/^$/ {if (pkg == p) {print want; exit}}
 	' "$MNT/var/lib/dpkg/status"
 }
 for p in "${PRESENT[@]}"; do
@@ -231,11 +248,22 @@ pin_check docker-ce-cli "$PIN_DOCKER_CE"
 pin_check docker-compose-plugin "$PIN_COMPOSE"
 pin_check linux-image-rpi-2712 "$PIN_KERNEL"
 pin_check linux-image-rpi-v8 "$PIN_KERNEL"
+# Held (P5-33): pi-gen's export step runs a dist-upgrade after the box's stage, and a later apt-get on
+# the box is box-apt's; a hold is what keeps both off the pins. The versioned kernels the two kernel
+# packages depend on are held as well.
+held_list=(docker-ce docker-ce-cli docker-compose-plugin)
+while read -r p; do
+	held_list+=("$p")
+done < <(awk '$1 == "Package:" && $2 ~ /^linux-image-/ {print $2}' "$MNT/var/lib/dpkg/status" | sort -u)
+for p in "${held_list[@]}"; do
+	[ -n "$(pkg_version "$p")" ] || continue
+	if [ "$(pkg_want "$p")" = hold ]; then pass "$p held"; else fail "$p is not held (apt-mark hold in box/provision.sh)"; fi
+done
 compose_v=$(pkg_version docker-compose-plugin)
 if dpkg --compare-versions "${compose_v:-0}" ge "$COMPOSE_MIN"; then pass "docker-compose-plugin ${compose_v} >= $COMPOSE_MIN (env_file: required: false)"; else fail "docker-compose-plugin '${compose_v}' is older than $COMPOSE_MIN"; fi
 
 echo "the box's files and units"
-for f in /etc/bcentral/image.env /var/lib/bcentral/hub-image.tar /etc/nftables.conf /etc/dnsmasq.conf /etc/bcentral/hostapd/hostapd-setup.conf /etc/rpi/swap.conf.d/bcentral.conf /etc/udev/rules.d/70-bcentral-wifi.rules /usr/lib/bcentral/agent/box-agent \
+for f in /etc/bcentral/image.env /var/lib/bcentral/hub-image.tar.gz /etc/nftables.conf /etc/dnsmasq.conf /etc/bcentral/hostapd/hostapd-setup.conf /etc/rpi/swap.conf.d/bcentral.conf /etc/udev/rules.d/70-bcentral-wifi.rules /usr/lib/bcentral/agent/box-agent \
 	/etc/bcentral/hostapd/hostapd-setup-builtin.conf /etc/udev/rules.d/72-bcentral-wifi-builtin.rules /usr/lib/bcentral/box-ap-radio /etc/systemd/system/box-ap-radio.service \
 	/usr/lib/bcentral/agent/box-update /usr/lib/bcentral/agent/box_update.py /usr/lib/bcentral/box-slot /usr/lib/bcentral/box-update-commit /usr/lib/bcentral/cosign \
 	/etc/systemd/system/box-update.service /etc/systemd/system/box-update-check.service \
@@ -267,6 +295,29 @@ for u in box-update box-update-check; do
 	if compgen -G "$MNT/etc/systemd/system/*.wants/$u.service" > /dev/null; then fail "$u.service is enabled (the agent starts it)"; else pass "$u.service not enabled (the agent starts it)"; fi
 done
 grep -E '^(BOX_IMAGE_VERSION|BOX_GIT_SHA|BCENTRAL_HUB_IMAGE.*)=' "$MNT/etc/bcentral/image.env" | sed 's/^/       /'
+# The hub image is carried gzip-compressed (P5-33; `docker load` reads gzip itself), and the archive
+# is the image image.env names: its manifest's config is BCENTRAL_HUB_IMAGE_ID.
+HUB_ARCHIVE="$MNT/var/lib/bcentral/hub-image.tar.gz"
+if [ -f "$HUB_ARCHIVE" ]; then
+	echo "       hub-image.tar.gz: $(stat -c %s "$HUB_ARCHIVE") bytes"
+	if gzip -t "$HUB_ARCHIVE" 2> /dev/null; then pass "the hub archive is gzip and whole"; else fail "the hub archive is not a whole gzip file"; fi
+	hub_config=$(tar -xzOf "$HUB_ARCHIVE" manifest.json 2> /dev/null | sed -n 's/.*"Config":"\([^"]*\)".*/\1/p' | head -1)
+	hub_config=${hub_config##*/}
+	hub_config=${hub_config%.json}
+	hub_id=$(sed -n 's/^BCENTRAL_HUB_IMAGE_ID=//p' "$MNT/etc/bcentral/image.env")
+	if [ -n "$hub_config" ] && [ "sha256:${hub_config#sha256:}" = "$hub_id" ]; then pass "the archive's config is image.env's BCENTRAL_HUB_IMAGE_ID"; else fail "the archive's config '${hub_config}' is not image.env's '$hub_id'"; fi
+fi
+if [ -e "$MNT/var/lib/bcentral/hub-image.tar" ]; then fail "an uncompressed hub-image.tar is in the image as well"; else pass "no uncompressed hub-image.tar"; fi
+# What the root does not carry (P5-33; provision.sh's slim): documentation but the copyright files,
+# manual pages, translations; and the dpkg file that keeps later installs from bringing them back.
+if [ -f "$MNT/etc/dpkg/dpkg.cfg.d/bcentral-slim" ]; then pass "/etc/dpkg/dpkg.cfg.d/bcentral-slim"; else fail "/etc/dpkg/dpkg.cfg.d/bcentral-slim missing"; fi
+docs=$(find "$MNT/usr/share/doc" -mindepth 2 -type f ! -name copyright | wc -l)
+copyrights=$(find "$MNT/usr/share/doc" -mindepth 2 -name copyright | wc -l)
+if [ "$docs" = 0 ] && [ "$copyrights" -gt 0 ]; then pass "/usr/share/doc: $copyrights copyright files and nothing else"; else fail "/usr/share/doc: $docs files that are not a copyright file, $copyrights copyright files"; fi
+man=$(find "$MNT/usr/share/man" "$MNT/usr/share/info" -mindepth 1 -type f 2> /dev/null | wc -l)
+if [ "$man" = 0 ]; then pass "no manual or info pages"; else fail "$man manual or info pages"; fi
+locales=$(find "$MNT/usr/share/locale" -mindepth 1 -maxdepth 1 ! -name locale.alias | wc -l)
+if [ "$locales" = 0 ]; then pass "no translations under /usr/share/locale"; else fail "$locales entries under /usr/share/locale besides locale.alias"; fi
 if [ -n "$HUB_DIGEST" ]; then
 	grep_check "image.env: the hub image is $HUB_DIGEST" "^BCENTRAL_HUB_IMAGE_DIGEST=$HUB_DIGEST\$" "$MNT/etc/bcentral/image.env"
 fi

@@ -41,6 +41,11 @@ off until it is turned on under Settings → Box; "on the workstation" is the ad
       Pi Imager, no customisation. Record: image version, imager version.
 - [ ] [P4-08] Boot with no SD card. Record: seconds from power to `BCentral-setup` on the air
       (about two minutes expected), the LED's pattern (slow blink expected).
+- [ ] [P5-33] The hub image's load from the gzip archive on that first boot:
+      `journalctl -b -u box-hub-image` and `systemctl show box-hub-image -p ExecMainStartTimestamp -p ExecMainExitTimestamp`.
+      Record: the seconds between the two, and whether the lines say "loaded and verified". Then
+      `sudo apt-mark showhold`. Record: the list (docker-ce, docker-ce-cli, docker-compose-plugin
+      and four linux-image packages expected).
 - [ ] [P4-08] From a laptop on `BCentral-setup`: `curl -s http://192.168.4.1/healthz`.
       Record: the answer, and whether `http://192.168.4.1` shows the wizard.
 
