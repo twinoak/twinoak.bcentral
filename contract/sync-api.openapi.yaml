@@ -3275,10 +3275,19 @@ components:
             - type: "null"
         queue:
           $ref: "#/components/schemas/QueueState"
+        heldMessages:
+          type: integer
+          minimum: 0
+          description: |
+            Messages the radio heard that are not yet in the journal (P5-30): the companion gave
+            them up and the store refused their write. The hub holds them in memory, in the order
+            heard, with their receive times, and writes them first, before anything newer — at
+            the next message and every 10 s (the store's wait) without one. A restart of the hub
+            loses them. 0 almost always; the radio page shows a warning while it is above 0.
         at:
           type: string
           format: date-time
-      required: [connected, state, reason, lastHeardAt, blindAfterSeconds, selfInfo, clockDriftSeconds, companionClock, contacts, queue, at]
+      required: [connected, state, reason, lastHeardAt, blindAfterSeconds, selfInfo, clockDriftSeconds, companionClock, contacts, queue, heldMessages, at]
       additionalProperties: false
 
     CompanionClock:
@@ -5175,6 +5184,7 @@ components:
                 - "01JB8ZK3QX9V2M4N6P8R0T3002"
                 - "01JB8ZK3QX9V2M4N6P8R0T3003"
           errors: {}
+        heldMessages: 0
         at: "2026-10-28T19:00:03Z"
     boxConfig:
       summary: What the wizard saves

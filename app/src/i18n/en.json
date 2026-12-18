@@ -95,6 +95,8 @@
   "radio.intro": "The MeshCore companion radio on the box ({hub}): the box owns it, connects it and sends through it; this page shows what the box reports.",
   "radio.blindHelp.one": "Blind means the radio is connected but nothing has been heard from it for more than {n} minute (Settings).",
   "radio.blindHelp.other": "Blind means the radio is connected but nothing has been heard from it for more than {n} minutes (Settings).",
+  "radio.heldMessages.one": "{n} message the radio heard is not in the journal yet: the box could not write it and tries again every 10 seconds. If the box is restarted now, it is lost.",
+  "radio.heldMessages.other": "{n} messages the radio heard are not in the journal yet: the box could not write them and tries again every 10 seconds. If the box is restarted now, they are lost.",
   "radio.self.title": "This radio",
   "radio.self.name": "Name",
   "radio.self.publicKey": "Public key",

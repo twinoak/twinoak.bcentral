@@ -347,6 +347,11 @@ goes out as a `radio` event on every change. The pieces, each the port of its fi
   more than one open incident (two devices that were apart each made one), it is the one that
   has been open the longest — `Derive/OpenOperations.cs`, the rule of `sync-protocol.md`, "More
   than one open operation", on the cases of `contract/fixtures/open-operations.json` (P5-27).
+  A message taken from the companion is kept until the journal has it (P5-30): a write the
+  store refuses leaves it held in memory, in the order heard, with its receive time; held
+  messages are written first, at the next message and every 10 s (the store's wait) without
+  one, and once more at a stop, which logs what is still held with its texts. The radio state
+  counts them (`heldMessages`). A restart or a kill of the hub loses them.
 - `SendQueue` — the batch loop with the gap, paused while no radio is connected and resumed on
   connect; `batchId` on every message of a send-to-all; the pending messages of the open
   incidents are queued again on start as restored batches.

@@ -819,6 +819,13 @@ public sealed partial class SqliteStore
         internal SqliteConnection Connection => connection;
         internal SqliteTransaction Transaction => transaction;
 
+        // SqliteStore.PutMeta inside this transaction (P5-30: the shutdown notice's mark goes with
+        // its notes or not at all).
+        public void PutMeta(string key, string value)
+        {
+            MetaPut(connection, transaction, key, value);
+        }
+
         // The newest-updatedAt rule for a device (sync-protocol.md), with `revoked: true` sticky:
         // a held revocation never gives way, whatever the candidate's timestamp. The Device shape
         // is the contract's (sync-api.openapi.yaml), checked by the HTTP layer before this call.

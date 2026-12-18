@@ -253,6 +253,25 @@ describe("the other screens (P2-04)", () => {
     expect(page).not.toContain("<pre");
   });
 
+  it("the radio page warns in one line while the hub holds messages the radio heard and the store refused (P5-30)", () => {
+    const page = read("pages/RadioPage.svelte");
+    // The count is the hub's RadioState.heldMessages; 0 (or a state from no hub) shows nothing.
+    expect(page).toContain(
+      'const heldMessages = $derived(availability === "ok" ? (radio?.heldMessages ?? 0) : 0);',
+    );
+    const line =
+      /\{#if heldMessages > 0\}\s*<p class="msg msg-warn" role="alert" data-radio-held>\s*<Icon name="warning" \/>\{t\("radio\.heldMessages", \{ n: heldMessages \}\)\}\s*<\/p>\s*\{\/if\}/;
+    expect(markup(page)).toMatch(line);
+    expect(markup(page).match(/radio\.heldMessages/g)).toHaveLength(1);
+    // The count is {n} with both forms, in both languages (the catalog test checks the rest).
+    for (const lang of ["en", "da"]) {
+      const catalog = JSON.parse(read(`i18n/${lang}.json`)) as Record<string, string>;
+      for (const form of ["one", "other"]) {
+        expect(catalog[`radio.heldMessages.${form}`], `${lang} ${form}`).toContain("{n}");
+      }
+    }
+  });
+
   it("the settings are one column of cards, each with its own Save or an at-once switch (seven since P4-00: the folder card is gone; the Hub card is the hubs and this device since P4-06; the Box card on a box since P4-10; the Board card since P4-13)", () => {
     const page = read("pages/SettingsPage.svelte");
     const cards = page.match(/<(form|section) class="card"/g) ?? [];

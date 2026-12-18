@@ -141,7 +141,11 @@ public sealed class BoxStatusWatcher : BackgroundService
             readAt);
     }
 
-    // One note per power-off, in every open incident: the agent's `shutdown.at` is the key.
+    // One note per power-off, in every open incident: the agent's `shutdown.at` is the key. The
+    // mark and the notes are one transaction (P5-30): a store that refuses it leaves neither, and
+    // the next poll (the loop forgets the file on StoreBusyException) writes both. The `entry`
+    // events go out after the commit; one the store refuses is said in a line, and a client reads
+    // the note at its next round.
     private void NoticeShutdown(JsonObject status)
     {
         if (status["power"] is not JsonObject power || power["shutdown"] is not JsonObject shutdown)
@@ -153,13 +157,12 @@ public sealed class BoxStatusWatcher : BackgroundService
         {
             return;
         }
-        store.PutMeta(MetaShutdownNoticed, at);
         var percent = Fields.Integer(shutdown, "percent");
         var text = percent is null
             ? "The box's battery is low: the box agent is powering the box off cleanly."
             : $"The box's battery is at {percent} %: the box agent is powering the box off cleanly.";
         var now = clock.GetUtcNow();
-        var written = 0;
+        var drafts = new List<JsonObject>();
         foreach (var incident in store.AllIncidents(home.AssociationId))
         {
             var incidentId = Fields.RequireString(incident, "id");
@@ -167,7 +170,7 @@ public sealed class BoxStatusWatcher : BackgroundService
             {
                 continue;
             }
-            var draft = new JsonObject
+            drafts.Add(new JsonObject
             {
                 ["incidentId"] = incidentId,
                 ["timestamp"] = Timestamps.Wire(now),
@@ -175,11 +178,25 @@ public sealed class BoxStatusWatcher : BackgroundService
                 ["operator"] = Compose.HubOperator,
                 ["type"] = EntryTypes.Note,
                 ["text"] = text,
-            };
-            var stored = store.AppendHubEntry(home.AssociationId, draft);
-            events.Publish(home.AssociationId, EventNames.Entry, stored);
-            written++;
+            });
         }
-        logger.LogWarning("box agent reports a low battery power-off at {At}; {Count} note(s) written", at, written);
+        var notes = store.Transact(writer =>
+        {
+            var stored = drafts.Select(draft => writer.AppendHubEntry(home.AssociationId, draft)).ToList();
+            writer.PutMeta(MetaShutdownNoticed, at);
+            return stored;
+        });
+        logger.LogWarning("box agent reports a low battery power-off at {At}; {Count} note(s) written", at, notes.Count);
+        foreach (var note in notes)
+        {
+            try
+            {
+                events.Publish(home.AssociationId, EventNames.Entry, note);
+            }
+            catch (StoreBusyException busy)
+            {
+                logger.LogWarning("the shutdown note's `entry` event was not published: {Error}", busy.Message);
+            }
+        }
     }
 }

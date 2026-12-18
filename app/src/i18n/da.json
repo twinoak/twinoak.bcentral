@@ -95,6 +95,8 @@
   "radio.intro": "Boksens MeshCore-radio ({hub}): boksen styrer den og sender med den; her ser du, hvad boksen melder om den.",
   "radio.blindHelp.one": "Blind betyder, at radioen er forbundet, men at der ikke er hørt noget fra den i mere end {n} minut (Indstillinger).",
   "radio.blindHelp.other": "Blind betyder, at radioen er forbundet, men at der ikke er hørt noget fra den i mere end {n} minutter (Indstillinger).",
+  "radio.heldMessages.one": "{n} besked, som radioen har hørt, er ikke i journalen endnu: boksen kunne ikke skrive den og prøver igen hvert 10. sekund. Genstartes boksen nu, går den tabt.",
+  "radio.heldMessages.other": "{n} beskeder, som radioen har hørt, er ikke i journalen endnu: boksen kunne ikke skrive dem og prøver igen hvert 10. sekund. Genstartes boksen nu, går de tabt.",
   "radio.self.title": "Denne radio",
   "radio.self.name": "Navn",
   "radio.self.publicKey": "Offentlig nøgle",

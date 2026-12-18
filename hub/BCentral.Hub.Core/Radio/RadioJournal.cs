@@ -60,9 +60,22 @@ public sealed class RadioJournal
     // key first, so what comes back here is always new.
     public Entry Append(JsonObject draft)
     {
-        var stored = store.AppendHubEntry(AssociationId, draft);
-        EntryWritten?.Invoke(stored);
+        var stored = Write(draft);
+        Announce(stored);
         return Journal.Entry.From(stored);
+    }
+
+    // The two halves of Append, for a caller that must know the write from the announcement
+    // (P5-30): the inbox counts a message as in the journal once Write returns, whatever a
+    // subscriber of EntryWritten throws afterwards, and never writes it a second time.
+    public JsonObject Write(JsonObject draft)
+    {
+        return store.AppendHubEntry(AssociationId, draft);
+    }
+
+    public void Announce(JsonObject stored)
+    {
+        EntryWritten?.Invoke(stored);
     }
 
     public Entry RecordStatus(Entry message, string newStatus, string operatorName, string? text)
