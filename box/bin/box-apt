@@ -19,6 +19,13 @@
 #
 # The root is an overlay: what apt installs is gone at the next boot unless the overlay is off
 # (box-overlay disable, box/build.md "Maintenance").
+#
+# The pins stay held (P5-33): box/provision.sh holds Docker's packages and the kernel at the versions
+# it pins (`apt-mark hold`), and only a change of provision.sh moves them (box/build.md). apt itself
+# leaves a held package alone in an upgrade, but asks before an install or a removal changes one,
+# and gives in to --allow-change-held-packages or APT::Ignore-Hold. So box-apt refuses those
+# options, and it simulates every command that installs, upgrades or removes (`apt-get -s`, no
+# network, nothing changed) and refuses one that would move a held package, saying which.
 set -euo pipefail
 
 LOCK=/run/bcentral/box-apt.lock
@@ -26,6 +33,51 @@ UNIT=box-apt.service
 NFT=/usr/sbin/nft
 
 log() { echo "box-apt: $*" >&2; }
+
+# held_guard <apt-get arguments>: 0 when the command leaves every held package where it is; else
+# says why on stderr and returns 1 (P5-33).
+held_guard() {
+	local arg cmd="" skip=0 held sim p moved=""
+	for arg in "$@"; do
+		case "$arg" in
+		*[Hh]old* | *[Hh]eld*)
+			echo "box-apt: '$arg' is refused: held packages move only by a change of box/provision.sh (box/build.md, the pins)" >&2
+			return 1
+			;;
+		esac
+		if [ "$skip" = 1 ]; then
+			skip=0
+			continue
+		fi
+		case "$arg" in
+		-o | -c | -t | --option | --config-file | --target-release | --default-release) skip=1 ;;
+		-*) ;;
+		*) [ -n "$cmd" ] || cmd=$arg ;;
+		esac
+	done
+	held=$(apt-mark showhold)
+	[ -n "$held" ] || return 0
+	log "held by box/provision.sh, not moved by box-apt: $(printf '%s\n' "$held" | tr '\n' ' ')"
+	case "$cmd" in
+	install | reinstall | remove | purge | upgrade | dist-upgrade | full-upgrade | autoremove | autopurge | satisfy | build-dep | dselect-upgrade) ;;
+	*) return 0 ;;
+	esac
+	# The same command, simulated: its Inst/Remv/Purg lines name every package it would change.
+	if ! sim=$(apt-get -s "$@" 2>&1); then
+		printf '%s\n' "$sim" >&2
+		echo "box-apt: the simulation (apt-get -s $*) failed; nothing was run" >&2
+		return 1
+	fi
+	while read -r p; do
+		if printf '%s\n' "$held" | grep -qFx -- "$p"; then
+			moved="$moved $p"
+		fi
+	done < <(printf '%s\n' "$sim" | sed -n -E 's/^(Inst|Remv|Purg) ([^ :]+)(:[^ ]+)? .*$/\2/p' | sort -u)
+	if [ -n "$moved" ]; then
+		echo "box-apt: 'apt-get $*' would move the held package(s)$moved; refused. The pins move only by a change of box/provision.sh (box/build.md, the pins)" >&2
+		return 1
+	fi
+}
 
 if [ $# -eq 0 ]; then
 	echo "usage: box-apt <apt-get arguments>    (opens outbound port 80 only while apt-get runs)" >&2
@@ -39,6 +91,7 @@ fi
 install -d -m 755 "$(dirname "$LOCK")"
 exec 9> "$LOCK"
 flock 9
+held_guard "$@" || exit 1
 
 log "outbound port 80 is open on the uplinks while apt-get runs in $UNIT, and closed when it ends"
 # --wait --collect: this process lives as long as the unit, returns apt-get's exit code, and the

@@ -1,4 +1,4 @@
-# The hub image baked into the box image (/var/lib/bcentral/hub-image.tar) is loaded into Docker's
+# The hub image baked into the box image (/var/lib/bcentral/hub-image.tar.gz) is loaded into Docker's
 # data root on /data when it is not there yet, and its image id is checked against
 # /etc/bcentral/image.env — the box never pulls.
 [Unit]

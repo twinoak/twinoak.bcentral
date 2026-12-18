@@ -83,8 +83,13 @@ box image, the box's update) in Sigstore's log, which
 name the repository, the workflow and the tag. Pushing the tag also publishes every commit it
 contains.
 
+A rehearsal that failed is not repaired on its tag: the fix goes to `main` and the rehearsal is
+tried again with the next tag (`v0.0.0-test.2`, then `.3`). The failed tag, its hub image version
+on GHCR and its signatures stay until the clean-up, which then removes every rehearsal tag and
+version (the first run, 2026-12-18, failed in `box/verify-image.sh`: P5-33).
+
 Run steps 1 to 4 with `TAG=v0.0.0-test` (and `VERSION=0.0.0-test` in `box/build.md`'s command), then
-clean up:
+clean up (once for each rehearsal tag):
 
 ```
 gh release delete v0.0.0-test --cleanup-tag --yes      # the release and the tag on GitHub

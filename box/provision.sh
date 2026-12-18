@@ -119,6 +119,43 @@ apt_net() {
 	fi
 }
 
+# The pinned packages (P5-33): Docker's three, the two kernel packages and the versioned kernels
+# they depend on (linux-image-<version>-rpi-*), as installed in this root.
+pinned_packages() {
+	local p
+	for p in docker-ce docker-ce-cli docker-compose-plugin; do
+		[ -z "$(installed_version "$p")" ] || echo "$p"
+	done
+	# The ${…} is dpkg-query's own field.
+	# shellcheck disable=SC2016
+	dpkg-query -W -f '${db:Status-Status} ${Package}\n' 'linux-image-*' 2> /dev/null | sed -n 's/^installed //p'
+}
+
+# The pins hold after this script (P5-33): a pinned install is only true until the next apt-get
+# run, and pi-gen's export step runs `apt-get dist-upgrade` on the image after this stage (the
+# first Release run's image came out with Docker 29.10.2 for a pin of 29.10.1). `apt-mark hold`
+# is dpkg's own selection, kept in /var/lib/dpkg/status on the root: every later apt-get —
+# dist-upgrade included — leaves a held package where it is, and box-apt on a box refuses a
+# command that would move one. Only this script moves a pin: it releases Docker's holds just
+# before its pinned install (unhold_pins) and holds again here.
+hold_pins() {
+	local held
+	mapfile -t held < <(pinned_packages)
+	if [ "${#held[@]}" -gt 0 ]; then
+		apt-mark hold "${held[@]}" > /dev/null
+		log "held: ${held[*]}"
+	fi
+}
+
+unhold_pins() {
+	local p
+	for p in docker-ce docker-ce-cli docker-compose-plugin; do
+		if [ -n "$(installed_version "$p")" ]; then
+			apt-mark unhold "$p" > /dev/null
+		fi
+	done
+}
+
 # The pins hold: the kernel the image is built on and a compose that reads the compose file.
 check_pins() {
 	local p v seen=0
@@ -135,7 +172,18 @@ check_pins() {
 	if [ "$seen" = 0 ]; then
 		log "no Raspberry Pi kernel package here; the kernel pin is not checked (not a Pi root?)"
 	fi
+	for p in docker-ce docker-ce-cli; do
+		v=$(installed_version "$p")
+		if [ -n "$DOCKER_CE_VERSION" ] && [ "$v" != "$DOCKER_CE_VERSION" ]; then
+			echo "provision: $p is '${v:-not installed}', the box is pinned to $DOCKER_CE_VERSION (DOCKER_CE_VERSION in box/provision.sh, box/build.md)" >&2
+			exit 1
+		fi
+	done
 	v=$(installed_version docker-compose-plugin)
+	if [ -n "$DOCKER_COMPOSE_PLUGIN_VERSION" ] && [ "$v" != "$DOCKER_COMPOSE_PLUGIN_VERSION" ]; then
+		echo "provision: docker-compose-plugin is '${v:-not installed}', the box is pinned to $DOCKER_COMPOSE_PLUGIN_VERSION (DOCKER_COMPOSE_PLUGIN_VERSION in box/provision.sh, box/build.md)" >&2
+		exit 1
+	fi
 	if ! dpkg --compare-versions "${v:-0}" ge "$COMPOSE_MIN_VERSION"; then
 		echo "provision: docker-compose-plugin is '${v:-not installed}'; the compose file needs $COMPOSE_MIN_VERSION or newer (env_file: required: false)" >&2
 		exit 1
@@ -170,6 +218,9 @@ packages() {
 	echo "deb [arch=$arch signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $release stable" \
 		> /etc/apt/sources.list.d/docker.list
 	apt_net update -q
+	# A re-run with a moved pin: the hold of the last run is released for this one install, and
+	# hold_pins sets it again below.
+	unhold_pins
 	apt_net install -y -q --no-install-recommends \
 		"docker-ce${DOCKER_CE_VERSION:+=$DOCKER_CE_VERSION}" \
 		"docker-ce-cli${DOCKER_CE_VERSION:+=$DOCKER_CE_VERSION}" \
@@ -200,8 +251,31 @@ packages() {
 	# No netplan configuration may describe an interface: the agent's NetworkManager files are the
 	# only network configuration on the box (a live install may carry cloud-init's leftover file).
 	rm -f /etc/netplan/*.yaml
-	apt-get clean
 	check_pins
+	hold_pins
+	slim
+}
+
+# ---- what the root does not carry (P5-33) ------------------------------------------------------
+# The root slot is 6144 MiB for a box's life and an image's root may fill at most half of it
+# (box/build.md). pi-gen sizes the root filesystem from everything in the stage's root plus 20 % and
+# 200 MiB, so a cache left here is paid for 1.2 times over. Gone after this, measured on the P5-33
+# build: apt's two binary caches (133 MiB; apt-mark above writes them again after any clean, so
+# this runs last), the package lists (150 MiB; pi-gen's export step fetches them again for the
+# image, and box-apt update does on a box), the documentation but the copyright files (32 MiB), the
+# manual and info pages (17 MiB) and the translations (134 MiB). box/dpkg/dpkg.cfg.d/bcentral-slim
+# keeps a later install from bringing the last three back.
+slim() {
+	install_file "$SRC/dpkg/dpkg.cfg.d/bcentral-slim" /etc/dpkg/dpkg.cfg.d/bcentral-slim 644
+	apt-get clean
+	rm -f /var/cache/apt/pkgcache.bin /var/cache/apt/srcpkgcache.bin
+	find /var/lib/apt/lists -mindepth 1 -maxdepth 1 -type f -delete
+	# Below each package's directory: every file and link but the copyright file. The directories
+	# themselves stay (some are links to another package's, which holds the copyright).
+	find /usr/share/doc -mindepth 2 \( -type f -o -type l \) ! -name copyright -delete
+	find /usr/share/man /usr/share/info /usr/share/lintian -mindepth 1 -delete 2> /dev/null || true
+	find /usr/share/locale -mindepth 1 -maxdepth 1 ! -name locale.alias -exec rm -rf {} +
+	log "no apt caches or lists, no documentation but the copyright files, no manual pages, no translations"
 }
 
 # ---- cosign ------------------------------------------------------------------------------------

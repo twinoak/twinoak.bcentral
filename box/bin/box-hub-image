@@ -1,12 +1,13 @@
 #!/bin/bash
 # box-hub-image: make sure the hub image baked into the box image is in Docker's data root, and
-# that it is the one the build pinned. The archive is a docker-archive tar on the read-only root;
-# the image id (the sha256 of its config) is in /etc/bcentral/image.env and must match after the
-# load — a tampered or truncated archive is refused, never run.
+# that it is the one the build pinned. The archive is a gzip-compressed docker-archive tar on the
+# read-only root (P5-33; `docker load` decompresses it itself); the image id (the sha256 of its
+# config) is in /etc/bcentral/image.env and must match after the load — a tampered or truncated
+# archive is refused, never run.
 set -euo pipefail
 
 IMAGE_ENV=/etc/bcentral/image.env
-ARCHIVE=/var/lib/bcentral/hub-image.tar
+ARCHIVE=/var/lib/bcentral/hub-image.tar.gz
 
 log() { echo "box-hub-image: $*"; }
 
