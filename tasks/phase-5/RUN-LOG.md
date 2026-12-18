@@ -44,3 +44,4 @@
 - 2026-12-18 18:49 P5-30 OK (merged task/P5-30-nothing-the-radio-heard-is-dropped (claude-opus-5-5), 27 min)
 - 2026-12-18 19:08 P5-31 OK (merged task/P5-31-dependency-majors-and-captures (claude-opus-5-5), 20 min)
 - 2026-12-18 19:09 npm ci in app (before P5-32): node_modules was not at the lockfile
+- 2026-12-18 19:39 P5-32 OK (merged task/P5-32-the-built-in-wifi-as-the-ap (claude-opus-5-5), 31 min)

@@ -1,0 +1,37 @@
+﻿# P5-32 attempt 1 - exit 0 - 31 min - model claude-opus-5-5 - session a6e20698-fb5d-46cf-9096-13726a590eae - turns 297 - cost USD 14.030572800000003 - models used: claude-opus-5-5
+
+P5-32 is done and committed as `9f10813` on `task/P5-32-the-built-in-wifi-as-the-ap`. It isn't merged or pushed, the working tree is clean, and nothing from this run is still running. The only containers on the machine belong to another project (`meshmaster-*`, `mm-mysql`).
+
+**What the box does now**
+- **Choosing the AP:** once per boot, a new `box-ap-radio` service waits up to 30 s for an adapter in the AP port. If one is there, it is the AP and the Pi's built-in wifi is switched off with rfkill and taken down. If none is there, the built-in wifi becomes the AP. With neither, the box behaves as before (`box-fallback` opens the portal on the Ethernet port). An adapter plugged in later takes over at the next reboot.
+- **Naming:** udev names the built-in wifi `wlan-builtin` by its SDIO path, so it can never take an adapter's USB-port name. That is why the order in which the kernel finds the devices can't change the outcome. The report explains this, and `box/check.sh` tests both orders.
+- **Renaming:** when the built-in wifi is chosen it is renamed `wlan-ap`. hostapd, the firewall, SSH and the backups then work unchanged.
+- **Never the uplink:** the built-in wifi gets no NetworkManager profile, no scan, and is never in the firewall's uplink list. A wifi uplink is refused, in both the portal and the agent, while no adapter is in the UPLINK port. The existing uplink is left as it was.
+- **Built-in AP settings:** same SSID, passphrase, WPA2 and band rule as an adapter, with at most 8 clients (32 on an adapter). The adapter's hostapd files are unchanged.
+- **hostapd options:** I left none out for the built-in radio. Raspberry Pi's 6.18 driver source handles every option the file uses. The list in the renderer is empty for now, with that reason written beside it.
+- **Status:** the status gains `ap.radio`, `ap.maxClients` and `uplink.wifiAdapter`, in the contract as well. The status card and the panel display show one line in Danish and English while the built-in wifi is the AP.
+- **Docs:** I updated every file that said the built-in wifi was off; the report lists each one with what it says now. I also added six unticked lines to `docs/manual-acceptance.md`.
+
+**Verify results**
+
+| Command | Result |
+| --- | --- |
+| `box/check.sh` | all passed, including the 313 agent tests |
+| app check, lint, format:check | clean |
+| app tests | 933 passed |
+| hub format and build | clean |
+| hub tests | 466 passed |
+| contract lint | valid |
+| `npm run e2e` | 58 passed |
+
+**Decisions you may want to look at**
+- **Small panel:** on a panel short of room, the new line is dropped after the address and the uplink, and before the wifi's name.
+- **Ethernet-fallback check:** the existing manual check for the Ethernet fallback (from P5-05) can't happen any more on a box without an adapter, because the built-in wifi now takes the AP. I added a note to that line: add `dtoverlay=disable-wifi` to `config.txt` for the test and take it out afterwards.
+
+**Still to check on a real Pi**
+- **Device path:** the built-in wifi's path (`platform-1001100000.mmc`) is worked out from the Pi 5's hardware description, not read off a Pi. If the first manual line shows a different value, it goes into `box/udev/72-bcentral-wifi-builtin.rules` and `box/check.sh`.
+- **Manual lines:** the other five new lines are hostapd at 5 GHz on the built-in wifi, the 8-client limit, range with the lid closed, an Ethernet uplink on a home router, and an adapter taking over after a reboot.
+
+The full write-up is in `tasks/phase-5/reports/P5-32.md`.
+
+## stderr
