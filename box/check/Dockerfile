@@ -1,8 +1,8 @@
 # The toolchain box/check.sh runs in: the same Debian the box runs (trixie since P4-19), with every
 # program that validates a configuration (hostapd, dnsmasq, nft, caddy, chrony, systemd-analyze,
 # shellcheck, python3, and since P5-05 network-manager for `nmcli --offline`, which reads a keyfile
-# without a daemon), plus the Docker CLI and the compose plugin for `docker compose config` (no
-# daemon needed), and since P5-11 cosign — the version the release workflow signs with and the box
+# without a daemon), plus Docker and the compose plugin — since P5-34 the box's own packages and
+# versions, daemon included (below) — and since P5-11 cosign — the version the release workflow signs with and the box
 # verifies with — and dosfstools and mtools, with which box/pi-gen/postrun.sh lays out a disk, and since P5-12 age — the backups' encryption — with mount and losetup for the FAT image the backup test mounts, and since P5-13 the display's
 # picture packages (python3-pil, python3-qrcode, fonts-dejavu-core: the screens' golden files are
 # drawn with exactly these) and zbar-tools, whose zbarimg reads the wifi's QR code back (here
@@ -22,10 +22,28 @@ RUN apt-get update -q \
       python3-pil python3-qrcode fonts-dejavu-core zbar-tools \
  && rm -rf /var/lib/apt/lists/*
 
-# docker:28-cli
-COPY --from=docker:28-cli@sha256:625d9431a9f54c5a2bc90f24f0e1c3d55b1349fd857dd85035f98c2c9acbdd4d /usr/local/bin/docker /usr/local/bin/docker
-# docker/compose-bin:v2.40.3
-COPY --from=docker/compose-bin:v2.40.3@sha256:e39da8206cc48c6e2c99ce371935eef9d7eff7db600a993fd357de8b75621edf /docker-compose /usr/local/lib/docker/cli-plugins/docker-compose
+# The box's own Docker (P5-34): docker-ce, docker-ce-cli and docker-compose-plugin at the versions
+# box/provision.sh pins (box/check.sh compares the three lines below with it), containerd.io as
+# the repository has it (the box does not pin it either), from Docker's repository with the key's
+# fingerprint checked as provision.sh checks it. `box/check.sh --box-docker` starts this dockerd
+# with box/docker/daemon.json, loads the hub archive and brings the box's compose project up; the
+# static checks' `docker compose config` is the box's compose too. With them: iptables (the
+# box's), udev and kmod for `udevadm test` and mac80211_hwsim, and curl for the hub's answers.
+ARG DOCKER_CE_VERSION=5:29.10.1-1~debian.13~trixie
+ARG DOCKER_COMPOSE_PLUGIN_VERSION=5.8.1-1~debian.13~trixie
+ARG DOCKER_KEY_FINGERPRINT=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+RUN apt-get update -q \
+ && apt-get install -y -q --no-install-recommends curl gnupg \
+ && install -d -m 755 /etc/apt/keyrings \
+ && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc \
+ && gpg --show-keys --with-colons /etc/apt/keyrings/docker.asc | grep -q "^fpr:*${DOCKER_KEY_FINGERPRINT}:" \
+ && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian trixie stable" \
+      > /etc/apt/sources.list.d/docker.list \
+ && apt-get update -q \
+ && apt-get install -y -q --no-install-recommends \
+      "docker-ce=${DOCKER_CE_VERSION}" "docker-ce-cli=${DOCKER_CE_VERSION}" containerd.io \
+      "docker-compose-plugin=${DOCKER_COMPOSE_PLUGIN_VERSION}" iptables udev kmod \
+ && rm -rf /var/lib/apt/lists/*
 
 # ghcr.io/sigstore/cosign/cosign:v3.1.5 (the digest deploy/README.md and box/build.md verify with)
 COPY --from=ghcr.io/sigstore/cosign/cosign:v3.1.5@sha256:191099139868a6cd02abae63f2919e0915dcaa7bcc22bda6fbd11fd0dd5599e7 /ko-app/cosign /usr/local/bin/cosign

@@ -17,6 +17,10 @@ services:
     pull_policy: never
     container_name: bcentral-hub
     restart: unless-stopped
+    # Docker kills a container 10 s after SIGTERM by default; the inbox's last try at a stop can
+    # wait the store's full 10 s before its report line (P5-30, P5-31's follow-up), so the hub
+    # gets 30 s.
+    stop_grace_period: 30s
     # The image's own user (hub/Dockerfile); dialout (gid 20) for /dev/meshcore.
     user: "10001:10001"
     group_add:
