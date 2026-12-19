@@ -229,6 +229,22 @@ udev_expect() {
 		return 1
 	fi
 }
+udev_untouched() {
+	# udev_untouched <rules file> <ID_PATH> <netdev>: the rules file leaves the netdev's name as udev
+	# gives it with no box rule at all. Not "the netdev's own name": on a kernel with mac80211_hwsim
+	# the system's own rules name a radio on a USB path by its MAC (wlx…; GitHub's runner,
+	# 2026-12-19), and that is the name the box's rule must leave alone.
+	local base got baseline=$UDEV_RUN/72-bcentral-check-baseline.rules
+	mkdir -p "$UDEV_RUN"
+	printf '%s\n' 'SUBSYSTEM=="net", ACTION=="add", ENV{DEVTYPE}=="wlan", IMPORT{builtin}="path_id"' > "$baseline"
+	base=$(udev_name "$baseline" "$2" "$3") || return 1
+	got=$(udev_name "$1" "$2" "$3") || return 1
+	if [ "$got" != "$base" ]; then
+		echo "udevadm test named $3 '${got:-?}' with $1, '${base:-?}' without it (ID_PATH=$2); what $1 did in udevadm's log:"
+		grep -F "$(basename "$1")" "$UDEV_RUN/last" | grep -v 'Reading rules file' || echo "(none of its lines matched)"
+		return 1
+	fi
+}
 udev_quiets() {
 	# The built-in radio's rule also blocks it the moment it has its name.
 	udev_expect box/udev/72-bcentral-wifi-builtin.rules "$UDEV_SDIO" "$1" wlan-builtin \
@@ -239,10 +255,10 @@ udev_cases() {
 	local dev=$1 what=$2
 	check "udev ($what): 70-bcentral-wifi.rules names the adapter in the port labelled AP wlan-ap" udev_expect box/udev/70-bcentral-wifi.rules "$UDEV_AP_PORT" "$dev" wlan-ap
 	check "udev ($what): 70-bcentral-wifi.rules names the adapter in the port labelled UPLINK wlan-up" udev_expect box/udev/70-bcentral-wifi.rules "$UDEV_UPLINK_PORT" "$dev" wlan-up
-	check "udev ($what): 70-bcentral-wifi.rules leaves the built-in radio's name alone" udev_expect box/udev/70-bcentral-wifi.rules "$UDEV_SDIO" "$dev" "$dev"
+	check "udev ($what): 70-bcentral-wifi.rules leaves the built-in radio's name alone" udev_untouched box/udev/70-bcentral-wifi.rules "$UDEV_SDIO" "$dev"
 	check "udev ($what): 72-bcentral-wifi-builtin.rules names the built-in radio wlan-builtin and runs box-ap-radio quiet" udev_quiets "$dev"
-	check "udev ($what): 72-bcentral-wifi-builtin.rules leaves the adapter in the AP port alone" udev_expect box/udev/72-bcentral-wifi-builtin.rules "$UDEV_AP_PORT" "$dev" "$dev"
-	check "udev ($what): 72-bcentral-wifi-builtin.rules leaves the adapter in the UPLINK port alone" udev_expect box/udev/72-bcentral-wifi-builtin.rules "$UDEV_UPLINK_PORT" "$dev" "$dev"
+	check "udev ($what): 72-bcentral-wifi-builtin.rules leaves the adapter in the AP port alone" udev_untouched box/udev/72-bcentral-wifi-builtin.rules "$UDEV_AP_PORT" "$dev"
+	check "udev ($what): 72-bcentral-wifi-builtin.rules leaves the adapter in the UPLINK port alone" udev_untouched box/udev/72-bcentral-wifi-builtin.rules "$UDEV_UPLINK_PORT" "$dev"
 	check "udev ($what): 71-bcentral-meshcore.rules names no wifi device" udev_expect box/udev/71-bcentral-meshcore.rules "$UDEV_AP_PORT" "$dev" "$dev"
 }
 check_rules_present() {
