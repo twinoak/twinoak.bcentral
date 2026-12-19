@@ -375,6 +375,8 @@ files() {
 	install_file "$SRC/systemd/caddy.service.d/bcentral.conf" /etc/systemd/system/caddy.service.d/bcentral.conf 644
 	install_file "$SRC/systemd/dnsmasq.service.d/bcentral.conf" /etc/systemd/system/dnsmasq.service.d/bcentral.conf 644
 	install_file "$SRC/systemd/docker.service.d/bcentral.conf" /etc/systemd/system/docker.service.d/bcentral.conf 644
+	# Not on the overlay root, where it failed at every boot (P5-37; the file says why).
+	install_file "$SRC/systemd/systemd-remount-fs.service.d/bcentral.conf" /etc/systemd/system/systemd-remount-fs.service.d/bcentral.conf 644
 	# Every boot of the overlay root is a first boot to systemd; no preset pass may enable a unit.
 	install_file "$SRC/systemd/system-preset/00-bcentral.preset" /etc/systemd/system-preset/00-bcentral.preset 644
 

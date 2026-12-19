@@ -452,17 +452,42 @@ export function takeRefusals(): Refusal[] {
   return refused.splice(0, refused.length);
 }
 
-export function failOnRefusals(unexpected: readonly Refusal[]): void {
+// A step that has already failed (P5-37): Playwright's failure screenshot injects a <style> into
+// every open page, which WebKit's policy refuses — a console line and an event a page — before the
+// spec's afterEach runs, so they are in `unexpected`; a step whose only fault was its assertion
+// then read as "N unexpected refusals" too (the WebKit smoke step K6 on GitHub, #63: two, for the
+// one page still open). Its refusals are printed and not counted: the step is red already and
+// keeps its own message. A step that passed fails on any refusal as before.
+export function failOnRefusals(unexpected: readonly Refusal[], failedAlready = false): void {
   if (unexpected.length === 0) {
     return;
   }
   const lines = unexpected.map(describeRefusal);
+  if (failedAlready) {
+    for (const line of lines) {
+      console.log(
+        `policy (the step had already failed; its failure screenshots inject styles, not counted): ${line}`,
+      );
+    }
+    return;
+  }
   for (const line of lines) {
     console.log(`policy: ${line}`);
   }
   throw new Error(
     `the browser refused the page ${unexpected.length} thing(s) under its Content-Security-Policy that the step did not expect:\n${lines.join("\n")}`,
   );
+}
+
+// After a spec's afterEach has taken its own screenshots (P5-37): what they made the browser refuse
+// (the same injected style) was recorded after the step's list was taken, and would otherwise be
+// the next step's "unexpected" refusals. Printed and dropped.
+export function dropScreenshotRefusals(): void {
+  for (const refusal of refused.splice(0, refused.length)) {
+    console.log(
+      `policy (during the harness's screenshots, not counted): ${describeRefusal(refusal)}`,
+    );
+  }
 }
 
 // A spec ends: nothing expected is left over for the next spec in the same worker.

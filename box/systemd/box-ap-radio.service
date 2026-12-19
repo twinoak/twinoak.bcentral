@@ -2,10 +2,16 @@
 # the port labelled AP, else the Pi's built-in radio (renamed wlan-ap), else none. box-hostapd and
 # the agent start after it and read the answer in /run/bcentral/ap-radio. Up to 30 s when no
 # adapter is in the AP port (the wait box-hostapd had before).
+#
+# Not after systemd-udev-settle (deprecated, and a wait for every device of the boot; P5-37): what
+# the choice needs is udev running with the boot's devices announced to it, which is
+# systemd-udev-trigger, and then two names. wlan-ap it waits for itself, up to 30 s. wlan-builtin
+# is named by udev when the SoC's SDIO radio is announced, seconds into the boot and long before
+# the 30 s are up; it is read only once they are, and it is quieted by its own udev rule whenever
+# it comes, so the order of the two never matters.
 [Unit]
 Description=BCentral box: choose the staff wifi's radio
-After=systemd-udev-settle.service
-Wants=systemd-udev-settle.service
+After=systemd-udev-trigger.service
 Before=box-hostapd.service box-agent.service
 
 [Service]

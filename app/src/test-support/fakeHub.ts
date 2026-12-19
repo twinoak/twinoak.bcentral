@@ -1631,7 +1631,8 @@ export class FakeBrowser {
       }
       hub.streams.add(source);
       source.hub = hub;
-      // Replay after lastEventId, as the hub does.
+      // Replay after lastEventId, then the opening heartbeat with the newest event's id, as the
+      // hub does since P5-29 (hub EventsRoute; contract/sync-protocol.md, "Live events").
       const after = Number(parsed.searchParams.get("lastEventId") ?? "0");
       queueMicrotask(() => {
         for (const event of hub.events) {
@@ -1639,6 +1640,7 @@ export class FakeBrowser {
             source.deliver(event.seq, event.event, event.data);
           }
         }
+        source.deliver(hub.eventSeq, "heartbeat", { at: new Date(hub.now()).toISOString() });
       });
       return source;
     };

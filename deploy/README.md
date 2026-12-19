@@ -357,6 +357,18 @@ the code go into the wizard's last step (provider deSEC); nothing is written to 
 `--dry-run` prints every request instead of sending it (`box/check.sh` compares that with
 `deploy/golden/`).
 
+**A box set up before the internet hub exists** (P5-37, `docs/open-questions.md` 4.55):
+
+```
+deploy/box-add.sh gvf --no-pairing
+```
+
+does the deSEC part alone — the A record and the token — and asks no hub for anything (no ssh).
+It says so, and prints the name and the token for the wizard; the wizard's pairing field is left
+empty and the box runs on its own. Once the internet hub is up, mint the box's code there with
+`ssh hub.<domain> sudo bcentral box add gvf` and type it under Settings → Box. Do not run
+`box-add.sh` a second time for that: it would make a second token.
+
 On the box, `lego` then obtains the certificate for `gvf.box.<domain>` with DNS-01 through that
 token, and renews it whenever the box has an uplink (`box/README.md`, "The certificate"). The
 internet hub never sees the token or the key.

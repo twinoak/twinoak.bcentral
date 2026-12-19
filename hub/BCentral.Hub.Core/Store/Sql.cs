@@ -35,6 +35,8 @@ internal static class Sql
 
     public const string EntryByDeviceSeq = "SELECT id FROM entries WHERE association_id = @association_id AND device_id = @device_id AND device_seq = @device_seq";
 
+    public const string EntryNewestOfDevice = "SELECT id FROM entries WHERE association_id = @association_id AND device_id = @device_id ORDER BY device_seq DESC LIMIT 1";
+
     public const string EntryByDedupeKey = "SELECT json FROM entries WHERE association_id = @association_id AND dedupe_key = @dedupe_key ORDER BY id LIMIT 1";
 
     public const string EntriesAll = "SELECT json FROM entries WHERE association_id = @association_id ORDER BY device_id, device_seq";

@@ -7,7 +7,8 @@
 #   GPT   1 autoboot  FAT   autoboot.txt (the bootloader's A/B switch; box/bin/box-slot)
 #         2 boot-a    FAT   pi-gen's boot partition, byte for byte
 #         3 boot-b          empty until the first update
-#         4 root-a    ext4  pi-gen's root filesystem, byte for byte
+#         4 root-a    ext4  pi-gen's root filesystem, without the package lists and apt's caches
+#                           its export step leaves (P5-37); byte for byte when there are none
 #         5 root-b          empty until the first update
 #         6 data      ext4  label `data`, 1 GiB here, grown to the disk by box-firstboot
 #
@@ -53,7 +54,7 @@ die() {
 	exit 1
 }
 
-for tool in sfdisk mke2fs debugfs dd xz sha256sum tar; do
+for tool in sfdisk mke2fs debugfs dumpe2fs e2fsck dd xz sha256sum tar; do
 	command -v "$tool" > /dev/null 2>&1 || die "$tool is not installed"
 done
 if ! command -v mcopy > /dev/null 2>&1 || ! command -v mkfs.vfat > /dev/null 2>&1; then
@@ -111,6 +112,46 @@ for label in boot-a root-a autoboot; do
 		die "/etc/fstab on the root filesystem has no PARTLABEL=$label line"
 	fi
 done
+
+# ---- what pi-gen's export step leaves in the root (P5-37) --------------------------------------
+# export-image fetches the package lists and dist-upgrades after it has sized the root, and its
+# finalise step writes apt's two binary caches again after its own clean (P5-33: about 150 MiB of
+# lists and 133 MiB of caches, in a root that provision.sh had already emptied of both). A box
+# fetches the lists itself before any install (`box-apt update`, box/build.md) and apt rebuilds
+# its caches then. They are taken out of root.img here, with debugfs on the file, and e2fsck checks
+# the filesystem afterwards and hands the freed blocks back as holes (`-E discard` on a file punches
+# them), so they compress to nothing. The filesystem's size does not change (pi-gen fixed it); its
+# used size does, and the log says both. An image without them (box/check.sh's) is left alone, byte
+# for byte.
+used_mib() {
+	# used_mib <ext4 image>: the MiB in use, from the superblock
+	dumpe2fs -h "$1" 2> /dev/null | awk -F: '
+		/^Block count/ { blocks = $2 } /^Free blocks/ { free = $2 } /^Block size/ { size = $2 }
+		END { printf "%d", (blocks - free) * size / 1048576 }'
+}
+leftovers() {
+	# leftovers <ext4 image>: the regular files under apt's lists (except its lock) and apt's binary
+	# caches, one absolute path a line
+	local dir
+	for dir in /var/lib/apt/lists /var/lib/apt/lists/partial; do
+		debugfs -R "ls -p $dir" "$1" 2> /dev/null | awk -F/ -v dir="$dir" '$3 ~ /^1[0-9]*$/ && $6 != "lock" && $6 != "" { print dir "/" $6 }'
+	done
+	debugfs -R "ls -p /var/cache/apt" "$1" 2> /dev/null | awk -F/ '$3 ~ /^1[0-9]*$/ && $6 ~ /\.bin$/ { print "/var/cache/apt/" $6 }'
+}
+mapfile -t leftover < <(leftovers "$WORK/root.img")
+if [ "${#leftover[@]}" -eq 0 ]; then
+	log "root filesystem: no package lists and no apt caches to take out ($(used_mib "$WORK/root.img") MiB used)"
+else
+	before=$(used_mib "$WORK/root.img")
+	printf 'rm %s\n' "${leftover[@]}" > "$WORK/leftovers.debugfs"
+	debugfs -w -f "$WORK/leftovers.debugfs" "$WORK/root.img" > /dev/null 2> "$WORK/leftovers.err" || die "debugfs could not take the leftovers out: $(cat "$WORK/leftovers.err")"
+	if [ -n "$(leftovers "$WORK/root.img")" ]; then
+		die "the package lists or apt's caches are still in the root filesystem after debugfs"
+	fi
+	# 0: clean. Anything else (even "errors corrected") stops the build: the root is shipped as is.
+	e2fsck -f -y -E discard "$WORK/root.img" > "$WORK/e2fsck.log" 2>&1 || die "e2fsck after taking the leftovers out: $(cat "$WORK/e2fsck.log")"
+	log "root filesystem: ${#leftover[@]} package lists and apt caches taken out, $before MiB used before, $(used_mib "$WORK/root.img") MiB after (of $((root_bytes / 1048576)) MiB)"
+fi
 
 # ---- the disk ----------------------------------------------------------------------------------
 disk="$WORK/disk.img"

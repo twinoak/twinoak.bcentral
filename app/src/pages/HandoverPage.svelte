@@ -50,7 +50,7 @@
   import { assignmentsByPoint } from "../store/assignments.ts";
   import { STATUS_REQUEST_BODY } from "../store/handover.ts";
   import { buildHandover, quietRadios } from "../store/handoverView.ts";
-  import { incidentStateOf, isDrill } from "../store/incidents.ts";
+  import { incidentStateOf, isDrill, openSinceOf } from "../store/incidents.ts";
   import {
     assignContact,
     closePoint,
@@ -118,6 +118,11 @@
   const incidentId = $derived(currentIncidentId());
   const current = $derived(incidents.find((incident) => incident.id === incidentId) ?? null);
   const incidentState = $derived(current === null ? null : incidentStateOf(entries, current.id));
+  // Since when it has been open (P5-37, as the top bar since P5-29): its latest reopening, else
+  // its creation (store/incidents.ts openSinceOf); a closed one keeps its creation.
+  const openSince = $derived(
+    current === null ? null : (openSinceOf(current, entries) ?? current.createdAt),
+  );
   const drill = $derived(isDrill(current));
   const labels = $derived(new Map(register.map((entry) => [entry.id, entry.label])));
   const sortedRegister = $derived(sortedByLabel(register, language()));
@@ -596,7 +601,7 @@
         </span>
         <span class="field-help">
           {t("handover.incident.openFor", {
-            elapsed: formatElapsed(nowMs - Date.parse(current.createdAt)),
+            elapsed: formatElapsed(nowMs - Date.parse(openSince ?? current.createdAt)),
           })}
         </span>
       </div>

@@ -108,6 +108,22 @@ public sealed class StoreTests : IDisposable
         Assert.Equal(["first", "second", "third"], page.Entries.Select(e => Fields.String(e, "text")));
     }
 
+    // P5-37: two entries of one millisecond took random ids, so the second sorted first in about
+    // one pair in three on a disk that commits in under a millisecond (the test above failed on
+    // GitHub's runner). Fifty in a row are mostly of a shared millisecond there.
+    [Fact]
+    public void The_hubs_own_entry_ids_ascend_with_their_deviceSeq_within_one_millisecond()
+    {
+        Union.Import(temp.Store, Fixtures.Tenant, Fixtures.Walkthrough());
+        var ids = Enumerable.Range(1, 50)
+            .Select(i => Fields.String(temp.Store.AppendHubEntry(Fixtures.Tenant, Draft(EntryTypes.Note, e => e["text"] = $"note {i}")), "id")!)
+            .ToList();
+        for (var i = 1; i < ids.Count; i++)
+        {
+            Assert.True(string.CompareOrdinal(ids[i - 1], ids[i]) < 0, $"entry {i + 1}'s id {ids[i]} sorts before entry {i}'s {ids[i - 1]}");
+        }
+    }
+
     [Fact]
     public void An_invalid_hub_entry_is_refused_and_the_counter_does_not_move()
     {

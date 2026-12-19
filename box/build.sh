@@ -190,8 +190,19 @@ log "store schema version $schema_version"
 
 # ---- the stage's files -------------------------------------------------------------------------
 mkdir -p "$STAGE/files/box"
-# box/ without the build tree and the pi-gen copies (provision.sh reads its siblings).
-(cd "$BOX" && find . -mindepth 1 -maxdepth 1 ! -name build ! -name pi-gen -print0 | xargs -0 -I{} cp -R {} "$STAGE/files/box/")
+# box/ as the repository tracks it, without the build tree and the pi-gen copies (provision.sh
+# reads its siblings). Only tracked files (P5-37): a local build once carried box/agent/__pycache__
+# into /usr/lib/bcentral/src, which CI's checkout never has. The contents are the working tree's,
+# so a local build still takes an edit that is not committed yet.
+git -C "$REPO" ls-files -z -- box ':!:box/build' ':!:box/pi-gen' | while IFS= read -r -d '' path; do
+	rel=${path#box/}
+	mkdir -p "$STAGE/files/box/$(dirname "$rel")"
+	cp -P "$REPO/$path" "$STAGE/files/box/$rel"
+done
+[ -f "$STAGE/files/box/provision.sh" ] || {
+	echo "build.sh: no tracked files of box/ were copied (is $REPO a git checkout?)" >&2
+	exit 1
+}
 cat > "$STAGE/files/box/image.env" <<- EOF
 	# The box image's facts, written by box/build.sh (read by compose, box-hub-image, the agent).
 	BOX_IMAGE_VERSION=$VERSION
