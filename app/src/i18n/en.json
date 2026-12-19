@@ -829,6 +829,7 @@
   "box.card.displayTitle": "Display",
   "box.card.displayHelp": "The e-paper display that is fitted, if any. It shows the box's name and address, the staff wifi's name, mains or battery and whether the internet is up — nothing that is not on the kit card.",
   "box.display.model.none": "No display",
+  "box.display.model.waveshare-4in26": "Waveshare 4.26 inch e-paper (800 × 480)",
   "box.display.model.waveshare-5in": "Waveshare 5 inch e-paper (960 × 552)",
   "box.display.model.waveshare-2in9-v2": "Waveshare 2.9 inch e-paper V2 (296 × 128)",
   "box.display.screen.operational": "the box in use",

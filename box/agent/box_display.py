@@ -45,7 +45,7 @@ DEFAULT_DOMAIN = "bcentral.dk"
 
 MODEL_NONE = "none"
 # The contract's BoxConfig.display.model; the driver module of each is named in `driver_for`.
-MODELS = ("none", "waveshare-5in", "waveshare-2in9-v2")
+MODELS = ("none", "waveshare-4in26", "waveshare-5in", "waveshare-2in9-v2")
 # The contract's BoxConfig.display.rotation: 0 (the default) or 180.
 ROTATION_NONE = 0
 TICK_SECONDS = 1
@@ -75,7 +75,7 @@ def decide(mono: float, wanted: dict, last: dict | None, last_mono: float | None
 
 
 def model_of(cfg) -> str:
-    """The configured model, `none` for anything that is not one of the three words."""
+    """The configured model, `none` for anything that is not one of the contract's words."""
     model = (cfg.get("display") or {}).get("model") if isinstance(cfg, dict) else None
     return model if model in MODELS else MODEL_NONE
 
@@ -93,7 +93,9 @@ def driver_for(model: str, rotation: int = 0):
     turns the finished picture by `rotation` before it sends it. The hardware modules are
     imported here, so a box without a display needs none of them."""
     import box_epd
-    if model == "waveshare-5in":
+    if model == "waveshare-4in26":
+        import box_epd_waveshare_4in26 as module
+    elif model == "waveshare-5in":
         import box_epd_waveshare_5in as module
     elif model == "waveshare-2in9-v2":
         import box_epd_waveshare_2in9_v2 as module

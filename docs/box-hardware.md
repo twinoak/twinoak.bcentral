@@ -22,7 +22,7 @@ in [`hardware/enclosure/`](../hardware/enclosure/README.md).
 | RTC battery | The Pi 5's RTC coin cell (ML2020 on the J5 connector) | The box must keep time through a power cut; see also the GNSS note below |
 | Cooling | Active cooler for the Pi 5 | Closed enclosure, continuous load |
 | GNSS antenna | External active antenna (SMA, magnetic) on the enclosure; the T096's GNSS path switched from its built-in antenna to the IPEX port (a resistor, VERIFY) | The built-in antenna sees nothing under a metal panel |
-| Panel | Presence button (16 mm, on the Pi 5's **J2** header), a status LED on GPIO13, an optional **Waveshare 5inch e-Paper HAT** (960 × 552, SPI, full refresh 1.8 s; the 2.9" module as the fallback) | The display shows status and, on a button press, the staff wifi as a QR code (P5-13); it keeps its picture with the power off |
+| Panel | Presence button (16 mm, on the Pi 5's **J2** header), a status LED on GPIO13, an optional e-paper display: the panel fitted is the **Waveshare 4.26inch e-Paper HAT** (800 × 480, black/white, SPI; `display.model: waveshare-4in26`, P5-36). The **Waveshare 5inch e-Paper HAT** (960 × 552, full refresh 1.8 s; `waveshare-5in`) the box was first built for, and the 2.9" module (`waveshare-2in9-v2`), keep their drivers | The display shows status and, on a button press, the staff wifi as a QR code (P5-13); it keeps its picture with the power off. The 5" was out of stock (2026-12-08); the 4.26" went in (2026-12-19, `docs/open-questions.md` 4.54) |
 | Enclosure | Printed tray and lid, or a Peli 1400 with the 1400PF panel frame and an aluminium top panel (`hardware/enclosure/`): four antenna feedthroughs (wifi AP, LoRa 868, GNSS, wifi uplink), power in (USB-C and DC), Ethernet, the backup USB-A | The two wifi antennas on opposite sides of the box, never side by side |
 | Power bank | USB-C PD, 20 Ah class, pass-through charging | 1–2 days of this stack; also the UPS for the UPS |
 
@@ -173,10 +173,14 @@ fix). `gps fix` on the CLI says what the hub will be told.
   charge-control pin (GPIO 16: which level stops the charge, and the default) is **not**
   settled and the box leaves the pin alone. Its output under the Pi 5's 5 V/5 A requirement
   with both wifi adapters transmitting is unmeasured.
-- The 5" display's controller, its real full-refresh time and which way up it sits in the lid
-  (the service draws landscape, connector side as Waveshare's demo has it; `display.rotation`
-  180 turns the picture when the lid holds the panel the other way up, P5-18) are read off the
-  real panel at its manual acceptance.
+- The 4.26" display's controller (Waveshare's reference code does not name it), its real
+  full-refresh time, its active area (the layout takes 92.8 × 55.7 mm, from the 4.26" diagonal
+  and square pixels) and which way up it sits in the lid (the service draws landscape,
+  connector side as Waveshare's demo has it; `display.rotation` 180 turns the picture when the
+  lid holds the panel the other way up, P5-18) are read off the real panel at its manual
+  acceptance (P5-36). The same for the 5", should one be fitted.
+- The 4.26" HAT's window and retainer in the printed lid and the Peli panel
+  (`hardware/enclosure/`, by hand with CadQuery; the enclosure is still drawn for the 5").
 - The fit checklist in `hardware/enclosure/BOM.md` before any aluminium is cut.
 - Whether the companion board should be one of TwinOak's own (RAK4630 adapter) for a cleaner
   internal mount, or a stock WisBlock base for zero fabrication.

@@ -269,7 +269,7 @@ for f in /etc/bcentral/image.env /var/lib/bcentral/hub-image.tar.gz /etc/nftable
 	/etc/systemd/system/box-update.service /etc/systemd/system/box-update-check.service \
 	/usr/lib/bcentral/agent/box-backup /usr/lib/bcentral/agent/box_backup.py /etc/systemd/system/box-backup.service /etc/systemd/system/box-backup.timer /usr/bin/age /usr/bin/age-keygen \
 	/usr/lib/bcentral/agent/box-display /usr/lib/bcentral/agent/box_display.py /usr/lib/bcentral/agent/box_display_screens.py /usr/lib/bcentral/agent/box_epd.py \
-	/usr/lib/bcentral/agent/box_epd_waveshare_5in.py /usr/lib/bcentral/agent/box_epd_waveshare_2in9_v2.py /etc/systemd/system/box-display.service \
+	/usr/lib/bcentral/agent/box_epd_waveshare_4in26.py /usr/lib/bcentral/agent/box_epd_waveshare_5in.py /usr/lib/bcentral/agent/box_epd_waveshare_2in9_v2.py /etc/systemd/system/box-display.service \
 	/usr/bin/gpioget /usr/bin/gpiodetect /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf; do
 	if [ -e "$MNT$f" ]; then pass "$f"; else fail "$f missing"; fi
 done

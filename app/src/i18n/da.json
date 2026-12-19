@@ -829,6 +829,7 @@
   "box.card.displayTitle": "Display",
   "box.card.displayHelp": "Det e-papir-display, der sidder i boksen, hvis der er et. Det viser boksens navn og adresse, navnet på stabens wifi, lysnet eller batteri, og om internetforbindelsen er oppe. Intet, der ikke står på kassens kort.",
   "box.display.model.none": "Intet display",
+  "box.display.model.waveshare-4in26": "Waveshare 4,26 tommer e-papir (800 × 480)",
   "box.display.model.waveshare-5in": "Waveshare 5 tommer e-papir (960 × 552)",
   "box.display.model.waveshare-2in9-v2": "Waveshare 2,9 tommer e-papir V2 (296 × 128)",
   "box.display.screen.operational": "boksen i drift",

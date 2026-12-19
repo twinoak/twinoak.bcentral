@@ -1,7 +1,7 @@
 """Unit tests for the box's e-paper panel (P5-13; python3 -m unittest, run by box/check.sh in the
 check container): the QR code's text and its size, every screen against a committed golden PBM
-on both displays, the refresh rule as a decision table, the service against fake files and a fake
-panel, and the two drivers' byte sequences against a fake bus.
+on every display (the 4.26" since P5-36), the refresh rule as a decision table, the service
+against fake files and a fake panel, and the three drivers' byte sequences against a fake bus.
 
 The pictures need Debian's python3-pil, python3-qrcode and fonts-dejavu-core (the check container
 has them, and zbarimg to read a code back); without them the picture tests are skipped, and
@@ -20,6 +20,7 @@ import unittest
 import box_agent_config as config
 import box_display as display
 import box_epd
+import box_epd_waveshare_4in26 as epd426
 import box_epd_waveshare_5in as epd5
 
 try:
@@ -34,7 +35,7 @@ except ImportError:
 HERE = os.path.dirname(os.path.abspath(__file__))
 GOLDEN = os.path.join(HERE, "display-golden")
 NOW = 1_765_000_000.0  # 2025-12-06T05:46:40Z, 06:46 in Copenhagen
-SIZES = {"waveshare-5in": (960, 552), "waveshare-2in9-v2": (296, 128)}
+SIZES = {"waveshare-4in26": (800, 480), "waveshare-5in": (960, 552), "waveshare-2in9-v2": (296, 128)}
 EXAMPLE = {
     "association": {"name": "Grundejerforeningen Vestre Fælled", "boxName": "gvf"},
     "wifi": {"ssid": "BCentral-GVF", "passphrase": "korrekt-hest-batteri-7"},
@@ -341,6 +342,18 @@ class Service(unittest.TestCase):
         self.assertEqual(["waveshare-5in", "waveshare-2in9-v2"], [model for model, _ in self.panels])
         self.assertEqual((296, 128), self.panels[1][1].shown[0].size)
 
+    def test_the_4_26_inch_is_a_model_of_its_own(self):
+        # P5-36: the panel fitted on the box. Its own driver, its own size; the screen is the
+        # same screen, laid out for 800 × 480.
+        self.box({**EXAMPLE, "display": {"model": "waveshare-4in26"}})
+        self.assertEqual("drawn", self.display.tick(NOW, 0.0))
+        model, panel = self.panels[0]
+        self.assertEqual("waveshare-4in26", model)
+        self.assertEqual(["init", "show", "sleep"], panel.calls)
+        self.assertEqual((800, 480), panel.shown[0].size)
+        self.assertEqual({"model": "waveshare-4in26", "screen": "operational", "lastDrawnAt": "2025-12-06T05:46:40Z", "qr": "shown", "error": None}, self.state())
+        self.assertEqual("waveshare-4in26", display.model_of({"display": {"model": "waveshare-4in26"}}))
+
     def test_the_default_rotation_is_none_and_only_half_a_turn_is_another(self):
         # P5-18. Anything that is not the contract's 180 is the picture as drawn (the agent's
         # validator refuses it long before; the service never guesses a quarter turn).
@@ -403,6 +416,7 @@ class WifiCode(unittest.TestCase):
         # The staff wifi "BCentral-GVF" (12 characters) with a passphrase of 8, 24, 40 and 63:
         # (modules a side, pixels a module) — None: no code, the name alone.
         table = {
+            ("waveshare-4in26", 8): (29, 10), ("waveshare-4in26", 24): (33, 10), ("waveshare-4in26", 40): (37, 9), ("waveshare-4in26", 63): (41, 9),
             ("waveshare-5in", 8): (29, 10), ("waveshare-5in", 24): (33, 10), ("waveshare-5in", 40): (37, 10), ("waveshare-5in", 63): (41, 10),
             ("waveshare-2in9-v2", 8): (29, 2), ("waveshare-2in9-v2", 24): (33, 2), ("waveshare-2in9-v2", 40): (37, 2), ("waveshare-2in9-v2", 63): (41, None),
         }
@@ -414,6 +428,9 @@ class WifiCode(unittest.TestCase):
         self.assertEqual(10, screens.qr_module_px(21, 552))
         self.assertEqual(10, screens.qr_module_px(44, 552), "52 modules with the quiet zone: 520 px")
         self.assertEqual(9, screens.qr_module_px(45, 552))
+        self.assertEqual(10, screens.qr_module_px(36, 480), "44 modules with the quiet zone: 440 of the 4.26\"'s 448 px")
+        self.assertEqual(9, screens.qr_module_px(37, 480))
+        self.assertEqual(6, screens.qr_module_px(57, 480), "65 modules in 448 px")
         self.assertEqual(2, screens.qr_module_px(40, 128), "48 modules in 96 px")
         self.assertIsNone(screens.qr_module_px(41, 128), "49 modules in 96 px is under 2 px")
 
@@ -426,12 +443,23 @@ class WifiCode(unittest.TestCase):
         self.assertGreaterEqual(px, 8)
         self.assertLessEqual((modules + 8) * px, 520)
 
+    def test_every_valid_wifi_fits_the_4_26_inch_at_6_px_or_more(self):
+        # P5-36: the same wifis on 480 lines. A 63-character passphrase under the longest plain
+        # name is version 7 (45 modules) at 8 px; with every character escaped it is version 10
+        # (57 modules) at 6 px — the smallest module of any valid wifi, 390 px with its quiet zone.
+        self.assertEqual((45, 8), self.sized("N" * 32, "k" * 63, "waveshare-4in26"))
+        modules, px = self.sized("," * 32, ":" * 63, "waveshare-4in26")
+        self.assertEqual((57, 6), (modules, px))
+        self.assertLessEqual((modules + 8) * px, 480 - screens.QR_STRIP_PX)
+        self.assertEqual((57, 6), self.sized('"' * 32, '"' * 63, "waveshare-4in26"))
+
     def test_a_press_says_shown_off_or_too_long(self):
         large, small = SIZES["waveshare-5in"], SIZES["waveshare-2in9-v2"]
         self.assertEqual("shown", screens.wifi_qr(EXAMPLE, "BCentral-GVF", large)[0])
         self.assertEqual("shown", screens.wifi_qr(EXAMPLE, "BCentral-GVF", small)[0])
         long_cfg = {**EXAMPLE, "wifi": {"ssid": "BCentral-GVF", "passphrase": "k" * 63}}
         self.assertEqual("shown", screens.wifi_qr(long_cfg, "BCentral-GVF", large)[0])
+        self.assertEqual("shown", screens.wifi_qr(long_cfg, "BCentral-GVF", SIZES["waveshare-4in26"])[0])
         self.assertEqual(("too-long", None, None), screens.wifi_qr(long_cfg, "BCentral-GVF", small))
         self.assertEqual("off", screens.wifi_qr({**EXAMPLE, "display": {"showWifiQr": False}}, "BCentral-GVF", large)[0])
         self.assertEqual("off", screens.wifi_qr(None, "BCentral-setup", large)[0], "nothing applied: no staff wifi")
@@ -439,7 +467,7 @@ class WifiCode(unittest.TestCase):
         self.assertEqual(config.DISPLAY_QR_STATES, screens.QR_STATES)
 
     @unittest.skipUnless(shutil.which("zbarimg"), "zbarimg (zbar-tools) is needed")
-    def test_a_phone_would_read_the_code_off_both_displays(self):
+    def test_a_phone_would_read_the_code_off_every_display(self):
         for model, size in SIZES.items():
             content = screens.content(facts(pressed=NOW - 5), size, clock)
             image = screens.render(content, size, clock(NOW))
@@ -484,7 +512,7 @@ class Screens(unittest.TestCase):
                     self.assertTrue(golden(file, actual) == actual, f"{file} differs (UPDATE_GOLDENS=1 writes it; look at it)")
         # Every golden file is a picture of today's screens: none is left over from a renamed one.
         self.assertEqual(sorted(written), sorted(name for name in os.listdir(GOLDEN) if name.endswith(".pbm")))
-        self.assertEqual(40, len(written))
+        self.assertEqual(60, len(written))  # 20 a display: the 4.26" since P5-36
 
     def test_the_screens_speak_the_configured_language_and_danish_without_one(self):
         # P5-21: the two tables hold the same words, each filled in the same way.
@@ -661,6 +689,40 @@ class Screens(unittest.TestCase):
         self.assertEqual(4, len(screens.LARGE.title))
         self.assertEqual(72, screens.LARGE.title[-1])
 
+    def test_the_name_is_14_mm_high_on_the_4_26_inch_too(self):
+        # P5-36: 800 × 480 on a 4.26" diagonal of square pixels, 8.62 px a millimetre.
+        import math
+        px_per_mm = math.hypot(800, 480) / (4.26 * 25.4)
+        self.assertAlmostEqual(8.622, px_per_mm, places=3)
+        self.assertIs(screens.MEDIUM, screens.layout_for((800, 480)))
+        self.assertIs(screens.LARGE, screens.layout_for((960, 552)))
+        self.assertIs(screens.SMALL, screens.layout_for((296, 128)))
+        left, top, right, bottom = screens.font(True, screens.MEDIUM.title[0]).getbbox("b")
+        self.assertGreaterEqual((bottom - top) / px_per_mm, 14.0)
+        image = screens.render(screens.content(english_scenarios()["operational"], (800, 480), clock), (800, 480), "06:46")
+        rows = [y for y in range(480) if any(image.getpixel((x, y)) == 0 for x in range(16, 400))]
+        self.assertGreaterEqual(rows[0], 16)
+        self.assertEqual(72, screens.MEDIUM.title[-1])
+        # The title and five lines of text fill the body to the pixel: 480 less the strip and the margin.
+        lay = screens.MEDIUM
+        self.assertEqual(480 - lay.footer - lay.margin, screens._line_height(lay.title[0]) + 5 * screens._line_height(lay.text))
+
+    def test_what_the_4_26_inch_leaves_out(self):
+        # P5-36: the operational screen with every row (address, wifi, power, uplink, certificate)
+        # keeps them all, as on the 5". The built-in radio's line takes three lines, so the
+        # address and the uplink go (the screen's order); the presence screen of the longest
+        # wifi name keeps the name and leaves out how to scan. Nothing else leaves anything out.
+        size = SIZES["waveshare-4in26"]
+        cut = {"operational-built-in": ["url", "uplink"], "presence-longest-wifi": ["how"]}
+        for language in LANGUAGES:
+            for name, given in scenarios(language).items():
+                content = screens.content(given, size, clock)
+                whole = screens.pbm(screens.render(content, size, "06:46"))
+                kept = dict(content, rows=[row for row in content["rows"] if row[1] not in cut.get(name, [])], drop=[])
+                self.assertTrue(whole == screens.pbm(screens.render(kept, size, "06:46")), f"{language} {name}: leaves out {cut.get(name, [])}")
+                for key in cut.get(name, []):
+                    self.assertIn(key, [row[1] for row in content["rows"]], f"{language} {name}: {key} is on the screen's list")
+
     def test_what_does_not_fit_the_small_display_is_left_out_in_order(self):
         size = SIZES["waveshare-2in9-v2"]
         content = screens.content(english_scenarios()["operational-battery-cert-uplink"], size, clock)
@@ -769,6 +831,53 @@ class Drivers(unittest.TestCase):
         with self.assertRaises(ValueError):
             panel.show(Image.new("1", (296, 128), 1))
 
+    def test_the_4_26_inch_init_is_the_reference_sequence(self):
+        # P5-36: epd4in26.py's init at d28b3c4 — the 5"'s commands for 800 × 480, the border
+        # waveform before the data entry mode.
+        bus = FakeBus()
+        panel = epd426.Panel(bus)
+        self.assertEqual((800, 480), panel.size)
+        panel.init()
+        self.assertEqual([
+            ("open",), ("reset", 20, 2, 20), ("wait",),
+            (0x12, b""), ("wait",),
+            (0x18, bytes([0x80])),
+            (0x0C, bytes([0xAE, 0xC7, 0xC3, 0xC0, 0x80])),
+            (0x01, bytes([0xDF, 0x01, 0x02])),
+            (0x3C, bytes([0x01])),
+            (0x11, bytes([0x01])),
+            (0x44, bytes([0x00, 0x00, 0x1F, 0x03])),
+            (0x45, bytes([0xDF, 0x01, 0x00, 0x00])),
+            (0x4E, bytes([0x00, 0x00])),
+            (0x4F, bytes([0x00, 0x00])),
+            ("wait",),
+        ], bus.frames())
+        self.assertIn(("data", bytes([0xAE])), bus.log)
+
+    @unittest.skipUnless(PICTURES, "python3-pil is needed")
+    def test_the_4_26_inch_shows_one_bit_a_pixel_and_sleeps(self):
+        bus = FakeBus()
+        panel = epd426.Panel(bus)
+        image = Image.new("1", (800, 480), 1)
+        image.putpixel((0, 0), 0)
+        image.putpixel((799, 479), 0)
+        image.putpixel((9, 1), 0)  # the second row starts at byte 100: bit 1 of byte 101
+        panel.show(image)
+        frames = bus.frames()
+        self.assertEqual(0x24, frames[0][0])
+        ram = frames[0][1]
+        self.assertEqual(800 * 480 // 8, len(ram))
+        self.assertEqual((0x7F, 0xFE, 0xBF), (ram[0], ram[-1], ram[101]))
+        self.assertEqual(ram.count(0xFF), len(ram) - 3)
+        self.assertEqual([(0x22, bytes([0xF7])), (0x20, b""), ("wait",)], frames[1:])
+        self.assertEqual(1, len([e for e in bus.log if e[0] == "data" and len(e[1]) > 1]), "the picture is one transfer")
+        bus.log.clear()
+        panel.sleep()
+        self.assertEqual([(0x10, bytes([0x01])), ("sleep", 2000), ("close",)], bus.frames())
+        for wrong in ((960, 552), (480, 800)):
+            with self.assertRaises(ValueError):
+                panel.show(Image.new("1", wrong, 1))
+
     @unittest.skipUnless(PICTURES, "python3-pil is needed")
     def test_the_2_9_inch_init_is_the_reference_sequence_with_its_waveform(self):
         bus = FakeBus()
@@ -837,9 +946,9 @@ class Drivers(unittest.TestCase):
         # sends is the same glass read from the far corner backwards: every pixel of the 0
         # picture's RAM at (x, y) is at (width − 1 − x, height − 1 − y).
         import io
-        glass = {"waveshare-5in": (epd5, (960, 552)), "waveshare-2in9-v2": (epd29, (128, 296))}
+        glass = {"waveshare-4in26": (epd426, (800, 480)), "waveshare-5in": (epd5, (960, 552)), "waveshare-2in9-v2": (epd29, (128, 296))}
         names = sorted(name for name in os.listdir(GOLDEN) if name.endswith(".pbm"))
-        self.assertEqual(40, len(names))  # both languages since P5-21; the built-in radio's screen since P5-32
+        self.assertEqual(60, len(names))  # both languages since P5-21; the built-in radio's screen since P5-32; the 4.26" since P5-36
         seen = {model: 0 for model in glass}
         for name in names:
             model = next(m for m in glass if name.startswith(m + "-"))
@@ -865,7 +974,7 @@ class Drivers(unittest.TestCase):
             self.assertEqual(a.getpixel((0, 0)), b.getpixel((ram_size[0] - 1, ram_size[1] - 1)))
             self.assertEqual(a.getpixel((ram_size[0] - 1, 0)), b.getpixel((0, ram_size[1] - 1)))
             seen[model] += 1
-        self.assertEqual({"waveshare-5in": 20, "waveshare-2in9-v2": 20}, seen)
+        self.assertEqual({"waveshare-4in26": 20, "waveshare-5in": 20, "waveshare-2in9-v2": 20}, seen)
 
     @unittest.skipUnless(PICTURES, "python3-pil is needed")
     def test_a_turned_panel_takes_the_same_sizes_and_nothing_but_half_a_turn(self):
@@ -888,6 +997,8 @@ class Drivers(unittest.TestCase):
             epd5.Panel(FakeBus(), 180).show(Image.new("1", (296, 128), 1))
         # The service's own table of drivers hands the rotation on.
         self.assertEqual(180, display.driver_for("waveshare-5in", 180).rotation)
+        self.assertEqual(180, display.driver_for("waveshare-4in26", 180).rotation)
+        self.assertEqual((800, 480), display.driver_for("waveshare-4in26").size)
         self.assertEqual(0, display.driver_for("waveshare-2in9-v2").rotation)
 
 

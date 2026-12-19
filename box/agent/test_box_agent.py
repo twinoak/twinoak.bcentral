@@ -433,18 +433,19 @@ class ContractPatterns(unittest.TestCase):
         self.assertEqual(EXAMPLE, config.validate(json.loads(json.dumps(EXAMPLE))))
 
     def test_the_display_and_the_power_pin_are_the_contracts(self):
-        # P5-13: the three models, the three words of the QR code, the header's GPIO numbers.
+        # P5-13: the models (the 4.26" since P5-36), the three words of the QR code, the header's
+        # GPIO numbers.
         with open(CONTRACT, encoding="utf-8") as f:
             yaml = f.read()
-        self.assertIn("enum: [none, waveshare-5in, waveshare-2in9-v2]", yaml)
-        self.assertEqual(("none", "waveshare-5in", "waveshare-2in9-v2"), config.DISPLAY_MODELS)
+        self.assertIn("enum: [none, waveshare-4in26, waveshare-5in, waveshare-2in9-v2]", yaml)
+        self.assertEqual(("none", "waveshare-4in26", "waveshare-5in", "waveshare-2in9-v2"), config.DISPLAY_MODELS)
         self.assertIn("enum: [shown, off, too-long]", yaml)
         self.assertEqual(("shown", "off", "too-long"), config.DISPLAY_QR_STATES)
         self.assertIn("enum: [operational, setup, presence, powered_off, error, null]", yaml)
         self.assertEqual(("operational", "setup", "presence", "powered_off", "error"), config.DISPLAY_SCREENS)
         self.assertIn('lossGpio:\n              type: ["integer", "null"]\n              minimum: 0\n              maximum: 27\n', yaml.replace("\r\n", "\n"))
         self.assertEqual((0, 27), (config.GPIO_MIN, config.GPIO_MAX))
-        for display in ({}, {"model": "none"}, {"model": "waveshare-5in"}, {"model": "waveshare-2in9-v2", "showWifiQr": False}, {"showWifiQr": True},
+        for display in ({}, {"model": "none"}, {"model": "waveshare-4in26"}, {"model": "waveshare-5in"}, {"model": "waveshare-2in9-v2", "showWifiQr": False}, {"showWifiQr": True},
                         {"rotation": 0}, {"rotation": 180}, {"model": "waveshare-5in", "showWifiQr": True, "rotation": 180},
                         {"language": "da"}, {"language": "en"}, {"model": "waveshare-2in9-v2", "showWifiQr": True, "language": "en", "rotation": 180}):
             self.assertEqual(display, config.validate({**EXAMPLE, "display": display})["display"])

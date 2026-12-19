@@ -461,9 +461,23 @@ section 17, which ends the box.
 
 ## 15. The panel: display, LED and the power-loss pin (P5-13)
 
-Needs the box in its enclosure: the X1202 under the Pi with its four cells, the 5" e-paper
-display on its 9-pin lead, the panel LED on GPIO13 and the button on J2. Settings → Box →
-*Display in the lid* → Waveshare 5 inch, Apply. Photograph every screen.
+Needs the box in its enclosure: the X1202 under the Pi with its four cells, the e-paper display
+on its 9-pin lead (the 4.26" since P5-36), the panel LED on GPIO13 and the button on J2.
+Settings → Box → *Display in the lid* → Waveshare 4.26 inch, Apply. Photograph every screen.
+
+- [ ] [P5-36] The 4.26" panel, each screen, rotation 0 and then 180 (Settings → Box → Display):
+      operational (with and without the battery, the uplink down and the certificate under 14
+      days if they can be brought about), setup (the setup wifi), presence (a press; the QR code
+      scanned by an iPhone and an Android phone), the error screen (both wifi adapters out and
+      the built-in radio not the AP: `box-fallback`), and the power-off screen. Record, for each:
+      a photograph; that the whole picture is on the glass — nothing runs off any edge, the
+      clock in the bottom right corner and the note in the bottom left are whole — and that it
+      matches its golden picture (`box/agent/display-golden/waveshare-4in26-<da|en>-<screen>.pbm`);
+      at 180 the same picture turned, nothing cut off. Also: the box name's height on the glass
+      with a ruler (14 mm computed from a 92.8 × 55.7 mm active area, itself computed from the
+      4.26" diagonal), a full refresh timed with a stopwatch, the controller printed on the
+      panel's flex cable if any, and which of 0 and 180 the lid needs (write it into
+      `hardware/enclosure/README.md`).
 
 - [ ] [P5-13] `gpiodetect`, `gpioget --numeric -c <the pinctrl-rp1 chip> 6` with the charger in
       and out. Record: the chip's name, 1 with power and 0 without (the pin and its polarity
@@ -495,7 +509,7 @@ display on its 9-pin lead, the panel LED on GPIO13 and the button on J2. Setting
       Geekworm's): `sudo i2cdetect -y 1` and the power-loss pin reading above, on the FIT0992.
       Record: the board's marking, the fuel gauge at `0x36`, GPIO 6 high with power and low
       without, and DFRobot's own word on GPIO 16 if it gives one.
-- [ ] [P5-13] The 5" display: the controller printed on the panel's flex cable or in
+- [ ] [P5-13] Should a 5" be fitted (model *Waveshare 5 inch*), the 5" display: the controller printed on the panel's flex cable or in
       Waveshare's datasheet for the 5inch e-Paper HAT; a full refresh timed with a stopwatch;
       the box name's height on the glass with a ruler. Record: the controller, the seconds, which
       way up the picture sits in the lid, and the name's height (14 mm was computed from a glass

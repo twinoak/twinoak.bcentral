@@ -43,9 +43,11 @@ export const SSID_MAX_BYTES = 32;
 
 export const UPLINK_KINDS: readonly UplinkKind[] = ["none", "wifi", "ethernet", "tether", "lte"];
 export const CERT_PROVIDERS: readonly CertificateProvider[] = ["desec", "cloudflare", "manual"];
-// BoxConfig.display.model (P5-13): the e-paper displays the box has a driver for.
+// BoxConfig.display.model (P5-13): the e-paper displays the box has a driver for; the 4.26",
+// the panel fitted, since P5-36.
 export const DISPLAY_MODELS: readonly DisplayModel[] = [
   "none",
+  "waveshare-4in26",
   "waveshare-5in",
   "waveshare-2in9-v2",
 ];
