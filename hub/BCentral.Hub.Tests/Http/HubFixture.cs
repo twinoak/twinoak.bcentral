@@ -349,7 +349,8 @@ public sealed class HubClient
     public string? DeviceId { get; set; }
     public string? AssociationId { get; set; }
 
-    public async Task<HttpResponseMessage> Send(HttpMethod method, string path, JsonNode? body = null, Action<HttpRequestMessage>? configure = null, HttpCompletionOption completion = HttpCompletionOption.ResponseContentRead)
+    // `cancel` is the browser going away mid-request (P5-35).
+    public async Task<HttpResponseMessage> Send(HttpMethod method, string path, JsonNode? body = null, Action<HttpRequestMessage>? configure = null, HttpCompletionOption completion = HttpCompletionOption.ResponseContentRead, CancellationToken cancel = default)
     {
         using var request = new HttpRequestMessage(method, path);
         request.Headers.Add(FakeRemoteIp.Header, Ip);
@@ -366,7 +367,7 @@ public sealed class HubClient
             request.Content = new StringContent(Fields.Serialize(body), Encoding.UTF8, "application/json");
         }
         configure?.Invoke(request);
-        var response = await Http.SendAsync(request, completion);
+        var response = await Http.SendAsync(request, completion, cancel);
         TakeCookie(response);
         return response;
     }

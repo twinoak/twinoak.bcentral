@@ -7,7 +7,10 @@
 // agent's per-item result), the box is paired with the internet hub when a code was typed and
 // the uplink is up, and the status is watched for the uplink, the certificate and the switch to
 // operational mode; once the box has switched the polling stops for good (P5-03: nothing answers
-// here any more) and the screen sends the operator to the new address. The wizard enrols no device (the contract's first-device rule: a browser on
+// here any more) and the screen sends the operator to the new address. The apply restarts the
+// box's wifi under the tab (P5-35): an apply whose answer is lost on the way is read off the
+// status's `lastApply` once the box answers again, and a wizard opened on a box that has applied
+// a configuration — a reload after Apply — opens at its last step. The wizard enrols no device (the contract's first-device rule: a browser on
 // http://192.168.4.1 has no key store; the first browser on https://<name> comes in with the
 // admin password). The passwords step also makes the association's backup key (P5-12,
 // lib/backupKey.ts): its public half goes into the configuration, its private half onto the
@@ -28,6 +31,7 @@ import {
   translateBoxError,
   type BoxPortal,
 } from "../sync/box.svelte.ts";
+import { REQUEST_TIMEOUT_MS } from "../sync/hubClient.ts";
 import type {
   ApplyResult,
   BackupCopy,
@@ -50,6 +54,7 @@ import {
   checkWifi,
   DEFAULT_DOMAIN,
   defaultSsid,
+  draftsFrom,
   emptyDrafts,
   hasFaults,
   internetHubUrl,
@@ -165,14 +170,24 @@ export const WIZARD_STEPS: readonly WizardStep[] = [
 
 //   idle       nothing started
 //   saving     PUT /box/config
-//   applying   POST /box/apply, waiting for the agent
-//   pairing    the uplink is awaited, then POST /peers/pair
-//   watching   done: the status is watched for the uplink, the certificate and the mode
-//   failed     a step refused; `error()` says which, Apply again retries from the start
-export type ApplyPhase = "idle" | "saving" | "applying" | "pairing" | "watching" | "failed";
+//   applying      POST /box/apply, waiting for the agent
+//   reconnecting  the apply's answer did not come (P5-35): the box restarts its wifi under the
+//                 tab, and the device joins the new one; the status is read until it names the
+//                 apply (`lastApply`), which then stands for the answer
+//   pairing       the uplink is awaited, then POST /peers/pair
+//   watching      done: the status is watched for the uplink, the certificate and the mode
+//   failed        a step refused; `error()` says which, Apply again retries from the start
+export type ApplyPhase =
+  "idle" | "saving" | "applying" | "reconnecting" | "pairing" | "watching" | "failed";
+
+// How long after the apply was sent a status that still names the earlier apply means that this
+// one was not made (P5-35): the hub waits for the agent AGENT_WAIT_SECONDS at most (then 504), and
+// a request the browser gave up on after REQUEST_TIMEOUT_MS reached the hub before then or never;
+// the agent writes its status in the same step as the result.
+export const APPLY_CONFIRM_MS = AGENT_WAIT_SECONDS * 1000 + REQUEST_TIMEOUT_MS;
 
 export interface WizardDeps {
-  auth: Pick<Auth, "setupLogin">;
+  auth: Pick<Auth, "setupLogin" | "hasSetupSession">;
   box: BoxPortal;
   now: () => number;
   // The browser's time zone, when it is one the contract accepts (lib/boxConfig.ts).
@@ -235,6 +250,13 @@ export interface Wizard {
   pendingChallenge(): PendingChallenge | null;
   uplinkUp(): boolean;
   modeSwitched(): boolean;
+  // The wizard opened at its last step because the box had applied a configuration when the
+  // page was loaded (P5-35): the drafts are the box's configuration, the secrets of the passwords
+  // step were shown once and are not known here.
+  resumed(): boolean;
+  // "Set up again" from the last step (P5-35): the five steps from the association on, with the
+  // box's configuration in the fields; nothing changes on the box until Apply.
+  setUpAgain(): void;
   // The address to open after the switch, and the two cards with everything generated.
   boxUrl(): string;
   cards(): Cards;
@@ -283,6 +305,13 @@ export function createWizard(deps: WizardDeps): Wizard {
   // The box has left setup mode: nothing is polled any more.
   let switched = $state(false);
   let stopPolling: (() => void) | null = null;
+  // P5-35: opened at the last step on a box with an applied configuration; asked once per wizard.
+  let resumed = $state(false);
+  let resumeAsked = false;
+  // The apply in flight or last sent (P5-35): when it was sent (deps.now()), and the `at` of the
+  // status's `lastApply` before it — a status that names another apply names this one.
+  let applySentAt: number | null = null;
+  let lastApplyBefore: string | null = null;
   let backupKey: BackupKey | null = $state.raw(null);
   let takeoverPhase: TakeoverPhase = $state("loading");
   let takeoverOffer: TakeoverOffer | null = $state.raw(null);
@@ -337,6 +366,63 @@ export function createWizard(deps: WizardDeps): Wizard {
     if (pairing.url === "") {
       pairing.url = internetHubUrl(domain);
     }
+    await resume();
+  }
+
+  // A wizard opened with a setup session still alive (P5-35: a reload, or a second tab) reads
+  // what the box has applied: a box whose status reports a `lastApply` holds an applied
+  // configuration (the agent applies it again at every start, box/agent/box_agent.py), and the
+  // wizard opens at its last step with that configuration — the certificate's state, the TXT
+  // record, the address to open next. A session without an applied configuration is the
+  // welcome step, logged in.
+  async function resume(): Promise<void> {
+    if (resumeAsked || loggedIn || step !== "welcome") {
+      return;
+    }
+    resumeAsked = true;
+    if (!(await deps.auth.hasSetupSession())) {
+      return;
+    }
+    const current = await deps.box.refreshStatus();
+    if (current === null || loggedIn || step !== "welcome") {
+      return;
+    }
+    loggedIn = true;
+    if (current.lastApply === undefined) {
+      return;
+    }
+    let config;
+    try {
+      config = await deps.box.getConfig();
+    } catch {
+      return;
+    }
+    if (config === null || step !== "welcome") {
+      return;
+    }
+    Object.assign(drafts, draftsFrom(config));
+    applyResult = null;
+    applyPhase = "watching";
+    resumed = true;
+    step = "done";
+    error = null;
+  }
+
+  // "Set up again" (P5-35): from the last step back to the association, the box's configuration
+  // in the fields (the passwords are generated anew on their step).
+  function setUpAgain(): void {
+    if (step !== "done" || switched) {
+      return;
+    }
+    resumed = false;
+    applyPhase = "idle";
+    applyResult = null;
+    applySentAt = null;
+    pairResult = null;
+    pairError = null;
+    pairingStarted = false;
+    pairingStartedAt = null;
+    enter("association");
   }
 
   function stop(): void {
@@ -599,6 +685,45 @@ export function createWizard(deps: WizardDeps): Wizard {
     step = "done";
   }
 
+  // The agent's result, from the answer or — when that was lost — from the status: the pairing
+  // when a code was typed and there is an uplink to pair over, else the last step.
+  function applied(result: ApplyResult): void {
+    applyResult = result;
+    error = null;
+    if (drafts.uplinkKind !== "none" && pairing.code !== "") {
+      applyPhase = "pairing";
+      pairingStarted = false;
+      pairingStartedAt = deps.now();
+      pairingWaited = 0;
+    } else {
+      finishApply();
+    }
+  }
+
+  // While the apply's answer is missing (P5-35), and after an apply that failed once it was sent:
+  // a status that names another apply than the one before names this one, and stands for the
+  // answer. A status read later than APPLY_CONFIRM_MS after the send that still names the earlier
+  // one means the apply was not made; it fails, and a later status may still name it.
+  function confirmApply(current: BoxStatus | null): void {
+    if (current === null || applySentAt === null || step !== "apply") {
+      return;
+    }
+    const seen = current.lastApply;
+    if (seen !== undefined && seen.at !== lastApplyBefore) {
+      applied(seen);
+      return;
+    }
+    if (applyPhase === "reconnecting" && deps.now() - applySentAt > APPLY_CONFIRM_MS) {
+      applyPhase = "failed";
+      fail(
+        new BoxActionError(
+          "not_applied",
+          `the box answers again but names no apply sent ${String(Math.round((deps.now() - applySentAt) / 1000))} s ago`,
+        ),
+      );
+    }
+  }
+
   async function pair(): Promise<void> {
     pairError = null;
     busy = true;
@@ -644,6 +769,10 @@ export function createWizard(deps: WizardDeps): Wizard {
       return;
     }
     const current = await deps.box.refreshStatus();
+    if (applyPhase === "reconnecting" || applyPhase === "failed") {
+      confirmApply(current);
+      return;
+    }
     if (applyPhase === "watching") {
       if (await hasSwitched(current)) {
         switched = true;
@@ -681,6 +810,7 @@ export function createWizard(deps: WizardDeps): Wizard {
     busy = true;
     error = null;
     applyResult = null;
+    applySentAt = null;
     try {
       applyPhase = "saving";
       // The box gets the backup key's public half and nothing else of it.
@@ -688,15 +818,25 @@ export function createWizard(deps: WizardDeps): Wizard {
       await deps.box.putConfig({ ...toBoxConfig(drafts), backups: { recipient: key.recipient } });
       setCards(cards());
       applyPhase = "applying";
-      applyResult = await deps.box.apply();
-      if (drafts.uplinkKind !== "none" && pairing.code !== "") {
-        applyPhase = "pairing";
-        pairingStarted = false;
-        pairingStartedAt = deps.now();
-        pairingWaited = 0;
-      } else {
-        finishApply();
+      // The apply the box reports now, so that a status naming another one names this one.
+      lastApplyBefore = ((await deps.box.refreshStatus()) ?? status())?.lastApply?.at ?? null;
+      applySentAt = deps.now();
+      let result: ApplyResult;
+      try {
+        result = await deps.box.apply();
+      } catch (failure) {
+        const translated = translateBoxError(failure);
+        if (translated.code !== "offline") {
+          throw translated;
+        }
+        // No answer (P5-35): the agent restarts the box's wifi during the apply, the device
+        // leaves the setup wifi, and the answer is lost on the way — or the request's 10 s ran
+        // out while the hub waits up to 30 s for the agent. The apply may well have been made:
+        // the status says so once the box answers again (tick → confirmApply).
+        applyPhase = "reconnecting";
+        return;
       }
+      applied(result);
     } catch (failure) {
       applyPhase = "failed";
       fail(failure);
@@ -746,6 +886,8 @@ export function createWizard(deps: WizardDeps): Wizard {
     pendingChallenge: () => (switched ? null : (status()?.cert?.pendingChallenge ?? null)),
     uplinkUp: () => status()?.uplink?.up === true,
     modeSwitched: () => switched,
+    resumed: () => resumed,
+    setUpAgain,
     boxUrl: () => boxUrl(drafts.boxName, domain),
     cards,
     backupKey: () => backupKey,

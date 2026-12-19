@@ -4,7 +4,10 @@
 //
 //   on the box in setup mode (`http://localhost:8081`, the e2e stand-in for http://192.168.4.1):
 //   the header itself, the takeover step with the backup key encrypted in the browser, the
-//   wizard's five steps, the two cards' print view, the apply's progress and the done screen;
+//   wizard's five steps, the two cards' print view, the apply's progress and the done screen —
+//   since P5-35 with the apply's answer lost in a network gap while the box's wifi restarts, the
+//   TXT record, a reload that opens the last step again, and the box's switch to operational
+//   mode seen from the open tab (its plain-HTTP address redirects);
 //
 //   on a hub in operation (`short`, an association of its own, apart from the walkthrough's
 //   journal): settings, the style guide, the register's CSV import with and without errors,
@@ -21,7 +24,14 @@
 // the apply is answered with one item of every outcome. Runs after first-device.spec.ts (file
 // order), which needs the setup-mode box untouched, and leaves the `short` hub with one open
 // operation — the one the smoke spec writes into — and two contacts without radios.
-import { expect, test, type BrowserContext, type Page } from "@playwright/test";
+import {
+  expect,
+  test,
+  type BrowserContext,
+  type Page,
+  type Request,
+  type Route,
+} from "@playwright/test";
 import {
   SETUP_PASSWORD,
   SETUP_URL,
@@ -75,6 +85,22 @@ const STICK = {
   freeBytes: 31_000_000_000,
   boxName: "gvf",
   adoptedAt: "2026-11-01T10:00:00Z",
+};
+// Every request of the setup tab to the box (P5-35: the network gap, then the box's redirect).
+const SETUP_ORIGIN = new URL(SETUP_URL).origin;
+const onSetupBox = (url: URL): boolean => url.origin === SETUP_ORIGIN;
+// The manual provider's record as the agent names it (contract CertBlock.pendingChallenge).
+const CHALLENGE = {
+  name: "_acme-challenge.proeve.box.bcentral.dk",
+  type: "TXT",
+  value: "acme-challenge-value-not-real-0035",
+  since: "2026-12-19T10:00:00Z",
+};
+const CERT_WAITING = {
+  name: "proeve.box.bcentral.dk",
+  daysLeft: null,
+  provider: "manual",
+  pendingChallenge: CHALLENGE,
 };
 
 test.describe.configure({ mode: "serial" });
@@ -251,13 +277,38 @@ test("S3. the wizard's steps, and the two cards as they print", async () => {
   await expect(setup.locator('[data-wizard-step="passwords"]')).toBeVisible();
 });
 
-test("S4. Apply: the progress, the agent's result item by item, the done screen", async () => {
+test("S4. Apply: the text before the wifi goes, the answer lost while it restarts, and the same tab on to the last step and its TXT record", async () => {
+  // The first setup on the real box (2026-12-19, P5-35): the agent restarts the box's wifi during
+  // the apply. The hub takes the request and the agent makes the apply, but the answer never
+  // reaches the browser — and for a while nothing does: the device is between the setup wifi and
+  // the staff wifi. The stand-in: the browser's POST is passed to the hub and its answer dropped,
+  // and every request of the tab fails until the gap ends.
+  let gap = false;
+  let answerDropped = false;
+  const between = async (route: Route, request: Request) => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === "/box/apply") {
+      await route.fetch({ timeout: 60_000 });
+      answerDropped = true;
+      gap = true;
+      await route.abort("internetdisconnected");
+      return;
+    }
+    if (gap) {
+      await route.abort("internetdisconnected");
+      return;
+    }
+    await route.fallback();
+  };
+  await setupContext.route(onSetupBox, between);
+
   await setup.locator('input[name="cert-provider"][value="manual"]').check();
   await setup.locator("[data-wizard-next]").click();
   await expect(setup.locator("[data-wizard-apply] [data-apply-phase]")).toBeVisible();
-  // The agent's answer, one item of every outcome the progress draws.
-  await answerAgent("apply.flag", "apply-result.json", (requestId) => ({
-    requestId,
+  // Before the wifi goes: which network to join, and that this page carries on by itself.
+  await expect(setup.locator("[data-wizard-rejoin]")).toContainText("BCentral-");
+  // The agent's answer, one item of every outcome the progress draws; it writes its status in
+  // the same step, with the same result as `lastApply`.
+  const result = {
     at: new Date().toISOString(),
     items: [
       { item: "association", result: "applied", reason: null },
@@ -267,24 +318,88 @@ test("S4. Apply: the progress, the agent's result item by item, the done screen"
       { item: "timezone", result: "needs_reboot", reason: null },
     ],
     needsReboot: true,
-  }));
+  };
+  await answerAgent("apply.flag", "apply-result.json", (requestId) => ({ requestId, ...result }));
+  setPresence(true, { lastApply: result });
+
+  // The answer is lost: the tab waits for the box, and says so — no red box.
+  await expect(setup.locator('[data-apply-phase="reconnecting"]')).toBeVisible();
+  expect(answerDropped).toBe(true);
+  await expect(setup.locator('[data-wizard-apply] [role="alert"]')).toHaveCount(0);
+  await expect(setup.locator("[data-wizard-rejoin]")).toBeVisible();
+  // The device is on the staff wifi: the box answers again, and its status names the apply.
+  gap = false;
+  await expect(setup.locator('[data-portal][data-wizard-step="done"]')).toBeVisible({
+    timeout: 15_000,
+  });
+  await setupContext.unroute(onSetupBox, between);
   const items = setup.locator("[data-apply-items] > li");
   await expect(items).not.toHaveCount(0);
-  for (const [item, result] of [
+  for (const [item, outcome] of [
     ["association", "applied"],
     ["uplink", "unchanged"],
+    // The hub's own outcome, carried in the status's lastApply: the passwords are the box's.
+    ["passwords", "applied"],
     ["certificate", "failed"],
     ["timezone", "needs_reboot"],
   ] as const) {
     await expect(
-      setup.locator(`[data-apply-item="${item}"][data-apply-result="${result}"]`),
+      setup.locator(`[data-apply-item="${item}"][data-apply-result="${outcome}"]`),
     ).toBeVisible();
   }
   await expect(setup.locator('[data-apply-item="certificate"] .reason')).toContainText("no uplink");
-  await expect(setup.locator('[data-wizard-step="done"]')).toBeVisible();
-  await expect(setup.locator("[data-wizard-done]")).toBeVisible();
+  await expect(setup.locator('[data-wizard-done="setup"]')).toBeVisible();
   await expect(setup.locator("[data-first-device] > li")).toHaveCount(3);
   await expect(setup.locator('[data-done-mode="setup"]')).toBeVisible();
+  await expect(setup.locator('[data-done-cert="manual"]')).toBeVisible();
+
+  // The manual provider: waiting for the box to name the record, then the record.
+  await expect(setup.locator('[data-done-record="waiting"]')).toBeVisible();
+  setPresence(true, { lastApply: result, cert: CERT_WAITING });
+  await expect(setup.locator("[data-record-value]")).toHaveValue(CHALLENGE.value);
+  await expect(setup.locator("[data-record-name]")).toHaveValue(CHALLENGE.name);
+});
+
+test("S4b. a reload after Apply opens the last step: the TXT record again, and Set up again one click away", async () => {
+  await setup.reload();
+  await expect(setup.locator('[data-portal][data-wizard-step="done"]')).toBeVisible();
+  await expect(setup.locator("[data-wizard-resumed]")).toBeVisible();
+  await expect(setup.locator("[data-record-value]")).toHaveValue(CHALLENGE.value);
+  await expect(setup.locator("[data-record-name]")).toHaveValue(CHALLENGE.name);
+  await expect(setup.locator('[data-record-copy="value"]')).toBeVisible();
+  await expect(setup.locator("[data-first-device]")).toContainText("https://proeve.box.");
+  // Set up again: the five steps from the association, the box's configuration in the fields.
+  await setup.locator("[data-wizard-again]").click();
+  await expect(setup.locator('[data-portal][data-wizard-step="association"]')).toBeVisible();
+  await expect(setup.locator("#box-name")).toHaveValue("proeve");
+  // Nothing changed on the box: loaded again, the last step again.
+  await setup.reload();
+  await expect(setup.locator('[data-portal][data-wizard-step="done"]')).toBeVisible();
+  await expect(setup.locator("[data-record-value]")).toHaveValue(CHALLENGE.value);
+});
+
+test("S4c. the certificate came and the box switched: its plain-HTTP address redirects, and the open tab says so and links to the box's own name", async () => {
+  await expect(setup.locator('[data-done-mode="setup"]')).toBeVisible();
+  // The stand-in for box/caddy/Caddyfile.operational: every plain-HTTP request is sent to the
+  // box's HTTPS name with 308. The tab follows none of them (the page's connect-src would
+  // refuse the other origin), so nothing is refused here.
+  const operational = async (route: Route, request: Request) => {
+    await route.fulfill({
+      status: 308,
+      headers: { location: `https://proeve.box.bcentral.dk${new URL(request.url()).pathname}` },
+    });
+  };
+  await setupContext.route(onSetupBox, operational);
+  await expect(setup.locator('[data-wizard-done="operational"]')).toBeVisible({ timeout: 15_000 });
+  await expect(setup.locator("[data-wizard-open]")).toHaveAttribute(
+    "href",
+    /^https:\/\/proeve\.box\.[a-z0-9.-]+$/,
+  );
+  await expect(setup.locator('[data-done-mode="operational"]')).toBeVisible();
+  await expect(setup.locator('[data-done-cert="issued"]')).toBeVisible();
+  await expect(setup.locator("[data-done-record]")).toHaveCount(0);
+  await expect(setup.locator("[data-wizard-again]")).toHaveCount(0);
+  await setupContext.unroute(onSetupBox, operational);
 });
 
 test("S5. a hub in operation: settings, the style guide, the register's import and print view", async () => {

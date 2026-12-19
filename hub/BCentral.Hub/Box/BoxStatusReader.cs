@@ -21,8 +21,9 @@ public sealed class BoxStatusReader
     private readonly RadioSupervisor radio;
     private readonly HomeAssociation home;
     private readonly TimeProvider clock;
+    private readonly LastApplyAnswer lastApply;
 
-    public BoxStatusReader(BoxFiles files, HubOptions options, SqliteStore store, RadioSupervisor radio, HomeAssociation home, TimeProvider clock)
+    public BoxStatusReader(BoxFiles files, HubOptions options, SqliteStore store, RadioSupervisor radio, HomeAssociation home, TimeProvider clock, LastApplyAnswer lastApply)
     {
         this.files = files;
         this.options = options;
@@ -30,6 +31,7 @@ public sealed class BoxStatusReader
         this.radio = radio;
         this.home = home;
         this.clock = clock;
+        this.lastApply = lastApply;
     }
 
     public JsonObject Current()
@@ -54,6 +56,12 @@ public sealed class BoxStatusReader
             // Why the fix is what it is (P5-17): the hub's own latest reading, null without one.
             var state = radio.State;
             timeBlock["gnssFixReason"] = state.IsConnected ? state.CompanionClock?.GnssFixReason : null;
+        }
+        // The agent's last apply with the passwords item as the hub answered it (P5-35), when
+        // the hub's answer is of the same apply.
+        if (status["lastApply"] is JsonObject agentApply && lastApply.For(Fields.String(agentApply, "at")) is { } answered)
+        {
+            status["lastApply"] = answered;
         }
         status["peers"] = new JsonArray(store.Peers(home.AssociationId)
             .OrderBy(p => Fields.RequireString(p, "pairedAt"), StringComparer.Ordinal)

@@ -38,6 +38,17 @@ export class HubUnreachableError extends Error {
   }
 }
 
+// The hub's origin answered with a redirect to another address, which was not followed (P5-35):
+// a box that has switched to operational mode sends every plain-HTTP request of the setup portal's
+// old tab to its HTTPS name with 308 (box/caddy/Caddyfile.operational). A failure to the failover
+// rule, as any answer that is not the hub's.
+export class HubMovedError extends HubUnreachableError {
+  constructor(message: string) {
+    super(message);
+    this.name = "HubMovedError";
+  }
+}
+
 export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 
 export interface HubClientDeps {
@@ -47,11 +58,14 @@ export interface HubClientDeps {
 
 export interface RequestOptions {
   keepalive?: boolean;
+  // "manual" (P5-35): a redirect is not followed but thrown as HubMovedError — the page's policy
+  // (connect-src 'self') would refuse the other origin anyway, and the wizard needs to know.
+  redirect?: "manual";
 }
 
 export interface HubClient {
   readonly origin: string;
-  get(path: string): Promise<unknown>;
+  get(path: string, options?: RequestOptions): Promise<unknown>;
   // `keepalive` (P5-29): the request outlives the page (a push made as the page is hidden).
   post(path: string, body?: unknown, options?: RequestOptions): Promise<unknown>;
   // The portal's two other verbs (P4-10): PUT /box/config, DELETE /admin/devices/{id}.
@@ -94,9 +108,13 @@ export function createHubClient(origin: string, deps: HubClientDeps): HubClient 
         credentials: "include",
         signal: AbortSignal.timeout(timeoutMs),
         ...(options.keepalive === true ? { keepalive: true } : {}),
+        ...(options.redirect === "manual" ? { redirect: "manual" as const } : {}),
       });
     } catch (error) {
       throw new HubUnreachableError(`${method} ${base}${path}: no answer`, error);
+    }
+    if (response.type === "opaqueredirect") {
+      throw new HubMovedError(`${method} ${base}${path}: redirected elsewhere`);
     }
     if (response.status === 204) {
       return null;
@@ -143,7 +161,7 @@ export function createHubClient(origin: string, deps: HubClientDeps): HubClient 
 
   return {
     origin: base,
-    get: (path) => send("GET", path),
+    get: (path, options) => send("GET", path, undefined, options),
     post: (path, body, options) => send("POST", path, body ?? {}, options),
     put: (path, body) => send("PUT", path, body),
     delete: (path) => send("DELETE", path),

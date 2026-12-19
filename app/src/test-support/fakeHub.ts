@@ -115,6 +115,14 @@ export class FakeHub {
   pendingPasswords: { staff?: string; admin?: string } = {};
   applyOutcome: FakeApplyOutcome = "applied";
   applyCalls = 0;
+  // The last apply as the status reports it (`lastApply`, P5-35): the hub's answer, kept.
+  lastApply: Record<string, unknown> | null = null;
+  // Requests this hub handles whose answer never reaches the browser ("POST /box/apply", P5-35:
+  // the box's wifi restarts under the tab during the apply).
+  readonly loseAnswers = new Set<string>();
+  // A box in operational mode on its plain-HTTP address (P5-35): every request is answered with
+  // a redirect to this origin (box/caddy/Caddyfile.operational's 308); null: none.
+  redirectTo: string | null = null;
   readonly setupSessions = new Set<string>();
   readonly peerRows: Record<string, unknown>[] = [];
   // The internet hub a pairing reaches, by url; null answers 502.
@@ -221,7 +229,11 @@ export class FakeHub {
       at: new Date(this.now()).toISOString(),
       presence: { open: false, until: null },
     };
-    return { ...base, peers: this.peerRows };
+    return {
+      ...base,
+      ...(this.lastApply === null ? {} : { lastApply: this.lastApply }),
+      peers: this.peerRows,
+    };
   }
 
   private deviceRow(device: FakeDevice): Record<string, unknown> {
@@ -1260,10 +1272,8 @@ export class FakeHub {
         result: item === "passwords" ? passwords : this.applyOutcome,
         reason: this.applyOutcome === "failed" && item !== "passwords" ? "the test said so" : null,
       }));
-      return {
-        status: 200,
-        body: { at: new Date(this.now()).toISOString(), items, needsReboot: false },
-      };
+      this.lastApply = { at: new Date(this.now()).toISOString(), items, needsReboot: false };
+      return { status: 200, body: this.lastApply };
     }
     if (path === "/box/reboot" && method === "POST") {
       if (device?.role !== "admin") {
@@ -1569,9 +1579,24 @@ export class FakeBrowser {
         throw new TypeError("Failed to fetch");
       }
       const method = init.method ?? "GET";
+      if (hub.redirectTo !== null) {
+        // Followed, the redirect leads to another origin, which the page's connect-src refuses;
+        // not followed, it is an opaque redirect (P5-35).
+        if (init.redirect !== "manual") {
+          throw new TypeError("Failed to fetch");
+        }
+        const moved = new Response(null, { status: 200 });
+        Object.defineProperty(moved, "type", { value: "opaqueredirect" });
+        Object.defineProperty(moved, "status", { value: 0 });
+        Object.defineProperty(moved, "ok", { value: false });
+        return moved;
+      }
       const body = typeof init.body === "string" ? (JSON.parse(init.body) as unknown) : undefined;
       const cookie = init.credentials === "include" ? (this.jars.get(hub.origin) ?? null) : null;
       const answer = await hub.handle(method, url, body, cookie);
+      if (hub.loseAnswers.has(`${method} ${url.pathname}`)) {
+        throw new TypeError("Failed to fetch");
+      }
       if (answer.setCookie !== undefined) {
         this.jars.set(hub.origin, answer.setCookie);
       }

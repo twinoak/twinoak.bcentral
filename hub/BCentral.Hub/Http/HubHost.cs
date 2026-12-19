@@ -78,6 +78,7 @@ public static class HubHost
         // the host's time source off it (P4-15); the companion's clock readings go the other way,
         // into a file the agent feeds to chrony.
         builder.Services.AddSingleton<BoxFiles>();
+        builder.Services.AddSingleton<LastApplyAnswer>();
         builder.Services.AddSingleton<BoxStatusReader>();
         builder.Services.AddSingleton<JournalVerifications>();
         builder.Services.AddHostedService<BoxStatusWatcher>();

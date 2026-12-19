@@ -333,6 +333,95 @@ public sealed class BoxTests
         Assert.Equal(HttpStatusCode.GatewayTimeout, (await wizard.Post("/box/apply")).StatusCode);
     }
 
+    // P5-35: the apply restarts the box's wifi, and the browser that asked is gone before the agent
+    // answers (the first setup on the real box, 2026-12-19). The hub still waits for the result and
+    // makes the passwords the association's, and the status's lastApply carries the hub's answer —
+    // the passwords item included — for the wizard that lost it.
+    [Fact]
+    public async Task An_apply_whose_browser_went_away_still_applies_the_passwords_and_the_status_carries_the_answer()
+    {
+        using var box = new HubFixture(HubOptions.RoleBox, HubOptions.ModeSetup, name: "gvf");
+        var wizard = await SetupSession(box);
+        var files = box.Services.GetRequiredService<BoxFiles>();
+        Assert.Equal(HttpStatusCode.OK, (await wizard.Send(HttpMethod.Put, "/box/config", WizardConfig())).StatusCode);
+
+        using var gone = new CancellationTokenSource();
+        var asked = wizard.Send(HttpMethod.Post, "/box/apply", cancel: gone.Token);
+        string? requestId = null;
+        for (var i = 0; i < 400 && requestId is null; i++)
+        {
+            requestId = files.ReadText(files.ApplyFlag)?.Trim();
+            if (requestId is null)
+            {
+                await Task.Delay(25);
+            }
+        }
+        Assert.NotNull(requestId);
+        // The browser leaves: the request is aborted on the hub's side (context.RequestAborted),
+        // and the agent has not answered yet. A second for the abort to reach the route.
+        gone.Cancel();
+        for (var i = 0; i < 40 && !asked.IsCompleted; i++)
+        {
+            await Task.Delay(25);
+        }
+
+        // The agent answers after the browser has left, and writes its status in the same step with
+        // its own copy of the result (the passwords `unchanged`: it never sees one).
+        var at = Timestamps.Wire(box.Clock.Now);
+        JsonArray Items(string passwords)
+        {
+            var items = new JsonArray();
+            foreach (var item in new[] { "association", "wifi", "uplink", "passwords", "certificate", "timezone", "ssh", "mode" })
+            {
+                items.Add(new JsonObject { ["item"] = item, ["result"] = item == "passwords" ? passwords : "applied", ["reason"] = null });
+            }
+            return items;
+        }
+        void WriteStatus(string applyAt)
+        {
+            File.WriteAllText(Path.Combine(box.DataDirectory, "status.json"), Fields.Serialize(new JsonObject
+            {
+                ["mode"] = "setup",
+                ["at"] = at,
+                ["presence"] = new JsonObject { ["open"] = false, ["until"] = null },
+                ["lastApply"] = new JsonObject { ["at"] = applyAt, ["items"] = Items("unchanged"), ["needsReboot"] = false },
+            }));
+        }
+        files.Delete(files.ApplyFlag);
+        files.WriteJson(files.ApplyResult, new JsonObject { ["requestId"] = requestId, ["at"] = at, ["items"] = Items("unchanged"), ["needsReboot"] = false });
+        WriteStatus(at);
+
+        // The hub took the result although nobody waits for its answer: the passwords are the
+        // association's (the admin card's admin password lets the first device in).
+        for (var i = 0; i < 400 && box.Logs.Lines.All(line => !line.Contains("box configuration applied", StringComparison.Ordinal)); i++)
+        {
+            await Task.Delay(25);
+        }
+        var association = box.Store.Association(box.HomeAssociationId)!;
+        Assert.True(Passwords.Verify("admin-regn-kort-4-vest", association.AdminPasswordHash));
+        Assert.True(Passwords.Verify("stab-kaffe-lygte-9-nord", association.StaffPasswordHash));
+        // The browser itself never got the answer.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => asked);
+
+        // The status names the same apply: it carries the hub's answer, passwords `applied`.
+        var status = await HubClient.Json(await wizard.Get("/box/status"));
+        var lastApply = status["lastApply"]!.AsObject();
+        Assert.Equal(at, Fields.String(lastApply, "at"));
+        Assert.Null(lastApply["requestId"]);
+        var results = lastApply["items"]!.AsArray().Select(i => (JsonObject)i!).ToDictionary(i => Fields.RequireString(i, "item"), i => Fields.RequireString(i, "result"));
+        Assert.Equal("applied", results["passwords"]);
+        Assert.Equal("applied", results["wifi"]);
+        Assert.Equal(8, results.Count);
+
+        // Another apply in the status (the agent's at its next boot): the agent's copy stands.
+        var boot = Timestamps.Wire(box.Clock.Now.AddMinutes(5));
+        WriteStatus(boot);
+        var later = await HubClient.Json(await wizard.Get("/box/status"));
+        var agentCopy = later["lastApply"]!.AsObject();
+        Assert.Equal(boot, Fields.String(agentCopy, "at"));
+        Assert.Equal("unchanged", Fields.String((JsonObject)agentCopy["items"]![3]!, "result"));
+    }
+
     [Fact]
     public async Task Reboot_and_factory_reset_are_flags_the_admin_writes_and_the_reset_needs_the_button()
     {

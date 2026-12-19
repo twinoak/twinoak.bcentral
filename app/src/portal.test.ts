@@ -130,6 +130,13 @@ describe("the box portal's screens (P4-10)", () => {
     expect(machine).toContain("deps.box.apply()");
     expect(machine).toContain("deps.box.pair(pairing.url, pairing.code)");
     expect(machine).not.toMatch(/new Promise|Promise\.all/);
+    // P5-35: the text before the wifi goes, the last step opened again on load with Set up
+    // again beside it, the operational sentence with the link to the box's own name.
+    expect(page).toContain('t("box.wizard.apply.rejoin", { ssid: drafts.ssid })');
+    expect(page).toContain("onclick={() => wizard.setUpAgain()}");
+    expect(page).toContain("<a href={wizard.boxUrl()} data-wizard-open>{wizard.boxUrl()}</a>");
+    expect(machine).toContain("await resume();");
+    expect(machine).toContain('applyPhase = "reconnecting";');
     const progress = read("components/ApplyProgress.svelte");
     expect(progress).toContain("{#each result.items as item (item.item)}");
     expect(progress).toContain("data-apply-result={item.result}");

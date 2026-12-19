@@ -297,8 +297,12 @@ public static class BoxRoutes
         return Wire.Ok(BoxConfigs.Readable(body));
     }
 
-    // Writes the flag with a request id and waits for the agent's result that names it.
-    private static async Task<IResult> Apply(HttpContext context, HubOptions options, HomeAssociation home, BoxFiles files, SqliteStore store, TimeProvider clock, ILogger<BoxFiles> logger)
+    // Writes the flag with a request id and waits for the agent's result that names it. The wait
+    // does not end with the request (P5-35): the apply restarts the box's wifi, so the browser that
+    // asked is often gone before the agent answers, and the passwords must still become the
+    // association's with the rest; the answer is kept for the status (LastApplyAnswer), where a
+    // wizard that lost it reads it.
+    private static async Task<IResult> Apply(HttpContext context, HubOptions options, HomeAssociation home, BoxFiles files, SqliteStore store, TimeProvider clock, LastApplyAnswer lastApply, ILogger<BoxFiles> logger)
     {
         var (session, error) = Guard.AdminOrSetup(context);
         if (error is not null)
@@ -331,10 +335,12 @@ public static class BoxRoutes
             {
                 result.Remove("requestId");
                 result["items"] = MergePasswords(result["items"] as JsonArray, ApplyPendingPasswords(store, session!.AssociationId, clock.GetUtcNow()));
+                lastApply.Keep(result);
                 logger.LogInformation("box configuration applied: {Items}", Summary(result));
                 return Wire.Ok(result);
             }
-            await Task.Delay(Limits.BoxApplyPoll, context.RequestAborted);
+            // Not context.RequestAborted: see above.
+            await Task.Delay(Limits.BoxApplyPoll, CancellationToken.None);
         }
         // The agent did not take the request: the flag must not block the next one.
         if (files.ReadText(files.ApplyFlag)?.Trim() == requestId)

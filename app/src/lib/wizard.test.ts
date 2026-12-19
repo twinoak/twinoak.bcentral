@@ -10,7 +10,12 @@ import { Decrypter } from "age-encryption";
 import { AGE_IDENTITY, AGE_RECIPIENT, generateBackupKey } from "./backupKey.ts";
 import { PASSPHRASE_PATTERN } from "./boxConfig.ts";
 import { cards as printedCards } from "./cards.svelte.ts";
-import { AGENT_WAIT_SECONDS, WIZARD_STEPS, stickSummary } from "./wizard.svelte.ts";
+import {
+  AGENT_WAIT_SECONDS,
+  APPLY_CONFIRM_MS,
+  WIZARD_STEPS,
+  stickSummary,
+} from "./wizard.svelte.ts";
 import daCatalog from "../i18n/da.json";
 import enCatalog from "../i18n/en.json";
 
@@ -689,5 +694,161 @@ describe("the setup wizard (P4-10, P4-18)", () => {
     expect(wizard.applyPhase()).toBe("failed");
     wizard.back();
     expect(wizard.step()).toBe("passwords");
+  });
+});
+
+// The first setup on the real box (2026-12-19): the apply restarts the box's wifi under the tab.
+describe("the wizard finds its way back after its own Apply (P5-35)", () => {
+  const challenge = {
+    name: "_acme-challenge.gvf.box.bcentral.dk",
+    type: "TXT" as const,
+    value: "acme-challenge-value-not-real-0001",
+    since: "2026-12-05T10:05:00Z",
+  };
+
+  it("an apply whose answer is lost while the wifi restarts goes on once the box answers again: the status names the apply, and the tab reaches the last step", async () => {
+    rig = await boxRig();
+    const { wizard, box } = rig;
+    await fillToPasswords(rig, "none");
+    wizard.drafts.certProvider = "manual";
+    // The hub takes the apply and the agent makes it; the answer never reaches the tab.
+    box.loseAnswers.add("POST /box/apply");
+    await wizard.apply();
+    expect(box.applyCalls).toBe(1);
+    // Before this task: failed, "offline" in red, and the status polls changed nothing.
+    expect(wizard.step()).toBe("apply");
+    expect(wizard.applyPhase()).toBe("reconnecting");
+    expect(wizard.error()).toBeNull();
+    // The device is between the two wifis: nothing answers, the wizard waits.
+    box.reachable = false;
+    await rig.settle();
+    expect(wizard.applyPhase()).toBe("reconnecting");
+    // On the staff wifi the box answers again, and its status names the apply.
+    box.reachable = true;
+    await rig.until(() => wizard.step() === "done");
+    expect(wizard.applyPhase()).toBe("watching");
+    expect(wizard.error()).toBeNull();
+    const passwords = wizard.applyResult()?.items.find((item) => item.item === "passwords");
+    expect(passwords?.result).toBe("applied");
+    expect(box.applyCalls).toBe(1);
+    // The last step, as after an answer: the manual provider's record once the box names it.
+    expect(wizard.certState()).toBe("manual");
+    box.boxStatus = {
+      ...box.boxStatus,
+      cert: {
+        name: "gvf.box.bcentral.dk",
+        daysLeft: null,
+        provider: "manual",
+        pendingChallenge: challenge,
+      },
+    };
+    await rig.until(() => wizard.pendingChallenge() !== null);
+    expect(wizard.pendingChallenge()).toEqual(challenge);
+  });
+
+  it("an apply the box does not name within the hub's wait is not_applied; a status that names it later still goes on", async () => {
+    rig = await boxRig();
+    const { wizard, box } = rig;
+    await fillToPasswords(rig, "none");
+    wizard.drafts.certProvider = "manual";
+    box.loseAnswers.add("POST /box/apply");
+    await wizard.apply();
+    expect(wizard.applyPhase()).toBe("reconnecting");
+    // As if the agent had not made it: the status names no apply.
+    const made = box.lastApply;
+    box.lastApply = null;
+    await rig.settle();
+    expect(wizard.applyPhase()).toBe("reconnecting");
+    rig.advance(APPLY_CONFIRM_MS + 1_000);
+    await rig.until(() => wizard.applyPhase() === "failed");
+    expect(wizard.error()?.code).toBe("not_applied");
+    expect(wizard.step()).toBe("apply");
+    expect(en["box.error.not_applied"]).toBeDefined();
+    expect(da["box.error.not_applied"]).toBeDefined();
+    // An agent slower than the hub's wait: the apply shows up after all, and the wizard goes on.
+    box.lastApply = made;
+    await rig.until(() => wizard.step() === "done");
+    expect(wizard.error()).toBeNull();
+  });
+
+  it("a reload after Apply opens the last step with the box's configuration — the certificate, the TXT record, the address — and Set up again is one click away", async () => {
+    rig = await boxRig();
+    const { box } = rig;
+    await fillToPasswords(rig, "none");
+    rig.wizard.drafts.certProvider = "manual";
+    const passphrase = rig.wizard.drafts.passphrase;
+    await rig.wizard.apply();
+    expect(rig.wizard.step()).toBe("done");
+    box.boxStatus = {
+      ...box.boxStatus,
+      cert: {
+        name: "gvf.box.bcentral.dk",
+        daysLeft: null,
+        provider: "manual",
+        pendingChallenge: challenge,
+      },
+    };
+
+    const page = rig.reload();
+    expect(page.step()).toBe("welcome");
+    await page.start();
+    expect(page.step()).toBe("done");
+    expect(page.resumed()).toBe(true);
+    expect(page.loggedIn()).toBe(true);
+    expect(page.applyPhase()).toBe("watching");
+    expect(page.applyResult()).toBeNull();
+    expect(page.drafts.associationName).toBe("Grundejerforeningen Vestre Fælled");
+    expect(page.drafts.ssid).toBe("BCentral-GVF");
+    expect(page.boxUrl()).toBe("https://gvf.box.bcentral.dk");
+    expect(page.certState()).toBe("manual");
+    await rig.until(() => page.pendingChallenge() !== null);
+    expect(page.pendingChallenge()).toEqual(challenge);
+    // The secrets were shown once: not here.
+    expect(page.drafts.staffPassword).toBe("");
+    expect(page.cards().adminPassword).toBeNull();
+
+    page.setUpAgain();
+    expect(page.step()).toBe("association");
+    expect(page.resumed()).toBe(false);
+    expect(page.applyPhase()).toBe("idle");
+    expect(page.drafts.boxName).toBe("gvf");
+    page.next();
+    expect(page.step()).toBe("wifi");
+    expect(page.drafts.passphrase).toBe(passphrase);
+  });
+
+  it("a reload without a setup session is the welcome step; with one and nothing applied, the welcome step logged in", async () => {
+    rig = await boxRig();
+    const { box } = rig;
+    await reachAssociation(rig);
+    // Logged in, nothing applied: the welcome step without the password.
+    const logged = rig.reload();
+    await logged.start();
+    expect(logged.step()).toBe("welcome");
+    expect(logged.loggedIn()).toBe(true);
+    expect(logged.resumed()).toBe(false);
+    // The session is gone (the box restarted): the welcome step as on a fresh box.
+    box.setupSessions.clear();
+    const fresh = rig.reload();
+    await fresh.start();
+    expect(fresh.step()).toBe("welcome");
+    expect(fresh.loggedIn()).toBe(false);
+  });
+
+  it("the box's 308 to its own name is the switch, seen from the old tab without following it", async () => {
+    rig = await boxRig();
+    const { wizard, box } = rig;
+    await fillToPasswords(rig, "none");
+    wizard.drafts.certProvider = "manual";
+    await wizard.apply();
+    expect(wizard.modeSwitched()).toBe(false);
+    // The certificate came and the box switched: its plain-HTTP address redirects everything.
+    box.redirectTo = "https://gvf.box.bcentral.dk";
+    await rig.until(() => wizard.modeSwitched());
+    expect(wizard.certState()).toBe("issued");
+    expect(wizard.boxUrl()).toBe("https://gvf.box.bcentral.dk");
+    expect(rig.portal.switched()).toBe(true);
+    expect(en["box.wizard.done.operational"]).toBeDefined();
+    expect(da["box.wizard.done.operational"]).toBeDefined();
   });
 });
