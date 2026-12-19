@@ -39,10 +39,12 @@ services:
       # from the compose network's gateway.
       BCENTRAL_TRUSTED_PROXIES: 172.30.0.0/24
     # The setup passphrase hash (box-hub writes it on first boot); the wizard's passwords live
-    # in the hub's own store, never in a file.
+    # in the hub's own store, never in a file. `format: raw`: the hash holds `$`, which compose
+    # would otherwise read as a variable (found on the real Pi, 2026-12-19).
     env_file:
       - path: /data/box/hub.env
         required: false
+        format: raw
     volumes:
       # The hub's only writable mount; status.json and box.json (P4-09) live here too.
       - /data/hub:/data

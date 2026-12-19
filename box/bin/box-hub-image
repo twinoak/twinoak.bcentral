@@ -4,6 +4,10 @@
 # read-only root (P5-33; `docker load` decompresses it itself); the image id (the sha256 of its
 # config) is in /etc/bcentral/image.env and must match after the load — a tampered or truncated
 # archive is refused, never run.
+#
+# The id is the config digest only in Docker's classic image store, which box/docker/daemon.json
+# keeps ("containerd-snapshotter": false): Docker 29's containerd store reports a manifest
+# digest instead, and this check then refuses the right image (found on the real Pi, 2026-12-19).
 set -euo pipefail
 
 IMAGE_ENV=/etc/bcentral/image.env

@@ -17,4 +17,8 @@
 #   udevadm info -q property /sys/class/net/wlan-builtin /sys/class/net/wlan-ap | grep -E 'ID_PATH=|INTERFACE='
 # (the radio is wlan-ap after box-ap-radio has chosen it) and correct the ID_PATH value here if it
 # differs.
-SUBSYSTEM=="net", ACTION=="add", ENV{DEVTYPE}=="wlan", IMPORT{builtin}="path_id", ENV{ID_PATH}=="platform-1001100000.mmc", NAME="wlan-builtin", RUN+="/usr/lib/bcentral/box-ap-radio quiet"
+# ID_PATH is imported on a line of its own, before the lines that compare it: within one line
+# udev evaluates the match keys before IMPORT{builtin}, so a line that imports and compares
+# never matches (found on the real Pi, 2026-12-19: the built-in radio kept the name wlan0).
+SUBSYSTEM=="net", ACTION=="add", ENV{DEVTYPE}=="wlan", IMPORT{builtin}="path_id"
+SUBSYSTEM=="net", ACTION=="add", ENV{DEVTYPE}=="wlan", ENV{ID_PATH}=="platform-1001100000.mmc", NAME="wlan-builtin", RUN+="/usr/lib/bcentral/box-ap-radio quiet"

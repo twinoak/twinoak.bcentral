@@ -395,6 +395,15 @@ grep_check "compose: a fixed bridge name for nftables" 'com\.docker\.network\.br
 check "box/docker/daemon.json is JSON" python3 -m json.tool box/docker/daemon.json
 grep_check "docker daemon: data root on /data" '"data-root": "/data/docker"' box/docker/daemon.json
 grep_check "docker daemon: capped logs" '"max-size": "10m"' box/docker/daemon.json
+# 2026-12-19, on the real Pi: Docker 29's containerd image store reports a manifest digest as the
+# image id, so box-hub-image's pin (the config digest, read from the archive by build.sh) never
+# matched and the hub never started. The box keeps the classic image store.
+grep_check "docker daemon: the classic image store (the image id is the config digest)" '"containerd-snapshotter": false' box/docker/daemon.json
+# 2026-12-19, on the real Pi: docker0 takes the first network of the daemon's pool, so the pool
+# must not contain the hub's fixed 172.30.0.0/24 (box/compose/docker-compose.yml), or compose
+# cannot create the hub's network.
+absent_check "docker daemon: the address pool leaves the hub's 172.30.0.0/24 alone" '"base": "172\.30\.' box/docker/daemon.json
+grep_check "compose: hub.env is read raw (the setup hash holds \$)" '^        format: raw$' box/compose/docker-compose.yml
 
 echo "chrony"
 check "box/chrony/bcentral.conf (chronyd -p)" chronyd -p -f box/chrony/bcentral.conf
@@ -510,6 +519,12 @@ grep_check "box-agent: starts after the radio is chosen" '^After=.*box-ap-radio\
 grep_check "box-ap-radio: a oneshot that runs the choice" '^ExecStart=/usr/lib/bcentral/box-ap-radio choose$' box/systemd/box-ap-radio.service
 
 echo "the built-in wifi (P5-32): named by its path, never an uplink, never NetworkManager's"
+# 2026-12-19, on the real Pi: within one udev line the match keys are evaluated before
+# IMPORT{builtin}, so ID_PATH is imported on a line of its own and only compared on later ones.
+for f in box/udev/70-bcentral-wifi.rules box/udev/72-bcentral-wifi-builtin.rules; do
+	grep_check "$f: ID_PATH imported on a line of its own" '^SUBSYSTEM=="net", ACTION=="add", ENV\{DEVTYPE\}=="wlan", IMPORT\{builtin\}="path_id"$' "$f"
+	absent_check "$f: no line imports ID_PATH and compares it" 'IMPORT\{builtin\}="path_id".*ENV\{ID_PATH\}==' "$f"
+done
 W=box/udev/72-bcentral-wifi-builtin.rules
 grep_check "udev: the built-in radio is wlan-builtin by its platform path" 'ENV\{ID_PATH\}=="platform-[0-9a-f]+\.mmc", NAME="wlan-builtin"' $W
 grep_check "udev: the platform path is to be verified on the real Pi, with the command" 'VERIFY ON THE REAL PI.*|udevadm info -q property /sys/class/net/wlan-builtin' $W
