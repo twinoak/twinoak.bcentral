@@ -214,6 +214,21 @@ three pushes for one unformatted test file (fixed by hand; `tasks/RUNBOOK.md` an
 | P5-32 | The Pi's built-in wifi as the staff AP when no adapter is in the AP port (added 2026-12-14: the adapters are backordered): one rule decided at boot, at most 8 clients, never AP and client at once, said on the status card and the display | — | default |
 | P5-33 | The image holds its pins and its size (added 2026-12-18 after the first Release run failed in `verify-image.sh`): Docker's pins held through pi-gen's dist-upgrade, the root filesystem measured and brought back under half its slot | — | Opus |
 
+### Sixth round — the first boot on real hardware (planned 2026-12-19)
+
+`v0.0.0-test.2` was flashed on the Pi 5 on 2026-12-19 (box `test1`, the built-in wifi as the AP,
+Ethernet as the uplink, the manual certificate provider through Simply). It reached operational
+mode at `https://test1.box.bcentral.dk` after four faults no check had caught were fixed by hand
+in `box/` (`tasks/phase-5/FOLLOWUPS.md`). The assumptions are rows 4.52–4.55 of
+`docs/open-questions.md`.
+
+| Task | Delivers | Depends on | Model |
+|---|---|---|---|
+| P5-34 | The box's own Docker setup tested before hardware: dockerd with the box's `daemon.json`, the baked hub archive loaded and verified, the box's compose project up with a `$` in `hub.env`, the udev rules evaluated against a wifi netdev; the image check independent of Docker's image store; the hub's stop grace period | — | default |
+| P5-35 | The setup wizard finds its way back after its own Apply: the cause of "Ingen forbindelse til boksen", a wizard that opens the last step when the box was applied, the TXT record and the address to open next, e2e with the network gap | — | default |
+| P5-36 | The 4.26" e-paper HAT (800 × 480) fitted on the box: a driver from Waveshare's reference code, `display.model: waveshare-4in26`, the five screens laid out for it, goldens | — | Opus |
+| P5-37 | Leftovers: the two flaky tests, the handover's "open for", the fake hub's opening heartbeat, the boot noise, pi-gen's leftovers in the root, `box-add.sh --no-pairing`, the firmware settings' steps, the ledgers | P5-34, P5-35, P5-36 | Opus |
+
 ## Phase 5b — more than one association (after the hardware acceptance and the next drill)
 
 Accounts and data separation on the internet hub; a second box at one table (the single-writer

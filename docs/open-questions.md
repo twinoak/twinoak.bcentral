@@ -157,6 +157,10 @@ only the real box answers (they are lines in `docs/manual-acceptance.md`).
 | 4.49 | Should the stick read's 30 s come from the hub rather than a constant in the app, and should the no-answer sentence say "take the power out"? (P5-28) | A constant; "take the power out for ten seconds" | **Kept** until the power button's behaviour is ticked on the manual list (section 13) |
 | 4.50 | The ALFA adapters are backordered (2026-12-14): can the box start on the Pi's built-in wifi as the AP, with Ethernet as the uplink? | No: the built-in radio is off in the image, and without an adapter the portal is on the Ethernet port for link-local peers only | **Yes, when and only when no adapter is in the AP port at boot**; at most 8 clients, never AP and client at once, said on the status card and the display. The adapter stays the primary (P5-32) |
 | 4.51 | The first Release run's box image has a 3096 MiB root filesystem, over half its 6144 MiB slot (2026-12-18) | The half rule fails the build | **Back under half by carrying less (a cache, a second copy, the hub image compressed if `docker load` reads it), aiming at 2900 MiB**; the slot size and the rule stay (P5-33) — **Ended:** built: P5-33 (2504 MiB: the hub archive gzip-compressed, no apt caches or lists, no documentation but the copyright files, no manual pages, no translations; the pins held as well) |
+| 4.52 | Docker 29's containerd image store reports a manifest digest as the image id, so `box-hub-image` refused the right hub image on the real Pi (2026-12-19; P5-33 predicted it) | `daemon.json` keeps the classic store (by hand, 2026-12-19) | **The check verifies the archive's config digest before the load and records Docker's id after it**, so it holds on either store; the classic store stays configured (P5-34) |
+| 4.53 | The setup wizard's state is the open tab's only; after Apply swaps the wifi it could not reach its last step (2026-12-19) | A reload starts at the welcome step | **On load, a wizard whose box has an applied configuration opens the last step** (certificate state, TXT record, the address to open next); "Set up again" one click away (P5-35) |
+| 4.54 | The panel fitted is the Waveshare 4.26" HAT (800 × 480), not the 5" (2026-12-19) | The 5" and 2.9" drivers | **A third driver, `waveshare-4in26`**; the 5" stays (P5-36). Ends 4.26 |
+| 4.55 | A box set up before the internet hub exists needs a name and a DNS token but no pairing code (2026-12-19) | `box-add.sh` always asks the hub for a code over ssh | **`box-add.sh --no-pairing`** does the deSEC part alone; the wizard's pairing is skipped (P5-37) |
 
 Rows 4.29–4.38 were added the same evening from the second round's own reports; their tasks are
 P5-23 … P5-25.
@@ -166,6 +170,9 @@ Rows 4.39–4.42 were added on 2026-12-10 from the third round's reports and one
 
 Rows 4.43–4.49 were added the same afternoon from the fourth round's reports; their tasks are
 P5-29 … P5-31. Row 4.50 was added on 2026-12-14 (P5-32).
+
+Rows 4.52–4.55 were added on 2026-12-19, after the first boot on the real Pi; their tasks are
+P5-34 … P5-37.
 
 Left where they are, with no task (each is a line in `tasks/phase-5/FOLLOWUPS.md`): the peer
 pull's watermark with a second box (phase 5b), keeping the verification report across a hub

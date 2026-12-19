@@ -170,8 +170,11 @@ tests is [docs/threat-model.md](docs/threat-model.md).
   (P5-26 … P5-28: the hub's writers take turns, more than one open operation, and the third
   round's leftovers), and a fifth round (P5-29 … P5-31: the last write before a page goes and
   the stream's heartbeat, radio messages kept until the journal has them, and two dependency
-  majors with TypeScript 7 held back). P5-32 (the Pi's built-in wifi as the access point while
-  the adapters are backordered) is written and runs next. What is still open is in
+  majors with TypeScript 7 held back), and P5-32 and P5-33 (the Pi's built-in wifi as the
+  access point while the adapters are backordered; the image's pins and size). On 2026-12-19 the
+  release rehearsal's image booted on the real Pi 5 and reached operational mode after four
+  fixes by hand; a sixth round (P5-34 … P5-37) is written from what that first boot showed.
+  What is still open is in
   [docs/open-questions.md](docs/open-questions.md) §4 and
   [tasks/phase-5/FOLLOWUPS.md](tasks/phase-5/FOLLOWUPS.md).
 - **Hardware**: the box's parts list and two enclosures, printed and Peli 1400, are in
