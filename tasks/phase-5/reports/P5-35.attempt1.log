@@ -1,0 +1,42 @@
+﻿# P5-35 attempt 1 - exit 0 - 34 min - model claude-opus-5-5 - session be4ab24d-2304-44d8-9d5f-12d297b07471 - turns 243 - cost USD 13.784033199999996 - models used: claude-opus-5-5
+
+P5-35 is done and committed as `b778a42` on `task/P5-35-the-wizard-finds-its-way-back`. It is not merged or pushed. Every verify command passed, the tree is clean and nothing of mine is still running.
+
+**Why the tab showed "Ingen forbindelse til boksen":** the request that failed was `POST /box/apply`. The hub holds that request open until the box has applied the settings (up to 30 s), and the tab never got the answer, for one of two reasons:
+- Applying the settings restarts the box's wifi, so the device drops off the setup network.
+- The client gives up after 10 s anyway, before the hub's 30 s are up.
+
+The tab then went to its "failed" state. In that state `tick()` in `app/src/lib/wizard.svelte.ts` only kept reading the status (the 200s you saw in the developer tools) and nothing ever took the tab out of it. I confirmed this with a unit test that fails on the old code and passes on the new.
+
+**A second fault found on the way:** the hub stopped waiting as soon as the browser went away (`hub/BCentral.Hub/Box/BoxRoutes.cs`). The new admin and setup passwords were then never applied, even though the wifi had changed. That is fixed, and a hub test covers it.
+
+**What changed:**
+- **Lost answer:** the tab now shows "reconnecting" instead of an error. It moves on once the box's status shows a new applied configuration. If nothing arrives within 40 s it shows a clearer error, and a late confirmation still moves it on.
+- **Reload:** with a setup session and a box that has applied a configuration, a reload opens the last step. That step shows the certificate state, the TXT record with copy buttons and the address to open next, plus a "S├ªt op igen" / "Set up again" button.
+- **Operational mode:** the open tab now treats the box's redirect as the switch. It says in one sentence that the box is in operational mode and links to `https://<name>.box.<domain>`.
+- **After Apply:** a line in both languages names the network to join and says the tab carries on by itself.
+- **e2e:** three new steps cover the network gap, the reload and the switch to operational mode, under the real Content-Security-Policy with the refusal recorder.
+- **Captures:** the last step in its three states, plus the full screenshot run.
+
+**Results:**
+
+| Check | Result |
+|---|---|
+| App type check | 0 errors |
+| App lint and format check | passed |
+| App tests | 938 passed |
+| Screenshots | 135 files, no page error |
+| Hub format, build and tests | clean, 0 errors, 467 passed |
+| Contract lint | valid |
+| e2e | 60 passed |
+
+**Follow-ups in the report:**
+- **Two other hub routes:** certificate renewal and updates still stop waiting when the browser goes away. I didn't check whether that can leave a step half done.
+- **`print-handover-1440x900.png`:** this capture grew from 186 KB to 256 KB although this task doesn't touch that screen. One row reads "for 81 t 38 min siden", so the capture's clock is worth a look.
+- **Playwright browsers:** the first e2e run failed until I reinstalled the WebKit and Firefox builds after the Playwright update.
+
+**Still to do on the real Pi:** run Apply from a phone, rejoin the staff wifi and reload. The e2e gap stands in for the wifi restart but can't show how long a real phone takes to rejoin.
+
+I also saved the lessons from this task to memory.
+
+## stderr
