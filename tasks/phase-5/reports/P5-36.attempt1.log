@@ -1,0 +1,35 @@
+﻿# P5-36 attempt 1 - exit 0 - 12 min - model claude-opus-5-5 - session be5804f3-bab5-4cdb-8abb-584e33d02f7d - turns 68 - cost USD 2.8048160000000006 - models used: claude-opus-5-5
+
+P5-36 is done: the box now has a driver and screen layouts for the 4.26" panel. Every verify command passes, and the work is committed as `82dcfd3` on `task/P5-36-the-4in26-display`, not merged or pushed. The tree is clean and none of my processes or containers are left running.
+
+**Where the work came from:** an earlier session on this task was stopped by a power cut, and its work survived on `task/P5-36-the-4in26-display-failed-20261219-power` (`e705035`). I took that onto the task branch and checked it rather than starting over. The report says so at the top and asks you to confirm reusing it was right. I left that branch untouched.
+
+**What's in it:**
+- **Driver:** `box/agent/box_epd_waveshare_4in26.py` matches Waveshare's `epd4in26.py` (commit `d28b3c4`) step for step.
+  - **Controller:** Waveshare's 4.26" code never names it. The commands are the same family as the 5"'s.
+  - **Differences from the 5":** only the panel size, and one command (border waveform, `0x3C`) sent earlier, as Waveshare's code for this panel does.
+  - The report quotes the init sequence and has a table of these differences.
+- **`display.model: waveshare-4in26`:** added to the contract, the agent, the portal's display choice (Danish and English) and the docs. `docs/box-hardware.md` now names the 4.26" as the panel fitted.
+- **Screens for 800 ├ù 480:** a new layout with 14 mm letters for the box name (same as the 5") and the same five rows under it.
+  - **QR code:** the smallest module for a 63-character passphrase is 6 px, in the worst valid case. A code is drawn for every valid wifi.
+  - **Lines cut:** only two screens lose a line. The built-in-radio screen drops the address and the internet line. The longest-wifi-name presence screen drops "scan the code".
+- **Golden pictures:** 20 new ones for the 4.26"; the 5" and 2.9" goldens are unchanged. I looked at all 20 and nothing runs off the glass. All 11 Danish screens are embedded in the report as PNG copies, because GitHub doesn't display the PBM files.
+
+**Verify results:**
+
+| Command | Result |
+|---|---|
+| `box/check.sh` | passed; 154 agent tests, zbarimg reads the code off every display |
+| `app`: check, lint, format:check | clean |
+| `app`: test | 938 passed |
+| contract lint | valid |
+| `npm run e2e` (the runbook requires it for contract changes) | 60 passed |
+
+**Still open:**
+- **Manual check pending:** each screen on the real panel at rotation 0 and 180, plus the controller marking, refresh time, letter height and which rotation the lid needs. It's in `docs/manual-acceptance.md`, section 15.
+- **Follow-ups in the report:**
+  - The enclosure window and retainer for the 4.26" are still to be drawn.
+  - The portal screenshot fixture still shows the 5".
+  - A hub test could accept the new model explicitly.
+
+## stderr
