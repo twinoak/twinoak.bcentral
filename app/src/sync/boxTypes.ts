@@ -42,7 +42,7 @@ export interface BoxConfig {
   power?: { lossGpio?: number | null };
 }
 
-export type DisplayModel = "none" | "waveshare-5in" | "waveshare-2in9-v2";
+export type DisplayModel = "none" | "waveshare-4in26" | "waveshare-5in" | "waveshare-2in9-v2";
 // BoxConfig.display.rotation (P5-18): the picture as drawn, or turned half a turn.
 export type DisplayRotation = 0 | 180;
 // BoxConfig.display.language (P5-21, docs/open-questions.md 4.23).

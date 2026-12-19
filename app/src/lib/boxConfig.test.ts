@@ -230,6 +230,16 @@ describe("the configuration's rules", () => {
       "utf8",
     );
     expect(contract).toContain(`enum: [${DISPLAY_MODELS.join(", ")}]`);
+    // The panel fitted on the box (P5-36) is a choice, with its words in both languages.
+    expect(DISPLAY_MODELS).toContain("waveshare-4in26");
+    for (const file of ["en", "da"]) {
+      const words = JSON.parse(
+        readFileSync(new URL(`../i18n/${file}.json`, import.meta.url), "utf8"),
+      ) as Record<string, string>;
+      for (const model of DISPLAY_MODELS) {
+        expect(words[`box.display.model.${model}`], `${file}: ${model}`).toBeTruthy();
+      }
+    }
     expect(contract).toContain(`enum: [${DISPLAY_ROTATIONS.join(", ")}]`);
     expect(contract).toContain(
       `            language:\n              type: string\n              enum: [${DISPLAY_LANGUAGES.join(", ")}]\n              default: da\n`,

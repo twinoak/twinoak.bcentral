@@ -216,8 +216,9 @@ all show as `setup`. The LED follows the agent's write: up to 10 s behind a chan
 apply.
 
 **The display** (`box-display.service`, P5-13; `agent/box_display.py`): an optional e-paper panel
-in the lid. The configuration names the model — `display.model`: `waveshare-5in` (960 × 552),
-`waveshare-2in9-v2` (296 × 128) or `none`, the default (portal → Settings → Box) — and with
+in the lid. The configuration names the model — `display.model`: `waveshare-4in26` (800 × 480,
+the panel fitted since P5-36), `waveshare-5in` (960 × 552), `waveshare-2in9-v2` (296 × 128) or
+`none`, the default (portal → Settings → Box) — and with
 `none` the service idles: it opens no pin and no SPI device, so a box without a display is
 untouched. Once a second it reads `/data/hub/status.json`, the applied configuration and
 `/data/presence`, and draws one of five screens:
@@ -228,13 +229,22 @@ untouched. Once a second it reads `/data/hub/status.json`, the applied configura
 | `error` | no AP at all (`box-fallback`) | "No wifi adapter." and the Ethernet port's address |
 | `presence` | for 60 s after a press of the button | the staff wifi as a QR code with its name beside it, "Presence window open — 10 min" |
 | `setup` | setup mode | "Setup", the wifi on the air (`BCentral-setup`), `http://192.168.4.1` |
-| `operational` | otherwise | the box name (14 mm letters on the 5"), `https://<name>.box.<domain>`, the staff wifi's name, mains or battery (percent to the nearest 5 and "about 5 h"), the uplink up or down, the certificate's days when under 14; the time of drawing in the corner |
+| `operational` | otherwise | the box name (14 mm letters on the 4.26" and the 5"), `https://<name>.box.<domain>`, the staff wifi's name, mains or battery (percent to the nearest 5 and "about 5 h"), the uplink up or down, the certificate's days when under 14; the time of drawing in the corner |
 
 - **The QR code** is `WIFI:T:WPA;S:<ssid>;P:<passphrase>;;` with `\ ; , : "` escaped, one byte
   segment at error correction M, the smallest version that holds it, a 4-module quiet zone. A
   module is `min(10, (height − 32) / (modules + 8))` pixels, whole; under 2 px no code is drawn
   and the screen says the passphrase is on the kit card (`display.qr` = `too-long`). Every valid
-  wifi fits the 5" at 8 px or more; on the 2.9" a 63-character passphrase does not.
+  wifi fits the 5" at 8 px or more and the 4.26" at 6 px or more (a 63-character passphrase
+  under a 32-character name: 8 px; with every character one the format escapes, 57 modules:
+  6 px); on the 2.9" a 63-character passphrase does not fit.
+- **Layouts**: one per display, by its height (`box_display_screens.py`): the 5" a 168 px title
+  and 44 px text, the 4.26" a 160 px title and 40 px text (8.62 px a millimetre: 14 mm and
+  3.4 mm letters, five rows under the title as on the 5"), the 2.9" a 30 px title and 15 px
+  text. A screen with more than fits leaves rows out in its fixed order. On the 4.26" the
+  operational screen with the built-in radio's line (three lines there) leaves out the address
+  and the uplink (the 5" the address, in Danish the uplink too), and the presence screen of the
+  longest wifi name leaves out "Scan the code…" (the 5" keeps it); every other screen is whole.
   `display.showWifiQr: false` switches the code off; the passphrase is never drawn as text.
 - **Refresh**: e-paper is drawn seldom. A picture is drawn when what it says changed (the time
   in the corner alone redraws nothing; the charge is rounded so a percent does not) **and** 3
@@ -242,19 +252,20 @@ untouched. Once a second it reads `/data/hub/status.json`, the applied configura
   power-off screen do not wait; an unchanged screen is redrawn once every 24 h against
   ghosting; after the power-off screen nothing is drawn. Every drawing is a full refresh, and
   the panel is put to sleep after it.
-- **Drivers**: one module per model (`box_epd_waveshare_5in.py`, `box_epd_waveshare_2in9_v2.py`:
-  `size`, `init`, `show`, `sleep`) with the command sequences of Waveshare's reference code
-  (`github.com/waveshareteam/e-Paper`, commit `d28b3c4`: `epd5in0.py`, `epd2in9_V2.py`), over
+- **Drivers**: one module per model (`box_epd_waveshare_4in26.py`, `box_epd_waveshare_5in.py`,
+  `box_epd_waveshare_2in9_v2.py`: `size`, `init`, `show`, `sleep`) with the command sequences of
+  Waveshare's reference code (`github.com/waveshareteam/e-Paper`, commit `d28b3c4`:
+  `epd4in26.py`, `epd5in0.py`, `epd2in9_V2.py`), over
   `box_epd.py` — Debian's `python3-spidev` and `python3-libgpiod`, the chip found by its label,
   no pip. A panel that does not answer (BUSY high for 30 s) is said in `display.error` and
   tried again after 3 minutes.
 - **Status**: the service writes `/run/bcentral/display.json`; the agent carries it as
   `status.json`'s `display` (`model`, `screen`, `lastDrawnAt`, `qr`, `error`).
-- **Tests**: `agent/display-golden/` holds every screen on both displays in both languages as a
+- **Tests**: `agent/display-golden/` holds every screen on all three displays in both languages as a
   PBM file (`<model>-<da|en>-<screen>.pbm`, any image viewer opens them), and one Danish
   picture with æ, ø and å in the wifi's name and the words (`*-da-letters.pbm`);
   `UPDATE_GOLDENS=1` rewrites them — look at each one that changed.
-  `box/check.sh` reads the wifi code back off both presence pictures with `zbarimg`.
+  `box/check.sh` reads the wifi code back off every display's presence picture with `zbarimg`.
 - **Rotation** (P5-18): `display.rotation` in the configuration is `0` (the default, the picture
   as drawn) or `180` for a panel that sits the other way up in its enclosure. The driver turns
   the finished picture half a turn just before it packs the panel's RAM (`box_epd.turned`), so

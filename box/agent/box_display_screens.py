@@ -187,11 +187,22 @@ class Layout:
 # the 44 px text 3.7 mm — read from across a table. The 2.9": 296 × 128 over 66.9 × 29.1 mm is
 # 4.42 px a millimetre; 15 px text is 2.5 mm high, the size of the print on the kit card.
 LARGE = Layout(margin=16, gap=24, title=(168, 128, 96, 72), text=44, small=28, footer=40)
+# The 4.26" (P5-36): 800 × 480 on a 4.26" diagonal of square pixels is 8.62 px a millimetre
+# (92.8 × 55.7 mm), the 5"'s density on 72 fewer lines. Its body is 480 less the 32 px strip and
+# the 16 px margin, 432 px: a 160 px title (192 px with its line spacing) and five 40 px lines
+# (48 px each), as many rows as the 5" holds. The title's tall letters are 123 px, 14 mm as on
+# the 5"; the text 3.4 mm.
+MEDIUM = Layout(margin=16, gap=20, title=(160, 128, 96, 72), text=40, small=26, footer=32)
 SMALL = Layout(margin=2, gap=6, title=(30, 24, 18), text=15, small=12, footer=16)
 
 
 def layout_for(size: tuple) -> Layout:
-    return LARGE if size[1] >= 400 else SMALL
+    """The layout of a display by its height: the 5" (552), the 4.26" (480), the 2.9" (128)."""
+    if size[1] >= 540:
+        return LARGE
+    if size[1] >= 400:
+        return MEDIUM
+    return SMALL
 
 
 def wifi_qr_payload(ssid: str, passphrase: str) -> str:

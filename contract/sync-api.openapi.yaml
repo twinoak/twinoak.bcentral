@@ -3733,10 +3733,11 @@ components:
         display:
           type: object
           description: |
-            The e-paper panel in the lid (P5-13). `model` names the display that is fitted;
-            without the block, or with `none`, the box has no display and its service touches
-            no pin. `showWifiQr`: a press of the box's button shows the staff wifi as a QR
-            code for 60 seconds (the name and the passphrase — what is on the kit card, shown
+            The e-paper panel in the lid (P5-13). `model` names the display that is fitted:
+            `waveshare-4in26` (800 × 480, the panel the box has since P5-36), `waveshare-5in`
+            (960 × 552) or `waveshare-2in9-v2` (296 × 128); without the block, or with `none`,
+            the box has no display and its service touches no pin. `showWifiQr`: a press of
+            the box's button shows the staff wifi as a QR code for 60 seconds (the name and the passphrase — what is on the kit card, shown
             to whoever stands at the box). The display never shows a vouching or enrolment
             code, and never spells the passphrase out. `rotation` (P5-18) says which way up
             the panel sits in its enclosure: `0`, the picture as it is drawn, or `180`, the
@@ -3749,7 +3750,7 @@ components:
           properties:
             model:
               type: string
-              enum: [none, waveshare-5in, waveshare-2in9-v2]
+              enum: [none, waveshare-4in26, waveshare-5in, waveshare-2in9-v2]
               default: none
             showWifiQr:
               type: boolean
@@ -4208,7 +4209,7 @@ components:
           properties:
             model:
               type: string
-              enum: [none, waveshare-5in, waveshare-2in9-v2]
+              enum: [none, waveshare-4in26, waveshare-5in, waveshare-2in9-v2]
             screen:
               type: ["string", "null"]
               enum: [operational, setup, presence, powered_off, error, null]

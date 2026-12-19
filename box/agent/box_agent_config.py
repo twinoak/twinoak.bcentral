@@ -32,7 +32,7 @@ PATTERNS = {
 BACKUP_KEEP_RANGES = {"keepHours": (1, 8760), "keepDays": (0, 3650), "keepWeeks": (0, 520)}
 BACKUP_KEEP_DEFAULTS = {"keepHours": 48, "keepDays": 30, "keepWeeks": 52}
 # BoxConfig.display (P5-13): the e-paper panel's model, and BoxStatus.display.qr's three words.
-DISPLAY_MODELS = ("none", "waveshare-5in", "waveshare-2in9-v2")
+DISPLAY_MODELS = ("none", "waveshare-4in26", "waveshare-5in", "waveshare-2in9-v2")
 DISPLAY_QR_STATES = ("shown", "off", "too-long")
 DISPLAY_SCREENS = ("operational", "setup", "presence", "powered_off", "error")
 # BoxConfig.display.rotation (P5-18): the picture as drawn, or turned half a turn for a panel that

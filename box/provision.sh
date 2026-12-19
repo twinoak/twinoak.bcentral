@@ -77,6 +77,7 @@ AGENT_MODULES=(
 	box_display_screens.py
 	box_epd.py
 	box_epd_waveshare_2in9_v2.py
+	box_epd_waveshare_4in26.py
 	box_epd_waveshare_5in.py
 	box_presence.py
 	box_update.py

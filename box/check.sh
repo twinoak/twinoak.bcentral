@@ -909,7 +909,7 @@ echo "python (agent, presence)"
 check "python3 syntax (ast.parse; the tree may be read-only)" python3 -c 'import ast, sys
 for f in sys.argv[1:]:
     with open(f, encoding="utf-8") as h:
-        ast.parse(h.read(), f)' box/agent/box-agent box/agent/box_agent.py box/agent/box_agent_config.py box/agent/box_agent_parse.py box/agent/box_agent_render.py box/agent/box_presence.py box/agent/test_box_agent.py box/agent/box-update box/agent/box_update.py box/agent/test_box_update.py box/agent/box-backup box/agent/box_backup.py box/agent/test_box_backup.py box/agent/box-display box/agent/box_display.py box/agent/box_display_screens.py box/agent/box_epd.py box/agent/box_epd_waveshare_5in.py box/agent/box_epd_waveshare_2in9_v2.py box/agent/test_box_display.py
+        ast.parse(h.read(), f)' box/agent/box-agent box/agent/box_agent.py box/agent/box_agent_config.py box/agent/box_agent_parse.py box/agent/box_agent_render.py box/agent/box_presence.py box/agent/test_box_agent.py box/agent/box-update box/agent/box_update.py box/agent/test_box_update.py box/agent/box-backup box/agent/box_backup.py box/agent/test_box_backup.py box/agent/box-display box/agent/box_display.py box/agent/box_display_screens.py box/agent/box_epd.py box/agent/box_epd_waveshare_4in26.py box/agent/box_epd_waveshare_5in.py box/agent/box_epd_waveshare_2in9_v2.py box/agent/test_box_display.py
 check "python3 -m unittest (the contract's patterns, hostile inputs, goldens, parsers, apply, status, the loop; P5-11: the release list, the decision table, the verifier, the install)" env PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s box/agent -p 'test_*.py' -q
 check "agent: no shell=True, no os.system, no string-built command" bash -c "! grep -nE 'shell=True|os\.system|os\.popen|subprocess\.(call|check_output|Popen)\(\"' box/agent/*.py"
 check "agent: the full status golden is JSON" python3 -m json.tool box/agent/golden/status-full.json
@@ -1292,7 +1292,7 @@ grep_check "agent: the display's rotations" '^DISPLAY_ROTATIONS = \(0, 180\)$' b
 grep_check "agent: the display's languages" '^DISPLAY_LANGUAGES = \("da", "en"\)$' box/agent/box_agent_config.py
 check "contract: BoxConfig.display.language is da or en, default da" bash -c "grep -A3 '^            language:\$' contract/sync-api.openapi.yaml | tr -d '\r' | tr '\n' '|' | grep -q '^            language:|              type: string|              enum: \[da, en\]|              default: da|\$'"
 check "contract: BoxConfig.display.rotation is 0 or 180, default 0" bash -c "grep -A3 '^            rotation:\$' contract/sync-api.openapi.yaml | tr -d '\r' | tr '\n' '|' | grep -q '^            rotation:|              type: integer|              enum: \[0, 180\]|              default: 0|\$'"
-check "drivers: both turn the finished picture just before the RAM is packed" bash -c "grep -q 'turned(image.convert(\"1\"), self.rotation)' box/agent/box_epd_waveshare_5in.py && grep -q 'turned(image.convert(\"1\"), self.rotation)' box/agent/box_epd_waveshare_2in9_v2.py"
+check "drivers: all three turn the finished picture just before the RAM is packed" bash -c "grep -q 'turned(image.convert(\"1\"), self.rotation)' box/agent/box_epd_waveshare_4in26.py && grep -q 'turned(image.convert(\"1\"), self.rotation)' box/agent/box_epd_waveshare_5in.py && grep -q 'turned(image.convert(\"1\"), self.rotation)' box/agent/box_epd_waveshare_2in9_v2.py"
 agent_modules() {
 	# provision.sh installs the agent's modules by name: every module in the tree, no test.
 	local listed tree
@@ -1965,7 +1965,7 @@ for p in gpiod python3-spidev python3-libgpiod python3-pil python3-qrcode fonts-
 	grep_check "provision: $p (Debian's package, no pip)" "^$p\$" box/packages.txt
 	grep_check "verify-image: $p installed" "^PRESENT=\(.* ${p}[ )]" box/verify-image.sh
 done
-check "the display imports nothing from pip (no vendor library, no RPi.GPIO, gpiozero or lgpio)" bash -c "! grep -nE '^\s*(import|from) +(waveshare_epd|epdconfig|RPi|gpiozero|lgpio|pigpio)' box/agent/box-display box/agent/box_display.py box/agent/box_display_screens.py box/agent/box_epd.py box/agent/box_epd_waveshare_5in.py box/agent/box_epd_waveshare_2in9_v2.py"
+check "the display imports nothing from pip (no vendor library, no RPi.GPIO, gpiozero or lgpio)" bash -c "! grep -nE '^\s*(import|from) +(waveshare_epd|epdconfig|RPi|gpiozero|lgpio|pigpio)' box/agent/box-display box/agent/box_display.py box/agent/box_display_screens.py box/agent/box_epd.py box/agent/box_epd_waveshare_4in26.py box/agent/box_epd_waveshare_5in.py box/agent/box_epd_waveshare_2in9_v2.py"
 absent_check "provision: nothing is installed with pip" '(^|[^a-z])pip3? +install' box/provision.sh
 grep_check "box-led: the fixed list, the Pi's ACT LED and the panel LED" '^LED_PATHS=\(/sys/class/leds/ACT /sys/class/leds/bcentral-panel\)$' box/bin/box-led
 grep_check "box-led: the same step to every LED that is there" '^	for led in "\$\{LEDS\[@\]\}"; do$' box/bin/box-led
@@ -1985,9 +1985,10 @@ absent_check "display: no vouching, enrolment or invite code is ever read" 'vouc
 absent_check "display: the service reads no code either" 'vouch|enrol|invite|staffPassword|adminPassword' box/agent/box_display.py
 grep_check "display: the GPIO chip is found by its label" '^GPIO_CHIP_LABEL = "pinctrl-rp1"$' box/agent/box_epd.py
 absent_check "display: no chip number or path is assumed" 'gpiochip[0-9]' box/agent/box_epd.py
-check "display: a golden picture of every screen on both displays in both languages, the Danish letters and the built-in radio's line (40)" bash -c '[ "$(find box/agent/display-golden -name "*.pbm" | wc -l | tr -d " ")" = 40 ]'
-check "display: the Danish and the English golden sets are both there" bash -c '[ "$(find box/agent/display-golden -name "*-da-*.pbm" | wc -l | tr -d " ")" = 22 ] && [ "$(find box/agent/display-golden -name "*-en-*.pbm" | wc -l | tr -d " ")" = 18 ]'
-check "display: the built-in radio's screen on both displays in both languages (P5-32)" bash -c '[ "$(find box/agent/display-golden -name "*-operational-built-in.pbm" | wc -l | tr -d " ")" = 4 ]'
+check "display: a golden picture of every screen on all three displays in both languages, the Danish letters and the built-in radio's line (60)" bash -c '[ "$(find box/agent/display-golden -name "*.pbm" | wc -l | tr -d " ")" = 60 ]'
+check "display: the Danish and the English golden sets are both there" bash -c '[ "$(find box/agent/display-golden -name "*-da-*.pbm" | wc -l | tr -d " ")" = 33 ] && [ "$(find box/agent/display-golden -name "*-en-*.pbm" | wc -l | tr -d " ")" = 27 ]'
+check "display: the built-in radio's screen on all three displays in both languages (P5-32)" bash -c '[ "$(find box/agent/display-golden -name "*-operational-built-in.pbm" | wc -l | tr -d " ")" = 6 ]'
+check "display: the 4.26\" goldens, every screen in both languages (P5-36)" bash -c '[ "$(find box/agent/display-golden -name "waveshare-4in26-*.pbm" | wc -l | tr -d " ")" = 20 ]'
 grep_check "display: Danish without a word in the configuration" '^DEFAULT_LANGUAGE = "da"$' box/agent/box_display_screens.py
 grep_check "agent: the power-loss pin's chip is found by its label" '^GPIO_CHIP_LABEL = "pinctrl-rp1"$' box/agent/box_agent.py
 grep_check "agent: the pin is read with gpioget, as an argument list" '\["gpioget", "--numeric", "-c", self\.gpio_chip, str\(pin\)\]' box/agent/box_agent.py
@@ -1996,7 +1997,7 @@ grep_check "agent: the pin is watched every tick" '^        self\.watch_power_pi
 grep_check "agent: the box's own pins are never the power-loss pin" '^GPIO_RESERVED = \(2, 3, 7, 8, 9, 10, 11, 13, 17, 18, 24, 25\)$' box/agent/box_agent_config.py
 grep_check "box-data: the X1202's power-loss pin in a new agent.env" '^		echo "BOX_POWER_LOSS_GPIO=6"$' box/bin/box-data
 grep_check "agent golden: the display block" '^  "display": \{$' box/agent/golden/status-full.json
-grep_check "contract: BoxConfig.display.model" '^              enum: \[none, waveshare-5in, waveshare-2in9-v2\]$' contract/sync-api.openapi.yaml
+grep_check "contract: BoxConfig.display.model" '^              enum: \[none, waveshare-4in26, waveshare-5in, waveshare-2in9-v2\]$' contract/sync-api.openapi.yaml
 grep_check "contract: BoxStatus.display.qr" '^              enum: \[shown, off, too-long\]$' contract/sync-api.openapi.yaml
 grep_check "contract: BoxConfig.power.lossGpio" '^            lossGpio:$' contract/sync-api.openapi.yaml
 grep_check "docs: the power-loss pin and its polarity are recorded" 'GPIO ?6' docs/box-hardware.md
@@ -2013,9 +2014,9 @@ display_tests() {
 		printf '%s\n' "$out" | grep 'skipped'
 		return 1
 	fi
-	printf '%s\n' "$out" | grep -q '^test_a_phone_would_read_the_code_off_both_displays .* ok$'
+	printf '%s\n' "$out" | grep -q '^test_a_phone_would_read_the_code_off_every_display .* ok$'
 }
-check "display: every screen is its golden picture, and zbarimg reads the wifi code off both displays (nothing skipped)" display_tests
+check "display: every screen is its golden picture, and zbarimg reads the wifi code off every display (nothing skipped)" display_tests
 
 if [ "$failed" -ne 0 ]; then
 	echo "check: FAILED"
