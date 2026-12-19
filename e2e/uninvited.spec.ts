@@ -21,6 +21,7 @@ import {
   enrolAdmin,
   enrolWithCode,
   expectSyncLive,
+  dropScreenshotRefusals,
   failOnRefusals,
   mintInvitation,
   prepareContext,
@@ -106,7 +107,8 @@ test.beforeAll(async ({ browser }, testInfo) => {
 
 test.afterEach(async ({}, testInfo) => {
   const unexpected = takeRefusals();
-  if (testInfo.status === testInfo.expectedStatus && unexpected.length === 0) {
+  const failedAlready = testInfo.status !== testInfo.expectedStatus;
+  if (!failedAlready && unexpected.length === 0) {
     return;
   }
   for (const [name, page] of [
@@ -120,8 +122,9 @@ test.afterEach(async ({}, testInfo) => {
     await page.screenshot({ path: file, fullPage: true });
     await testInfo.attach(`screen ${name}`, { path: file, contentType: "image/png" });
   }
+  dropScreenshotRefusals();
   await testInfo.attach("compose logs", { body: composeLogs(), contentType: "text/plain" });
-  failOnRefusals(unexpected);
+  failOnRefusals(unexpected, failedAlready);
 });
 
 test.afterAll(async () => {

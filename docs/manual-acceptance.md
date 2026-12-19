@@ -8,8 +8,12 @@ Phase 5a's pending checks joined on 2026-12-09 (P5-14), in the sections they bel
 sections run in the order the maintainer meets them, and the lost box is the last. The fourth
 round's (P5-23 … P5-27: Safari on an iPad, `provision.sh` and the old-box watch on a real box, a
 copy without `apBssid`) joined on 2026-12-10 (P5-28); the fifth round's (P5-29: a note as the
-iPad's Safari goes; P5-30: the hub's stop under Docker) on 2026-12-18 (P5-31). Nothing here has
-been run on hardware yet.
+iPad's Safari goes; P5-30: the hub's stop under Docker) on 2026-12-18 (P5-31); the sixth round's
+(P5-34: the hub image recorded and found again; P5-35: the wizard across its own wifi swap;
+P5-36: the 4.26" panel; P5-37: the boot without noise, the firmware from an SD card, a box before
+the internet hub) on 2026-12-19 (P5-37). The first boot of 2026-12-19 on box `test1` ran parts
+of sections 2, 3 and 6 by hand; its results are in `tasks/phase-5/FOLLOWUPS.md`, and the lines
+stay open for the next box.
 
 Never record a token, a pairing code, a password or a passphrase. The examples use the box name
 `test` and the domain `bcentral.dk`. "On the box" means over SSH (`ssh box@192.168.4.1`), which is
@@ -34,6 +38,11 @@ off until it is turned on under Settings → Box; "on the workstation" is the ad
 - [ ] [P4-11] `export DESEC_MANAGE_TOKEN=…`, then `deploy/box-add.sh test`; keep the DNS token for
       the wizard. Record: the date, and any step that failed.
 - [ ] [P4-11] `dig +short A test.box.bcentral.dk`. Record: the address (expected `192.168.4.1`).
+- [ ] [P5-37] Only for a box set up before the internet hub exists: `deploy/box-add.sh test --no-pairing`
+      instead of the line above it (`deploy/README.md`, step 8). Record: that it said "no pairing
+      code (--no-pairing)", asked for no ssh, and that the wizard finished with the pairing field
+      empty; later, the code from `ssh hub.bcentral.dk sudo bcentral box add test` typed under
+      Settings → Box.
 
 ## 2. Flash and first boot
 
@@ -46,6 +55,17 @@ off until it is turned on under Settings → Box; "on the workstation" is the ad
       Record: the seconds between the two, and whether the lines say "loaded and verified". Then
       `sudo apt-mark showhold`. Record: the list (docker-ce, docker-ce-cli, docker-compose-plugin
       and four linux-image packages expected).
+- [ ] [P5-34] The same journal shows `box-hub-image: verifying …` before the load, and the record
+      `sudo cat /data/box/hub-image.loaded` exists. Reboot, then `journalctl -b -u box-hub-image`
+      again. Record: whether the second boot says `present (…)` and did not load.
+- [ ] [P5-37] Boot without noise: `systemctl --failed`, `systemctl status systemd-remount-fs`,
+      `journalctl -b | grep -i udev-settle`. Record: the failed units (none expected), whether
+      systemd-remount-fs says its condition was not met (skipped, on the overlay root), and any
+      "systemd-udev-settle.service is deprecated" line (none expected). Then `ls /var/lib/apt/lists`
+      (`lock` and `partial` only) and `df -m /media/root-ro` (the lower root's used MiB).
+- [ ] [P5-37] The firmware settings from an SD card, as `box/build.md` ("From an SD card") writes
+      them, then `sudo box-eeprom check` on the box. Record: the values before and after, whether
+      each step worked as written, and `box-firstboot`'s line on a new box afterwards.
 - [ ] [P4-08] From a laptop on `BCentral-setup`: `curl -s http://192.168.4.1/healthz`.
       Record: the answer, and whether `http://192.168.4.1` shows the wizard.
 
@@ -62,6 +82,11 @@ use; section 4 checks what the pairing did.
 - [ ] [P4-10] Safari on plain `http://192.168.4.1`. Record: anything it blocked or warned about.
 - [ ] [P4-10] The move from `BCentral-setup` to the staff SSID. Record: whether the iPad needed
       help to switch, and what the wizard said meanwhile.
+- [ ] [P5-35] Apply from a phone on `BCentral-setup`, let it rejoin the staff wifi, and keep the
+      same tab open. Record: whether that tab reached the done step and the TXT record (manual
+      provider) on its own, and the seconds it took. Then reload: the done step again, marked as
+      resumed, with "Set up again". After the certificate: whether the tab says the box is in
+      operational mode and links to `https://test.box.bcentral.dk`.
 - [ ] [P4-10, P5-12] Print the two cards from the iPad. Record: printer, readable or not, and
       whether each card fits one A6 page.
 - [ ] [P4-18] Open `https://test.box.bcentral.dk` and use "Enrol this device" with the admin

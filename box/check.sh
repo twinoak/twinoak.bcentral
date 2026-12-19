@@ -879,6 +879,28 @@ systemd_verify() {
 	systemd-analyze verify --root="$root" --recursive-errors=no --man=no "$root"/etc/systemd/system/box-*.service "$root"/etc/systemd/system/box-*.timer
 }
 check "box/systemd/*.service and *.timer (systemd-analyze verify, staged root)" systemd_verify
+remount_fs_skips_on_overlay() {
+	# P5-37: the drop-in against the real unit of the Debian here, and its ExecCondition run as
+	# written: exit 1 (skip) when / is an overlay — this container's root is one under Docker —
+	# and 0 (run) when it is not.
+	local root="$TMP/remount-root" unit=/usr/lib/systemd/system/systemd-remount-fs.service condition want
+	install -d -m 755 "$root/usr/lib/systemd/system" "$root/etc/systemd/system/systemd-remount-fs.service.d" "$root/usr/bin" "$root/usr/lib/systemd"
+	install -m 644 "$unit" "$root/usr/lib/systemd/system/"
+	install -m 644 box/systemd/systemd-remount-fs.service.d/bcentral.conf "$root/etc/systemd/system/systemd-remount-fs.service.d/"
+	install -m 755 /usr/bin/findmnt "$root/usr/bin/findmnt"
+	install -m 755 /usr/lib/systemd/systemd-remount-fs "$root/usr/lib/systemd/systemd-remount-fs"
+	systemd-analyze verify --root="$root" --recursive-errors=no --man=no "$root/usr/lib/systemd/system/systemd-remount-fs.service" || return 1
+	condition=$(sed -n 's/^ExecCondition=//p' box/systemd/systemd-remount-fs.service.d/bcentral.conf)
+	[ -n "$condition" ] || return 1
+	want=0
+	[ "$(findmnt --noheadings --output FSTYPE --mountpoint /)" = overlay ] && want=1
+	local got=0
+	$condition > /dev/null || got=$?
+	echo "/ is $(findmnt --noheadings --output FSTYPE --mountpoint /): the condition exits $got (want $want)"
+	[ "$got" = "$want" ]
+}
+check "systemd-remount-fs: skipped on the overlay root, where its remount of / fails, run on the plain root (P5-37)" remount_fs_skips_on_overlay
+grep_check "provision: installs the systemd-remount-fs drop-in" 'systemd/systemd-remount-fs\.service\.d/bcentral\.conf" /etc/systemd/system/systemd-remount-fs\.service\.d/bcentral\.conf 644$' box/provision.sh
 grep_check "box-cert.timer: daily" '^OnCalendar=\*-\*-\* ' box/systemd/box-cert.timer
 grep_check "box-cert.timer: persistent (a box that was off runs it at boot)" '^Persistent=true$' box/systemd/box-cert.timer
 grep_check "box-cert.service: runs box-cert run" '^ExecStart=/usr/lib/bcentral/box-cert run$' box/systemd/box-cert.service
@@ -964,6 +986,10 @@ grep_check "box-hostapd: the built-in radio's own file" '^LIVE_CONF_BUILTIN=/dat
 grep_check "box-hostapd: starts after the radio is chosen" '^After=.*box-ap-radio\.service' box/systemd/box-hostapd.service
 grep_check "box-agent: starts after the radio is chosen" '^After=.*box-ap-radio\.service' box/systemd/box-agent.service
 grep_check "box-ap-radio: a oneshot that runs the choice" '^ExecStart=/usr/lib/bcentral/box-ap-radio choose$' box/systemd/box-ap-radio.service
+# P5-37: systemd-udev-settle is deprecated and logged as such at every boot; the units wait for
+# what they need themselves (box-ap-radio and box-hostapd for wlan-ap, box-presence for its key).
+check "systemd: no unit of the box orders after or pulls in systemd-udev-settle (P5-37)" bash -c "! grep -l 'systemd-udev-settle' box/systemd/*"
+grep_check "box-ap-radio: after udev has been told of the boot's devices" '^After=systemd-udev-trigger\.service$' box/systemd/box-ap-radio.service
 
 echo "the built-in wifi (P5-32): named by its path, never an uplink, never NetworkManager's"
 # 2026-12-19, on the real Pi: within one udev line the match keys are evaluated before
@@ -1367,6 +1393,8 @@ grep_check "fstab: the slot's root by partition label" '^PARTLABEL=root-a  /  ' 
 grep_check "fstab: the slot's boot partition by partition label" '^PARTLABEL=boot-a  /boot/firmware  ' box/fstab
 grep_check "fstab: the bootloader's partition read-only" '^PARTLABEL=autoboot  /boot/autoboot  vfat  ro,' box/fstab
 grep_check "provision: the image's root is slot a, by label" "sed -i '1 s/root=ROOTDEV/root=PARTLABEL=root-a/' \"\\\$BOOT/cmdline\.txt\"" box/provision.sh
+grep_check "build: box/ goes into the image as git tracks it, nothing untracked (P5-37)" "^git -C \"\\\$REPO\" ls-files -z -- box ':!:box/build' ':!:box/pi-gen' \\| while IFS= read -r -d '' path; do$" box/build.sh
+absent_check "build: no copy of box/ by find (it took __pycache__ along)" 'find \. -mindepth 1 -maxdepth 1 ! -name build' box/build.sh
 grep_check "build: the store schema version goes into the image" '^\s*BCENTRAL_HUB_SCHEMA_VERSION=\$schema_version$' box/build.sh
 grep_check "workflow: the bundle and its manifest are kept with the image" '^\s*box/build/out/bcentral-box-\*\.update\.tar$' .github/workflows/box.yml
 grep_check "release: the update bundle is signed" '^\s*cosign sign-blob --yes --bundle "\$bundle\.sigstore\.json" "\$bundle"$' .github/workflows/release.yml
@@ -1625,6 +1653,57 @@ pigen_image PARTUUID=0a1b2c3d-02
 check "postrun: an image whose root is not named by the slot's label is refused" bash -c "$(declare -f postrun); LAYOUT='$LAYOUT' REPO='$REPO'; ! postrun 1.1.0 > '$LAYOUT/out.txt' 2>&1 && grep -q 'does not say root=PARTLABEL=root-a' '$LAYOUT/out.txt'"
 pigen_image PARTLABEL=root-a
 check "postrun: a root filesystem larger than the slot is refused" bash -c "$(declare -f postrun); LAYOUT='$LAYOUT' REPO='$REPO'; ! postrun 1.1.0 BOX_ROOT_SLOT_MIB=8 > '$LAYOUT/out.txt' 2>&1 && grep -q 'does not fit the 8 MiB root slot' '$LAYOUT/out.txt'"
+# What pi-gen's export step leaves (P5-37): package lists and apt's binary caches in the root are
+# taken out of root-a, the lock and the directories stay, the filesystem checks clean, and the log
+# gives the used size before and after.
+leftovers_taken_out() {
+	local lists="$LAYOUT/rootfs/var/lib/apt/lists" caches="$LAYOUT/rootfs/var/cache/apt"
+	mkdir -p "$lists/partial" "$caches/archives/partial"
+	head -c 1048576 /dev/urandom > "$lists/deb.debian.org_debian_dists_trixie_main_binary-arm64_Packages"
+	head -c 1048576 /dev/urandom > "$lists/archive.raspberrypi.com_debian_dists_trixie_main_binary-armhf_Packages"
+	head -c 65536 /dev/urandom > "$lists/partial/deb.debian.org_debian_dists_trixie_InRelease"
+	: > "$lists/lock"
+	head -c 1048576 /dev/urandom > "$caches/pkgcache.bin"
+	head -c 1048576 /dev/urandom > "$caches/srcpkgcache.bin"
+	pigen_image PARTLABEL=root-a
+	rm -rf "$LAYOUT/rootfs/var"
+	postrun 1.1.0 > "$LAYOUT/out.txt" 2>&1 || {
+		cat "$LAYOUT/out.txt"
+		return 1
+	}
+	xz --decompress --stdout "$LAYOUT/deploy/bcentral-box-1.1.0.img.xz" > "$LAYOUT/disk.img"
+	part_of 4 "$LAYOUT/p4.img"
+	grep -E 'root filesystem: 5 package lists and apt caches taken out, [0-9]+ MiB used before, [0-9]+ MiB after \(of 12 MiB\)' "$LAYOUT/out.txt" || {
+		echo "no line with the used size before and after:"
+		cat "$LAYOUT/out.txt"
+		return 1
+	}
+	local before after
+	read -r before after < <(sed -n 's/.*taken out, \([0-9]*\) MiB used before, \([0-9]*\) MiB after.*/\1 \2/p' "$LAYOUT/out.txt")
+	[ "$((before - after))" -ge 3 ] || {
+		echo "used $before MiB before, $after after: less than the 4 MiB written was freed"
+		return 1
+	}
+	[ "$(debugfs -R 'ls -p /var/lib/apt/lists' "$LAYOUT/p4.img" 2> /dev/null | awk -F/ '$6 != "" && $6 != "." && $6 != ".." { print $6 }' | sort | tr '\n' ' ')" = "lock partial " ] || {
+		echo "apt's lists directory still holds more than its lock and partial/"
+		return 1
+	}
+	[ -z "$(debugfs -R 'ls -p /var/lib/apt/lists/partial' "$LAYOUT/p4.img" 2> /dev/null | awk -F/ '$6 != "" && $6 != "." && $6 != ".." { print $6 }')" ] || {
+		echo "apt's lists/partial is not empty"
+		return 1
+	}
+	[ "$(debugfs -R 'ls -p /var/cache/apt' "$LAYOUT/p4.img" 2> /dev/null | awk -F/ '$6 != "" && $6 != "." && $6 != ".." { print $6 }')" = archives ] || {
+		echo "/var/cache/apt holds more than archives/"
+		return 1
+	}
+	debugfs -R 'cat /etc/fstab' "$LAYOUT/p4.img" 2> /dev/null | grep -q '^PARTLABEL=root-a' || {
+		echo "the fstab went with the leftovers"
+		return 1
+	}
+	e2fsck -f -n "$LAYOUT/p4.img"
+}
+check "postrun: pi-gen's package lists and apt's caches are taken out of root-a, the root checks clean, the log gives the used size before and after (P5-37)" leftovers_taken_out
+check "postrun: a root without them is left alone (the byte-for-byte check above)" grep -q 'no package lists and no apt caches to take out' box/pi-gen/postrun.sh
 grep_check "postrun: the root slot is 6 GiB (more than twice the 2.7 GiB root)" '^ROOT_SLOT_MIB=\$\{BOX_ROOT_SLOT_MIB:-6144\}$' box/pi-gen/postrun.sh
 grep_check "postrun: each slot has its own 512 MiB boot partition" '^BOOT_SLOT_MIB=\$\{BOX_BOOT_SLOT_MIB:-512\}$' box/pi-gen/postrun.sh
 grep_check "verify-image: six partitions by label" '^want=\(autoboot boot-a boot-b root-a root-b data\)$' box/verify-image.sh
@@ -1665,6 +1744,9 @@ grep_check "deploy/apt: unattended upgrades on" '^APT::Periodic::Unattended-Upgr
 grep_check "deploy/apt: security origin" 'label=Debian-Security' deploy/apt/50unattended-upgrades
 check "box-add.sh --dry-run matches deploy/golden/box-add.dry-run.txt" bash -c "deploy/box-add.sh gvf --dry-run | diff -u deploy/golden/box-add.dry-run.txt -"
 check "box-remove.sh --dry-run matches deploy/golden/box-remove.dry-run.txt" bash -c "deploy/box-remove.sh gvf --dry-run | diff -u deploy/golden/box-remove.dry-run.txt -"
+# P5-37 (docs/open-questions.md 4.55): the deSEC part alone, for a box set up before the internet hub.
+check "box-add.sh --no-pairing --dry-run matches deploy/golden/box-add.no-pairing.dry-run.txt" bash -c "deploy/box-add.sh gvf --no-pairing --dry-run | diff -u deploy/golden/box-add.no-pairing.dry-run.txt -"
+check "box-add.sh --no-pairing: no ssh to the hub, the same two deSEC steps" bash -c "! deploy/box-add.sh gvf --no-pairing --dry-run | grep -q '^DRY-RUN ssh ' &&[ \"\$(deploy/box-add.sh gvf --no-pairing --dry-run | grep '^DRY-RUN ')\" = \"\$(deploy/box-add.sh gvf --dry-run | grep '^DRY-RUN ' | grep -v '^DRY-RUN ssh ')\" ]"
 check "box-add.sh refuses a name that is not a BoxName" bash -c "! deploy/box-add.sh 'Not Valid' --dry-run > /dev/null 2>&1"
 check "box-add.sh --dry-run: the token policy is one TXT record, default deny" bash -c "deploy/box-add.sh gvf --dry-run | grep -q '\"subname\":\"_acme-challenge.gvf\",\"type\":\"TXT\",\"perm_write\":true' && deploy/box-add.sh gvf --dry-run | grep -q '\"perm_write\":false'"
 check "backup.sh --dry-run runs without a configuration file" bash -c "deploy/backup.sh --dry-run | grep -q '^DRY-RUN age -r '"

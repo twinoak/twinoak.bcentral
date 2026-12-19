@@ -966,7 +966,7 @@ public sealed partial class SqliteStore
                 }
             }
             var seq = long.Parse(MetaGet(connection, transaction, MetaHubDeviceSeq) ?? "0", CultureInfo.InvariantCulture) + 1;
-            entry["id"] = Ulids.New();
+            entry["id"] = NextHubEntryId(associationId);
             entry["deviceId"] = store.Identity.DeviceId;
             entry["deviceSeq"] = seq;
             entry.Remove(Signing.SignatureField);
@@ -978,6 +978,23 @@ public sealed partial class SqliteStore
             }
             MetaPut(connection, transaction, MetaHubDeviceSeq, seq.ToString(CultureInfo.InvariantCulture));
             return entry;
+        }
+
+        // The id of the hub's next own entry: a fresh ULID when it sorts above the hub's newest
+        // entry in the association, else the id one above that one, so the hub's ids ascend with
+        // its deviceSeq (P5-37). A fresh ULID is its millisecond and 80 random bits; on a disk
+        // that commits in under a millisecond (GitHub's runner, a tmpfs) two entries of one
+        // millisecond came out in either order, about one pair in three once the code is warm.
+        // The same rule as the audit log's ids (NextAuditId, P5-24).
+        private string NextHubEntryId(string associationId)
+        {
+            var fresh = Ulids.New();
+            var newest = Scalar(connection, transaction, Sql.EntryNewestOfDevice, p =>
+            {
+                Tenant(p, associationId);
+                p.AddWithValue("@device_id", store.Identity.DeviceId);
+            });
+            return newest is null || string.CompareOrdinal(fresh, newest) > 0 ? fresh : Ulids.After(newest);
         }
     }
 }

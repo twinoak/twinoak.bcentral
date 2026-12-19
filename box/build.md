@@ -294,6 +294,43 @@ sudo rpi-eeprom-config --edit   # BOOT_ORDER by hand, if it was ever changed
 sudo reboot
 ```
 
+A new Pi comes with `POWER_OFF_ON_HALT=0` and no `WAKE_ON_GPIO` line (the first box, 2026-12-19:
+`box-firstboot` logs "EEPROM settings differ from box/build.md" and `box-eeprom check` exits 1).
+
+**From an SD card** (P5-37), which touches nothing on the box's NVMe and needs neither its
+overlay nor its admin password — the way to do it before a box is set up, or on a box that does
+not boot:
+
+1. On a workstation, write **Raspberry Pi OS Lite (64-bit)** to a micro-SD card with Raspberry Pi
+   Imager (device Raspberry Pi 5). In Imager's OS customisation set a user and a password, and
+   enable SSH if there is no screen and keyboard at hand.
+2. `sudo poweroff` the box (or take its power out if it is not running), put the card in the Pi's
+   slot and power it on. The factory `BOOT_ORDER` `0xf461` tries the SD card first, so the Pi
+   boots the card; the NVMe is not mounted.
+3. Log in (on the screen, or `ssh <user>@<the card's hostname>.local` on the same network as the
+   Ethernet port) and read the current settings:
+
+   ```
+   sudo rpi-eeprom-config
+   ```
+
+4. Change them:
+
+   ```
+   sudo rpi-eeprom-config --edit
+   ```
+
+   In the editor that opens, under `[all]`: set `POWER_OFF_ON_HALT=1`, add `WAKE_ON_GPIO=0`, and
+   leave `BOOT_ORDER=0xf461` as it is (add it if the file has none). Save and close the editor;
+   the tool writes the new configuration into the bootloader update and says so.
+5. `sudo reboot`, log in again, and `sudo rpi-eeprom-config` must now show
+   `POWER_OFF_ON_HALT=1` and `WAKE_ON_GPIO=0`.
+6. `sudo poweroff`, take the card out, power on. The box boots from its NVMe; on it,
+   `sudo box-eeprom check` prints `BOOT_ORDER=0xf461 POWER_OFF_ON_HALT=1 WAKE_ON_GPIO=0` and
+   exits 0.
+
+What a halt then does to the UPS HAT and the power button is the manual line named above.
+
 ## Maintenance
 
 - **Read-only root.** `/` is a tmpfs overlay on the read-only root partition

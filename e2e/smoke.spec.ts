@@ -29,6 +29,7 @@ import {
   composeLogs,
   everyFrameUntil,
   contextOptions,
+  dropScreenshotRefusals,
   endPolicyWatch,
   enrolAdmin,
   enrolWithCode,
@@ -51,6 +52,8 @@ let secondContext: BrowserContext;
 let first: Page;
 let second: Page;
 let engine = "";
+// The step under way, for the page errors' lines.
+let step = "beforeAll";
 const pageErrors: string[] = [];
 const timings: string[] = [];
 
@@ -68,13 +71,24 @@ test.beforeAll(async ({ browser, browserName }, testInfo) => {
   }
   first = await firstContext.newPage();
   second = await secondContext.newPage();
-  first.on("pageerror", (error) => pageErrors.push(`${engine} first: ${error.message}`));
-  second.on("pageerror", (error) => pageErrors.push(`${engine} second: ${error.message}`));
+  // With the step it happened in and the top of its stack (P5-37): K6 failed once in WebKit on
+  // GitHub (#63) and never in 20 runs here, so the next one has to say where it came from.
+  const pageError = (name: string) => (error: Error) =>
+    pageErrors.push(
+      `${engine} ${name}, during ${step}: ${error.message}${error.stack ? ` | ${error.stack.split("\n").slice(0, 3).join(" | ")}` : ""}`,
+    );
+  first.on("pageerror", pageError("first"));
+  second.on("pageerror", pageError("second"));
+});
+
+test.beforeEach(({}, testInfo) => {
+  step = testInfo.title.slice(0, testInfo.title.indexOf("."));
 });
 
 test.afterEach(async ({}, testInfo) => {
   const unexpected = takeRefusals();
-  if (testInfo.status === testInfo.expectedStatus && unexpected.length === 0) {
+  const failedAlready = testInfo.status !== testInfo.expectedStatus;
+  if (!failedAlready && unexpected.length === 0) {
     return;
   }
   for (const [name, page] of [
@@ -88,8 +102,9 @@ test.afterEach(async ({}, testInfo) => {
     await page.screenshot({ path: file, fullPage: true });
     await testInfo.attach(`screen ${name}`, { path: file, contentType: "image/png" });
   }
+  dropScreenshotRefusals();
   await testInfo.attach("compose logs", { body: composeLogs(), contentType: "text/plain" });
-  failOnRefusals(unexpected);
+  failOnRefusals(unexpected, failedAlready);
 });
 
 test.afterAll(async () => {

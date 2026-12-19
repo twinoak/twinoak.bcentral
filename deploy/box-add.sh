@@ -1,7 +1,7 @@
 #!/bin/bash
-# deploy/box-add.sh <short> [--dry-run] (P4-11): adding a box, run on the admin workstation — never
-# on a hub. Needs bash, curl, jq, ssh and DESEC_MANAGE_TOKEN (the deSEC account's management token;
-# it lives on this workstation and nowhere else). It
+# deploy/box-add.sh <short> [--no-pairing] [--dry-run] (P4-11): adding a box, run on the admin
+# workstation — never on a hub. Needs bash, curl, jq, ssh and DESEC_MANAGE_TOKEN (the deSEC
+# account's management token; it lives on this workstation and nowhere else). It
 #
 #   1. creates A <short>.box.<domain> → 192.168.4.1 in the zone box.<domain>, which is delegated by
 #      NS records to deSEC (the box's AP address: harmless publicly, and what a client that ignores
@@ -15,22 +15,29 @@
 # It prints the token and the code once, for the wizard, and writes nothing to a file. --dry-run
 # prints every request instead of sending it (box/check.sh compares that with a golden file).
 #
+# --no-pairing (P5-37, docs/open-questions.md 4.55): steps 1 and 2 only, for a box set up before
+# the internet hub exists. No ssh and no code; the wizard's pairing field is left empty, and the
+# box is paired later under Settings → Box with a code from `ssh <hub-host> sudo bcentral box add
+# <short>` (step 3 by hand; running this script again would make a second token).
+#
 #   DESEC_MANAGE_TOKEN   required (not for --dry-run)
 #   BCENTRAL_DOMAIN      default bcentral.dk        BCENTRAL_HUB_HOST   default hub.<domain> (the ssh target)
 #   DESEC_API            default https://desec.io/api/v1
 set -euo pipefail
 
 usage() {
-	echo "usage: box-add.sh <short> [--dry-run]" >&2
+	echo "usage: box-add.sh <short> [--no-pairing] [--dry-run]" >&2
 	echo "  DESEC_MANAGE_TOKEN in the environment; BCENTRAL_DOMAIN, BCENTRAL_HUB_HOST, DESEC_API optional" >&2
 	exit 2
 }
 
 short=""
 dry_run=0
+pairing=1
 for arg in "$@"; do
 	case "$arg" in
 	--dry-run) dry_run=1 ;;
+	--no-pairing) pairing=0 ;;
 	-h | --help) usage ;;
 	-*) usage ;;
 	*)
@@ -57,7 +64,9 @@ if ! command -v jq > /dev/null 2>&1; then
 	echo "box-add.sh: jq is required" >&2
 	exit 1
 fi
-for tool in curl ssh; do
+tools=(curl)
+[ "$pairing" -eq 0 ] || tools+=(ssh)
+for tool in "${tools[@]}"; do
 	if [ "$dry_run" -eq 0 ] && ! command -v "$tool" > /dev/null 2>&1; then
 		echo "box-add.sh: $tool is required" >&2
 		exit 1
@@ -89,7 +98,11 @@ desec() {
 	curl "${args[@]}"
 }
 
-echo "Adding box $short ($FQDN) to $ZONE at deSEC and to the internet hub $HUB_HOST"
+if [ "$pairing" -eq 1 ]; then
+	echo "Adding box $short ($FQDN) to $ZONE at deSEC and to the internet hub $HUB_HOST"
+else
+	echo "Adding box $short ($FQDN) to $ZONE at deSEC; no pairing code (--no-pairing)"
+fi
 
 # 1. The A record (PUT creates or replaces the RRset: running this twice is harmless).
 desec PUT "/domains/$ZONE/rrsets/$short/A/" "$(jq -cn --arg ip "$AP_ADDRESS" '{ttl: 3600, records: [$ip]}')" > /dev/null
@@ -110,6 +123,24 @@ desec POST "/auth/tokens/$token_id/policies/rrsets/" "$(jq -cn --arg domain "$ZO
 echo "  deSEC token box-$short ($token_id): may write _acme-challenge.$short TXT in $ZONE and nothing else"
 
 # 3. The pairing code from the internet hub's CLI (deploy/bcentral on the host).
+if [ "$pairing" -eq 0 ]; then
+	cat << EOF
+
+Type these into the box's setup wizard (certificate provider: deSEC). They are shown once and
+written to no file:
+
+  box name       $short            -> https://$FQDN
+  DNS token      $token_secret
+  pairing code   (none: --no-pairing; leave the wizard's field empty)
+
+The box runs on its own until it is paired. When the internet hub exists, mint its code with
+  ssh $HUB_HOST sudo bcentral box add $short
+and type it under Settings -> Box (valid 24 h, single use).
+
+deploy/box-remove.sh $short reverses all of it.
+EOF
+	exit 0
+fi
 if [ "$dry_run" -eq 1 ]; then
 	echo "DRY-RUN ssh $HUB_HOST sudo bcentral box add $short"
 	code="<pairing-code>"

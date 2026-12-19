@@ -17,6 +17,7 @@
 #     not run absent (cloud-init, Raspberry Pi Connect; netplan present but with no YAML);
 #   - the box's units enabled, trixie's first-boot root growth not, the hub archive baked in;
 #   - no test code (P5-18): no test_*.py under /usr/lib/bcentral, none of the tests' directories;
+#     no __pycache__ there either, no package lists and no apt binary caches in the root (P5-37);
 #   - the pins of box/provision.sh (P5-05): Docker's two packages and the kernel at exactly the
 #     pinned versions, a compose that reads `env_file: required: false`; and held (P5-33), with the
 #     versioned kernels and the compose plugin, so no later apt-get moves them;
@@ -270,9 +271,18 @@ for f in /etc/bcentral/image.env /var/lib/bcentral/hub-image.tar.gz /etc/nftable
 	/usr/lib/bcentral/agent/box-backup /usr/lib/bcentral/agent/box_backup.py /etc/systemd/system/box-backup.service /etc/systemd/system/box-backup.timer /usr/bin/age /usr/bin/age-keygen \
 	/usr/lib/bcentral/agent/box-display /usr/lib/bcentral/agent/box_display.py /usr/lib/bcentral/agent/box_display_screens.py /usr/lib/bcentral/agent/box_epd.py \
 	/usr/lib/bcentral/agent/box_epd_waveshare_4in26.py /usr/lib/bcentral/agent/box_epd_waveshare_5in.py /usr/lib/bcentral/agent/box_epd_waveshare_2in9_v2.py /etc/systemd/system/box-display.service \
-	/usr/bin/gpioget /usr/bin/gpiodetect /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf; do
+	/usr/bin/gpioget /usr/bin/gpiodetect /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf \
+	/etc/systemd/system/systemd-remount-fs.service.d/bcentral.conf; do
 	if [ -e "$MNT$f" ]; then pass "$f"; else fail "$f missing"; fi
 done
+# What pi-gen's export step leaves (P5-37): postrun.sh takes its package lists and apt's binary
+# caches out of the root; box/build.sh copies only the files git tracks (no __pycache__).
+leftover_lists=$(find "$MNT/var/lib/apt/lists" -type f ! -name lock 2> /dev/null | wc -l)
+if [ "$leftover_lists" = 0 ]; then pass "no package lists in the root (box-apt update fetches them)"; else fail "$leftover_lists package lists in the root (postrun.sh takes them out)"; fi
+leftover_caches=$(find "$MNT/var/cache/apt" -maxdepth 1 -name '*.bin' 2> /dev/null | sed "s|^$MNT||" | tr '\n' ' ')
+if [ -z "$leftover_caches" ]; then pass "no apt binary caches in the root"; else fail "apt's binary caches in the root: $leftover_caches"; fi
+pycache_found=$(find "$MNT/usr/lib/bcentral" -name '__pycache__' -o -name '*.pyc' | sed "s|^$MNT||" | head -5 | tr '\n' ' ')
+if [ -z "$pycache_found" ]; then pass "no __pycache__ or .pyc under /usr/lib/bcentral"; else fail "compiled Python in the image (build.sh copies git's files only): $pycache_found"; fi
 # The built-in radio (P5-32): named by its platform path, never an uplink, never NetworkManager's.
 grep_check "udev: the built-in radio is wlan-builtin by its platform path" 'ENV\{ID_PATH\}=="platform-[0-9a-f]+\.mmc", NAME="wlan-builtin"' "$MNT/etc/udev/rules.d/72-bcentral-wifi-builtin.rules"
 if grep -E '^define uplinks' "$MNT/etc/nftables.conf" | grep -q wlan-builtin; then fail "nftables: the built-in radio is in the uplink list"; else pass "nftables: the built-in radio is not in the uplink list"; fi

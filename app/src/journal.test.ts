@@ -663,6 +663,15 @@ describe("the journal screen", () => {
     expect(handover).not.toContain('entry.text ?? ""}</span>');
   });
 
+  it("the handover's 'open for' counts from the latest reopening, as the top bar does (P5-37)", () => {
+    const handover = read("pages/HandoverPage.svelte");
+    expect(handover).toContain("openSinceOf(current, entries) ?? current.createdAt");
+    expect(handover).toContain("formatElapsed(nowMs - Date.parse(openSince ?? current.createdAt))");
+    expect(handover).not.toContain("formatElapsed(nowMs - Date.parse(current.createdAt))");
+    const bar = read("components/IncidentSwitcher.svelte");
+    expect(bar).toContain("?.openSince ??");
+  });
+
   it("the handover lists and the open-items card use the same column component (P3-03)", () => {
     const handover = read("pages/HandoverPage.svelte");
     expect(handover).toContain("<StatusSlots");

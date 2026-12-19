@@ -173,7 +173,10 @@ tests is [docs/threat-model.md](docs/threat-model.md).
   majors with TypeScript 7 held back), and P5-32 and P5-33 (the Pi's built-in wifi as the
   access point while the adapters are backordered; the image's pins and size). On 2026-12-19 the
   release rehearsal's image booted on the real Pi 5 and reached operational mode after four
-  fixes by hand; a sixth round (P5-34 … P5-37) is written from what that first boot showed.
+  fixes by hand, and the sixth round, written from what that first boot showed, has run
+  (P5-34 … P5-37: the box's own Docker and udev rules tested before hardware, the setup wizard
+  across its own wifi swap, the 4.26" e-paper panel that was fitted, and the leftovers — two
+  flaky tests, a boot without failed units, `box-add.sh --no-pairing`).
   What is still open is in
   [docs/open-questions.md](docs/open-questions.md) §4 and
   [tasks/phase-5/FOLLOWUPS.md](tasks/phase-5/FOLLOWUPS.md).

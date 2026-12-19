@@ -636,14 +636,15 @@ describe("the sync client", () => {
   it("the heartbeat's time is handed on, and the device rows are read whole on the first round of a page load (P5-01)", async () => {
     rig.sync.start();
     await rig.settle();
+    // The one the hub sends as the stream opens (P5-29; the fake hub too since P5-37).
+    expect(rig.heartbeats).toHaveLength(1);
     rig.box.heartbeat();
     await rig.settle();
-    expect(rig.heartbeats).toHaveLength(1);
-    expect(rig.heartbeats[0]).toMatchObject({
-      at: new Date(START).toISOString(),
-      receivedAt: START,
-    });
-    expect(rig.heartbeats[0]?.hub.origin).toBe(BOX);
+    expect(rig.heartbeats).toHaveLength(2);
+    for (const heartbeat of rig.heartbeats) {
+      expect(heartbeat).toMatchObject({ at: new Date(START).toISOString(), receivedAt: START });
+      expect(heartbeat.hub.origin).toBe(BOX);
+    }
     // The devices as Settings → Hub lists them: the name and who let the device in.
     expect(rig.sync.devices().map((d) => [d.deviceId, d.name, d.enrolledBy.kind])).toEqual([
       [rig.deviceId(), "Test browser", "invitation"],

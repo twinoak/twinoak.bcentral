@@ -3,10 +3,11 @@
 # hostapd.service is masked. wlan-ap is an adapter in the port labelled AP, or the Pi's built-in
 # radio when no adapter was there at boot (box-ap-radio.service, P5-32). When neither is there the
 # unit fails and box-fallback opens the portal on the Ethernet port; the restarts keep trying for a
-# replugged adapter.
+# replugged adapter. It needs no udev settle (P5-37): box-ap-radio has made the choice and the
+# rename before this starts, and box-hostapd waits for wlan-ap itself, up to 30 s.
 [Unit]
 Description=BCentral box: staff wifi (hostapd on wlan-ap)
-After=network-pre.target nftables.service systemd-udev-settle.service box-ap-radio.service
+After=network-pre.target nftables.service box-ap-radio.service
 Wants=network-pre.target nftables.service box-ap-radio.service
 Before=network.target dnsmasq.service
 OnFailure=box-fallback.service

@@ -52,6 +52,7 @@ import {
   expectRefusal,
   expectSyncLive,
   expectedRefusals,
+  dropScreenshotRefusals,
   failOnRefusals,
   fake,
   hubVerify,
@@ -165,7 +166,8 @@ test.beforeAll(async ({ browser }, testInfo) => {
 
 test.afterEach(async ({}, testInfo) => {
   const unexpected = takeRefusals();
-  if (testInfo.status === testInfo.expectedStatus && unexpected.length === 0) {
+  const failedAlready = testInfo.status !== testInfo.expectedStatus;
+  if (!failedAlready && unexpected.length === 0) {
     return;
   }
   for (const [name, page] of [
@@ -185,8 +187,9 @@ test.afterEach(async ({}, testInfo) => {
   for (const line of consoleErrorsB) {
     console.log(`B console: ${line}`);
   }
+  dropScreenshotRefusals();
   await testInfo.attach("compose logs", { body: composeLogs(), contentType: "text/plain" });
-  failOnRefusals(unexpected);
+  failOnRefusals(unexpected, failedAlready);
 });
 
 test.afterAll(async () => {
