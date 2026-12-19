@@ -159,12 +159,19 @@ else
 	fi
 fi
 
-config=$(tar -xOf "$archive" manifest.json | sed -n 's/.*"Config":"\([^"]*\)".*/\1/p' | head -1)
-config=${config##*/}
-config=${config%.json}
-image_id="sha256:${config#sha256:}"
+# The image id is the sha256 of the image's config, read off the name the manifest gives it (a
+# docker-archive names it <hex>.json, an OCI-style one blobs/sha256/<hex>). box/check.sh runs this
+# function on its own archive (P5-34); box-hub-image verifies the config's content on the box.
+archive_image_id() {
+	local config
+	config=$(tar -xOf "$1" manifest.json | sed -n 's/.*"Config":"\([^"]*\)".*/\1/p' | head -1)
+	config=${config##*/}
+	config=${config%.json}
+	echo "sha256:${config#sha256:}"
+}
+image_id=$(archive_image_id "$archive")
 if [[ ! "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-	echo "build.sh: could not read the image id from the archive's manifest ($config)" >&2
+	echo "build.sh: could not read the image id from the archive's manifest ($image_id)" >&2
 	exit 1
 fi
 log "hub image id $image_id, digest $digest"

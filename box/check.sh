@@ -11,7 +11,14 @@
 # In the container the script runs twice (the two words below are for that, not for hand use):
 #   --in-container          everything but the backup's loop mount, with NET_ADMIN only
 #   --loop-mount            the backup's loop-mounted FAT image alone, in a --privileged container
-# Only that one test is privileged, for least privilege and for a reason found in CI (2026-12-09):
+#   --udev                  the udev rules through `udevadm test` (P5-34), --privileged, the host's
+#                           network and kernel modules (mac80211_hwsim's radio is the host's)
+#   --box-docker <store>    the box's own Docker started for real (P5-34), --privileged (Docker in
+#                           Docker), once with the classic image store and once with containerd's:
+#                           dockerd with box/docker/daemon.json, box-data, box-hub-image on the hub
+#                           archive built from the checkout, box-hub up, the hub's health check and
+#                           its setup login
+# Only those tests are privileged, for least privilege and for a reason found in CI (2026-12-09):
 # a privileged container is outside Docker's own AppArmor profile, so the host's profiles apply by
 # program path. GitHub's runner has one for /usr/sbin/chronyd, and it refused `chronyd -p` the
 # tree ("Permission denied") while every check ran privileged.
@@ -24,13 +31,29 @@ BOX="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$BOX/.." && pwd)"
 TOOLS=(shellcheck hostapd dnsmasq nft caddy chronyd systemd-analyze python3 docker openssl jq nmcli cosign mcopy mkfs.vfat sfdisk mke2fs xz age age-keygen losetup)
 IMAGE=bcentral-box-check
+# The hub image --box-docker loads: built from the checkout, tagged as a box's image is named.
+HUB_CHECK_IMAGE=ghcr.io/twinoak/bcentral-hub:0.0.0-check
 
 mode=auto
+store=
 case "${1:-}" in
 --docker) mode=docker ;;
 --native) mode=native ;;
 --in-container) mode=in-container ;;
 --loop-mount) mode=loop-mount ;;
+--udev) mode=udev ;;
+--udev-netns) mode=udev-netns ;;
+--box-docker)
+	mode=box-docker
+	store=${2:-}
+	case "$store" in
+	classic | containerd) ;;
+	*)
+		echo "usage: box/check.sh --box-docker classic|containerd" >&2
+		exit 2
+		;;
+	esac
+	;;
 '') ;;
 *)
 	echo "usage: box/check.sh [--docker|--native]" >&2
@@ -65,6 +88,35 @@ if [ "$mode" = docker ] || { [ "$mode" = auto ] && ! have_tools; }; then
 	status=0
 	MSYS_NO_PATHCONV=1 docker run --rm --cap-add NET_ADMIN -v "$src:/repo:ro" "$IMAGE" box/check.sh --in-container || status=1
 	MSYS_NO_PATHCONV=1 docker run --rm --privileged -v "$src:/repo:ro" "$IMAGE" box/check.sh --loop-mount || status=1
+	# P5-34: the udev rules through udevadm, in a privileged container with the host's network and
+	# its kernel modules read-only: mac80211_hwsim, where the kernel has it, makes its radio in the
+	# host's network namespace.
+	modules=()
+	if [ -d /lib/modules ]; then
+		modules=(-v /lib/modules:/lib/modules:ro)
+	fi
+	MSYS_NO_PATHCONV=1 docker run --rm --privileged --network host "${modules[@]}" -v "$src:/repo:ro" "$IMAGE" box/check.sh --udev || status=1
+	# P5-34: the box's own Docker. The hub image is built from the checkout with this host's Docker
+	# (and its build cache; amd64 on the runner), saved as the box carries it (docker save | gzip),
+	# and handed read-only to two privileged containers, one per image store; each starts the box's
+	# dockerd (Docker in Docker) and runs the box's scripts against the archive.
+	hub_dir=$(mktemp -d)
+	trap 'rm -rf "$hub_dir"' EXIT
+	hub_src=$hub_dir
+	if command -v cygpath > /dev/null 2>&1; then
+		hub_src=$(cygpath -w "$hub_dir")
+	fi
+	echo "check: building the hub image from the checkout and saving it as the box carries it"
+	if docker build -q -t "$HUB_CHECK_IMAGE" -f "$REPO/hub/Dockerfile" "$REPO" > /dev/null \
+		&& docker save "$HUB_CHECK_IMAGE" | gzip -n -6 > "$hub_dir/hub-image.tar.gz"; then
+		docker image rm "$HUB_CHECK_IMAGE" > /dev/null 2>&1 || true
+		for s in classic containerd; do
+			MSYS_NO_PATHCONV=1 docker run --rm --privileged -v "$src:/repo:ro" -v "$hub_src:/hub-archive:ro" "$IMAGE" box/check.sh --box-docker "$s" || status=1
+		done
+	else
+		echo "  FAIL the hub image from the checkout (docker build -f hub/Dockerfile, docker save | gzip)"
+		status=1
+	fi
 	if [ "$status" -ne 0 ]; then
 		echo "check: FAILED (see the FAIL lines above)"
 	fi
@@ -133,6 +185,383 @@ if [ "$mode" = loop-mount ]; then
 		exit 1
 	fi
 	echo "check: the loop mount passed"
+	exit 0
+fi
+
+# ---- the udev rules, evaluated (P5-34) -----------------------------------------------------------
+# 2026-12-19, on the real Pi: a line that imported ID_PATH and compared it never matched, because
+# udev evaluates a line's match keys before its IMPORT. Here each rules file is installed alone and
+# `udevadm test` runs it against a wifi netdev, once with each of the Pi 5's paths the rule files
+# name, and the name it assigns is compared with the right one. path_id cannot give a Pi's path
+# for a device in a container, so the one line `IMPORT{builtin}="path_id"` is installed as
+# `IMPORT{file}=` of a file holding the Pi's ID_PATH: the same kind of key at the same place, which
+# keeps the ordering that failed on the Pi (an import and a compare on one line still never match).
+# The netdev: a mac80211_hwsim radio where the kernel offers the module (a real DEVTYPE=wlan
+# device), and always a dummy netdev in a private network namespace, whose DEVTYPE=wlan is
+# imported by a rule of the check's before the box's run.
+UDEV_AP_PORT=platform-1f00200000.usb-usb-0:1:1.0
+UDEV_UPLINK_PORT=platform-1f00300000.usb-usb-0:1:1.0
+UDEV_SDIO=platform-1001100000.mmc
+UDEV_RUN=/run/bcentral-check-udev
+udev_name() {
+	# udev_name <rules file> <ID_PATH> <netdev>: the name udevadm test gives the netdev with this
+	# rules file installed alone; udevadm's whole log is left in $UDEV_RUN/last.
+	local file=$1 rules
+	rules=/etc/udev/rules.d/$(basename "$1")
+	mkdir -p "$UDEV_RUN"
+	echo "ID_PATH=$2" > "$UDEV_RUN/id_path"
+	sed 's|IMPORT{builtin}="path_id"|IMPORT{file}="'"$UDEV_RUN"'/id_path"|' "$file" > "$rules"
+	udevadm test --action=add "/sys/class/net/$3" > "$UDEV_RUN/last" 2>&1 || {
+		rm -f "$rules"
+		cat "$UDEV_RUN/last"
+		return 1
+	}
+	rm -f "$rules"
+	sed -n '/^Network interface name:$/{n;s/^ *//;p;}' "$UDEV_RUN/last"
+}
+udev_expect() {
+	# udev_expect <rules file> <ID_PATH> <netdev> <name>: the rules file names the netdev <name>.
+	local got
+	got=$(udev_name "$1" "$2" "$3") || return 1
+	if [ "$got" != "$4" ]; then
+		echo "udevadm test named $3 '${got:-?}', not '$4' (ID_PATH=$2); what $1 did in udevadm's log:"
+		grep -F "$(basename "$1")" "$UDEV_RUN/last" | grep -v 'Reading rules file' || echo "(none of its lines matched)"
+		return 1
+	fi
+}
+udev_quiets() {
+	# The built-in radio's rule also blocks it the moment it has its name.
+	udev_expect box/udev/72-bcentral-wifi-builtin.rules "$UDEV_SDIO" "$1" wlan-builtin \
+		&& grep -q '^  RUN{program} : /usr/lib/bcentral/box-ap-radio quiet$' "$UDEV_RUN/last"
+}
+udev_cases() {
+	# udev_cases <netdev> <what>: every rules file against the netdev, with each Pi path.
+	local dev=$1 what=$2
+	check "udev ($what): 70-bcentral-wifi.rules names the adapter in the port labelled AP wlan-ap" udev_expect box/udev/70-bcentral-wifi.rules "$UDEV_AP_PORT" "$dev" wlan-ap
+	check "udev ($what): 70-bcentral-wifi.rules names the adapter in the port labelled UPLINK wlan-up" udev_expect box/udev/70-bcentral-wifi.rules "$UDEV_UPLINK_PORT" "$dev" wlan-up
+	check "udev ($what): 70-bcentral-wifi.rules leaves the built-in radio's name alone" udev_expect box/udev/70-bcentral-wifi.rules "$UDEV_SDIO" "$dev" "$dev"
+	check "udev ($what): 72-bcentral-wifi-builtin.rules names the built-in radio wlan-builtin and runs box-ap-radio quiet" udev_quiets "$dev"
+	check "udev ($what): 72-bcentral-wifi-builtin.rules leaves the adapter in the AP port alone" udev_expect box/udev/72-bcentral-wifi-builtin.rules "$UDEV_AP_PORT" "$dev" "$dev"
+	check "udev ($what): 72-bcentral-wifi-builtin.rules leaves the adapter in the UPLINK port alone" udev_expect box/udev/72-bcentral-wifi-builtin.rules "$UDEV_UPLINK_PORT" "$dev" "$dev"
+	check "udev ($what): 71-bcentral-meshcore.rules names no wifi device" udev_expect box/udev/71-bcentral-meshcore.rules "$UDEV_AP_PORT" "$dev" "$dev"
+}
+check_rules_present() {
+	# Each wifi rules file has the one path_id import the test replaces, so the test runs the file.
+	local f
+	for f in box/udev/70-bcentral-wifi.rules box/udev/72-bcentral-wifi-builtin.rules; do
+		[ "$(grep -c 'IMPORT{builtin}="path_id"' "$f")" = 1 ] || {
+			echo "$f: not exactly one IMPORT{builtin}=\"path_id\""
+			return 1
+		}
+	done
+}
+if [ "$mode" = udev-netns ]; then
+	# Inside `unshare --net --mount` (below): this namespace's own sysfs, with one dummy netdev.
+	mount -t sysfs sysfs /sys
+	ip link add bcwtest0 type dummy
+	mkdir -p "$UDEV_RUN"
+	echo DEVTYPE=wlan > "$UDEV_RUN/devtype"
+	echo 'SUBSYSTEM=="net", KERNEL=="bcwtest0", IMPORT{file}="'"$UDEV_RUN"'/devtype"' > /etc/udev/rules.d/00-bcentral-check-devtype.rules
+	udev_cases bcwtest0 "a dummy netdev with DEVTYPE=wlan"
+	rm -f /etc/udev/rules.d/00-bcentral-check-devtype.rules
+	ip link del bcwtest0
+	exit "$failed"
+fi
+if [ "$mode" = udev ]; then
+	echo "the udev rules, evaluated (P5-34: udevadm test against a wifi netdev, ID_PATH as on the Pi 5)"
+	check "udev: each wifi rules file imports ID_PATH once (the line the test replaces)" check_rules_present
+	hwsim_dev=
+	hwsim_loaded=0
+	if [ -d /sys/module/mac80211_hwsim ]; then
+		hwsim_reason="mac80211_hwsim is loaded already, with radios that are not this check's"
+	elif modprobe mac80211_hwsim radios=1 > "$TMP/modprobe" 2>&1; then
+		hwsim_loaded=1
+		for _ in $(seq 1 20); do
+			for d in /sys/class/net/*; do
+				case "$(readlink -f "$d")" in */mac80211_hwsim/*) hwsim_dev=$(basename "$d") ;; esac
+			done
+			[ -n "$hwsim_dev" ] && break
+			sleep 0.5
+		done
+		hwsim_reason="mac80211_hwsim loaded, but no netdev of it appeared"
+	else
+		hwsim_reason="the kernel $(uname -r) offers no mac80211_hwsim ($(head -1 "$TMP/modprobe"))"
+	fi
+	if [ -n "$hwsim_dev" ]; then
+		echo "  note a mac80211_hwsim radio: $hwsim_dev"
+		check "udev (mac80211_hwsim): $hwsim_dev is a wifi netdev (DEVTYPE=wlan)" grep -qx DEVTYPE=wlan "/sys/class/net/$hwsim_dev/uevent"
+		udev_cases "$hwsim_dev" "mac80211_hwsim"
+	else
+		printf '  skip the mac80211_hwsim radio: %s; the rules run on the dummy netdev below, and the static\n' "$hwsim_reason"
+		printf '       check (no line imports and compares) runs with the others\n'
+	fi
+	if [ "$hwsim_loaded" = 1 ]; then
+		modprobe -r mac80211_hwsim || true
+	fi
+	unshare --net --mount --propagation private bash box/check.sh --udev-netns || failed=1
+	if [ "$failed" -ne 0 ]; then
+		echo "check: FAILED (udev)"
+		exit 1
+	fi
+	echo "check: the udev rules passed"
+	exit 0
+fi
+
+# ---- the box's own Docker, started for real (P5-34) ----------------------------------------------
+# 2026-12-19, on the real Pi, three faults no check had seen: Docker 29's containerd store gave
+# box-hub-image another id, docker0 took the hub network's subnet from daemon.json's pool, and
+# compose read the `$` of the setup hash in hub.env as a variable. Here the box's dockerd (the
+# check image carries the box's pinned docker-ce and compose) starts with box/docker/daemon.json,
+# its data root /data/docker on a tmpfs /data, and the box's own scripts run in their units' order
+# at their installed paths: box-data, dockerd, box-hub-image, box-hub up. No stand-in for a script;
+# what a container cannot have: systemd (the scripts are run in order by hand), the box's dnsmasq
+# (the hub's `dns:` points at nothing), the agent (the presence window it would write into
+# status.json is computed by its own function), the radio and the AP.
+BOX_DOCKER_LOG=/run/bcentral-check-dockerd.log
+dockerd_pid=
+box_docker_down() {
+	docker rm --force bcentral-hub > /dev/null 2>&1 || true
+	if [ -n "$dockerd_pid" ]; then
+		kill "$dockerd_pid" 2> /dev/null || true
+		wait "$dockerd_pid" 2> /dev/null || true
+		dockerd_pid=
+	fi
+}
+step() {
+	# step <label> <command...>: like check, but the steps build on each other, so the first
+	# failure ends the mode with the step's name.
+	local label=$1
+	shift
+	local out
+	if out=$("$@" 2>&1); then
+		pass "$label"
+	else
+		fail "$label"
+		printf '%s\n' "$out" | sed 's/^/       /'
+		box_docker_down
+		echo "check: FAILED (the box's Docker, $store store, at: $label)"
+		exit 1
+	fi
+}
+note_lines() {
+	# note_lines <file> <pattern>: the file's lines that match, as notes.
+	grep -E -- "$2" "$1" | sed 's/^/  note /' || true
+}
+dind_cgroups() {
+	# Docker in Docker on cgroup v2, as docker:dind's entrypoint does it: this container's processes
+	# move into a child group, so the root group may hand its controllers down to dockerd's.
+	[ -f /sys/fs/cgroup/cgroup.controllers ] || return 0
+	mkdir -p /sys/fs/cgroup/init
+	xargs -rn1 < /sys/fs/cgroup/cgroup.procs > /sys/fs/cgroup/init/cgroup.procs 2> /dev/null || true
+	sed -e 's/ / +/g' -e 's/^/+/' < /sys/fs/cgroup/cgroup.controllers > /sys/fs/cgroup/cgroup.subtree_control
+}
+box_install() {
+	# The box's files at their installed paths (box/provision.sh's), the archive where the image has
+	# it, and image.env with the id build.sh reads off the archive (its own function).
+	local id
+	install -d -m 755 /usr/lib/bcentral /etc/bcentral/compose /var/lib/bcentral /etc/docker
+	install -m 755 box/bin/* /usr/lib/bcentral/
+	install -m 644 box/compose/docker-compose.yml box/compose/docker-compose.radio.yml /etc/bcentral/compose/
+	if [ "$store" = containerd ]; then
+		jq '.features["containerd-snapshotter"] = true' box/docker/daemon.json > /etc/docker/daemon.json
+	else
+		install -m 644 box/docker/daemon.json /etc/docker/daemon.json
+	fi
+	[ -s /hub-archive/hub-image.tar.gz ] || {
+		echo "no /hub-archive/hub-image.tar.gz (box/check.sh --docker builds it)"
+		return 1
+	}
+	install -m 644 /hub-archive/hub-image.tar.gz /var/lib/bcentral/hub-image.tar.gz
+	sed -n '/^archive_image_id() {$/,/^}$/p' box/build.sh > "$TMP/archive_image_id.sh"
+	# shellcheck disable=SC1091
+	. "$TMP/archive_image_id.sh"
+	id=$(archive_image_id /var/lib/bcentral/hub-image.tar.gz)
+	[[ "$id" =~ ^sha256:[0-9a-f]{64}$ ]] || {
+		echo "build.sh's archive_image_id read '$id' off the archive"
+		return 1
+	}
+	{
+		echo "# What box/build.sh writes (box/check.sh --box-docker)."
+		echo "BOX_IMAGE_VERSION=0.0.0-check"
+		echo "BOX_DOMAIN=bcentral.dk"
+		echo "BCENTRAL_HUB_IMAGE=$HUB_CHECK_IMAGE"
+		echo "BCENTRAL_HUB_IMAGE_DIGEST=unknown"
+		echo "BCENTRAL_HUB_IMAGE_ID=$id"
+	} > /etc/bcentral/image.env
+	mkdir -p /data
+	mount -t tmpfs -o size=6g,mode=755 tmpfs /data
+}
+dockerd_up() {
+	# dockerd answers, with its data root on /data and the image store asked for.
+	local info
+	for _ in $(seq 1 60); do
+		docker info > /dev/null 2>&1 && break
+		kill -0 "$dockerd_pid" 2> /dev/null || break
+		sleep 1
+	done
+	info=$(docker info --format '{{.ServerVersion}} {{.DockerRootDir}} {{.DriverStatus}}' 2>&1) || {
+		tail -n 30 "$BOX_DOCKER_LOG"
+		return 1
+	}
+	echo "$info"
+	case "$info" in *' /data/docker '*) ;; *) return 1 ;; esac
+	if [ "$store" = containerd ]; then
+		case "$info" in *io.containerd.snapshotter*) ;; *) return 1 ;; esac
+	else
+		case "$info" in *io.containerd.snapshotter*) return 1 ;; esac
+	fi
+}
+docker0_apart() {
+	# docker0 takes the first network of daemon.json's pool; the hub's is 172.30.0.0/24.
+	local net
+	net=$(ip -4 -o addr show docker0 | awk '{print $4}')
+	echo "docker0: ${net:-none}"
+	[ -n "$net" ] && case "$net" in 172.30.*) false ;; *) true ;; esac
+}
+tamper() {
+	# tamper <archive> <copy> config|layer: the archive with one byte changed, in its config blob
+	# or in its largest layer, and nothing else.
+	python3 - "$@" << 'EOF'
+import gzip
+import io
+import json
+import os
+import sys
+import tarfile
+
+source, copy, which = sys.argv[1:4]
+with tarfile.open(source, "r:gz") as tar:
+    members = tar.getmembers()
+    config = os.path.normpath(json.loads(tar.extractfile("manifest.json").read())[0]["Config"])
+    if which == "config":
+        target = config
+    else:
+        target = os.path.normpath(max((m for m in members if m.isfile() and os.path.normpath(m.name) != config), key=lambda m: m.size).name)
+    with gzip.open(copy, "wb") as packed, tarfile.open(fileobj=packed, mode="w|") as out:
+        for member in members:
+            data = tar.extractfile(member).read() if member.isfile() else None
+            if data is not None and os.path.normpath(member.name) == target:
+                changed = bytearray(data)
+                changed[len(changed) // 2] ^= 0x01
+                data = bytes(changed)
+            out.addfile(member, io.BytesIO(data) if data is not None else None)
+print(f"changed one byte of {target}")
+EOF
+}
+hub_image_refuses() {
+	# hub_image_refuses config|layer: box-hub-image refuses the tampered archive and Docker has no
+	# image afterwards.
+	local good=/var/lib/bcentral/hub-image.tar.gz out
+	cp "$good" "$TMP/good.tar.gz"
+	tamper "$TMP/good.tar.gz" "$good" "$1" || return 1
+	if out=$(/usr/lib/bcentral/box-hub-image 2>&1); then
+		cp "$TMP/good.tar.gz" "$good"
+		printf '%s\n' "$out" "box-hub-image accepted it"
+		return 1
+	fi
+	cp "$TMP/good.tar.gz" "$good"
+	printf '%s\n' "$out"
+	if [ -n "$(docker image ls --all --quiet)" ]; then
+		docker image ls --all
+		echo "an image is in Docker after the refusal"
+		return 1
+	fi
+	[ ! -e /data/box/hub-image.loaded ] || {
+		echo "a record was written"
+		return 1
+	}
+}
+hub_image_loads() {
+	/usr/lib/bcentral/box-hub-image > "$TMP/hub-image-1.out" 2>&1 || {
+		cat "$TMP/hub-image-1.out"
+		return 1
+	}
+	cat "$TMP/hub-image-1.out"
+	grep -q 'loaded and verified' "$TMP/hub-image-1.out"
+}
+hub_image_present() {
+	/usr/lib/bcentral/box-hub-image > "$TMP/hub-image-2.out" 2>&1 || {
+		cat "$TMP/hub-image-2.out"
+		return 1
+	}
+	cat "$TMP/hub-image-2.out"
+	grep -q ' present ' "$TMP/hub-image-2.out" && ! grep -q 'loading' "$TMP/hub-image-2.out"
+}
+hub_env_raw() {
+	# The hash box-hub wrote holds $ (pbkdf2-sha256$…), which compose must not interpolate.
+	grep -E '^BCENTRAL_SETUP_PASSWORD_HASH=.*\$' /data/box/hub.env
+}
+hub_healthy() {
+	local i health=
+	for i in $(seq 1 90); do
+		health=$(docker inspect --format '{{.State.Health.Status}}' bcentral-hub 2> /dev/null || true)
+		case "$health" in
+		healthy) return 0 ;;
+		unhealthy) break ;;
+		esac
+		sleep 2
+	done
+	echo "health: ${health:-none} after $((i * 2)) s"
+	docker logs --tail 40 bcentral-hub 2>&1
+	return 1
+}
+hub_stop_grace() {
+	[ "$(docker inspect --format '{{.Config.StopTimeout}}' bcentral-hub)" = 30 ]
+}
+setup_login() {
+	# setup_login <status> <code|cookie>: POST /auth/login with the setup passphrase box-data wrote.
+	local passphrase status
+	passphrase=$(sed -n 's/^BOX_SETUP_PASSPHRASE=//p' /data/box.env)
+	status=$(curl -sS -o "$TMP/login.body" -D "$TMP/login.headers" -w '%{http_code}' -X POST \
+		-H 'Content-Type: application/json' -H 'X-BCentral-Request: 1' \
+		--data "{\"setupPassword\":\"$passphrase\"}" http://127.0.0.1:8080/auth/login) || return 1
+	echo "HTTP $status: $(cat "$TMP/login.body")"
+	[ "$status" = "$1" ] || return 1
+	case "$2" in
+	cookie) grep -qi '^set-cookie: bcentral_setup=' "$TMP/login.headers" ;;
+	*) [ "$(jq -r .code "$TMP/login.body")" = "$2" ] ;;
+	esac
+}
+presence_window() {
+	# A press on the box's button: its time in /data/presence (box-presence), and the window the
+	# agent derives from it, by the agent's own function, in status.json where the hub reads it.
+	date +%s > /data/presence
+	(cd box/agent && env PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import json, sys, time
+import box_agent
+agent = box_agent.Agent.__new__(box_agent.Agent)
+agent.system = box_agent.System()
+json.dump({"presence": agent.presence(time.time())}, sys.stdout)
+') > /data/hub/status.json
+	cat /data/hub/status.json
+	grep -q '"open": true' /data/hub/status.json
+}
+if [ "$mode" = box-docker ]; then
+	echo "the box's own Docker, started for real (P5-34): the $store image store"
+	trap 'box_docker_down; rm -rf "$TMP"' EXIT
+	step "the box's files at their installed paths, the hub archive, image.env by build.sh's function" box_install
+	step "box-data lays out the tmpfs /data" /usr/lib/bcentral/box-data
+	dind_cgroups
+	dockerd --config-file /etc/docker/daemon.json > "$BOX_DOCKER_LOG" 2>&1 &
+	dockerd_pid=$!
+	step "dockerd starts with box/docker/daemon.json (data root /data/docker, the $store store)" dockerd_up
+	note_lines "$BOX_DOCKER_LOG" 'level=(error|fatal)'
+	step "docker0 is not in the hub network's 172.30.0.0/24" docker0_apart
+	step "box-hub-image refuses the archive with one byte of its config changed, before any load" hub_image_refuses config
+	step "box-hub-image refuses the archive with one byte of a layer changed (docker load), nothing loaded" hub_image_refuses layer
+	step "box-hub-image loads the archive: loaded and verified" hub_image_loads
+	note_lines "$TMP/hub-image-1.out" 'loaded and verified'
+	step "box-hub-image again: present, not loaded again" hub_image_present
+	step "box-hub up: the hash written, the compose project up" /usr/lib/bcentral/box-hub up
+	step "hub.env's setup hash holds \$ (compose reads it raw)" hub_env_raw
+	step "the hub's health check passes" hub_healthy
+	step "the hub's stop grace period is 30 s" hub_stop_grace
+	step "setup login without the presence window: 403 presence_required" setup_login 403 presence_required
+	step "the presence window open (/data/presence, the agent's status.json)" presence_window
+	step "setup login with the presence window: 200 and a bcentral_setup session" setup_login 200 cookie
+	step "box-hub stop" /usr/lib/bcentral/box-hub stop
+	box_docker_down
+	echo "check: the box's Docker passed ($store store)"
 	exit 0
 fi
 
@@ -404,6 +833,24 @@ grep_check "docker daemon: the classic image store (the image id is the config d
 # cannot create the hub's network.
 absent_check "docker daemon: the address pool leaves the hub's 172.30.0.0/24 alone" '"base": "172\.30\.' box/docker/daemon.json
 grep_check "compose: hub.env is read raw (the setup hash holds \$)" '^        format: raw$' box/compose/docker-compose.yml
+# P5-31's follow-up: Docker's default 10 s would cut the inbox's last try and its report line.
+grep_check "compose: the hub's stop grace period is 30 s" '^\s*stop_grace_period: 30s$' "$rendered"
+docker_pins_agree() {
+	# P5-34: the check image's Docker is the box's (box/check/Dockerfile's ARGs, provision.sh's pins).
+	local v a b
+	for v in DOCKER_CE_VERSION DOCKER_COMPOSE_PLUGIN_VERSION DOCKER_KEY_FINGERPRINT; do
+		a=$(sed -n "s/^$v=//p" box/provision.sh | sed "s/^\${$v-\(.*\)}\$/\1/")
+		b=$(sed -n "s/^ARG $v=//p" box/check/Dockerfile)
+		if [ -z "$a" ] || [ "$a" != "$b" ]; then
+			echo "$v: box/provision.sh '$a', box/check/Dockerfile '$b'"
+			return 1
+		fi
+	done
+}
+check "check container: docker-ce, its CLI and compose at box/provision.sh's pins, the same key" docker_pins_agree
+grep_check "box-hub-image: the archive is verified before the load" '^if ! why=\$\(verify_archive 2>&1\); then$' box/bin/box-hub-image
+grep_check "box-hub-image: later boots compare with the record of the verified load" '^RECORD=/data/box/hub-image\.loaded$' box/bin/box-hub-image
+absent_check "box-hub-image: Docker's id is never compared with the config digest (the store decides what it is)" '"\$id" !?= "\$BCENTRAL_HUB_IMAGE_ID"' box/bin/box-hub-image
 
 echo "chrony"
 check "box/chrony/bcentral.conf (chronyd -p)" chronyd -p -f box/chrony/bcentral.conf
@@ -1494,11 +1941,16 @@ switch_refused() {
 }
 check "box-backup takeover-finish: a marker that is no takeover's is not followed" switch_refused
 if [ "$mode" = in-container ]; then
-	printf '  note the loop-mounted FAT image runs next, alone, in a privileged container\n'
+	printf '  note the loop-mounted FAT image runs next, alone, in a privileged container; then the udev\n'
+	printf '       rules through udevadm and the box'"'"'s own Docker, each store in its own (P5-34)\n'
 elif [ "$(id -u)" = 0 ]; then
 	check "$STICK_LOOP_LABEL" stick_loop_test
 else
 	printf '  note the loop-mounted FAT image needs root: box/check.sh --docker runs it\n'
+fi
+if [ "$mode" != in-container ]; then
+	printf '  note the udev rules through udevadm and the box'"'"'s own Docker run in privileged containers:\n'
+	printf '       box/check.sh --docker (P5-34)\n'
 fi
 
 echo "the panel (P5-13: the display, the panel LED, the power-loss pin)"

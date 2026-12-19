@@ -20,7 +20,7 @@ name: Box
 
 on:
   push:
-    branches: [main]
+    branches: [main, "task/**"]
     paths-ignore:
       - "tasks/phase-*/RUN-LOG.md"
       - "tasks/phase-*/reports/*.log"
@@ -53,9 +53,15 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The tools are not on the runner; the script builds box/check/Dockerfile and runs inside.
+      # Since P5-34 it also evaluates the udev rules with udevadm (a mac80211_hwsim radio where the
+      # runner's kernel has the module) and starts the box's own Docker: the hub image built from
+      # this checkout, loaded by box-hub-image and brought up by box-hub, on the classic image
+      # store and on containerd's. It runs on every push to main or a task branch and on every
+      # pull request, so on everything that touches box/, hub/ or contract/.
       - run: box/check.sh --docker
 
   image:

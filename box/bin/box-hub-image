@@ -1,17 +1,27 @@
 #!/bin/bash
 # box-hub-image: make sure the hub image baked into the box image is in Docker's data root, and
 # that it is the one the build pinned. The archive is a gzip-compressed docker-archive tar on the
-# read-only root (P5-33; `docker load` decompresses it itself); the image id (the sha256 of its
-# config) is in /etc/bcentral/image.env and must match after the load — a tampered or truncated
-# archive is refused, never run.
+# read-only root (P5-33; `docker load` decompresses it itself); the image id the build pinned (the
+# sha256 of the image's config) is BCENTRAL_HUB_IMAGE_ID in /etc/bcentral/image.env. A tampered or
+# truncated archive is refused, never loaded and never run.
 #
-# The id is the config digest only in Docker's classic image store, which box/docker/daemon.json
-# keeps ("containerd-snapshotter": false): Docker 29's containerd store reports a manifest
-# digest instead, and this check then refuses the right image (found on the real Pi, 2026-12-19).
+# The check does not depend on Docker's image store (P5-34, docs/open-questions.md 4.52). Docker's
+# classic store reports the config digest as the image id, Docker 29's containerd store the
+# manifest's digest (found on the real Pi, 2026-12-19). So the archive itself is verified before
+# the load: the config blob its manifest.json names must have the pinned sha256, and every image
+# manifest its index.json names (what the containerd store loads) must name that config; Docker's
+# load then checks every layer against the config's diff_ids, and a container is made of the
+# loaded image once, which fails without every layer. After a verified load the id Docker
+# reports is recorded under /data, and later boots compare Docker's id with that record.
+# box/docker/daemon.json keeps the classic store all the same; box/check.sh runs this script on
+# both stores.
 set -euo pipefail
 
 IMAGE_ENV=/etc/bcentral/image.env
 ARCHIVE=/var/lib/bcentral/hub-image.tar.gz
+# The pinned config id and the id Docker reported for it after the verified load, one KEY=value a
+# line; on /data, beside Docker's data root, so it lives exactly as long as the loaded image.
+RECORD=/data/box/hub-image.loaded
 
 log() { echo "box-hub-image: $*"; }
 
@@ -24,9 +34,94 @@ current_id() {
 	docker image inspect --format '{{.Id}}' "$BCENTRAL_HUB_IMAGE" 2> /dev/null || true
 }
 
+recorded() {
+	# recorded <key>: the key's value in the record; empty when there is no record.
+	[ -f "$RECORD" ] || return 0
+	sed -n "s/^$1=//p" "$RECORD" | head -1
+}
+
+# verify_archive: exit 0 when the archive is the pinned image and nothing else, else one line on
+# stderr saying why. One streaming pass; only the small members (manifests, configs, the index)
+# are kept in memory.
+verify_archive() {
+	python3 - "$ARCHIVE" "$BCENTRAL_HUB_IMAGE_ID" "$BCENTRAL_HUB_IMAGE" << 'EOF'
+import hashlib
+import json
+import os
+import sys
+import tarfile
+
+archive, pinned, ref = sys.argv[1:4]
+SMALL = 4 << 20
+
+
+def refuse(message):
+    print(message, file=sys.stderr)
+    sys.exit(1)
+
+
+small = {}
+try:
+    with tarfile.open(archive, "r|*") as tar:
+        for member in tar:
+            if member.isfile() and member.size <= SMALL:
+                small[os.path.normpath(member.name)] = tar.extractfile(member).read()
+except (OSError, EOFError, tarfile.TarError) as error:
+    refuse(f"the archive cannot be read to its end: {error}")
+
+
+def digest_of(data):
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def blob(digest):
+    algorithm, _, hexdigest = digest.partition(":")
+    data = small.get(f"blobs/{algorithm}/{hexdigest}")
+    if data is None:
+        refuse(f"index.json names {digest}, which is not in the archive")
+    if digest_of(data) != digest:
+        refuse(f"the blob {digest} does not have its own digest")
+    return json.loads(data)
+
+
+if "manifest.json" not in small:
+    refuse("the archive has no manifest.json")
+manifest = json.loads(small["manifest.json"])
+if not isinstance(manifest, list) or len(manifest) != 1:
+    refuse("the archive's manifest.json does not name exactly one image")
+config = os.path.normpath(manifest[0].get("Config") or "")
+if config not in small:
+    refuse(f"the config {config} that manifest.json names is not in the archive")
+if digest_of(small[config]) != pinned:
+    refuse(f"the config {config} has the sha256 {digest_of(small[config])}, not the pinned {pinned}")
+if ref not in (manifest[0].get("RepoTags") or []):
+    refuse(f"manifest.json does not name {ref}")
+
+# The containerd store loads what index.json names: every image manifest in it (attestations
+# aside, which are no image) must name the pinned config.
+if "index.json" in small:
+    images = 0
+    todo = list(json.loads(small["index.json"]).get("manifests") or [])
+    while todo:
+        descriptor = todo.pop()
+        kind = descriptor.get("mediaType", "")
+        if kind.endswith((".image.index.v1+json", ".manifest.list.v2+json")):
+            todo.extend(blob(descriptor["digest"]).get("manifests") or [])
+            continue
+        if (descriptor.get("annotations") or {}).get("vnd.docker.reference.type") == "attestation-manifest":
+            continue
+        named = (blob(descriptor["digest"]).get("config") or {}).get("digest")
+        if named != pinned:
+            refuse(f"index.json names an image whose config is {named}, not the pinned {pinned}")
+        images += 1
+    if images == 0:
+        refuse("index.json names no image")
+EOF
+}
+
 id=$(current_id)
-if [ "$id" = "$BCENTRAL_HUB_IMAGE_ID" ]; then
-	log "$BCENTRAL_HUB_IMAGE present ($id)"
+if [ -n "$id" ] && [ "$(recorded BCENTRAL_HUB_IMAGE_ID)" = "$BCENTRAL_HUB_IMAGE_ID" ] && [ "$(recorded DOCKER_IMAGE_ID)" = "$id" ]; then
+	log "$BCENTRAL_HUB_IMAGE present ($id, verified from the archive as $BCENTRAL_HUB_IMAGE_ID)"
 	exit 0
 fi
 
@@ -35,12 +130,36 @@ if [ ! -f "$ARCHIVE" ]; then
 	exit 1
 fi
 
+log "verifying $ARCHIVE against the pinned $BCENTRAL_HUB_IMAGE_ID"
+if ! why=$(verify_archive 2>&1); then
+	log "refused, not loaded: $why" >&2
+	exit 1
+fi
 log "loading $BCENTRAL_HUB_IMAGE from $ARCHIVE"
-docker load --quiet --input "$ARCHIVE"
+if ! docker load --quiet --input "$ARCHIVE"; then
+	log "docker refused the archive (a layer that is not the config's)" >&2
+	exit 1
+fi
 id=$(current_id)
-if [ "$id" != "$BCENTRAL_HUB_IMAGE_ID" ]; then
-	log "loaded image id $id does not match the pinned $BCENTRAL_HUB_IMAGE_ID; removing it" >&2
+if [ -z "$id" ]; then
+	log "after the load Docker has no $BCENTRAL_HUB_IMAGE" >&2
+	exit 1
+fi
+# Docker 29's containerd store says "Loaded image" and exits 0 when a layer does not match and is
+# not unpacked (box/check.sh found it, P5-34): the image counts only when Docker can make a
+# container of it, which needs every layer.
+if container=$(docker create --pull never "$BCENTRAL_HUB_IMAGE" 2> /dev/null); then
+	docker rm "$container" > /dev/null
+else
+	log "Docker cannot make a container of the loaded image (a layer that is not the config's); removing it" >&2
 	docker image rm --force "$BCENTRAL_HUB_IMAGE" > /dev/null 2>&1 || true
 	exit 1
 fi
-log "loaded and verified ($id, digest ${BCENTRAL_HUB_IMAGE_DIGEST:-unknown})"
+mkdir -p "$(dirname "$RECORD")"
+{
+	echo "# Written by box-hub-image after a verified load; later boots compare Docker's id with it."
+	echo "BCENTRAL_HUB_IMAGE_ID=$BCENTRAL_HUB_IMAGE_ID"
+	echo "DOCKER_IMAGE_ID=$id"
+} > "$RECORD.tmp"
+mv "$RECORD.tmp" "$RECORD"
+log "loaded and verified ($id; config $BCENTRAL_HUB_IMAGE_ID, digest ${BCENTRAL_HUB_IMAGE_DIGEST:-unknown})"

@@ -42,8 +42,12 @@ What the script does, in order (`box/build.sh` is short; read it):
    branch P4-08 used is frozen.
 2. Takes the hub image's digest from `--hub-image` (or resolves the tag), copies **that digest**, for
    `linux/arm64`, into a docker-archive tar (`skopeo copy`), and reads the image id (the sha256 of its config) out of the
-   archive. Both go into `/etc/bcentral/image.env` on the box; `box-hub-image` refuses to run an
-   image whose id differs after `docker load`. The box never pulls (`pull_policy: never`).
+   archive. Both go into `/etc/bcentral/image.env` on the box; `box-hub-image` verifies the archive
+   before `docker load` (the config blob has that sha256, and every image the archive's index
+   names has that config), refuses one that differs without loading it, and records the id Docker
+   reports after the load in `/data/box/hub-image.loaded`, which later boots compare with, so the
+   check holds on Docker's classic image store and on containerd's (P5-34). The box never pulls
+   (`pull_policy: never`).
 3. Lays the stage out: `box/pi-gen/stage-bcentral/` plus `files/box/` (this directory) and the
    archive; writes pi-gen's `config` from `box/pi-gen/config` with the version, a throwaway
    first-user password (pi-gen insists on one; `provision.sh` removes it) and the date; installs
@@ -355,3 +359,13 @@ branch and pin, the build container, the skipped cloud-init, `provision.sh`'s tr
 verify script) and the two supported adapters. Where the tools are not on the PATH (Windows, macOS,
 the CI runner) it builds `box/check/Dockerfile` — Debian trixie with the box's own versions of
 every tool, pinned by digest — and runs itself inside. `--native` and `--docker` force either.
+
+`--docker` also runs what needs a privileged container (P5-34): the udev rules through
+`udevadm test` against a wifi netdev with the Pi 5's `ID_PATH` values (a `mac80211_hwsim` radio
+where the kernel has the module, and a dummy netdev standing in for one everywhere), and the box's
+own Docker started for real — the check image carries the box's pinned `docker-ce` and compose;
+`dockerd` starts with `box/docker/daemon.json`, the hub image built from the checkout is saved as
+the box carries it, and `box-data`, `box-hub-image` (a tampered config and a tampered layer
+refused, then "loaded and verified", then "present") and `box-hub up` run as on a first boot,
+until the hub's health check passes and its setup login answers 403 `presence_required`, then 200
+with the presence window. Both on the classic image store and on containerd's.
