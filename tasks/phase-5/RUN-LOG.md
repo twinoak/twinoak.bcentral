@@ -55,3 +55,4 @@
 - 2026-12-19 17:56 P5-35 OK (merged task/P5-35-the-wizard-finds-its-way-back (claude-opus-5-5), 34 min)
 - 2026-12-19 18:27 run started: phase 5, 38 task file(s), retries 1, keep going, push after every outcome
 - 2026-12-19 18:39 P5-36 OK (merged task/P5-36-the-4in26-display (claude-opus-5-5), 12 min)
+- 2026-12-19 20:07 P5-37 OK (merged task/P5-37-leftovers-of-the-first-boot (claude-opus-5-5), 87 min)

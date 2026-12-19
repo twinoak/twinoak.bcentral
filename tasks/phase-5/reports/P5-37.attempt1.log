@@ -1,0 +1,37 @@
+﻿# P5-37 attempt 1 - exit 0 - 87 min - model claude-opus-5-5 - session 4774f785-42c1-4b3a-8a92-1ba1dd3998d4 - turns 335 - cost USD 14.1681634 - models used: claude-opus-5-5
+
+P5-37 is done and committed on `task/P5-37-leftovers-of-the-first-boot` as `7c4d1e2` (not merged, not pushed). Every verify command passed, the working tree is clean, and nothing of this session's is still running. The report is `tasks/phase-5/reports/P5-37.md`.
+
+**Verify results:**
+- `box/check.sh`: exit 0.
+- App: check, lint and format:check clean; `npm run test` exit 0.
+- Hub: format check clean, build with no warnings, 468 tests passed.
+- Contract lint: valid.
+- `npm run e2e`: 60 passed.
+
+**The two flaky tests:**
+- **Hub `StoreTests` (#58), fixed in the product.** The hub's own entries got random ids, so two entries written in the same millisecond could come out in the wrong order. They now always get ascending ids, the same fix P5-24 used for audit rows. In the 2-CPU container, the whole non-HTTP suite failed 5 of 20 runs before and 0 of 20 after. The test alone never failed (0 of 80), which is why it only showed up on CI.
+- **WebKit K6 (#63), fixed in the test harness, not the app.** When a test fails, Playwright's automatic failure screenshot injects a style into the page, and the app's security policy (CSP) refuses it twice. Those two refusals are exactly what #63 reported, so K6 had already failed for some other reason. A deliberately failed K6 run reproduced them. The harness now prints such refusals instead of failing on them, and K6 records which step a page error happened in. WebKit smoke runs: 20 of 20 green before, 10 of 10 after. I never reproduced the original page error, and I did not read the CI log because that would have needed your GitHub credentials.
+
+**Box image:**
+- **Root size:** removing the package lists and apt caches took the root from 2285 MiB to 2004 MiB used (of 2504 MiB). A full image build passed the image checks, including the new ones.
+- **remount-fs failure:** on trixie the overlay root refuses a remount, so the service failed at every boot. It is now skipped whenever `/` is an overlay, and still runs as before when the overlay is off.
+- **udev-settle:** no unit waits for it any more. Each waits for udev to have announced the boot's devices, then waits for its own device (the AP radio up to 30 s, the presence button retrying every 5 s).
+- **Untracked files:** `build.sh` now copies only tracked files. The first build stopped because the new remount-fs file wasn't added to git yet; it went through once I staged it. New files under `box/` must be added to git before any image build.
+
+**Rest of the scope:**
+- The handover page's "open for" now counts from the latest reopening.
+- The fake hub sends the opening heartbeat.
+- `box-add.sh --no-pairing` is added, with its dry-run golden file.
+- `box/build.md` has the SD-card firmware steps.
+- `npm audit` now reports 0 vulnerabilities (a lockfile-only semver update).
+- The ledgers, README status and manual-acceptance list are updated.
+
+**Open questions for you (also in the report):**
+- I wrote the SD-card steps from the Raspberry Pi documentation, because the repo has no record of the commands you used on 2026-12-19. Please correct them if they differ.
+- The page error behind #63 is still unknown.
+- Manual checks on the real box are pending: a boot with no failed units, the root at about 2004 MiB used, `--no-pairing` against deSEC, and the SD-card steps.
+
+I also saved a memory note with this run's lessons.
+
+## stderr
