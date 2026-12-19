@@ -41,6 +41,9 @@ export interface BoxRig {
   until: (condition: () => boolean, ms?: number) => Promise<void>;
   // Moves the clock the hubs and the wizard read (P5-28: a wait of 30 s in a test of a second).
   advance: (ms: number) => void;
+  // The page is loaded again (P5-35): the wizard is stopped, and a new auth, portal and wizard
+  // are made in the same browser (its cookies kept) and put in their places on this rig.
+  reload: () => Wizard;
 }
 
 export async function boxRig(options: { mode?: "setup" | "operational" } = {}): Promise<BoxRig> {
@@ -80,31 +83,35 @@ export async function boxRig(options: { mode?: "setup" | "operational" } = {}): 
     }
     return held;
   };
-  const auth = createAuth({
-    origin: BOX,
-    client,
-    store: async () => store,
-    deviceId: () => deviceId,
-    setEnrolled: (id) => {
-      deviceId = id;
-    },
-    now,
-    readHubs: () => null,
-    writeHubs: () => {},
-    subtle: crypto.subtle,
-  });
-  const portal = createBoxPortal({ client: () => client(BOX), now, fetch });
-  const wizard = createWizard({
-    auth,
-    box: portal,
-    now,
-    timezone: "Europe/Copenhagen",
-    // An English browser: not the box's default, so a test sees the wizard's choice (P5-21).
-    displayLanguage: "en",
-    random: steppingRandom(),
-    pollMs: POLL_MS,
-    uplinkWaitMs: 400,
-  });
+  const page = () => {
+    const auth = createAuth({
+      origin: BOX,
+      client,
+      store: async () => store,
+      deviceId: () => deviceId,
+      setEnrolled: (id) => {
+        deviceId = id;
+      },
+      now,
+      readHubs: () => null,
+      writeHubs: () => {},
+      subtle: crypto.subtle,
+    });
+    const portal = createBoxPortal({ client: () => client(BOX), now, fetch });
+    const wizard = createWizard({
+      auth,
+      box: portal,
+      now,
+      timezone: "Europe/Copenhagen",
+      // An English browser: not the box's default, so a test sees the wizard's choice (P5-21).
+      displayLanguage: "en",
+      random: steppingRandom(),
+      pollMs: POLL_MS,
+      uplinkWaitMs: 400,
+    });
+    return { auth, portal, wizard };
+  };
+  const { auth, portal, wizard } = page();
   const settle = async (turns = 40) => {
     for (let i = 0; i < turns; i++) {
       await nextTurn();
@@ -123,7 +130,7 @@ export async function boxRig(options: { mode?: "setup" | "operational" } = {}): 
       clock += POLL_MS;
     }
   };
-  return {
+  const rig: BoxRig = {
     box,
     net,
     browser,
@@ -139,5 +146,14 @@ export async function boxRig(options: { mode?: "setup" | "operational" } = {}): 
     advance: (ms) => {
       clock += ms;
     },
+    reload: () => {
+      rig.wizard.stop();
+      const next = page();
+      rig.auth = next.auth;
+      rig.portal = next.portal;
+      rig.wizard = next.wizard;
+      return next.wizard;
+    },
   };
+  return rig;
 }

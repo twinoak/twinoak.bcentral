@@ -123,13 +123,16 @@ export function setUplink(up: boolean, blocks: Record<string, unknown> = {}): vo
 }
 
 // The box agent of the setup-mode box is the test too (P4-18): the presence window — a press on
-// the box's button, ten minutes — written into its status.json as the agent writes it.
-export function setPresence(open: boolean): void {
+// the box's button, ten minutes — written into its status.json as the agent writes it. `blocks`
+// are more of the agent's blocks for the same file (P5-35: `lastApply`, written in the same step
+// as the apply's result, and the cert block with the TXT record); no single quote in them.
+export function setPresence(open: boolean, blocks: Record<string, unknown> = {}): void {
   const until = open ? new Date(Date.now() + 10 * 60_000).toISOString() : null;
   const status = JSON.stringify({
     mode: "setup",
     at: new Date().toISOString(),
     presence: { open, until },
+    ...blocks,
   });
   compose(
     "exec",

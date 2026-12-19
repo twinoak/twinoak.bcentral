@@ -333,6 +333,12 @@ describe("the other screens (P2-04)", () => {
       "radio-held",
       "sync-rejected",
       "sync-rejected-end",
+      // P5-35: the text said before the wifi goes, and the last step waiting for the TXT record
+      // and opened again by a reload ("wizard-done-record" with the record, "wizard-done" in
+      // operation with the link to the box's own name).
+      "wizard-apply",
+      "wizard-done-waiting",
+      "wizard-done-resumed",
     ];
     const script = readFileSync(join(srcDir, "..", "scripts", "screenshots.mjs"), "utf8");
     const screens = join(srcDir, "..", "..", "docs", "screens");

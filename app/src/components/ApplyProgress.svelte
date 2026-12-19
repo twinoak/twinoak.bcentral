@@ -31,7 +31,10 @@
     }
   }
 
-  const running = $derived(phase === "saving" || phase === "applying" || phase === "pairing");
+  // `reconnecting` (P5-35): the apply's answer was lost while the box's wifi restarted.
+  const running = $derived(
+    phase === "saving" || phase === "applying" || phase === "reconnecting" || phase === "pairing",
+  );
 </script>
 
 <div class="apply" data-apply-phase={phase}>

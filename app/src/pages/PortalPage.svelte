@@ -1,6 +1,8 @@
 <script module lang="ts">
-  // One wizard for the session (P4-10): it survives the trip to the cards page and back, and a
-  // reload starts over (the box keeps what was saved; the secrets are shown once).
+  // One wizard for the session (P4-10): it survives the trip to the cards page and back. A reload
+  // with the setup session alive on a box that has applied a configuration opens at the last
+  // step (P5-35); otherwise it starts over (the box keeps what was saved; the secrets are shown
+  // once).
   import { browserTimezone, displayLanguageFor } from "../lib/boxConfig.ts";
   import { createWizard, type Wizard } from "../lib/wizard.svelte.ts";
   import { auth, boxPortal } from "../sync/index.ts";
@@ -802,6 +804,13 @@
       <!-- Apply, then done: the per-item result, the pairing, the switch and the certificate. -->
       <div class="step" data-wizard-apply>
         <ApplyProgress phase={applyPhase} result={wizard.applyResult()} error={errorText} />
+        {#if applyPhase === "saving" || applyPhase === "applying" || applyPhase === "reconnecting"}
+          <!-- Said before the wifi goes (P5-35): which network to join, and that this page
+               carries on by itself once the box answers again. -->
+          <p class="msg msg-warn" role="status" data-wizard-rejoin>
+            <Icon name="warning" />{t("box.wizard.apply.rejoin", { ssid: drafts.ssid })}
+          </p>
+        {/if}
         {#if applyPhase === "failed"}
           <div class="form-actions actions">
             <button type="button" class="btn" onclick={() => wizard.back()}>
@@ -853,11 +862,38 @@
         {/if}
         {#if step === "done"}
           <h3>{t("box.wizard.done.title")}</h3>
-          <p class="msg msg-ok" data-wizard-done>
-            <Icon name="check" />{wizard.modeSwitched()
-              ? t("box.wizard.done.switched", { url: wizard.boxUrl() })
-              : t("box.wizard.done.switching", { ssid: drafts.ssid, url: wizard.boxUrl() })}
-          </p>
+          {#if wizard.resumed() && !wizard.modeSwitched()}
+            <!-- Opened here on load (P5-35): the box had applied a configuration. Setting it up
+                 again is one click away. -->
+            <div class="resumed" data-wizard-resumed>
+              <p class="msg">{t("box.wizard.done.resumed")}</p>
+              <button
+                type="button"
+                class="btn"
+                onclick={() => wizard.setUpAgain()}
+                data-wizard-again
+              >
+                <Icon name="retry" />{t("box.wizard.setUpAgain")}
+              </button>
+            </div>
+          {/if}
+          {#if wizard.modeSwitched()}
+            <!-- The step after the certificate (P5-35): this page's address now redirects to the
+                 box's own name, so the one thing left is the link there. -->
+            <p class="msg msg-ok" role="status" data-wizard-done="operational">
+              <Icon name="check" /><span>
+                {t("box.wizard.done.operational")}
+                <a href={wizard.boxUrl()} data-wizard-open>{wizard.boxUrl()}</a>
+              </span>
+            </p>
+          {:else}
+            <p class="msg msg-ok" data-wizard-done="setup">
+              <Icon name="check" />{t("box.wizard.done.switching", {
+                ssid: drafts.ssid,
+                url: wizard.boxUrl(),
+              })}
+            </p>
+          {/if}
           <dl class="dl">
             <dt>{t("box.wizard.done.uplink")}</dt>
             <dd data-done-uplink={wizard.uplinkUp() ? "up" : "down"}>
@@ -1068,6 +1104,13 @@
     margin: 0;
     padding: 0;
     list-style: none;
+  }
+
+  .resumed {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s-2) var(--s-3);
   }
 
   .record {

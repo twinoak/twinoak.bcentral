@@ -131,6 +131,10 @@ export interface Auth {
   // enrols no device (P4-18): the first device comes in with enrolWithAdminPassword on the
   // box's HTTPS address.
   setupLogin(setupPassword: string): Promise<Me>;
+  // Whether this browser still holds a live setup session on the own origin (P5-35: a reload of
+  // the wizard): GET /auth/me on a box in setup mode says `authenticated` for one. False on any
+  // other answer, and when the box does not answer.
+  hasSetupSession(): Promise<boolean>;
   // The password card's one action, for hub(); true when logged in.
   loginWithPassword(password: string): Promise<boolean>;
   // POST /auth/invitations; with `forDeviceId` the code re-enrols that device under its id.
@@ -486,6 +490,15 @@ export function createAuth(deps: AuthDeps): Auth {
     return me;
   }
 
+  async function hasSetupSession(): Promise<boolean> {
+    try {
+      const me = await deps.client(deps.origin).get("/auth/me", { redirect: "manual" });
+      return isMe(me) && me.mode === "setup" && me.authenticated;
+    } catch {
+      return false;
+    }
+  }
+
   async function loginWithPassword(password: string): Promise<boolean> {
     const origin = hub;
     const outcome = await login(origin, password);
@@ -549,6 +562,7 @@ export function createAuth(deps: AuthDeps): Auth {
     enrol,
     enrolWithAdminPassword,
     setupLogin,
+    hasSetupSession,
     loginWithPassword,
     createInvitation,
     logout,

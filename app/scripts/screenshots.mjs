@@ -1278,8 +1278,7 @@ async function mockBoxHub(page, origin, state) {
         return json(route, config);
       }
       if (path === "/box/apply" && method === "POST") {
-        state.applied = true;
-        return json(route, {
+        const answer = {
           at: NOW,
           items: [
             "association",
@@ -1292,7 +1291,19 @@ async function mockBoxHub(page, origin, state) {
             "mode",
           ].map((item) => ({ item, result: "applied", reason: null })),
           needsReboot: false,
-        });
+        };
+        // With `holdApply` the agent is still at it (P5-35: the capture of the text said before
+        // the wifi goes); the capture answers it.
+        const finish = () => {
+          state.applied = true;
+          state.lastApply = answer;
+          return json(route, answer);
+        };
+        if (state.holdApply === true) {
+          state.answerHeldApply = finish;
+          return;
+        }
+        return finish();
       }
       if (path === "/admin/devices") {
         return json(route, [
@@ -1437,8 +1448,9 @@ async function captureBox(browser, base, width, height, data) {
               cert: { name: "gvf.box.bcentral.dk", daysLeft: 89, notAfter: "2027-01-26T10:00:00Z" },
             }
           : {}),
-        // The manual provider (P5-25): the record the box waits for, until the certificate.
-        ...(this.applied && !this.certIssued && this.manual
+        // The manual provider (P5-25): the record the box waits for, until the certificate —
+        // once the box has named it (P5-35: the step waits for it first).
+        ...(this.applied && !this.certIssued && this.manual && this.recordNamed
           ? {
               cert: {
                 name: "gvf.box.bcentral.dk",
@@ -1453,12 +1465,16 @@ async function captureBox(browser, base, width, height, data) {
               },
             }
           : {}),
+        // The apply the box has made (P5-35): a wizard loaded again opens at its last step.
+        ...(this.lastApply === undefined ? {} : { lastApply: this.lastApply }),
         peers: [],
       };
     },
     certIssued: false,
-    // The wizard's last step is captured with the manual provider (P5-25).
+    // The wizard's last step is captured with the manual provider (P5-25), first while the box
+    // has not named the TXT record, then with it (P5-35).
     manual: false,
+    recordNamed: false,
     // A backup stick in the port (P5-20): another box's, with its three copies.
     offer: { recipient: RECIPIENT, stick: backupStick("foreign"), copies: BACKUP_COPIES },
   };
@@ -1579,20 +1595,37 @@ async function captureBox(browser, base, width, height, data) {
   await page.goBack();
   await page.locator('[data-wizard-step="passwords"]').waitFor();
 
-  // Apply with the manual provider (P5-25): the done screen with the TXT record the box names,
-  // its two copy buttons; then the certificate issued and the first-device steps (the wizard
-  // enrols nobody, P4-18).
+  // Apply with the manual provider (P5-25): while the agent applies, the text said before the
+  // wifi goes (P5-35); then the last step in its three states — waiting for the box to name the
+  // TXT record, the record with its two copy buttons (and the same step after a reload, opened
+  // there because the box has applied a configuration), and the box in operation with the link
+  // to its own name (P5-35). The wizard enrols nobody (P4-18).
   await page.locator('input[name="cert-provider"][value="manual"]').check();
   setup.manual = true;
+  setup.holdApply = true;
   await page.locator("[data-wizard-next]").click();
-  await page.locator("[data-wizard-done]").waitFor();
+  await page.locator('[data-apply-phase="applying"]').waitFor();
+  await page.locator("[data-wizard-rejoin]").waitFor();
+  await page.evaluate(() => document.activeElement?.blur());
+  await shot("wizard-apply");
+  setup.holdApply = false;
+  await setup.answerHeldApply();
+  await page.locator('[data-wizard-done="setup"]').waitFor();
   await page.locator("[data-first-device]").waitFor();
-  await page.locator("[data-done-record] [data-record-value]").waitFor();
   await page.locator('[data-done-cert="manual"]').waitFor();
+  await page.locator('[data-done-record="waiting"]').waitFor();
+  await page.locator('[data-done-record="waiting"]').evaluate((line) => line.scrollIntoView());
+  await shot("wizard-done-waiting");
+  setup.recordNamed = true;
+  await page.locator("[data-done-record] [data-record-value]").waitFor();
   await page.locator("[data-done-record]").evaluate((record) => record.scrollIntoView());
   await shot("wizard-done-record");
+  await page.reload();
+  await page.locator("[data-wizard-resumed]").waitFor();
+  await page.locator("[data-done-record] [data-record-value]").waitFor();
+  await shot("wizard-done-resumed");
   setup.certIssued = true;
-  await page.locator('[data-done-cert="issued"]').waitFor();
+  await page.locator('[data-wizard-done="operational"]').waitFor();
   await page.locator('[data-done-mode="operational"]').waitFor();
   await shot("wizard-done");
   await context.close();

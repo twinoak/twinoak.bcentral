@@ -12,6 +12,7 @@
 // origin (the only hub there is), in operational mode the active hub when it is a box.
 
 import {
+  HubMovedError,
   HubRequestError,
   HubUnreachableError,
   type FetchLike,
@@ -87,7 +88,8 @@ export interface BoxPortal {
   // the hub answers 404 (any other state) or cannot be asked.
   presence(): Promise<Presence | null>;
   // Whether the box has left setup mode (P5-03), asked without a session: GET /box/presence is
-  // 404 in every other state. Null when the box cannot be asked.
+  // 404 in every other state, and a box in operational mode redirects the plain-HTTP address to
+  // its HTTPS name (P5-35). Null when the box cannot be asked.
   leftSetup(): Promise<boolean | null>;
   // The setup wizard has seen the box leave setup mode (P5-20): the top bar stops saying "in
   // setup" — this page's hub no longer answers as one, and no round will say so.
@@ -177,10 +179,15 @@ export function isPeer(value: unknown): value is Peer {
   );
 }
 
-// The one error path of every call: a refusal keeps its code, a hub that is away is `offline`.
+// The one error path of every call: a refusal keeps its code, a hub that is away is `offline`,
+// an origin that redirects elsewhere is `moved` (P5-35: a box that has switched to operational
+// mode, seen from the setup portal's plain-HTTP tab).
 export function translateBoxError(error: unknown): BoxActionError {
   if (error instanceof BoxActionError) {
     return error;
+  }
+  if (error instanceof HubMovedError) {
+    return new BoxActionError("moved", error.message);
   }
   if (error instanceof HubRequestError) {
     return new BoxActionError(error.code, error.message, error.status, error.details);
@@ -236,7 +243,8 @@ export function createBoxPortal(deps: BoxPortalDeps): BoxPortal {
       return null;
     }
     try {
-      const answer = await client.get("/box/status");
+      // A redirect is never followed (P5-35): the box's 308 to its HTTPS name is another origin.
+      const answer = await client.get("/box/status", { redirect: "manual" });
       if (isBoxStatus(answer)) {
         set(answer);
         return answer;
@@ -254,7 +262,7 @@ export function createBoxPortal(deps: BoxPortalDeps): BoxPortal {
       return null;
     }
     try {
-      const answer = await client.get("/box/presence");
+      const answer = await client.get("/box/presence", { redirect: "manual" });
       return isPresence(answer) ? answer : null;
     } catch (error) {
       const translated = translateBoxError(error);
@@ -267,10 +275,12 @@ export function createBoxPortal(deps: BoxPortalDeps): BoxPortal {
 
   async function leftSetup(): Promise<boolean | null> {
     try {
-      await require().get("/box/presence");
+      await require().get("/box/presence", { redirect: "manual" });
       return false;
     } catch (error) {
-      return translateBoxError(error).status === 404 ? true : null;
+      // 404: a hub that is in another mode; `moved`: the box's 308 to its HTTPS name (P5-35).
+      const translated = translateBoxError(error);
+      return translated.status === 404 || translated.code === "moved" ? true : null;
     }
   }
 
