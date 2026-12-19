@@ -1,0 +1,40 @@
+﻿# P5-34 attempt 1 - exit 0 - 35 min - model claude-opus-5-5 - session 8e17f8a7-a06b-4d90-a971-920a49c8f45f - turns 127 - cost USD 7.3803574 - models used: claude-opus-5-5
+
+P5-34 is built and committed on `task/P5-34-the-box-docker-setup-tested` as `2110d3c` (the code) and `ee1b88a` (the report). Nothing is merged or pushed, the working tree is clean, and nothing of mine is left running.
+
+**Verify:**
+- `box/check.sh`: exit 0, 889 ok, 0 FAIL.
+- `dotnet build -warnaserror`: 0 warnings.
+- `dotnet test`: 466 of 466 passed.
+
+**What `box/check.sh --docker` does now:**
+- **The box's own Docker, once per image store (classic and containerd):** the check image now carries the box's pinned Docker 29.10.1 and Compose 5.8.1. It builds the hub image from the checkout, saves it as the box does (`docker save | gzip`), and starts `dockerd` with `box/docker/daemon.json`. Then `box-data`, `box-hub-image` and `box-hub up` run unchanged, in their units' order. It checks that:
+  - an archive with one changed byte in the config, or in a layer, is refused and nothing is loaded;
+  - the good archive gives "loaded and verified", and a second run says "present" without loading;
+  - the hub's health check passes;
+  - a setup login without the presence window gets 403 `presence_required`, and with it gets 200 and a session.
+- **The udev rules:** each rules file runs through `udevadm test` with the Pi 5's `ID_PATH` values. It uses a `mac80211_hwsim` radio where the kernel has the module, and always a dummy netdev standing in for a wifi one. This machine's kernel has no `mac80211_hwsim`, so here it printed the skip line with that reason.
+- **`box-hub-image`** now checks the archive itself before loading it, then records the id Docker reports. It works on either image store; `daemon.json` still keeps the classic one.
+- **Compose:** the hub gets a 30 s `stop_grace_period`.
+- **Box workflow:** it now also runs on pushes to `task/**`.
+
+**Each 2026-12-19 fault, put back on a scratch branch, fails the new check:**
+
+| Fault put back | Where the new check fails |
+|---|---|
+| 1. udev rule that imports `ID_PATH` and compares it on one line | the rules name no device: `wlan-ap`, `wlan-up` and `wlan-builtin` are never assigned |
+| 2. no classic-store line in `daemon.json`, old `box-hub-image` | the classic run gets the containerd store; the containerd run fails with the Pi's exact "does not match the pinned" error |
+| 3. address pool back on 172.30.0.0/16 | docker0 is 172.30.0.1/24 |
+| 4. no `format: raw` | the setup login gets 401 `bad_password` |
+
+All four were removed again and the scratch branch deleted.
+
+**Found while building it:** on the containerd store, Docker 29.10.1's `docker load` of an archive with a corrupted layer prints an error but exits 0 and tags the image. `box-hub-image` now also has Docker create a container from the loaded image (which needs every layer) and refuses it if that fails.
+
+**Choices you may want to look at:**
+- The hub image is built with the host's Docker (to use its build cache), not inside the nested `dockerd`. The check therefore tests `docker save` archives, not the skopeo-made archive a release ships; that is listed as a follow-up.
+- A box updated from an earlier image loads the archive once more on its first boot, because it has no record yet.
+
+**Still open:** the task asks the report to say whether GitHub's runner offers `mac80211_hwsim`. I can't know that until the Box workflow runs on GitHub, since nothing was pushed. The report lists it under Open questions, next to the pending manual first-boot check.
+
+## stderr
