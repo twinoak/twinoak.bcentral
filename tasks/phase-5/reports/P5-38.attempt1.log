@@ -1,0 +1,43 @@
+﻿# P5-38 attempt 1 - exit 0 - 45 min - model default - session f215690b-3486-4e11-8cfe-1249d91f6c43 - turns 278 - cost USD 16.643330000000002 - models used: claude-fable-5-2
+
+P5-38 is built and committed as `166eb3a` on `task/P5-38-the-code-scanning-findings`, not merged and not pushed. The tree is clean and no e2e container is running (`meshmaster-db-1` is not part of this run).
+
+## Verify
+
+| Command | Result |
+| --- | --- |
+| hub `dotnet format --verify-no-changes`, `dotnet build -warnaserror` | clean, 0 warnings |
+| hub `dotnet test` | 497 passed |
+| app `check`, `lint`, `format:check` | clean |
+| app `test` | 949 passed (939 before; +9 for the reader, +1 for the pairing form) |
+| `box/check.sh` | exit 0 |
+| `npm run e2e` | 60 passed |
+
+The e2e run and the flake loop were started detached and waited for in the foreground, because they outlast one foreground call.
+
+## What was done
+
+- **Hub log:** the hub's console now writes one line per record, with control characters and backslashes escaped by a single function that only the formatter calls. No call site and no message text changed.
+- **Fake companion:** its logger escapes through the same function.
+- **Apply log line:** unchanged; a test pins that it holds item names and result words and no reason.
+- **Svelte reader:** `app/src/test-support/svelteSource.ts` replaces the regex copies. Eight test files use it, not seven: `journal.test.ts` and `lib/openOperations.test.ts` had a copy too. Test counts per file are the same before and after.
+- **Repository settings:** `deploy/check-repo-settings.sh` checks a sixth setting, code scanning's default setup, and prints its languages.
+- **Docs and ledgers:** `docs/security.md` has "The hub's log" and "Code scanning", open question 4.56 is ended, and both `FOLLOWUPS.md` lines are ticked.
+
+## Walkthrough step 1a
+
+It was a fault of the app, and it is fixed in `app/src/pages/BoxPage.svelte`. The pairing form was drawn while the page was still reading the box's domain. The address prefill could then land in front of what was being typed (`https://hub.bcentral.dkhttps://hub.bcentral.localhost:8443`), giving an invalid address, so no advice.
+
+- **Before the fix:** on two CPUs the loop failed at run 5, exactly as CI did.
+- **After the fix:** 50 runs, 0 failed.
+- **No timeout was changed.** `pairInPortal` in `e2e/support.ts` now asserts the field's value right after the fill, so a wrong field fails there by name.
+
+## Left for you
+
+- Dismiss alerts 7, 9 and 20 on GitHub, with the reasons in `docs/security.md`. Alerts 8 and 19 may still be listed after the next scan, since CodeQL reads the call and not the formatter; the doc names the test to cite for each.
+- Run `deploy/check-repo-settings.sh` once with a real `gh`. Here it is only tested against the fake `gh` in `box/check.sh`, and the endpoint's field names were not checked against a live answer.
+- I could not see the scan's result from here, so the 13 test alerts closing is expected, not confirmed.
+
+The report is `tasks/phase-5/reports/P5-38.md`; it has the before/after log record and the table of all 18 alerts.
+
+## stderr
