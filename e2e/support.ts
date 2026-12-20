@@ -740,6 +740,9 @@ export async function pairInPortal(
 ): Promise<void> {
   await page.goto("/#/box");
   await page.locator("#box-pair-url").fill(url);
+  // The field holds what was typed and nothing else (P5-38: the page's prefill once landed in
+  // front of it, and the step then failed 20 s later on the advice with nothing to go by).
+  await expect(page.locator("#box-pair-url")).toHaveValue(url);
   if (advice !== null) {
     await expect(page.locator(`[data-pair-advice="${advice}"]`)).toBeVisible();
   }

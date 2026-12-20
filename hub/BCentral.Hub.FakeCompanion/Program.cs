@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Net;
 using BCentral.Hub.Core.Radio.Protocol;
-using Microsoft.Extensions.Logging;
 
 namespace BCentral.Hub.FakeCompanion;
 
@@ -323,25 +322,5 @@ internal static class Program
               quit
 
             """;
-    }
-
-    // One line per event on stdout; the console app has no logging provider package.
-    private sealed class ConsoleLineLogger : ILogger
-    {
-        public IDisposable? BeginScope<TState>(TState state)
-            where TState : notnull
-        {
-            return null;
-        }
-
-        public bool IsEnabled(LogLevel logLevel)
-        {
-            return logLevel >= LogLevel.Information;
-        }
-
-        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
-        {
-            Console.Out.WriteLine($"{DateTimeOffset.UtcNow:HH:mm:ss.fff} {formatter(state, exception)}");
-        }
     }
 }

@@ -8,6 +8,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { svelteSource } from "./test-support/svelteSource.ts";
 
 const srcDir = fileURLToPath(new URL(".", import.meta.url));
 
@@ -38,11 +39,13 @@ describe("the shell", () => {
 
   it("App.svelte renders the bar, then the page; between them only the notices a reload puts right (P5-16)", () => {
     const app = readFileSync(join(srcDir, "App.svelte"), "utf8");
-    const bar = app.indexOf("<TopBar />");
-    const page = app.indexOf("<main");
+    // In the markup: the file without its script, its style and its comments.
+    const markup = svelteSource(app).markup;
+    const bar = markup.indexOf("<TopBar />");
+    const page = markup.indexOf("<main");
     expect(bar).toBeGreaterThan(-1);
     expect(page).toBeGreaterThan(bar);
-    const between = app.slice(bar + "<TopBar />".length, page).replace(/<!--[\s\S]*?-->/g, "");
+    const between = markup.slice(bar + "<TopBar />".length, page);
     expect(between.trim()).toBe("<PageNotices />");
     // And those are two, each drawn only while it has something to say: the database held by
     // another tab, the hub the page was not loaded with.

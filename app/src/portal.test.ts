@@ -10,6 +10,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { svelteSource } from "./test-support/svelteSource.ts";
 
 const srcDir = fileURLToPath(new URL(".", import.meta.url));
 
@@ -28,18 +29,6 @@ function read(file: string): string {
   return readFileSync(join(srcDir, file), "utf8");
 }
 
-function styleBlock(text: string): string {
-  return [...text.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)]
-    .map((match) => match[1] ?? "")
-    .join("\n");
-}
-
-function markup(text: string): string {
-  return text
-    .replace(/<script[^>]*>[\s\S]*?<\/script>/g, "")
-    .replace(/<style[^>]*>[\s\S]*?<\/style>/, "");
-}
-
 const NOT_LAYOUT =
   /^\s*(color|background[\w-]*|border(-[\w-]+)?-color|border|box-shadow|outline|font-size|font-weight|opacity)\s*:/m;
 
@@ -47,12 +36,13 @@ describe("the box portal's screens (P4-10)", () => {
   it("lay out and nothing else, on the components", () => {
     for (const file of FILES) {
       const text = read(file);
-      expect(styleBlock(text), file).not.toMatch(NOT_LAYOUT);
-      expect(styleBlock(text), file).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i);
-      for (const match of markup(text).matchAll(/<button\b[^>]*>/g)) {
+      const source = svelteSource(text);
+      expect(source.style, file).not.toMatch(NOT_LAYOUT);
+      expect(source.style, file).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i);
+      for (const match of source.markup.matchAll(/<button\b[^>]*>/g)) {
         expect(match[0], `${file}: ${match[0]}`).toMatch(/class="[^"]*\b(btn|chip|tab)\b/);
       }
-      for (const match of markup(text).matchAll(/<table\b[^>]*>/g)) {
+      for (const match of source.markup.matchAll(/<table\b[^>]*>/g)) {
         expect(match[0], `${file}: ${match[0]}`).toMatch(/class="table"/);
       }
       expect(text, file).not.toMatch(/new Promise|Promise\.all/);
@@ -166,6 +156,32 @@ describe("the box portal's screens (P4-10)", () => {
     expect(css.slice(css.lastIndexOf("@media print"))).toMatch(
       /\.doc-a6 \{[\s\S]*?border: 1px solid var\(--ink\)/,
     );
+  });
+
+  // P5-38: walkthrough step 1a failed now and then because the pairing form was drawn while the
+  // page was still reading the box's domain, and the prefill of the internet hub's address then
+  // landed in a field that was being typed in ("https://hub.bcentral.dkhttps://…": no address,
+  // so no advice and no pairing). The field is prefilled once and drawn after that.
+  it("the pairing card's address is prefilled once, before the field is drawn, and its advice does not wait for the configuration", () => {
+    const source = svelteSource(read("pages/BoxPage.svelte"));
+    // The one place the page writes the address: the load, before the field exists.
+    expect(source.script).toMatch(
+      /if \(!pairReady\) \{\s*pairUrl = internetHubUrl\(domain\);\s*\}\s*(\/\/[^\n]*\s*)*pairReady = true;/,
+    );
+    expect(source.script.match(/^\s*pairUrl = /gm)).toHaveLength(1);
+    // A load that failed draws the field too, empty, and a later load leaves it alone.
+    expect(source.script).toMatch(/\} finally \{\s*pairReady = true;\s*\}/);
+    expect(source.script.match(/pairReady = (true|false)/g)).toEqual([
+      "pairReady = true",
+      "pairReady = true",
+    ]);
+    // The form, and with it both fields, is inside the block.
+    expect(source.markup).toMatch(/\{#if pairReady\}\s*<form\s+class="pair"/);
+    const form = source.markup.slice(source.markup.indexOf("{#if pairReady}"));
+    expect(form.indexOf('id="box-pair-url"')).toBeGreaterThan(-1);
+    expect(source.markup.match(/id="box-pair-url"/g)).toHaveLength(1);
+    // The advice asks the box as soon as an admin has typed an address: not after `loaded`.
+    expect(source.script).toContain('if (!admin || url === "" || checkPairingUrl(url) !== null) {');
   });
 
   it("Settings → Box is the wizard's sections as cards with Apply each, the devices, the peers, reboot and the reset with the typed words and the button", () => {

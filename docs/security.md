@@ -176,6 +176,49 @@ by default and synced between the hubs. `bcentral signatures off` on a hub turns
 operator who must take in an old, unsigned journal, `bcentral signatures on` turns it back on;
 each is an audit row (`signatures_changed`).
 
+## The hub's log
+
+The hub logs to its console (on the box and on the internet hub: Docker's `json-file`, 3 × 10 MB),
+and no log line holds a secret — no password, code, nonce, cookie, signature or key
+(`Adversarial.LogTests`). What a line does hold is text the hub did not write: a request's path, the
+text of a radio message it drops or holds, a peer's name and reasons, the agent's reasons, an
+exception's message. Anybody in radio range can send the box a message, and a journal text may
+hold line feeds, so that text must not be able to shape the log.
+
+**One record, one line** (P5-38). The console is written by the hub's own formatter
+(`hub/BCentral.Hub/Http/OneLineConsoleFormatter.cs`; no configuration key brings the default one
+back): time in UTC, level, category and message on one line —
+
+```
+2026-12-20T08:58:39.893Z info BCentral.Hub.Peers.PeerSyncService: association 01JEJ… left for 01JEJ…: this box holds no journal …
+```
+
+— and in the message, in scope values, in the category and in an exception's type and message
+every control character (U+0000–U+001F, U+007F–U+009F, U+2028, U+2029) is written as a visible
+escape (`\n`, `\r`, `\t`, otherwise `\uXXXX`) and a backslash as `\\`, so an escape the hub wrote
+can be told from the same characters typed by a sender. An exception's type and message follow
+the record's message on the same line (` | Type: message`, an inner one after ` ---> `); its stack
+frames are continuation lines that begin with four spaces. So a line that begins with a time is
+the start of a record the hub wrote, every other line continues the one above, and nothing from
+outside can begin either kind: a line feed in a radio message is the two characters `\n` in the
+middle of the record that reports it. The terminal escapes (U+001B) go the same way, so a log
+read with `docker logs` on a terminal cannot be made to repaint it.
+
+The escaping is one function (`hub/BCentral.Hub.Core/Log/LogText.cs`) called in one place, the
+formatter, for every record of every category, the hub's and ASP.NET's alike. No call site cleans
+its own arguments, and a test holds that none starts to
+(`ConsoleLogTests.The_formatter_is_the_only_place_in_the_hub_that_calls_LogText`): a rule kept
+call by call is a rule the next log line forgets. The tests read the console's output as lines —
+a record with CR, LF, an ANSI escape, U+2028 and a backslash in an argument; a request whose path
+holds `%0A` and text shaped like a record, answered `503 store_unavailable`; a radio message from an
+unknown sender with a line feed in its text; an exception whose message holds one
+(`hub/BCentral.Hub.Tests/Http/ConsoleLogTests.cs`, `LogTextTests.cs`). The fake companion, a
+development tool, writes its own console lines through the same function.
+
+What this does not do: the journal, the audit rows and the API carry text as it was written (a
+journal text keeps its line feeds; they are data there, shown by the app as text); and the
+agent's log on the box (journald) is the agent's own and is not written by this formatter.
+
 ## On the box
 
 `/data/box.env` holds the secrets (wifi passphrases, the certificate's DNS token), mode 600,
@@ -346,8 +389,8 @@ staged changes, `.githooks/pre-push` over every commit leaving the machine — r
 pinned by version and digest and checked against the release's checksums, over the whole history,
 and tests the hooks on every push by committing and pushing a token-shaped value against them
 (`.github/scripts/test-hooks.sh`); GitHub's secret scanning with push protection is on for the
-repository, with Dependabot alerts, the dependency graph they need (P5-22) and private
-vulnerability reporting, which
+repository, with Dependabot alerts, the dependency graph they need (P5-22), private
+vulnerability reporting and code scanning's default setup (P5-38, below), which
 `deploy/check-repo-settings.sh` reads back with `gh api`. A fourth check is a test, not a scanner:
 `FixtureSecretsTests` reads every value assigned to a `token`, `apiKey`, `secret`, `*_TOKEN` or
 `*_KEY` in the fixture and example folders and fails on one that does not say `not-real`, and
@@ -357,6 +400,28 @@ computes its hashes from its fixture passwords when it starts, and `.gitleaks.to
 `bcentral-password-hash` rule refuses the next one at the commit. The supply chain of the build is
 pinned the same way: every GitHub action by commit, every base image by digest, with Dependabot
 proposing the moves.
+
+### Code scanning
+
+GitHub's code scanning runs CodeQL in its default setup over the repository (a repository
+setting, not a workflow of ours; `deploy/check-repo-settings.sh` says whether it is configured and
+prints the languages it covers — the hub's C#, the app's TypeScript and the agent's Python are
+where the alerts below were). An alert is either fixed, so that
+it closes by itself, or dismissed on GitHub by the maintainer — and a dismissed alert is a
+decision, so each one is written down here with its reason. Read on 2026-12-20 at `c1cf5b3`,
+18 alerts were open (P5-38):
+
+| Alert | Rule | Where | What was done |
+| --- | --- | --- | --- |
+| 19 | Log entries created from user input | `hub/BCentral.Hub/Http/Middleware.cs`, the `503 store_unavailable` line | **Fixed, for every log line**: "The hub's log" above. The call still passes the request's path as it is, on purpose; if CodeQL goes on listing it (it reads the call, not the formatter), it is dismissed as *won't fix* with `ConsoleLogTests.A_path_with_a_line_feed_and_a_record_s_shape_answered_503_adds_exactly_one_record` as the reason |
+| 8 | Log entries created from user input | `hub/BCentral.Hub.FakeCompanion/ControlPort.cs`, the control line | **Fixed** the same way: the tool's console logger escapes through `LogText`. If still listed: *won't fix*, with `ConsoleLogTests.The_fake_companion_s_control_line_is_logged_as_one_line_with_its_control_characters_escaped`; the tool is for development and the e2e harness and is in no image a box or a server runs |
+| 20 | Clear text storage of sensitive information | `hub/BCentral.Hub/Box/BoxRoutes.cs`, "box configuration applied" | **Dismissed, false positive.** The line logs each apply item's name and its result word (`applied`, `unchanged`, `failed`); the variable CodeQL follows is named `passwords` and holds the result word of the item of that name. `BoxTests.The_apply_s_log_line_holds_item_names_and_result_words_and_no_reason` pins what the line holds: no reason text and no password or token of the configuration |
+| 9 | Cookie 'Secure' attribute is not set to true | `hub/BCentral.Hub/Auth/Session.cs`, `CreateSetup` | **Dismissed, by design.** The setup session's cookie on `http://192.168.4.1`: a box in setup mode has no certificate yet, and a `Secure` cookie would never come back over plain HTTP. It is `HttpOnly` and `SameSite=Strict`, lives in memory for the setup session's lifetime, needs the press on the box's button, and dies with the switch to operation; the device session's cookie is `__Host-`, `Secure` ("Device keys, sessions and cookies") |
+| 7 | Clear-text storage of sensitive information | `box/agent/test_box_agent.py`, the golden writer | **Dismissed, used in tests.** Under `UPDATE_GOLDENS=1` the agent's tests write their golden files: what the agent rendered from the tests' fixture configuration, written into the tree by a developer. The values in it are fixtures, never a real credential ("The repository" above) |
+| 1–6, 11, 12, 14–18 | Incomplete multi-character sanitization; Bad HTML filtering regexp | `app/src/{policy,board,screens,shell,portal,print}.test.ts` | **Fixed by removing the pattern.** These were not sanitizers: tests that read the repository's own `.svelte` files and cut `<script>`, `<style>` and comments out with a regular expression before asserting on the markup; nothing they produce is rendered. One reader replaces the copies (`app/src/test-support/svelteSource.ts`): it finds the blocks by scanning for the tags' positions and throws on a block or a comment that is not closed |
+
+New alerts are read the same way: against the code, then fixed or written into this table before
+they are dismissed.
 
 ## What this does not do
 

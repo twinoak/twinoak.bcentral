@@ -10,6 +10,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { svelteSource } from "./test-support/svelteSource.ts";
 
 const srcDir = fileURLToPath(new URL(".", import.meta.url));
 
@@ -43,11 +44,6 @@ function read(file: string): string {
   return readFileSync(join(srcDir, file), "utf8");
 }
 
-function styleBlock(text: string): string {
-  const match = /<style[^>]*>([\s\S]*?)<\/style>/.exec(text);
-  return match?.[1] ?? "";
-}
-
 // What a component's <style> may not say (docs/design.md §Components: "a component <style>
 // block may only lay out"). Padding, gaps and widths in tokens are layout.
 const NOT_LAYOUT =
@@ -56,7 +52,7 @@ const NOT_LAYOUT =
 describe("the journal screen", () => {
   it("its components carry no colour or size of their own", () => {
     for (const file of JOURNAL_FILES) {
-      const style = styleBlock(read(file));
+      const style = svelteSource(read(file)).style;
       expect(style, file).not.toMatch(NOT_LAYOUT);
       expect(style, file).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i);
     }

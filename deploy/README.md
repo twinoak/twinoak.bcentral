@@ -430,12 +430,16 @@ clicks it.
 
 ## The repository's own settings — `check-repo-settings.sh`
 
-The third layer of `SECURITY.md` is five GitHub settings, read back from the outside:
+The third layer of `SECURITY.md` is six GitHub settings, read back from the outside:
 `deploy/check-repo-settings.sh` (P4-20) asks the API with `gh api` under the admin's own login
-whether secret scanning, push protection, Dependabot alerts, private vulnerability reporting and
-the dependency graph (P5-22; without it Dependabot alerts are on and never raised) are on for
+whether secret scanning, push protection, Dependabot alerts, private vulnerability reporting,
+the dependency graph (P5-22; without it Dependabot alerts are on and never raised) and code
+scanning's default setup (P5-38) are on for
 `twinoak/twinoak.bcentral`, one line each, exit 1 when any is off. The API has no field for the
 dependency graph; the script asks for the graph's SBOM export
-(`GET /repos/{owner}/{repo}/dependency-graph/sbom`), which answers only when the graph is on. Run it after changing a
+(`GET /repos/{owner}/{repo}/dependency-graph/sbom`), which answers only when the graph is on. For
+code scanning it reads `GET /repos/{owner}/{repo}/code-scanning/default-setup`: `state` must be
+`configured`, and the languages CodeQL covers are printed under the line (the alerts that are
+dismissed, and why, are in `docs/security.md`, "Code scanning"). Run it after changing a
 repository setting and once per review; the output goes into the task's report. The hooks and
 their CI test are in `README.md` ("Working on this repository").

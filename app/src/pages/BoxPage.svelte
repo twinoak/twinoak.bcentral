@@ -93,6 +93,13 @@
   let busy = $state(false);
   // Pairing, reboot and factory reset.
   let pairUrl = $state("");
+  // The address field is filled in once with the internet hub's address under the box's domain,
+  // and drawn only after that (P5-38): the page never writes into a field somebody may already
+  // be typing in. Before, the form was there while the domain was still being read, and an
+  // address typed in that moment got the prefill in front of it
+  // ("https://hub.bcentral.dkhttps://…", an address no pairing accepts). True once the load has
+  // read the domain or failed; a later load leaves the field alone.
+  let pairReady = $state(false);
   let pairCode = $state("");
   let pairError: string | null = $state(null);
   // What a pairing with the typed hub would do to this box's association id (P5-15): asked of
@@ -172,9 +179,12 @@
     }
   }
 
+  // The pairing card is drawn whether or not the configuration above it has been read, so its
+  // advice does not wait for that either (P5-38): a load that failed or is still under way
+  // (GET /box/config, the identity, /version) must not leave a typed address without its answer.
   $effect(() => {
     const url = pairUrl;
-    if (!loaded || !admin || url === "" || checkPairingUrl(url) !== null) {
+    if (!admin || url === "" || checkPairingUrl(url) !== null) {
       pairPreview = null;
       pairPreviewError = null;
       return;
@@ -209,13 +219,17 @@
       if (typeof identity.domain === "string" && identity.domain !== "") {
         domain = identity.domain;
       }
-      if (pairUrl === "") {
+      if (!pairReady) {
         pairUrl = internetHubUrl(domain);
       }
+      // From here the address field is drawn and is the admin's alone (below).
+      pairReady = true;
       version = await boxPortal.version();
       loaded = true;
     } catch (failure) {
       loadError = boxErrorText(failure);
+    } finally {
+      pairReady = true;
     }
     await loadPeers();
     void boxPortal.refreshStatus();
@@ -1123,81 +1137,85 @@
       {:else if peers !== null}
         <p class="msg">{t("box.peers.empty")}</p>
       {/if}
-      <form
-        class="pair"
-        onsubmit={(event) => {
-          event.preventDefault();
-          void pair();
-        }}
-      >
-        <div class="fields">
-          <div class="field">
-            <label for="box-pair-url">{t("box.wizard.pairing.url")}</label>
-            <input
-              id="box-pair-url"
-              type="url"
-              bind:value={pairUrl}
-              aria-invalid={pairFaults.url !== null}
-            />
-            {#if pairFaults.url !== null}
-              <span class="field-error">
-                <Icon name="warning" />{t(`box.invalid.${pairFaults.url}`)}
-              </span>
-            {/if}
+      <!-- Drawn once the address has had its prefill (P5-38): never written under the typist. -->
+      {#if pairReady}
+        <form
+          class="pair"
+          data-box-pair
+          onsubmit={(event) => {
+            event.preventDefault();
+            void pair();
+          }}
+        >
+          <div class="fields">
+            <div class="field">
+              <label for="box-pair-url">{t("box.wizard.pairing.url")}</label>
+              <input
+                id="box-pair-url"
+                type="url"
+                bind:value={pairUrl}
+                aria-invalid={pairFaults.url !== null}
+              />
+              {#if pairFaults.url !== null}
+                <span class="field-error">
+                  <Icon name="warning" />{t(`box.invalid.${pairFaults.url}`)}
+                </span>
+              {/if}
+            </div>
+            <div class="field field-mono">
+              <label for="box-pair-code">{t("box.wizard.pairing.code")}</label>
+              <input
+                id="box-pair-code"
+                type="text"
+                maxlength="16"
+                autocapitalize="characters"
+                spellcheck="false"
+                bind:value={pairCode}
+                aria-invalid={pairFaults.code !== null}
+              />
+              <span class="field-help">{t("box.wizard.pairing.codeHelp")}</span>
+              {#if pairFaults.code !== null}
+                <span class="field-error">
+                  <Icon name="warning" />{t(`box.invalid.${pairFaults.code}`)}
+                </span>
+              {/if}
+            </div>
           </div>
-          <div class="field field-mono">
-            <label for="box-pair-code">{t("box.wizard.pairing.code")}</label>
-            <input
-              id="box-pair-code"
-              type="text"
-              maxlength="16"
-              autocapitalize="characters"
-              spellcheck="false"
-              bind:value={pairCode}
-              aria-invalid={pairFaults.code !== null}
-            />
-            <span class="field-help">{t("box.wizard.pairing.codeHelp")}</span>
-            {#if pairFaults.code !== null}
-              <span class="field-error">
-                <Icon name="warning" />{t(`box.invalid.${pairFaults.code}`)}
-              </span>
-            {/if}
+          <!-- The association id travels with the pairing (P5-15): said before Pair. -->
+          {#if peers !== null && peers.length === 0}
+            <p class="msg" data-pair-advice="first">{t("box.peers.pairFirst")}</p>
+          {/if}
+          {#if pairPreview !== null && advice === "willJoin"}
+            <p class="msg msg-warn" role="status" data-pair-advice="willJoin">
+              <Icon name="warning" />{t("box.peers.association.willJoin", {
+                name: pairPreview.name,
+                ours: pairPreview.ours,
+                theirs: pairPreview.theirs,
+              })}
+            </p>
+          {:else if pairPreview !== null && advice === "cannot"}
+            <p class="msg msg-danger" role="alert" data-pair-advice="cannot">
+              <Icon name="warning" />{t("box.peers.association.cannot", {
+                name: pairPreview.name,
+                ours: pairPreview.ours,
+                theirs: pairPreview.theirs,
+              })}
+            </p>
+          {:else if pairPreviewError !== null}
+            <p class="msg" data-pair-advice="unknown">
+              {t("box.peers.association.unknown", { error: pairPreviewError })}
+            </p>
+          {/if}
+          {#if pairError !== null}
+            <p class="msg msg-danger" role="alert"><Icon name="warning" />{pairError}</p>
+          {/if}
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary" disabled={!canPair}>
+              {t("box.peers.pair")}
+            </button>
           </div>
-        </div>
-        <!-- The association id travels with the pairing (P5-15): said before Pair. -->
-        {#if peers !== null && peers.length === 0}
-          <p class="msg" data-pair-advice="first">{t("box.peers.pairFirst")}</p>
-        {/if}
-        {#if pairPreview !== null && advice === "willJoin"}
-          <p class="msg msg-warn" role="status" data-pair-advice="willJoin">
-            <Icon name="warning" />{t("box.peers.association.willJoin", {
-              name: pairPreview.name,
-              ours: pairPreview.ours,
-              theirs: pairPreview.theirs,
-            })}
-          </p>
-        {:else if pairPreview !== null && advice === "cannot"}
-          <p class="msg msg-danger" role="alert" data-pair-advice="cannot">
-            <Icon name="warning" />{t("box.peers.association.cannot", {
-              name: pairPreview.name,
-              ours: pairPreview.ours,
-              theirs: pairPreview.theirs,
-            })}
-          </p>
-        {:else if pairPreviewError !== null}
-          <p class="msg" data-pair-advice="unknown">
-            {t("box.peers.association.unknown", { error: pairPreviewError })}
-          </p>
-        {/if}
-        {#if pairError !== null}
-          <p class="msg msg-danger" role="alert"><Icon name="warning" />{pairError}</p>
-        {/if}
-        <div class="form-actions">
-          <button type="submit" class="btn btn-primary" disabled={!canPair}>
-            {t("box.peers.pair")}
-          </button>
-        </div>
-      </form>
+        </form>
+      {/if}
     </section>
 
     <!-- The box's own updates (P5-11) -->
