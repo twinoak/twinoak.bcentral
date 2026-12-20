@@ -1945,15 +1945,26 @@ cosign_agrees() {
 	done
 }
 check "release: deploy/README.md and box/build.md verify with the workflow's cosign, by digest" cosign_agrees
-# check-repo-settings.sh against a fake gh: the five calls it makes, answered on or off.
+# check-repo-settings.sh against a fake gh: the six calls it makes, answered on or off.
 mkdir -p "$TMP/bin"
 cat > "$TMP/bin/gh" << 'FAKE_GH'
 #!/bin/bash
 # A fake gh for box/check.sh: answers the calls deploy/check-repo-settings.sh makes; FAKE_GH_OFF
-# names the one setting that is off (scanning, push, alerts, reporting, graph).
+# names the one setting that is off (scanning, push, alerts, reporting, graph, codeql; or
+# codeql-refused for a repository where code scanning cannot be asked about, codeql-odd for a
+# state the script does not know, codeql-bare for a setup with no language).
 args="$*"
 off=${FAKE_GH_OFF:-}
 case "$args" in
+*/code-scanning/default-setup*)
+	case "$off" in
+	codeql) echo "not-configured " ;;
+	codeql-refused) echo "gh: Advanced Security must be enabled for this repository to use code scanning. (HTTP 403)" >&2; exit 1 ;;
+	codeql-odd) echo "pending csharp" ;;
+	codeql-bare) echo "configured " ;;
+	*) echo "configured csharp, javascript-typescript, python" ;;
+	esac
+	;;
 "auth status") exit 0 ;;
 *secret_scanning_push_protection.status*) if [ "$off" = push ]; then echo disabled; else echo enabled; fi ;;
 *secret_scanning.status*) if [ "$off" = scanning ]; then echo disabled; else echo enabled; fi ;;
@@ -1964,10 +1975,17 @@ case "$args" in
 esac
 FAKE_GH
 chmod 755 "$TMP/bin/gh"
-check "check-repo-settings.sh: all five on is exit 0" env PATH="$TMP/bin:$PATH" deploy/check-repo-settings.sh twinoak/twinoak.bcentral
-check "check-repo-settings.sh: the dependency graph is one of the five" bash -c "env PATH='$TMP/bin:$PATH' deploy/check-repo-settings.sh twinoak/twinoak.bcentral | grep -qx '  on   dependency graph'"
+check "check-repo-settings.sh: all six on is exit 0" env PATH="$TMP/bin:$PATH" deploy/check-repo-settings.sh twinoak/twinoak.bcentral
+check "check-repo-settings.sh: six settings, and the last line says six" bash -c "out=\$(env PATH='$TMP/bin:$PATH' deploy/check-repo-settings.sh twinoak/twinoak.bcentral) && [ \"\$(printf '%s\n' \"\$out\" | grep -c '^  on   ')\" = 6 ] && [ \"\$(printf '%s\n' \"\$out\" | tail -n 1)\" = 'check-repo-settings: all six on' ]"
+check "check-repo-settings.sh: the dependency graph is one of the six" bash -c "env PATH='$TMP/bin:$PATH' deploy/check-repo-settings.sh twinoak/twinoak.bcentral | grep -qx '  on   dependency graph'"
 check "check-repo-settings.sh: a graph that is off says so, with GitHub's answer" bash -c "env PATH='$TMP/bin:$PATH' FAKE_GH_OFF=graph deploy/check-repo-settings.sh twinoak/twinoak.bcentral | grep -qxF '  OFF  dependency graph (off: gh: Not Found (HTTP 404))'"
-for off in scanning push alerts reporting graph; do
+check "check-repo-settings.sh: code scanning's default setup is the sixth" bash -c "env PATH='$TMP/bin:$PATH' deploy/check-repo-settings.sh twinoak/twinoak.bcentral | grep -qxF '  on   code scanning (default setup)'"
+check "check-repo-settings.sh: the languages code scanning covers are printed" bash -c "env PATH='$TMP/bin:$PATH' deploy/check-repo-settings.sh twinoak/twinoak.bcentral | grep -qxF '       languages: csharp, javascript-typescript, python'"
+check "check-repo-settings.sh: a default setup that is not configured says so" bash -c "env PATH='$TMP/bin:$PATH' FAKE_GH_OFF=codeql deploy/check-repo-settings.sh twinoak/twinoak.bcentral | grep -qxF '  OFF  code scanning (default setup) (off)'"
+check "check-repo-settings.sh: code scanning refused says so, with GitHub's answer" bash -c "env PATH='$TMP/bin:$PATH' FAKE_GH_OFF=codeql-refused deploy/check-repo-settings.sh twinoak/twinoak.bcentral | grep -qxF '  OFF  code scanning (default setup) (off: gh: Advanced Security must be enabled for this repository to use code scanning. (HTTP 403))'"
+check "check-repo-settings.sh: a state it does not know is not on" bash -c "env PATH='$TMP/bin:$PATH' FAKE_GH_OFF=codeql-odd deploy/check-repo-settings.sh twinoak/twinoak.bcentral | grep -qxF '  OFF  code scanning (default setup) (unknown: pending)'"
+check "check-repo-settings.sh: a setup with no language says none" bash -c "env PATH='$TMP/bin:$PATH' FAKE_GH_OFF=codeql-bare deploy/check-repo-settings.sh twinoak/twinoak.bcentral | grep -qxF '       languages: none'"
+for off in scanning push alerts reporting graph codeql codeql-refused codeql-odd; do
 	check "check-repo-settings.sh: $off off is exit 1" bash -c "! env PATH='$TMP/bin:$PATH' FAKE_GH_OFF=$off deploy/check-repo-settings.sh twinoak/twinoak.bcentral > /dev/null"
 done
 check "check-repo-settings.sh: a name that is not owner/repo is refused" bash -c "! env PATH='$TMP/bin:$PATH' deploy/check-repo-settings.sh 'not a repo' > /dev/null 2>&1"

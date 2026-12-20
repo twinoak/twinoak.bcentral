@@ -14,6 +14,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { svelteSource } from "./test-support/svelteSource.ts";
 
 const srcDir = fileURLToPath(new URL(".", import.meta.url));
 
@@ -54,13 +55,11 @@ function read(file: string): string {
   return readFileSync(join(srcDir, file), "utf8");
 }
 
-function styleBlock(text: string): string {
-  const match = /<style[^>]*>([\s\S]*?)<\/style>/.exec(text);
-  return match?.[1] ?? "";
-}
-
-function markup(text: string): string {
-  return text.replace(/<style[^>]*>[\s\S]*?<\/style>/, "");
+// A component's script and markup, without its <style> block and its comments: what these
+// tests looked through before the one reader (P5-38), so no rule covers less than it did.
+function scriptAndMarkup(text: string): string {
+  const source = svelteSource(text);
+  return `${source.script}\n${source.markup}`;
 }
 
 // What a component's <style> may not say (docs/design.md §Components: "a component <style>
@@ -71,7 +70,7 @@ const NOT_LAYOUT =
 describe("the other screens (P2-04)", () => {
   it("their components carry no colour or size of their own", () => {
     for (const file of FILES) {
-      const style = styleBlock(read(file));
+      const style = svelteSource(read(file)).style;
       expect(style, file).not.toMatch(NOT_LAYOUT);
       expect(style, file).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i);
     }
@@ -83,14 +82,15 @@ describe("the other screens (P2-04)", () => {
       expect(text, file).not.toMatch(
         /--navy|--light\b|--muted|--line\b|--error\b|--surface-in|--surface-given-up|--dot-/,
       );
-      expect(markup(text), file).not.toMatch(/class="(secondary|small|link|pill|button)[" ]/);
-      expect(markup(text), file).not.toMatch(/class="[^"]*\b(secondary|small)\b/);
+      const code = scriptAndMarkup(text);
+      expect(code, file).not.toMatch(/class="(secondary|small|link|pill|button)[" ]/);
+      expect(code, file).not.toMatch(/class="[^"]*\b(secondary|small)\b/);
     }
   });
 
   it("every control is on the components: no bare button, no field outside .field", () => {
     for (const file of FILES) {
-      const text = markup(read(file));
+      const text = scriptAndMarkup(read(file));
       for (const match of text.matchAll(/<button\b[^>]*>/g)) {
         expect(match[0], `${file}: ${match[0]}`).toMatch(/class="[^"]*\b(btn|chip|tab)\b/);
       }
@@ -261,8 +261,8 @@ describe("the other screens (P2-04)", () => {
     );
     const line =
       /\{#if heldMessages > 0\}\s*<p class="msg msg-warn" role="alert" data-radio-held>\s*<Icon name="warning" \/>\{t\("radio\.heldMessages", \{ n: heldMessages \}\)\}\s*<\/p>\s*\{\/if\}/;
-    expect(markup(page)).toMatch(line);
-    expect(markup(page).match(/radio\.heldMessages/g)).toHaveLength(1);
+    expect(svelteSource(page).markup).toMatch(line);
+    expect(scriptAndMarkup(page).match(/radio\.heldMessages/g)).toHaveLength(1);
     // The count is {n} with both forms, in both languages (the catalog test checks the rest).
     for (const lang of ["en", "da"]) {
       const catalog = JSON.parse(read(`i18n/${lang}.json`)) as Record<string, string>;

@@ -55,7 +55,7 @@ public sealed class BoxTests
     }
 
     // The agent's half of POST /box/apply: takes the flag, writes the result naming the request.
-    private static Task FakeAgent(HubFixture box, string result = "applied", bool needsReboot = false)
+    private static Task FakeAgent(HubFixture box, string result = "applied", bool needsReboot = false, string reason = "the test said so")
     {
         var files = box.Services.GetRequiredService<BoxFiles>();
         return Task.Run(async () =>
@@ -69,7 +69,7 @@ public sealed class BoxTests
                     var items = new JsonArray();
                     foreach (var item in new[] { "association", "wifi", "uplink", "passwords", "certificate", "timezone", "ssh", "mode" })
                     {
-                        items.Add(new JsonObject { ["item"] = item, ["result"] = item == "passwords" ? "unchanged" : result, ["reason"] = result == "failed" ? "the test said so" : null });
+                        items.Add(new JsonObject { ["item"] = item, ["result"] = item == "passwords" ? "unchanged" : result, ["reason"] = result == "failed" ? reason : null });
                     }
                     files.WriteJson(files.ApplyResult, new JsonObject
                     {
@@ -308,6 +308,35 @@ public sealed class BoxTests
         var failed = await HubClient.Json(await wizard.Post("/box/apply"));
         await failing;
         Assert.Equal("the test said so", Fields.String((JsonObject)failed["items"]![0]!, "reason"));
+    }
+
+    // What the apply's log line holds (P5-38; CodeQL alert 20 reads the variable `passwords` as a
+    // password): each item's name and its result word, and nothing else of the result. The
+    // agent's reasons are free text; a marker in every one of them reaches the answer and not the
+    // log, and neither does any password or token of the configuration applied.
+    [Fact]
+    public async Task The_apply_s_log_line_holds_item_names_and_result_words_and_no_reason()
+    {
+        using var box = new HubFixture(HubOptions.RoleBox, HubOptions.ModeSetup, name: "gvf");
+        var wizard = await SetupSession(box);
+        Assert.Equal(HttpStatusCode.OK, (await wizard.Send(HttpMethod.Put, "/box/config", WizardConfig())).StatusCode);
+        const string marker = "P5-38-MARKER-REASON";
+
+        var agent = FakeAgent(box, "failed", reason: marker + " the agent's own words");
+        var answer = await HubClient.Json(await wizard.Post("/box/apply"));
+        await agent;
+        // The marker was in the result the hub read: the answer carries it.
+        Assert.Equal(marker + " the agent's own words", Fields.String((JsonObject)answer["items"]![0]!, "reason"));
+
+        const string expected = "box configuration applied: association failed, wifi failed, uplink failed, passwords applied, certificate failed, timezone failed, ssh failed, mode failed";
+        Assert.Single(box.Logs.Lines, line => line.Contains("box configuration applied: ", StringComparison.Ordinal));
+        var console = Assert.Single(box.ConsoleLog.Lines, line => line.Contains("box configuration applied: ", StringComparison.Ordinal));
+        Assert.EndsWith(": " + expected, console, StringComparison.Ordinal);
+        foreach (var kept in new[] { marker, "stab-kaffe-lygte-9-nord", "admin-regn-kort-4-vest", "test-desec-token-not-real-0001", "korrekt-hest-batteri-7", "sommerhus2026" })
+        {
+            Assert.DoesNotContain(box.Logs.Lines, line => line.Contains(kept, StringComparison.Ordinal));
+            Assert.DoesNotContain(box.ConsoleLog.Lines, line => line.Contains(kept, StringComparison.Ordinal));
+        }
     }
 
     [Fact]

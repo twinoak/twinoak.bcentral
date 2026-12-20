@@ -2,14 +2,19 @@
 # deploy/check-repo-settings.sh [owner/repo] (P4-20): the third layer of SECURITY.md is a GitHub
 # setting, not a file in the tree, so it is checked from the outside with `gh api` under the
 # reviewer's own login (the repository's admin): secret scanning, push protection, Dependabot
-# alerts, private vulnerability reporting and the dependency graph must all be on for
-# twinoak/twinoak.bcentral. One line per setting, exit 1 when any is off, 2 when gh is missing or
-# not logged in. The output goes into the task's report.
+# alerts, private vulnerability reporting, the dependency graph and code scanning's default setup
+# must all be on for twinoak/twinoak.bcentral. One line per setting, exit 1 when any is off, 2 when
+# gh is missing or not logged in. The output goes into the task's report.
 #
 # The dependency graph (P5-22): Dependabot alerts can be switched on while the graph is off, and
 # then nothing is ever alerted (2026-12-09). The REST API has no field for the setting; the graph's
 # own export, GET /repos/{owner}/{repo}/dependency-graph/sbom (read access to the contents),
 # answers only when the graph is on, so any refusal is reported as off with GitHub's message.
+#
+# Code scanning (P5-38): GET /repos/{owner}/{repo}/code-scanning/default-setup says whether
+# CodeQL's default setup is configured and for which languages; the languages are printed under
+# the setting's line, so a language that fell out of the setup is seen where the report is read.
+# The alerts themselves are not this script's: the ones dismissed and why are in docs/security.md.
 set -euo pipefail
 
 repo=${1:-twinoak/twinoak.bcentral}
@@ -68,8 +73,27 @@ else
 	report "dependency graph" "off: $(printf '%s\n' "$sbom" | head -n 1)"
 fi
 
+# Code scanning's default setup (P5-38): `state` is `configured` or `not-configured`, and
+# `languages` is what CodeQL reads. A repository where code scanning cannot be asked about
+# (no access, or the feature off) is a refusal, reported as off with GitHub's message.
+if setup=$(gh api "repos/$repo/code-scanning/default-setup" --jq '.state + " " + ((.languages // []) | join(", "))' 2>&1); then
+	state=${setup%% *}
+	languages=${setup#"$state"}
+	languages=${languages# }
+	case "$state" in
+	configured)
+		report "code scanning (default setup)" on
+		printf '       languages: %s\n' "${languages:-none}"
+		;;
+	not-configured) report "code scanning (default setup)" off ;;
+	*) report "code scanning (default setup)" "unknown: $state" ;;
+	esac
+else
+	report "code scanning (default setup)" "off: $(printf '%s\n' "$setup" | head -n 1)"
+fi
+
 if [ "$failed" -ne 0 ]; then
 	echo "check-repo-settings: a setting is off"
 	exit 1
 fi
-echo "check-repo-settings: all five on"
+echo "check-repo-settings: all six on"

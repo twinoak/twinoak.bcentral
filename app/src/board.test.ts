@@ -8,21 +8,13 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { svelteSource } from "./test-support/svelteSource.ts";
 
 const srcDir = fileURLToPath(new URL(".", import.meta.url));
 const appDir = join(srcDir, "..");
 
 function read(file: string): string {
   return readFileSync(join(srcDir, file), "utf8");
-}
-
-function styleBlock(text: string): string {
-  const match = /<style[^>]*>([\s\S]*?)<\/style>/.exec(text);
-  return match?.[1] ?? "";
-}
-
-function markup(text: string): string {
-  return text.replace(/<style[^>]*>[\s\S]*?<\/style>/, "").replace(/<!--[\s\S]*?-->/g, "");
 }
 
 const NOT_LAYOUT =
@@ -46,9 +38,12 @@ describe("the board (P4-13)", () => {
   });
 
   it("has no interaction beyond full screen: one button, no link, no row that opens, no hover", () => {
-    const text = markup(page);
+    const source = svelteSource(page);
+    // The markup and the script, as before the one reader: neither builds a control.
+    const text = `${source.script}\n${source.markup}`;
     const buttons = [...text.matchAll(/<button\b[^>]*>/g)].map((match) => match[0]);
     expect(buttons).toHaveLength(1);
+    expect(source.markup).toContain(buttons[0]);
     expect(buttons[0]).toContain("board-fullscreen");
     expect(buttons[0]).toMatch(/class="[^"]*\bbtn\b/);
     expect(text).not.toMatch(/<a\b/);
@@ -56,8 +51,8 @@ describe("the board (P4-13)", () => {
     expect(text).not.toContain('role="button"');
     expect(text).not.toContain("onclick={() =>");
     expect(text).not.toContain("<input");
-    expect(styleBlock(page)).not.toMatch(NOT_LAYOUT);
-    expect(styleBlock(page)).not.toContain(":hover");
+    expect(source.style).not.toMatch(NOT_LAYOUT);
+    expect(source.style).not.toContain(":hover");
     const css = read("styles/components.css");
     expect(css).toMatch(/^\.board \.rows > :hover \{\s*background: transparent;\s*\}/m);
     expect(page).toContain('event.key === "f" || event.key === "F"');

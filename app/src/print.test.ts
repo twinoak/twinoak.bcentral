@@ -10,6 +10,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { svelteSource } from "./test-support/svelteSource.ts";
 
 const srcDir = fileURLToPath(new URL(".", import.meta.url));
 const appDir = join(srcDir, "..");
@@ -18,15 +19,6 @@ const PRINT_PAGES = ["pages/PrintPage.svelte", "pages/PrintRegisterPage.svelte"]
 
 function read(file: string): string {
   return readFileSync(join(srcDir, file), "utf8");
-}
-
-function styleBlock(text: string): string {
-  const match = /<style[^>]*>([\s\S]*?)<\/style>/.exec(text);
-  return match?.[1] ?? "";
-}
-
-function markup(text: string): string {
-  return text.replace(/<style[^>]*>[\s\S]*?<\/style>/, "");
 }
 
 const NOT_LAYOUT =
@@ -42,12 +34,16 @@ describe("the print pages (P2-05)", () => {
   it("lay out and nothing else, on the components, without the P1-09 aliases", () => {
     for (const file of PRINT_PAGES) {
       const text = read(file);
-      expect(styleBlock(text), file).not.toMatch(NOT_LAYOUT);
+      const source = svelteSource(text);
+      // The script and the markup, as before the one reader (P5-38): neither builds a control
+      // outside the components.
+      const code = `${source.script}\n${source.markup}`;
+      expect(source.style, file).not.toMatch(NOT_LAYOUT);
       expect(text, file).not.toMatch(/--muted|--line\b|--error\b|--light\b|#444/);
-      for (const match of markup(text).matchAll(/<button\b[^>]*>/g)) {
+      for (const match of code.matchAll(/<button\b[^>]*>/g)) {
         expect(match[0], `${file}: ${match[0]}`).toMatch(/class="[^"]*\bbtn\b/);
       }
-      for (const match of markup(text).matchAll(/<table\b[^>]*>/g)) {
+      for (const match of code.matchAll(/<table\b[^>]*>/g)) {
         expect(match[0], `${file}: ${match[0]}`).toMatch(/class="table"/);
       }
       expect(text, file).toContain('class="toolbar controls no-print"');

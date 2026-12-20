@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import { language, t } from "../i18n/index.svelte.ts";
 import type { OpenOperation } from "../store/incidents.ts";
 import type { Incident } from "../store/types.ts";
+import { svelteSource } from "../test-support/svelteSource.ts";
 import { loadWalkthrough } from "../test-support/walkthrough.ts";
 import {
   formatOpenSince,
@@ -163,7 +164,7 @@ describe("the screens say there are two (P5-27, on the sources)", () => {
     expect(notice).toContain("{#if text !== null}");
     expect(notice).toContain("text-overflow: ellipsis;");
     expect(notice).toContain("white-space: nowrap;");
-    const style = /<style[^>]*>([\s\S]*?)<\/style>/.exec(notice)?.[1] ?? "";
+    const style = svelteSource(notice).style;
     expect(style).not.toMatch(
       /^\s*(color|background[\w-]*|border[\w-]*|box-shadow|outline|font-size|font-weight|opacity)\s*:/m,
     );

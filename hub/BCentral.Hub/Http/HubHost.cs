@@ -12,6 +12,7 @@ using BCentral.Hub.Radio;
 using BCentral.Hub.Sync;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging.Console;
 using IPNetwork = System.Net.IPNetwork;
 
 namespace BCentral.Hub.Http;
@@ -27,6 +28,11 @@ public static class HubHost
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = args });
         configure?.Invoke(builder);
+        // The console log is the hub's own formatter (P5-38): one line per record, text from
+        // outside escaped. Set after everything else has had its say, so no configuration key
+        // brings the default formatter back.
+        builder.Logging.AddConsoleFormatter<OneLineConsoleFormatter, ConsoleFormatterOptions>();
+        builder.Services.PostConfigure<ConsoleLoggerOptions>(console => console.FormatterName = OneLineConsoleFormatter.FormatterName);
         var options = HubOptions.From(builder.Configuration);
 
         var validator = SchemaValidator.Load(options.Contract);

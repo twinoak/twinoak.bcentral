@@ -12,6 +12,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { svelteSource } from "./test-support/svelteSource.ts";
 
 const srcDir = fileURLToPath(new URL(".", import.meta.url));
 const self = fileURLToPath(import.meta.url);
@@ -32,13 +33,6 @@ function sourceFiles(dir: string): string[] {
 // A `style` attribute on a tag: `style="…"`, `style='…'` or `style={…}`, after whitespace —
 // not `style:prop=` (the directive) and not `font-style=` or `timeStyle=`.
 const STYLE_ATTRIBUTE = /(?<=[\s"'}])style\s*=\s*["'{]/;
-// The component's markup: the file without its <script> and <style> blocks.
-function markup(source: string): string {
-  return source
-    .replace(/<script[\s\S]*?<\/script>/g, "")
-    .replace(/<style[\s\S]*?<\/style>/g, "")
-    .replace(/<!--[\s\S]*?-->/g, "");
-}
 
 describe("no inline style reaches the page (P5-23)", () => {
   const files = [...sourceFiles(srcDir), join(srcDir, "..", "index.html")];
@@ -56,7 +50,8 @@ describe("no inline style reaches the page (P5-23)", () => {
     const components = files.filter((file) => /\.(svelte|html)$/.test(file));
     expect(components.length).toBeGreaterThan(40);
     for (const file of components) {
-      const found = STYLE_ATTRIBUTE.exec(markup(readFileSync(file, "utf8")));
+      // The component's markup: the file without its <script> and <style> blocks and comments.
+      const found = STYLE_ATTRIBUTE.exec(svelteSource(readFileSync(file, "utf8")).markup);
       expect(
         found,
         `${relative(srcDir, file)}: a style attribute (use a class or style:prop)`,
@@ -76,10 +71,13 @@ describe("no inline style reaches the page (P5-23)", () => {
   });
 
   it("the document has no inline script and no inline style", () => {
-    const document = readFileSync(join(srcDir, "..", "index.html"), "utf8");
-    expect(document).not.toMatch(/<style[\s>]/);
-    for (const script of document.match(/<script[^>]*>/g) ?? []) {
-      expect(script).toContain("src=");
+    const document = svelteSource(readFileSync(join(srcDir, "..", "index.html"), "utf8"));
+    expect(document.styles).toEqual([]);
+    // The entry script is there, and every script names a file and holds nothing itself.
+    expect(document.scripts.length).toBeGreaterThan(0);
+    for (const script of document.scripts) {
+      expect(script.open).toContain("src=");
+      expect(script.content.trim()).toBe("");
     }
   });
 

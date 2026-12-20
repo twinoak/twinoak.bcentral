@@ -17,6 +17,9 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging.Console;
+using Microsoft.Extensions.Options;
 
 namespace BCentral.Hub.Tests.Http;
 
@@ -81,6 +84,9 @@ public sealed class HubFixture : WebApplicationFactory<Program>
     public string Origin => settings["BCENTRAL_PUBLIC_URL"];
     public TestClock Clock { get; } = new();
     public LogSink Logs { get; } = new();
+    // The same records as the hub's console writes them (P5-38): through the formatter its
+    // console options name, line by line.
+    public ConsoleSink ConsoleLog { get; } = new();
     // Another hub whose TestServer answers this hub's outgoing peer calls (pairing, the round).
     public HubFixture? PeerTarget { get; set; }
     // What the host says about its clock (the internet hub's clockTrust, P5-04): true, false, or
@@ -115,6 +121,14 @@ public sealed class HubFixture : WebApplicationFactory<Program>
             b.Logging.ClearProviders();
             b.Logging.SetMinimumLevel(LogLevel.Trace);
             b.Logging.AddProvider(Logs);
+            // Built with the host's services: the formatter is the one the console logger would
+            // pick, by the name in the hub's ConsoleLoggerOptions.
+            b.Services.AddSingleton<ILoggerProvider>(services =>
+            {
+                var name = services.GetRequiredService<IOptions<ConsoleLoggerOptions>>().Value.FormatterName;
+                ConsoleLog.Attach(services.GetServices<ConsoleFormatter>().Single(formatter => formatter.Name == name));
+                return ConsoleLog;
+            });
             b.Services.AddTransient<IStartupFilter, FakeRemoteIp>();
             // The host's NTP state as the test says it (P5-04); by default this host cannot say,
             // whatever the machine the tests run on, so no test depends on its kernel.
@@ -321,6 +335,96 @@ public sealed class LogSink : ILoggerProvider
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
         {
             sink.Add($"{logLevel} {category}: {formatter(state, exception)} {exception}");
+        }
+    }
+}
+
+// The hub's console output (P5-38), without a console: every record goes through the hub's own
+// console formatter into a text, exactly as Microsoft's ConsoleLogger hands it one (a LogEntry, the
+// scopes, a writer), and the tests read that text as lines. A record's first line begins with its
+// time; a line that begins with white space continues the record above it.
+public sealed class ConsoleSink : ILoggerProvider, ISupportExternalScope
+{
+    public const string RecordStart = @"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z (trce|dbug|info|warn|fail|crit) [^ ]+: ";
+
+    private readonly StringBuilder text = new();
+    private readonly object gate = new();
+    private ConsoleFormatter? formatter;
+    private IExternalScopeProvider? scopes;
+
+    public void Attach(ConsoleFormatter consoleFormatter)
+    {
+        formatter = consoleFormatter;
+    }
+
+    public string FormatterName => formatter?.Name ?? "";
+
+    // Everything written so far, as a reader of the console sees it: split at line feeds.
+    public IReadOnlyList<string> Lines
+    {
+        get
+        {
+            string all;
+            lock (gate)
+            {
+                all = text.ToString();
+            }
+            var lines = all.Split('\n').Select(line => line.TrimEnd('\r')).ToList();
+            if (lines.Count > 0 && lines[^1].Length == 0)
+            {
+                lines.RemoveAt(lines.Count - 1);
+            }
+            return lines;
+        }
+    }
+
+    // The lines that start a record.
+    public IReadOnlyList<string> Records => Lines.Where(line => line.Length > 0 && !char.IsWhiteSpace(line[0])).ToList();
+
+    public ILogger CreateLogger(string categoryName)
+    {
+        return new Logger(this, categoryName);
+    }
+
+    public void SetScopeProvider(IExternalScopeProvider scopeProvider)
+    {
+        scopes = scopeProvider;
+    }
+
+    public void Dispose()
+    {
+    }
+
+    private sealed class Logger : ILogger
+    {
+        private readonly ConsoleSink sink;
+        private readonly string category;
+
+        public Logger(ConsoleSink sink, string category)
+        {
+            this.sink = sink;
+            this.category = category;
+        }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull
+        {
+            return sink.scopes?.Push(state);
+        }
+
+        public bool IsEnabled(LogLevel logLevel)
+        {
+            return logLevel != LogLevel.None;
+        }
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            var entry = new LogEntry<TState>(logLevel, category, eventId, state, exception, formatter);
+            using var writer = new StringWriter();
+            sink.formatter!.Write(in entry, sink.scopes, writer);
+            lock (sink.gate)
+            {
+                sink.text.Append(writer.ToString());
+            }
         }
     }
 }

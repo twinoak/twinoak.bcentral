@@ -23,6 +23,9 @@ public sealed class ControlPort : IAsyncDisposable
         this.logger = logger;
     }
 
+    // The port it listens on (the one asked for, or the one the system gave for 0).
+    public int Port => listener is { } open ? ((IPEndPoint)open.LocalEndpoint).Port : throw new InvalidOperationException("not started");
+
     public void Start(int port, IPAddress address)
     {
         if (listener is not null)
