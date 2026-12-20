@@ -228,6 +228,7 @@ in `box/` (`tasks/phase-5/FOLLOWUPS.md`). The assumptions are rows 4.52–4.55 o
 | P5-35 | The setup wizard finds its way back after its own Apply: the cause of "Ingen forbindelse til boksen", a wizard that opens the last step when the box was applied, the TXT record and the address to open next, e2e with the network gap | — | default |
 | P5-36 | The 4.26" e-paper HAT (800 × 480) fitted on the box: a driver from Waveshare's reference code, `display.model: waveshare-4in26`, the five screens laid out for it, goldens | — | Opus |
 | P5-37 | Leftovers: the two flaky tests, the handover's "open for", the fake hub's opening heartbeat, the boot noise, pi-gen's leftovers in the root, `box-add.sh --no-pairing`, the firmware settings' steps, the ledgers | P5-34, P5-35, P5-36 | Opus |
+| P5-38 | The code-scanning findings (added 2026-12-20; 18 open CodeQL alerts read against the code): the hub's console log is one line per record with control characters escaped, so nothing from a request, a peer or the radio can forge a line; one reader of Svelte sources replaces seven regex copies in the app's tests; the alerts that are not faults written down with their reasons | — | default |
 
 ## Phase 5b — more than one association (after the hardware acceptance and the next drill)
 

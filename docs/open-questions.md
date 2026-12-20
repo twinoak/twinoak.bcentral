@@ -161,6 +161,7 @@ only the real box answers (they are lines in `docs/manual-acceptance.md`).
 | 4.53 | The setup wizard's state is the open tab's only; after Apply swaps the wifi it could not reach its last step (2026-12-19) | A reload starts at the welcome step | **On load, a wizard whose box has an applied configuration opens the last step** (certificate state, TXT record, the address to open next); "Set up again" one click away (P5-35) — **Ended:** built: P5-35 (a lost Apply answer is "reconnecting" until the status's `lastApply` moves; the hub waits for the agent's result even when the browser has gone; e2e S4, S4b, S4c) |
 | 4.54 | The panel fitted is the Waveshare 4.26" HAT (800 × 480), not the 5" (2026-12-19) | The 5" and 2.9" drivers | **A third driver, `waveshare-4in26`**; the 5" stays (P5-36). Ends 4.26 — **Ended:** built: P5-36 (the screens laid out for 800 × 480, goldens in both languages; the enclosure's window for the 4.26" is still to be drawn, `tasks/phase-5/FOLLOWUPS.md`) |
 | 4.55 | A box set up before the internet hub exists needs a name and a DNS token but no pairing code (2026-12-19) | `box-add.sh` always asks the hub for a code over ssh | **`box-add.sh --no-pairing`** does the deSEC part alone; the wizard's pairing is skipped (P5-37) — **Ended:** built: P5-37 (no ssh and no code; it says so and prints the command for the code to type later under Settings → Box; `deploy/golden/box-add.no-pairing.dry-run.txt`) |
+| 4.56 | The hub's console log takes text from outside as it is: a request's path (CodeQL alert 19), a radio message's text, a peer's reasons. A line feed in it starts a line that reads like the hub's own (2026-12-20) | The default console logger | **One line per record: control characters and backslashes are escaped by the hub's own console formatter**, for every record, not call by call (P5-38) |
 
 Rows 4.29–4.38 were added the same evening from the second round's own reports; their tasks are
 P5-23 … P5-25.
@@ -172,7 +173,7 @@ Rows 4.43–4.49 were added the same afternoon from the fourth round's reports; 
 P5-29 … P5-31. Row 4.50 was added on 2026-12-14 (P5-32).
 
 Rows 4.52–4.55 were added on 2026-12-19, after the first boot on the real Pi; their tasks are
-P5-34 … P5-37.
+P5-34 … P5-37. Row 4.56 was added on 2026-12-20 (P5-38).
 
 Left where they are, with no task (each is a line in `tasks/phase-5/FOLLOWUPS.md`): the peer
 pull's watermark with a second box (phase 5b), keeping the verification report across a hub
